@@ -49,13 +49,52 @@ code{padding:.1em .3em}table{border-collapse:collapse}td,th{border:1px solid #d0
 blockquote{border-left:4px solid #d0d7de;margin:0;padding:0 1em;color:#59636e}h1,h2{border-bottom:1px solid #d8dee4;padding-bottom:.3em}`
 
 const htmlEsc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+// The CSP keeps the generated .html inert even when the user opens it in a browser (EPUB/Markdown from the internet):
+// no script, inline handler or javascript: URL runs, whatever sanitizeHtml might have missed.
+const NO_SCRIPT_CSP = `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'">`
 const wrapHtml = (title, body, css = PAGE_CSS) =>
-  `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${htmlEsc(title)}</title><style>${css}</style></head><body>${body}</body></html>`
+  `<!DOCTYPE html><html><head><meta charset="utf-8">${NO_SCRIPT_CSP}<title>${htmlEsc(title)}</title><style>${css}</style></head><body>${body}</body></html>`
+
+/** Repeats a replacement until nothing changes, so removing one match cannot assemble another ("<scr<script>…</script>ipt>"). */
+function replaceUntilStable(s, re, by = '') {
+  for (let prev = null; prev !== s;) { prev = s; s = s.replace(re, by) }
+  return s
+}
+
+const URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'data', 'poster'])
+const decodeAttr = (v) => v.replace(/&#x([0-9a-f]+);?/gi, (_, n) => String.fromCodePoint(parseInt(n, 16) || 32))
+  .replace(/&#(\d+);?/g, (_, n) => String.fromCodePoint(Number(n) || 32)).replace(/&colon;/gi, ':').replace(/&tab;|&newline;/gi, '')
+
+/** One start tag without event-handler attributes (onclick, onerror…) and without javascript:/vbscript: URLs. */
+function cleanStartTag(tag) {
+  const m = /^<([a-z][\w:-]*)([\s\S]*?)(\/?)>$/i.exec(tag)
+  if (!m) return tag
+  const kept = []
+  for (const a of m[2].matchAll(/([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?/g)) {
+    const name = a[1].toLowerCase()
+    if (name.startsWith('on')) continue
+    const value = decodeAttr((a[2] ?? '').replace(/^["']|["']$/g, '')).replace(/[\u0000-\u0020]/g, '')
+    if (URL_ATTRS.has(name) && /^(javascript|vbscript):/i.test(value)) continue
+    kept.push(a[0])
+  }
+  return `<${m[1]}${kept.length ? ` ${kept.join(' ')}` : ''}${m[3]}>`
+}
+
+/**
+ * Drops what can run from untrusted HTML (EPUB chapters, raw HTML inside Markdown): script elements (also with
+ * `</script >`, nested or never closed), event-handler attributes and javascript: URLs. Defence in depth: the PDF page
+ * runs with JavaScript off and wrapHtml adds a CSP, but the .html output may also be opened in a normal browser.
+ */
+export function sanitizeHtml(html) {
+  let s = replaceUntilStable(String(html || ''), /<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi)
+  s = replaceUntilStable(s, /<\/?script\b[^>]*>/gi)
+  return s.replace(/<[a-z][\w:-]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi, cleanStartTag)
+}
 
 /** Visible text of an HTML document (scripts/styles dropped, blocks become line breaks, entities decoded). */
 export function htmlToText(html) {
   return String(html || '')
-    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|style|head)\b[\s\S]*?<\/\1\b[^>]*>/gi, '') // output is plain text: nothing here is rendered as HTML
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|h[1-6]|li|tr|blockquote|section|article)>/gi, '\n')
     .replace(/<[^>]+>/g, '')
@@ -95,7 +134,7 @@ export async function epubToHtml(file) {
     if (!data) continue
     let body = strFromU8(data)
     body = (body.match(/<body[^>]*>([\s\S]*)<\/body>/i) || [null, body])[1]
-    body = body.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/\son\w+="[^"]*"/gi, '')
+    body = sanitizeHtml(body)
     const dir = path.posix.dirname(doc)
     body = body.replace(/(<(?:img|image)\b[^>]*?\s(?:src|xlink:href|href)=")([^"]+)(")/gi, (all, a, src, z) => {
       if (/^(data|https?):/i.test(src)) return all
@@ -137,9 +176,9 @@ export function createDocumentConverter({ app, htmlToPdf, logger } = {}) {
   async function markdownHtml(file) {
     const { marked } = await import('marked')
     const md = await fs.readFile(file, 'utf8')
-    // Raw HTML inside Markdown is kept as text: the result is opened by Chromium (scripts are off anyway).
+    // marked keeps raw HTML from the Markdown: whatever could run is removed (the .html output can be opened anywhere).
     const body = marked.parse(md.replace(/^\uFEFF/, ''), { gfm: true, breaks: false, async: false })
-    return wrapHtml(path.basename(file, path.extname(file)), body.replace(/<script[\s\S]*?<\/script>/gi, ''))
+    return wrapHtml(path.basename(file, path.extname(file)), sanitizeHtml(body))
   }
 
   async function pdfjs(file, out, outputFile, tmp) {

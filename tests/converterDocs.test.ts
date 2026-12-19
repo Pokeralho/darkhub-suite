@@ -7,7 +7,7 @@ import { zipSync, strToU8 } from 'fflate';
 // @ts-ignore plain JS module
 import { routesFor, commonOutputs, familyOf, parseCsv, toCsv, detectDelimiter, jsonToXml, DOC_INPUTS } from '../electron/services/converter/docRoutes.js';
 // @ts-ignore plain JS module
-import { htmlToText, epubToHtml, createDocumentConverter } from '../electron/services/converter/DocumentConverter.js';
+import { htmlToText, epubToHtml, createDocumentConverter, sanitizeHtml } from '../electron/services/converter/DocumentConverter.js';
 
 const outs = (ext: string) => routesFor(ext).map((r: any) => r.out);
 
@@ -110,5 +110,37 @@ describe('document converter (JS engines, no LibreOffice needed)', () => {
     expect(r4.ok).toBe(false); // CSV cannot become a presentation
     // the converter never leaves its temp folder behind
     expect(fs.readdirSync(dir).filter((f) => f.startsWith('.darkhub-convert-'))).toEqual([]);
+  });
+});
+
+describe('HTML sanitizer (EPUB chapters, raw HTML in Markdown)', () => {
+  it('removes scripts even when nested, unclosed or with a spaced end tag', () => {
+    expect(sanitizeHtml('<p>a</p><script>bad()</script >b')).toBe('<p>a</p>b');
+    expect(sanitizeHtml('<scr<script>x</script>ipt>bad()</script>ok')).not.toMatch(/<script/i);
+    expect(sanitizeHtml('x<SCRIPT src="e.js">')).toBe('x');
+    expect(sanitizeHtml('<script>a</script><script>b</script\t\n bar>c')).toBe('c');
+  });
+
+  it('drops event handlers in any quoting and javascript: URLs, keeps the rest', () => {
+    expect(sanitizeHtml('<img src="a.png" onerror="x()">')).toBe('<img src="a.png">');
+    expect(sanitizeHtml("<img src='a.png' ONLOAD='x()' alt='b>c'>")).toBe("<img src='a.png' alt='b>c'>");
+    expect(sanitizeHtml('<img/onerror=x() src=a.png>')).toBe('<img src=a.png>');
+    expect(sanitizeHtml('<p ononclick="x"click="y">t</p>')).toBe('<p click="y">t</p>'); // "click" is a plain attribute
+    expect(sanitizeHtml('<a href="javascript:alert(1)">l</a><a href=" jav&#x61;script&colon;x">m</a>')).toBe('<a>l</a><a>m</a>');
+    expect(sanitizeHtml('<a href="https://example.com/onload=1" title="once=upon">ok</a>'))
+      .toBe('<a href="https://example.com/onload=1" title="once=upon">ok</a>');
+    expect(sanitizeHtml('<p>2 < 3 and onset = 5</p>')).toBe('<p>2 < 3 and onset = 5</p>');
+  });
+
+  it('Markdown with raw HTML becomes inert .html (no handler, CSP blocks scripts if opened in a browser)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docconv-xss-'));
+    const md = path.join(dir, 'x.md');
+    fs.writeFileSync(md, '# T\n\n<img src=x onerror=alert(1)>\n\n<a href="javascript:alert(2)">l</a>\n');
+    const conv = createDocumentConverter({ app: null, htmlToPdf: null });
+    const [r] = await conv.convert([md], { outputDir: dir, outputFormat: 'html' });
+    const html = fs.readFileSync(r.outputFile, 'utf8');
+    expect(html).toContain(`content="script-src 'none'; object-src 'none'"`);
+    expect(html).not.toMatch(/onerror|javascript:/i);
+    expect(html).toContain('<h1>T</h1>');
   });
 });
