@@ -6,9 +6,9 @@ name: CodeQL
 
 on:
   push:
-    branches: [main]
+    branches: [main, auditoria/2026-12-19-codeql-varredura] # TEMP: one-off full scan, not for merge
   pull_request:
-    branches: [main]
+    branches: [main, auditoria/2026-12-19-codeql-varredura] # TEMP: one-off full scan, not for merge
   schedule:
     - cron: "17 5 * * 1" # weekly, Monday 05:17 UTC
 
