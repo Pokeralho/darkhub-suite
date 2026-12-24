@@ -194,7 +194,7 @@ to it as it is set up. Next: free open-source code signing ([SignPath Foundation
 ## Architecture
 
 ```
-Renderer   React 19 + TypeScript + Vite + Tailwind 4, Frost design system, pt-BR / en-US
+Renderer   React 19 + TypeScript + Vite + Tailwind 4, Eclipse design system, pt-BR / en-US
    |  contextBridge (electron/preload.js)
 Main       Electron 41 (ESM): IPC handlers -> services (optimizer engines, HAL, downloads, security)
    |  child processes, stdin/stdout JSON
@@ -262,6 +262,9 @@ DarkHub Suite is part of [DarkHub](https://darkhub.ink/), a set of services in P
 | [Susuya](https://darkhub.ink/susuya/) | Share files up to 600MB, deleted automatically after 1 hour |
 | [LuLuFlix](https://darkhub.ink/luluflix/) | Jellyfin streaming server for movies, series and anime |
 | [Kakugan](https://kakugan.darkhub.ink/) | Steam hours and trading card farming 24/7 on ArchiSteamFarm (paid) |
+| [Anteiku](https://anteiku.darkhub.ink/) | 24/7 hosting for Discord bots, each in its own container (paid) |
+| [RizeTune](https://github.com/Pokeralho/RizeTune) | Music player without ads: on the PC, the phone or your own server |
+| [Kalkan-RS](https://github.com/Pokeralho/kalkan-rs) | Light panel for the display of the Kalkan Aura LCD 240 water cooler |
 
 
 ## License

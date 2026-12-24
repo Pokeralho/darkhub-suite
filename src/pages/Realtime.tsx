@@ -13,7 +13,7 @@ function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: 
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
       className={`relative w-9 h-5 shrink-0 rounded-full border transition-colors duration-150 ease-out ${on ? 'bg-blue-500 border-blue-400' : 'bg-zinc-800 border-zinc-700'} disabled:opacity-50`}>
-      <span className={`absolute top-[2px] ${on ? 'left-[18px]' : 'left-[2px]'} w-3.5 h-3.5 rounded-full bg-zinc-50 transition-all duration-150 ease-out`} />
+      <span className={`absolute top-[2px] ${on ? 'left-[18px] bg-zinc-950' : 'left-[2px] bg-zinc-50'} w-3.5 h-3.5 rounded-full transition-all duration-150 ease-out`} />
     </button>
   );
 }
@@ -63,11 +63,12 @@ export default function Realtime() {
     if (s?.ok) setSt(s);
   };
 
-  const run = async (id: string, fn: () => Promise<{ ok: boolean; error?: string } | undefined>, okText?: string) => {
+  const run = async (id: string, fn: () => Promise<{ ok: boolean; error?: string; stale?: boolean; canceled?: boolean } | undefined>, okText?: string) => {
     setBusy(id); setNotice(null);
     try {
       const r = await fn();
-      if (r && !r.ok) setNotice({ tone: 'err', text: r.error || t('rt.failed', 'A operação falhou.') });
+      if (r?.canceled) return;
+      if (r && !r.ok) setNotice({ tone: 'err', text: `${r.stale ? `${t('rt.clam.stale', 'Não foi possível atualizar. As assinaturas antigas continuam em uso.')} ` : ''}${r.error || t('rt.failed', 'A operação falhou.')}` });
       else if (okText) setNotice({ tone: 'ok', text: okText });
     } finally {
       setBusy(null);
@@ -107,6 +108,10 @@ export default function Realtime() {
       case 'process-closed': return t('rt.ev.closed', 'Processo fechado: {name}').replace('{name}', String(e.name));
       case 'quarantined': return t('rt.ev.quarantined', 'Ameaça em quarentena: {d} em {f}').replace('{d}', String(e.detection)).replace('{f}', String(e.file));
       case 'detected': return t('rt.ev.detected', 'Ameaça detectada: {d} em {f}').replace('{d}', String(e.detection)).replace('{f}', String(e.file));
+      case 'scan-clean': return (e.trusted ? t('rt.ev.scanTrusted', 'Arquivo marcado por você como confiável: {f}')
+        : e.antivirus ? t('rt.ev.scanClean', 'Nenhuma ameaça encontrada (hashes conhecidos e ClamAV): {f}')
+          : t('rt.ev.scanHashOnly', 'Fora da lista de ameaças conhecidas: {f}. Só o hash foi conferido, porque o ClamAV está desligado.')).replace('{f}', String(e.file));
+      case 'scan-skipped': return t('rt.ev.scanSkipped', 'Não analisado, maior que {mb} MB: {f}').replace('{mb}', String(e.maxMb)).replace('{f}', String(e.file));
       case 'clamav-setup': return t('rt.ev.clamSetup', 'Instalando o ClamAV e baixando as assinaturas em segundo plano…');
       case 'clamav-ready': return e.error ? t('rt.ev.clamFail', 'ClamAV não pôde ser instalado: {e}').replace('{e}', String(e.error)) : t('rt.ev.clamReady', 'ClamAV pronto e ativado');
       default: return `${e.event}${e.error ? `: ${String(e.error)}` : ''}`;

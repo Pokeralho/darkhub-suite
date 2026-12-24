@@ -60,4 +60,18 @@ describe('ClamAV install staging', () => {
     expect(calls.spawned).toBeUndefined();
     expect(calls.cleaned).toBe(true);
   });
+
+  it('a failed signature update is reported as failed even when old signatures are still there', async () => {
+    // @ts-ignore plain JS module
+    const { ClamAv } = await import('../electron/services/realtime/ClamAv.js');
+    fs.mkdirSync(path.join(fakeProgramFiles, 'ClamAV'), { recursive: true });
+    fs.writeFileSync(path.join(fakeProgramFiles, 'ClamAV', 'freshclam.exe'), '');
+    const clam = new ClamAv(fs.mkdtempSync(path.join(os.tmpdir(), 'dh-clamdb-')), { lockDown: false });
+    fs.mkdirSync(clam.db, { recursive: true });
+    for (const f of ['main.cvd', 'daily.cld']) fs.writeFileSync(path.join(clam.db, f), 'x');
+    const r = await clam.update(); // the fake process exits with 1603
+    expect(path.basename(calls.spawned[0])).toBe('freshclam.exe');
+    expect(r).toMatchObject({ ok: false, stale: true });
+    expect(r.error).toBeTruthy();
+  });
 });

@@ -1,0 +1,355 @@
+[
+ {
+  "name": "darkhub_hardware",
+  "title": "PC facts",
+  "description": "Facts about this PC that package conditions (\"when\"/\"if\") test: Windows build, CPU and GPU vendors, dedicated GPU, laptop or desktop, RAM, wired network, DarkOS.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "darkhub_builtins",
+  "title": "Built-in tweaks and operations",
+  "description": "DarkHub tweaks (use: \"darkhub:tweak:x\") and operations (op: \"darkhub:op:x\") a package can reference, with risk and whether community packages may use them. Prefer these over raw registry items: DarkHub knows how to undo them.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "tweak",
+      "op"
+     ]
+    },
+    "query": {
+     "type": "string",
+     "description": "Filter by words in id or title."
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "darkhub_schema",
+  "title": "Package schema",
+  "description": "The JSON Schema (2020-12) of DarkHub packages, with a description on every field. Read it before writing a package.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "darkhub_validate",
+  "title": "Validate a package",
+  "description": "Checks a package against the schema and the security rules exactly like the app and the Hub do, and describes every item. Changes nothing.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "package": {
+     "description": "The package: the JSON object itself or its text.",
+     "oneOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "required": [
+    "package"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "darkhub_inspect",
+  "title": "Preview on this PC",
+  "description": "Dry run on this PC: for every item, the value today, the value after, and whether it already matches. Changes nothing.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "package": {
+     "description": "The package: the JSON object itself or its text.",
+     "oneOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    },
+    "lang": {
+     "type": "string",
+     "enum": [
+      "pt-BR",
+      "en-US"
+     ]
+    }
+   },
+   "required": [
+    "package"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "darkhub_install",
+  "title": "Install a package",
+  "description": "Installs a package on this PC. DarkHub shows the user the full preview and asks for approval; nothing changes if they decline. Keeps a snapshot so darkhub_uninstall restores everything.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "package": {
+     "description": "The package: the JSON object itself or its text.",
+     "oneOf": [
+      {
+       "type": "object"
+      },
+      {
+       "type": "string"
+      }
+     ]
+    }
+   },
+   "required": [
+    "package"
+   ]
+  },
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false
+  }
+ },
+ {
+  "name": "darkhub_installed",
+  "title": "Installed packages",
+  "description": "Packages installed on this PC (id, version, risk, where they came from).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "darkhub_uninstall",
+  "title": "Remove a package",
+  "description": "Removes an installed package, restoring every value it changed. Asks the user for approval.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "destructiveHint": false
+  }
+ },
+ {
+  "name": "darkhub_export_my_pc",
+  "title": "Preset from this PC",
+  "description": "A preset with the DarkHub tweaks and operations currently active on this PC, ready to share.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "github": {
+     "type": "string",
+     "description": "GitHub login of the author (namespace of the id)."
+    }
+   },
+   "required": [
+    "name",
+    "github"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "hub_search",
+  "title": "Search the Hub",
+  "description": "Searches hub.darkhub.ink. Each result says whether it fits this PC (\"fits\") and the installed version.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "q": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string",
+     "enum": [
+      "module",
+      "preset"
+     ]
+    },
+    "tag": {
+     "type": "string"
+    },
+    "tier": {
+     "type": "string",
+     "enum": [
+      "official",
+      "verified",
+      "community"
+     ]
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": true
+  }
+ },
+ {
+  "name": "hub_package",
+  "title": "Hub package details",
+  "description": "Details of a Hub package: what every item changes, versions, evidence.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": true
+  }
+ },
+ {
+  "name": "hub_install",
+  "title": "Install from the Hub",
+  "description": "Downloads a Hub package (hash and signature checked), shows the user the preview and installs it if they approve.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "openWorldHint": true
+  }
+ },
+ {
+  "name": "hub_updates",
+  "title": "Updates available",
+  "description": "Installed Hub packages with a newer version on the Hub.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": true
+  }
+ },
+ {
+  "name": "darkhub_extension_dev_load",
+  "title": "Load an extension under development",
+  "description": "Loads an extension from a folder on this PC (darkhub-extension.json + its files) and keeps reloading it whenever a file changes. The user approves the first load of each folder. Use darkhub_extension_logs to read its console.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "Absolute path of the extension folder."
+    }
+   },
+   "required": [
+    "path"
+   ]
+  }
+ },
+ {
+  "name": "darkhub_extension_reload",
+  "title": "Reload a development extension",
+  "description": "Rebuilds and reloads an extension loaded with darkhub_extension_dev_load.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  }
+ },
+ {
+  "name": "darkhub_extension_logs",
+  "title": "Extension console",
+  "description": "The last console messages and errors of an extension (console.log/warn/error and uncaught errors).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true
+  }
+ },
+ {
+  "name": "hub_update",
+  "title": "Update a package",
+  "description": "Updates an installed Hub package to its latest version (removes the old one, installs the new). Asks the user for approval.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "openWorldHint": true
+  }
+ }
+]

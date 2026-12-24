@@ -90,6 +90,7 @@ Barra lateral: a ordem dos itens e categorias é do usuário (arrastar e soltar)
 | `autoclicker` | `src/pages/AutoClicker.tsx` | `electron/main.js` (`autoclicker:*`) → `DarkHub.ClickEngine.cs` |
 | `devtools` | `src/pages/DevTools.tsx` | só no renderer |
 | `powershell` | `src/pages/PowerShellTools.tsx` | `electron/ipc/powershellIpc.js` → `electron/services/PowerShellToolsService.js` |
+| `anteiku` (só na edição Rust) | `rust/crates/network/src/sites.rs` | WebView2 com perfil próprio (`web/anteiku`) |
 | `luluflix` / `juuzou` | `src/pages/LuluFlix.tsx`, `Juuzou.tsx` → `src/components/EmbeddedSitePage.tsx` | webview; `main.js` (`will-attach-webview`, `setWindowOpenHandler`) |
 | `settings` | `src/pages/Settings.tsx` | `electron/configManager.js`, `electron/services/UpdateService.js` |
 

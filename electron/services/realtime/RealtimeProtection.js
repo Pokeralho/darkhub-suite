@@ -44,6 +44,7 @@ export class RealtimeProtection extends EventEmitter {
     this.settling = new Map()
     this.queue = []
     this.queued = new Set()
+    this.manual = new Set() // files the user picked: they always get an answer in the log
     this.working = false
     this.clean = new Map() // "path|size|mtime" -> true, insertion-ordered LRU
     this.clamBatch = []
@@ -83,9 +84,9 @@ export class RealtimeProtection extends EventEmitter {
     return { running: this.running, folders: this.watchers.length, queue: this.queue.length + this.clamBatch.length, stats: this.stats, log: this.log.slice(-60) }
   }
 
-  /** Manual scan of files the user picked (same pipeline, no settle delay). */
+  /** Manual scan of files the user picked (same pipeline, no settle delay); clean and skipped files are logged too. */
   scanNow(files) {
-    for (const f of files) this.#enqueue(f)
+    for (const f of files) { this.manual.add(f); this.#enqueue(f) }
   }
 
   #record(level, event, data = {}) {
@@ -131,30 +132,35 @@ export class RealtimeProtection extends EventEmitter {
     while (this.queue.length) {
       const file = this.queue.shift()
       this.queued.delete(file)
-      try { await this.#scanOne(file) } catch (e) { this.#record('error', 'scan', { file, error: String(e.code || e.message) }) }
+      const manual = this.manual.delete(file)
+      try { await this.#scanOne(file, manual) } catch (e) { this.#record('error', 'scan', { file, error: String(e.code || e.message) }) }
     }
     this.working = false
   }
 
-  async #scanOne(file) {
+  async #scanOne(file, manual = false) {
     const cfg = this.getConfig()
     let st
-    try { st = fs.statSync(file) } catch { return }
-    if (!st.isFile() || st.size > cfg.maxFileMb * 1048576) return
+    try { st = fs.statSync(file) } catch (e) { if (manual) throw e; return }
+    if (!st.isFile()) return
+    if (st.size > cfg.maxFileMb * 1048576) {
+      if (manual) this.#record('action', 'scan-skipped', { file, maxMb: cfg.maxFileMb })
+      return
+    }
     const key = `${file}|${st.size}|${st.mtimeMs}`
-    if (this.clean.has(key)) return
+    if (this.clean.has(key) && !manual) return
     const sha256 = await sha256File(file)
     this.stats.scanned++
-    if (cfg.allowHashes.includes(sha256)) return this.#markClean(key)
+    if (cfg.allowHashes.includes(sha256)) return this.#markClean(key, manual && { file, trusted: true })
     const known = this.getHashDb().lookup(sha256)
     if (known) return this.#detected({ file, sha256, size: st.size, engine: 'hash', name: known })
     if (cfg.clamav && this.clamav?.status().database) {
-      this.clamBatch.push({ file, sha256, size: st.size, key })
+      this.clamBatch.push({ file, sha256, size: st.size, key, manual })
       if (this.clamBatch.length >= CLAM_BATCH_MAX) this.#flushClam()
       else if (!this.clamTimer) this.clamTimer = setTimeout(() => this.#flushClam(), CLAM_BATCH_MS)
       return
     }
-    this.#markClean(key)
+    this.#markClean(key, manual && { file, antivirus: false })
   }
 
   async #flushClam() {
@@ -169,11 +175,13 @@ export class RealtimeProtection extends EventEmitter {
     for (const b of batch) {
       const sig = found.get(path.normalize(b.file).toLowerCase())
       if (sig && !this.getConfig().allowHashes.includes(b.sha256)) await this.#detected({ file: b.file, sha256: b.sha256, size: b.size, engine: 'clamav', name: sig })
-      else if (!res.error) this.#markClean(b.key)
+      else if (!res.error) this.#markClean(b.key, b.manual && { file: b.file, antivirus: true })
     }
   }
 
-  #markClean(key) {
+  /** report: set for a file the user asked about; says which engines looked at it. */
+  #markClean(key, report = null) {
+    if (report) this.#record('action', 'scan-clean', report)
     this.clean.set(key, true)
     if (this.clean.size > CLEAN_CACHE) this.clean.delete(this.clean.keys().next().value)
   }

@@ -305,7 +305,7 @@ export default function DarkOSSystemPanel({ onNavigate }: { onNavigate?: (page: 
                 aria-label={t('darkos.sys.startup.title', 'Start with Windows (in background)')}
                 className={`relative w-9 h-5 rounded-full border transition-colors duration-150 ease-out ${startup ? 'bg-blue-500 border-blue-400' : 'bg-zinc-800 border-zinc-700'} disabled:opacity-50`}
               >
-                <span className={`absolute top-[2px] ${startup ? 'left-[18px]' : 'left-[2px]'} w-3.5 h-3.5 rounded-full bg-zinc-50 transition-all duration-150 ease-out`} />
+                <span className={`absolute top-[2px] ${startup ? 'left-[18px] bg-zinc-950' : 'left-[2px] bg-zinc-50'} w-3.5 h-3.5 rounded-full transition-all duration-150 ease-out`} />
               </button>
             </>
           )}

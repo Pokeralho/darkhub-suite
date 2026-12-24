@@ -1,0 +1,140 @@
+//! Strings shared with the Electron edition (exported by `rust/export-assets.mjs`).
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Pt,
+    En,
+}
+impl Lang {
+    /// Portuguese on a Windows in Portuguese, English on any other.
+    pub fn of_windows() -> Self {
+        const PORTUGUESE: u16 = 0x16;
+        if unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff == PORTUGUESE { Self::Pt } else { Self::En }
+    }
+}
+
+/// What a translator gets: `texts`, the English texts that only this edition has, and `unused`, the shared keys that no
+/// page of it shows. Kept in step with the code by a test of the app (`the_template_has_every_text`).
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+pub struct Template {
+    pub texts: std::collections::BTreeSet<String>,
+    pub unused: std::collections::BTreeSet<String>,
+}
+impl Template {
+    pub fn load() -> Self {
+        serde_json::from_str(include_str!("../assets/i18n/template.json")).expect("bundled template is valid JSON")
+    }
+}
+
+pub struct I18n {
+    pub lang: Lang,
+    pt: HashMap<String, String>,
+    en: HashMap<String, String>,
+    /// A translation the user imported: wins over the built-in one.
+    /// The texts live until the app closes, because `tx` gives them out like the ones written in the code.
+    custom: HashMap<String, &'static str>,
+}
+
+impl I18n {
+    pub fn new(lang: Lang) -> Self {
+        let load = |s: &str| serde_json::from_str(s).expect("bundled strings are valid JSON");
+        Self { lang, pt: load(include_str!("../assets/i18n/pt-BR.json")), en: load(include_str!("../assets/i18n/en-US.json")), custom: HashMap::new() }
+    }
+    /// JSON object of key and text. A file with nothing of DarkHub is refused (`Err("")`) and what was in use stays.
+    pub fn import(&mut self, json: &[u8]) -> Result<usize, String> {
+        let m: HashMap<String, String> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        let own = Template::load().texts;
+        let known: Vec<_> = m.into_iter().filter(|(k, v)| (self.en.contains_key(k) || own.contains(k)) && !v.trim().is_empty()).collect();
+        if known.is_empty() {
+            return Err(String::new());
+        }
+        self.custom = known.into_iter().map(|(k, v)| (k, &*v.leak())).collect();
+        Ok(self.custom.len())
+    }
+    pub fn imported(&self) -> bool {
+        !self.custom.is_empty()
+    }
+    pub fn clear_import(&mut self) {
+        self.custom.clear();
+    }
+    /// The English texts, as a model to translate.
+    pub fn model(&self) -> String {
+        let own = Template::load();
+        let mut m: std::collections::BTreeMap<_, _> = self.en.iter().filter(|(k, _)| !own.unused.contains(*k)).collect();
+        m.extend(own.texts.iter().map(|s| (s, s)));
+        serde_json::to_string_pretty(&m).unwrap_or_default()
+    }
+    /// The key of every shared text.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.en.keys()
+    }
+    /// A string of the shared catalogue; the key itself shows up when it does not exist (caught by the tests).
+    pub fn t<'a>(&'a self, key: &'a str) -> &'a str {
+        let d = if self.lang == Lang::Pt { &self.pt } else { &self.en };
+        self.custom.get(key).copied().or_else(|| d.get(key).map(String::as_str)).unwrap_or(key)
+    }
+    /// A string that only this edition has. Translations find it by the English text.
+    pub fn tx<'a>(&self, pt: &'a str, en: &'a str) -> &'a str {
+        if let Some(s) = self.custom.get(en) { s } else if self.lang == Lang::Pt { pt } else { en }
+    }
+    /// A number with the decimal separator of the language.
+    pub fn num(&self, v: f64, digits: usize) -> String {
+        let s = format!("{v:.digits$}");
+        let (neg, s) = s.strip_prefix('-').map_or((false, s.as_str()), |r| (true, r));
+        let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+        let (group, dec) = if self.lang == Lang::Pt { ('.', ',') } else { (',', '.') };
+        let mut out = String::new();
+        for (i, c) in int.chars().enumerate() {
+            if i > 0 && (int.len() - i) % 3 == 0 {
+                out.push(group);
+            }
+            out.push(c);
+        }
+        if !frac.is_empty() {
+            out.push(dec);
+            out.push_str(frac);
+        }
+        if neg { format!("-{out}") } else { out }
+    }
+    pub fn bytes(&self, b: f64) -> String {
+        const U: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+        let (mut v, mut i) = (b, 0);
+        while v >= 1024.0 && i < U.len() - 1 {
+            v /= 1024.0;
+            i += 1;
+        }
+        format!("{} {}", self.num(v, if i > 1 && v < 100.0 { 1 } else { 0 }), U[i])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn numbers_follow_the_language() {
+        let mut i = I18n::new(Lang::Pt);
+        assert_eq!(i.num(1234567.891, 2), "1.234.567,89");
+        assert_eq!(i.num(-1234.0, 0), "-1.234");
+        assert_eq!(i.bytes(1536.0 * 1024.0), "1,5 MB");
+        i.lang = Lang::En;
+        assert_eq!(i.num(1234.5, 1), "1,234.5");
+    }
+    #[test]
+    fn a_translation_covers_both_kinds_of_text_and_survives_a_wrong_file() {
+        let mut i = I18n::new(Lang::Pt);
+        let m: HashMap<String, String> = serde_json::from_str(&i.model()).unwrap();
+        assert!(m.contains_key("Cancel") && m.contains_key("nav.settings"));
+        assert_eq!(i.import(br#"{"Cancel":"Cancelar!","nav.settings":"Ajustes","other":"x"}"#), Ok(2));
+        assert_eq!((i.tx("Cancelar", "Cancel"), i.t("nav.settings"), i.tx("Sair", "Quit")), ("Cancelar!", "Ajustes", "Sair"));
+        assert_eq!(i.import(br#"{"other":"x"}"#), Err(String::new()));
+        assert!(i.import(b"[]").is_err());
+        assert_eq!(i.t("nav.settings"), "Ajustes");
+    }
+    #[test]
+    fn catalogues_have_the_same_keys() {
+        let i = I18n::new(Lang::Pt);
+        assert!(i.pt.len() > 6000);
+        assert!(i.pt.keys().all(|k| i.en.contains_key(k)) && i.pt.len() == i.en.len());
+    }
+}

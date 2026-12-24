@@ -1,0 +1,1491 @@
+{
+ "items": [
+  {
+   "id": "tweak:taskbarAlignLeft",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "TaskbarAl", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:taskbarEndTask",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings", "TaskbarEndTask", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "tweak:hideSearchBox",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Search", "SearchboxTaskbarMode", "REG_DWORD", "0", "2" ]
+   ]
+  },
+  {
+   "id": "tweak:hideTaskViewButton",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "ShowTaskViewButton", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:hideCopilotButton",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "ShowCopilotButton", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:showSecondsInClock",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "ShowSecondsInSystemClock", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "tweak:classicContextMenu",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32", "", "REG_SZ", "", null ] ],
+   "reset_keys": [ "HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
+   ]
+  },
+  {
+   "id": "tweak:explorerOpenThisPC",
+   "category": "customization",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "LaunchTo", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:showFileExtensions",
+   "category": "customization",
+   "risk": "safe",
+   "recommended": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "HideFileExt", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:showHiddenFiles",
+   "category": "customization",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "Hidden", "REG_DWORD", "1", "2" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "ShowSuperHidden", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "tweak:explorerCompactMode",
+   "category": "customization",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "UseCompactMode", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "tweak:addCopyMoveToContextMenu",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKCR\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\Copy To", "", "REG_SZ", "{C2FBB630-2971-11D1-A18C-00C04FD75D13}", null ], [ "HKCR\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\Move To", "", "REG_SZ", "{C2FBB631-2971-11D1-A18C-00C04FD75D13}", null ] ],
+   "reset_keys": [ "HKCR\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\Copy To", "HKCR\\AllFilesystemObjects\\shellex\\ContextMenuHandlers\\Move To"
+   ]
+  },
+  {
+   "id": "tweak:desktopIcons",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel", "{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel", "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel", "{59031a47-3f72-44a7-89c5-5595fe6b30ee}", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel", "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:darkModeAndColors",
+   "category": "customization",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "EnableTransparency", "REG_DWORD", "1", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:disableAeroShake",
+   "category": "customization",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "DisallowShaking", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "tweak:disableLockscreenBlur",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "DisableAcrylicBackgroundOnLogon", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableTelemetry",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "AllowTelemetry", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection", "AllowTelemetry", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\SQMClient\\Windows", "CEIPEnable", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableAiAndAds",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "rows": [ [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\WindowsAI", "DisableAIDataAnalysis", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "DisableAIDataAnalysis", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "AllowCloudSearch", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Search", "BingSearchEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\Explorer", "DisableSearchBoxSuggestions", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\WindowsCopilot", "TurnOffWindowsCopilot", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot", "TurnOffWindowsCopilot", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableCortana",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "AllowCortana", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableActivityHistory",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "recommended": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "EnableActivityFeed", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "PublishUserActivities", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System", "UploadUserActivities", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableLocation",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors", "DisableLocation", "REG_DWORD", "1", null ] ],
+   "warning": [ "Desativa clima/mapas locais, fuso horário automático e \"Encontrar meu dispositivo\".", "Turns off local weather and maps, automatic time zone and \"Find my device\"."
+   ]
+  },
+  {
+   "id": "tweak:disableDeliveryOptimization",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "recommended": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization", "DODownloadMode", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableErrorReporting",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting", "Disabled", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:blockAdsAndSuggestions",
+   "category": "privacy",
+   "risk": "safe",
+   "recommended": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SystemPaneSuggestionsEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SoftLandingEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "RotatingLockScreenEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "RotatingLockScreenOverlayEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338388Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338389Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-353694Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-353696Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo", "Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:disableGameDvr",
+   "category": "gaming",
+   "risk": "safe",
+   "recommended": true,
+   "rows": [ [ "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR", "AppCaptureEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\System\\GameConfigStore", "GameDVR_Enabled", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:globalTimer",
+   "category": "gaming",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "min_build": 22000,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel", "GlobalTimerResolutionRequests", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:mmcssGames",
+   "category": "gaming",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile", "NetworkThrottlingIndex", "REG_DWORD", "0xffffffff", "10" ], [ "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile", "SystemResponsiveness", "REG_DWORD", "10", "20" ], [ "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games", "Priority", "REG_DWORD", "6", "2" ], [ "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games", "Scheduling Category", "REG_SZ", "High", "Medium" ], [ "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile\\Tasks\\Games", "SFIO Priority", "REG_SZ", "High", "Normal" ]
+   ]
+  },
+  {
+   "id": "tweak:disableMouseAcceleration",
+   "category": "gaming",
+   "risk": "safe",
+   "live": [ "mouse" ],
+   "rows": [ [ "HKCU\\Control Panel\\Mouse", "MouseSpeed", "REG_SZ", "0", "1" ], [ "HKCU\\Control Panel\\Mouse", "MouseThreshold1", "REG_SZ", "0", "6" ], [ "HKCU\\Control Panel\\Mouse", "MouseThreshold2", "REG_SZ", "0", "10" ]
+   ]
+  },
+  {
+   "id": "tweak:disableStickyKeys",
+   "category": "gaming",
+   "risk": "safe",
+   "live": [ "stickykeys" ],
+   "rows": [ [ "HKCU\\Control Panel\\Accessibility\\StickyKeys", "Flags", "REG_SZ", "506", "510" ]
+   ]
+  },
+  {
+   "id": "tweak:disableVBS",
+   "category": "gaming",
+   "risk": "advanced",
+   "admin": true,
+   "reboot": true,
+   "security": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard", "EnableVirtualizationBasedSecurity", "REG_DWORD", "0", null ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", "Enabled", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableHibernation",
+   "category": "storage",
+   "risk": "safe",
+   "admin": true,
+   "pieces": [ [ "hibernate", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:preventAutoBitLocker",
+   "category": "storage",
+   "risk": "moderate",
+   "admin": true,
+   "security": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\BitLocker", "PreventDeviceEncryption", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableFastStartup",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power", "HiberbootEnabled", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:setUtcTime",
+   "category": "system",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation", "RealTimeIsUniversal", "REG_DWORD", "1", null ] ],
+   "warning": [ "Somente para dual boot com Linux: num PC só com Windows o relógio ficará adiantado/atrasado após reiniciar.", "Only for dual boot with Linux: on a Windows-only PC the clock will be wrong after a restart."
+   ]
+  },
+  {
+   "id": "tweak:disableBackgroundApps",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications", "GlobalUserDisabled", "REG_DWORD", "1", "0" ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy", "LetAppsRunInBackground", "REG_DWORD", "2", null ]
+   ]
+  },
+  {
+   "id": "tweak:edgeOptimizations",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge", "BackgroundModeEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge", "StartupBoostEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge", "HideFirstRunExperience", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Edge", "BackgroundModeEnabled", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Edge", "StartupBoostEnabled", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableMpo",
+   "category": "gaming",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm", "OverlayTestMode", "REG_DWORD", "5", null ]
+   ]
+  },
+  {
+   "id": "tweak:preferIPv4",
+   "category": "network",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "conflicts": [ "tweak:disableIPv6" ],
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters", "DisabledComponents", "REG_DWORD", "32", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableIPv6",
+   "category": "network",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "conflicts": [ "tweak:preferIPv4" ],
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters", "DisabledComponents", "REG_DWORD", "255", null ] ],
+   "warning": [ "Pode quebrar recursos que dependem de IPv6 (Xbox party chat, DirectAccess, algumas VPNs). Prefira \"Preferir IPv4\".", "May break features that need IPv6 (Xbox party chat, DirectAccess, some VPNs). \"Prefer IPv4\" is the better choice."
+   ]
+  },
+  {
+   "id": "tweak:disableTeredo",
+   "category": "network",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\TCPIP\\v6Transition", "Teredo_State", "REG_SZ", "Disabled", null ]
+   ]
+  },
+  {
+   "id": "tweak:standbyNetworkOff",
+   "category": "power",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Power\\PowerSettings\\f15576e8-98b7-4186-b944-eafa664402d9", "DCSettingIndex", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Power\\PowerSettings\\f15576e8-98b7-4186-b944-eafa664402d9", "ACSettingIndex", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:s3Sleep",
+   "category": "power",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power", "PlatformAoAcOverride", "REG_DWORD", "0", null ] ],
+   "warning": [ "Se o firmware não tiver S3, a opção \"Suspender\" desaparece até você desfazer este ajuste.", "If the firmware has no S3, the \"Sleep\" option disappears until you undo this."
+   ]
+  },
+  {
+   "id": "tweak:disableStoreSearchResults",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "pieces": [ [ "deny:%LOCALAPPDATA%\\Packages\\Microsoft.WindowsStore_8wekyb3d8bbwe\\LocalState\\store.db", "denied", "open" ]
+   ]
+  },
+  {
+   "id": "tweak:disableNotifications",
+   "category": "privacy",
+   "risk": "safe",
+   "relogin": true,
+   "rows": [ [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\Explorer", "DisableNotificationCenter", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications", "ToastEnabled", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:blockDeviceMetadata",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata", "PreventDeviceMetadataFromNetwork", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:blockPeripheralBloat",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Device Installer", "DisableCoInstallers", "REG_DWORD", "1", null ] ],
+   "pieces": [ [ "denydir:%SystemRoot%\\Installer\\Razer", "denied", "open" ], [ "denydir:%ProgramW6432%\\LogiDownloadAssistant", "denied", "open" ]
+   ]
+  },
+  {
+   "id": "tweak:disableWpbt",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager", "DisableWpbtExecution", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:braveDebloat",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveRewardsDisabled", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveWalletDisabled", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveVPNDisabled", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveAIChatEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveNewsDisabled", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveTalkDisabled", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "TorDisabled", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveStatsPingEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "BraveP3AEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "MetricsReportingEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "UrlKeyedAnonymizedDataCollectionEnabled", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave", "SafeBrowsingExtendedReportingEnabled", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:keepClassicOutlook",
+   "category": "privacy",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Office\\16.0\\Outlook\\Preferences", "UseNewOutlook", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Microsoft\\Office\\16.0\\Outlook\\Options\\General", "HideNewOutlookToggle", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Office\\16.0\\Outlook\\Options\\General", "DoNewOutlookAutoMigration", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Office\\16.0\\Outlook\\Preferences", "NewOutlookMigrationUserSetting", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableStorageSense",
+   "category": "storage",
+   "risk": "safe",
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy", "01", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:disableReservedStorage",
+   "category": "storage",
+   "risk": "safe",
+   "admin": true,
+   "pieces": [ [ "reservedstorage", "Disabled", "Enabled" ]
+   ]
+  },
+  {
+   "id": "tweak:longPaths",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem", "LongPathsEnabled", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "tweak:registryBackup",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Configuration Manager", "EnablePeriodicBackup", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:detailedBsod",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\CrashControl", "DisplayParameters", "REG_DWORD", "1", null ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\CrashControl", "DisableEmoticon", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:verboseLogon",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "VerboseStatus", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:legacyBootMenu",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "pieces": [ [ "bcd:bootmenupolicy", "Legacy", "Standard" ]
+   ]
+  },
+  {
+   "id": "tweak:ntpPool",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "live": [ "w32time" ],
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\Parameters", "NtpServer", "REG_SZ", "pool.ntp.org,0x8", "time.windows.com,0x9" ]
+   ]
+  },
+  {
+   "id": "tweak:hideHomeGallery",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", "System.IsPinnedToNameSpaceTree", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", "System.IsPinnedToNameSpaceTree", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableFolderDiscovery",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\Bags\\AllFolders\\Shell", "FolderType", "REG_SZ", "NotSpecified", null ]
+   ]
+  },
+  {
+   "id": "tweak:classicStartMenu",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FeatureManagement\\Overrides\\8\\3036241548", "EnabledState", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableLockScreen",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization", "NoLockScreen", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:hideSettingsHome",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "SettingsPageVisibility", "REG_SZ", "hide:home", null ]
+   ]
+  },
+  {
+   "id": "tweak:batteryPercentage",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "IsBatteryPercentageEnabled", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:scrollbarsAlwaysVisible",
+   "category": "customization",
+   "risk": "safe",
+   "relogin": true,
+   "rows": [ [ "HKCU\\Control Panel\\Accessibility", "DynamicScrollbars", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:disableWindowSnapping",
+   "category": "customization",
+   "risk": "safe",
+   "relogin": true,
+   "rows": [ [ "HKCU\\Control Panel\\Desktop", "WindowArrangementActive", "REG_SZ", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:numLockOnStartup",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKCU\\Control Panel\\Keyboard", "InitialKeyboardIndicators", "REG_SZ", "2", "0" ], [ "HKU\\.DEFAULT\\Control Panel\\Keyboard", "InitialKeyboardIndicators", "REG_SZ", "2", "2147483648" ]
+   ]
+  },
+  {
+   "id": "tweak:rdpUnsignedNoWarning",
+   "category": "system",
+   "risk": "moderate",
+   "admin": true,
+   "security": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\\Client", "RedirectionWarningDialogVersion", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Microsoft\\Terminal Server Client", "RdpLaunchConsentAccepted", "REG_DWORD", "1", null ] ],
+   "warning": [ "Arquivos .rdp falsos são usados em golpes por e-mail. Só aplique se você abre arquivos .rdp seus com frequência.", "Fake .rdp files are used in e-mail scams. Apply it only if you often open .rdp files of your own."
+   ]
+  },
+  {
+   "id": "tweak:telemetryExtended",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "DoNotShowFeedbackNotifications", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "AllowCommercialDataPipeline", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "AllowDeviceNameInTelemetry", "REG_DWORD", "0", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "MicrosoftEdgeDataOptIn", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Microsoft\\Siuf\\Rules", "NumberOfSIUFInPeriod", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\EdgeUI", "DisableMFUTracking", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat", "DisableInventory", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat", "AITEnable", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Assistance\\Client\\1.0", "NoExplicitFeedback", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Assistance\\Client\\1.0", "NoActiveHelp", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy", "HasAccepted", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "Start_TrackProgs", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "tweak:disableTelemetryTasks",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "pieces": [ [ "task:\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser", "off", "on" ], [ "task:\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser Exp", "off", "on" ], [ "task:\\Microsoft\\Windows\\Application Experience\\ProgramDataUpdater", "off", "on" ], [ "task:\\Microsoft\\Windows\\Application Experience\\MareBackup", "off", "on" ], [ "task:\\Microsoft\\Windows\\Application Experience\\StartupAppTask", "off", "on" ], [ "task:\\Microsoft\\Windows\\Application Experience\\PcaPatchDbTask", "off", "on" ], [ "task:\\Microsoft\\Windows\\Autochk\\Proxy", "off", "on" ], [ "task:\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator", "off", "on" ], [ "task:\\Microsoft\\Windows\\Customer Experience Improvement Program\\UsbCeip", "off", "on" ], [ "task:\\Microsoft\\Windows\\Feedback\\Siuf\\DmClient", "off", "on" ], [ "task:\\Microsoft\\Windows\\Feedback\\Siuf\\DmClientOnScenarioDownload", "off", "on" ]
+   ]
+  },
+  {
+   "id": "tweak:disableAutoLoggers",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\AppModel", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\Cellcore", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\CloudExperienceHostOobe", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\DataMarket", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\DiagLog", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\Diagtrack-Listener", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\LwtNetLog", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\SQMLogger", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\WdiContextLog", "Start", "REG_DWORD", "0", "1" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\WiFiSession", "Start", "REG_DWORD", "0", "1" ] ],
+   "dynamic": "existing"
+  },
+  {
+   "id": "tweak:disableFindMyDevice",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "security": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\FindMyDevice", "AllowFindMyDevice", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableClickToDo",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "min_build": 26100,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "DisableClickToDo", "REG_DWORD", "1", null ], [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\WindowsAI", "DisableClickToDo", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableSettingsAccountAds",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", "DisableConsumerAccountStateContent", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:fasterMenus",
+   "category": "customization",
+   "risk": "safe",
+   "relogin": true,
+   "rows": [ [ "HKCU\\Control Panel\\Desktop", "MenuShowDelay", "REG_SZ", "0", "400" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize", "StartupDelayInMSec", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:hideStartRecommended",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "explorer": true,
+   "min_build": 22000,
+   "rows": [ [ "HKCU\\Software\\Policies\\Microsoft\\Windows\\Explorer", "HideRecommendedSection", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer", "HideRecommendedSection", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:hideMeetNow",
+   "category": "customization",
+   "risk": "safe",
+   "explorer": true,
+   "max_build": 21999,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "HideSCAMeetNow", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:disableWidgets",
+   "category": "customization",
+   "risk": "safe",
+   "admin": true,
+   "min_build": 22000,
+   "explorer": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Dsh", "AllowNewsAndInterests", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:longerUpdatePause",
+   "category": "system",
+   "risk": "moderate",
+   "admin": true,
+   "security": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "FlightSettingsMaxPauseDays", "REG_DWORD", "7300", null ]
+   ]
+  },
+  {
+   "id": "tweak:svchostGrouping",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "dynamic": "svchost"
+  },
+  {
+   "id": "tweak:webdavLargeFiles",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters", "FileSizeLimitInBytes", "REG_DWORD", "4294967295", "50000000" ] ],
+   "dynamic": "existing"
+  },
+  {
+   "id": "tweak:servicesManual",
+   "category": "system",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "services": [ [ "AJRouter", 4 ], [ "AppVClient", 4 ], [ "AssignedAccessManagerSvc", 4 ], [ "DialogBlockingService", 4 ], [ "Fax", 4 ], [ "NetTcpPortSharing", 4 ], [ "RemoteAccess", 4 ], [ "RemoteRegistry", 4 ], [ "RetailDemo", 4 ], [ "UevAgentService", 4 ], [ "shpamsvc", 4 ], [ "ALG", 3 ], [ "AppIDSvc", 3 ], [ "AppMgmt", 3 ], [ "AppReadiness", 3 ], [ "Appinfo", 3 ], [ "AxInstSV", 3 ], [ "BDESVC", 3 ], [ "BTAGService", 3 ], [ "COMSysApp", 3 ], [ "CertPropSvc", 3 ], [ "CscService", 3 ], [ "DevQueryBroker", 3 ], [ "DeviceAssociationService", 3 ], [ "DeviceInstall", 3 ], [ "DisplayEnhancementService", 3 ], [ "DmEnrollmentSvc", 3 ], [ "EFS", 3 ], [ "EapHost", 3 ], [ "EntAppSvc", 3 ], [ "FDResPub", 3 ], [ "FrameServer", 3 ], [ "FrameServerMonitor", 3 ], [ "GraphicsPerfSvc", 3 ], [ "HvHost", 3 ], [ "IKEEXT", 3 ], [ "InstallService", 3 ], [ "InventorySvc", 3 ], [ "IpxlatCfgSvc", 3 ], [ "KtmRm", 3 ], [ "LicenseManager", 3 ], [ "LxpSvc", 3 ], [ "MSDTC", 3 ], [ "MSiSCSI", 3 ], [ "McpManagementService", 3 ], [ "MicrosoftEdgeElevationService", 3 ], [ "MixedRealityOpenXRSvc", 3 ], [ "MsKeyboardFilter", 3 ], [ "NaturalAuthentication", 3 ], [ "NcaSvc", 3 ], [ "NcbService", 3 ], [ "NcdAutoSetup", 3 ], [ "NetSetupSvc", 3 ], [ "PNRPAutoReg", 3 ], [ "PNRPsvc", 3 ], [ "PcaSvc", 3 ], [ "PeerDistSvc", 3 ], [ "PerfHost", 3 ], [ "PhoneSvc", 3 ], [ "PolicyAgent", 3 ], [ "PrintNotify", 3 ], [ "PushToInstall", 3 ], [ "QWAVE", 3 ], [ "RasAuto", 3 ], [ "RasMan", 3 ], [ "RmSvc", 3 ], [ "RpcLocator", 3 ], [ "SCPolicySvc", 3 ], [ "SCardSvr", 3 ], [ "SDRSVC", 3 ], [ "SEMgrSvc", 3 ], [ "SNMPTRAP", 3 ], [ "SSDPSRV", 3 ], [ "ScDeviceEnum", 3 ], [ "SensorDataService", 3 ], [ "SensorService", 3 ], [ "SensrSvc", 3 ], [ "SessionEnv", 3 ], [ "SharedAccess", 3 ], [ "SharedRealitySvc", 3 ], [ "SmsRouter", 3 ], [ "SstpSvc", 3 ], [ "StiSvc", 3 ], [ "StorSvc", 3 ], [ "TabletInputService", 3 ], [ "TapiSrv", 3 ], [ "TermService", 3 ], [ "TieringEngineService", 3 ], [ "TroubleshootingSvc", 3 ], [ "UmRdpService", 3 ], [ "VSS", 3 ], [ "VacSvc", 3 ], [ "W32Time", 3 ], [ "WEPHOSTSVC", 3 ], [ "WFDSConMgrSvc", 3 ], [ "WMPNetworkSvc", 3 ], [ "WManSvc", 3 ], [ "WPDBusEnum", 3 ], [ "WalletService", 3 ], [ "WarpJITSvc", 3 ], [ "WbioSrvc", 3 ], [ "WcsPlugInService", 3 ], [ "WdiServiceHost", 3 ], [ "WdiSystemHost", 3 ], [ "WebClient", 3 ], [ "Wecsvc", 3 ], [ "WerSvc", 3 ], [ "WiaRpc", 3 ], [ "WinRM", 3 ], [ "WpcMonSvc", 3 ], [ "XblAuthManager", 3 ], [ "XblGameSave", 3 ], [ "XboxGipSvc", 3 ], [ "XboxNetApiSvc", 3 ], [ "autotimesvc", 3 ], [ "bthserv", 3 ], [ "camsvc", 3 ], [ "cloudidsvc", 3 ], [ "dcsvc", 3 ], [ "defragsvc", 3 ], [ "diagnosticshub.standardcollector.service", 3 ], [ "diagsvc", 3 ], [ "dmwappushservice", 3 ], [ "dot3svc", 3 ], [ "edgeupdate", 3 ], [ "edgeupdatem", 3 ], [ "fdPHost", 3 ], [ "fhsvc", 3 ], [ "hidserv", 3 ], [ "icssvc", 3 ], [ "lltdsvc", 3 ], [ "lmhosts", 3 ], [ "msiserver", 3 ], [ "netprofm", 3 ], [ "p2pimsvc", 3 ], [ "p2psvc", 3 ], [ "perceptionsimulation", 3 ], [ "pla", 3 ], [ "seclogon", 3 ], [ "smphost", 3 ], [ "spectrum", 3 ], [ "svsvc", 3 ], [ "swprv", 3 ], [ "upnphost", 3 ], [ "vds", 3 ], [ "vmicguestinterface", 3 ], [ "vmicheartbeat", 3 ], [ "vmickvpexchange", 3 ], [ "vmicrdv", 3 ], [ "vmicshutdown", 3 ], [ "vmictimesync", 3 ], [ "vmicvmsession", 3 ], [ "vmicvss", 3 ], [ "vmvss", 3 ], [ "wbengine", 3 ], [ "wcncsvc", 3 ], [ "wercplsupport", 3 ], [ "wisvc", 3 ], [ "wlidsvc", 3 ], [ "wlpasvc", 3 ], [ "wmiApSrv", 3 ], [ "workfolderssvc", 3 ]
+   ]
+  },
+  {
+   "id": "tweak:fastKeyboardRepeat",
+   "category": "gaming",
+   "risk": "safe",
+   "live": [ "keyboard" ],
+   "rows": [ [ "HKCU\\Control Panel\\Keyboard", "KeyboardDelay", "REG_SZ", "0", "1" ], [ "HKCU\\Control Panel\\Keyboard", "KeyboardSpeed", "REG_SZ", "31", "31" ]
+   ]
+  },
+  {
+   "id": "tweak:disableAccessibilityHotkeys",
+   "category": "gaming",
+   "risk": "safe",
+   "relogin": true,
+   "rows": [ [ "HKCU\\Control Panel\\Accessibility\\ToggleKeys", "Flags", "REG_SZ", "58", "62" ], [ "HKCU\\Control Panel\\Accessibility\\Keyboard Response", "Flags", "REG_SZ", "122", "126" ]
+   ]
+  },
+  {
+   "id": "tweak:disablePowerThrottling",
+   "category": "power",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling", "PowerThrottlingOff", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "tweak:usbNoPowerDrainRecovery",
+   "category": "power",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\USB\\AutomaticSurpriseRemoval", "AttemptRecoveryFromUsbPowerDrain", "REG_DWORD", "0", null ]
+   ]
+  },
+  {
+   "id": "tweak:amdDisableUlps",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "amd", "values": [ [ "EnableULPS", "REG_DWORD", 0 ] ]
+   }
+  },
+  {
+   "id": "tweak:amdDisablePowerGating",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "amd", "values": [ [ "DisablePowerGating", "REG_DWORD", 1 ], [ "PP_GPUPowerDownEnabled", "REG_DWORD", 0 ], [ "DisableDynamicPstate", "REG_DWORD", 1 ] ]
+   }
+  },
+  {
+   "id": "tweak:amdDisableClockGating",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "amd", "values": [ [ "DisableVCEPowerGating", "REG_DWORD", 1 ], [ "DisableVceClockGating", "REG_DWORD", 1 ], [ "EnableUvdClockGating", "REG_DWORD", 0 ], [ "EnableVceSwClockGating", "REG_DWORD", 0 ] ]
+   }
+  },
+  {
+   "id": "tweak:amdDisableAspm",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "amd", "values": [ [ "EnableAspmL0s", "REG_DWORD", 0 ], [ "EnableAspmL1", "REG_DWORD", 0 ] ]
+   }
+  },
+  {
+   "id": "tweak:nvidiaDisableDynamicPstate",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "nvidia", "values": [ [ "DisableDynamicPstate", "REG_DWORD", 1 ] ]
+   }
+  },
+  {
+   "id": "tweak:nvidiaDisableAsyncPstates",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "nvidia", "values": [ [ "DisableASyncPstates", "REG_DWORD", 1 ] ]
+   }
+  },
+  {
+   "id": "tweak:intelDisableAsyncFlips",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "intel", "values": [ [ "Display1_DisableAsyncFlips", "REG_DWORD", 1 ] ]
+   }
+  },
+  {
+   "id": "tweak:intelDisableAdaptiveVsync",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "gpu": { "vendor": "intel", "values": [ [ "AdaptiveVsyncEnable", "REG_DWORD", 0 ] ]
+   }
+  },
+  {
+   "id": "group:kernelCore",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "group": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\PriorityControl", "Win32PrioritySeparation", "REG_DWORD", "38", "2" ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management", "DisablePagingExecutive", "REG_DWORD", "1", "0" ]
+   ]
+  },
+  {
+   "id": "group:visualEffects",
+   "category": "visuals",
+   "risk": "safe",
+   "explorer": true,
+   "relogin": true,
+   "group": true,
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects", "VisualFXSetting", "REG_DWORD", "2", "0" ], [ "HKCU\\Control Panel\\Desktop", "UserPreferencesMask", "REG_BINARY", "9012038010000000", "9e3e078012000000" ], [ "HKCU\\Control Panel\\Desktop\\WindowMetrics", "MinAnimate", "REG_SZ", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\DWM", "EnableAeroPeek", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "TaskbarAnimations", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "ListviewAlphaSelect", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "ListviewShadow", "REG_DWORD", "0", "1" ]
+   ]
+  },
+  {
+   "id": "group:defenderPolicy",
+   "category": "security",
+   "risk": "advanced",
+   "admin": true,
+   "security": true,
+   "group": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender", "DisableAntiSpyware", "REG_DWORD", "1", null ], [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection", "DisableRealtimeMonitoring", "REG_DWORD", "1", null ]
+   ]
+  },
+  {
+   "id": "group:hags",
+   "category": "gaming",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "group": true,
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", "HwSchMode", "REG_DWORD", "2", null ]
+   ]
+  },
+  {
+   "id": "optimizer:flushDns",
+   "category": "network",
+   "risk": "safe",
+   "action": true
+  },
+  {
+   "id": "optimizer:cleanTemp",
+   "category": "storage",
+   "risk": "safe",
+   "action": true
+  },
+  {
+   "id": "optimizer:optimizeRAM",
+   "category": "memory",
+   "risk": "safe",
+   "action": true
+  },
+  {
+   "id": "optimizer:powerPlanHighPerformance",
+   "category": "power",
+   "risk": "moderate",
+   "pieces": [ [ "power", "high", "balanced" ]
+   ]
+  },
+  {
+   "id": "optimizer:powerPlanUltimate",
+   "category": "power",
+   "risk": "moderate",
+   "pieces": [ [ "power", "ultimate", "balanced" ] ],
+   "title": [ "Plano de Energia: Desempenho Máximo", "Power Plan: Ultimate Performance" ],
+   "desc": [ "Ativa o plano Desempenho Máximo (oculto, criado sob demanda). Elimina qualquer economia de energia; indicado para desktops. O plano anterior é lembrado e pode ser restaurado.", "Turns on the Ultimate Performance plan (hidden, created on demand). Removes every power saving; meant for desktops. The previous plan is remembered and can be restored."
+   ]
+  },
+  {
+   "id": "optimizer:powerPlanBalanced",
+   "category": "power",
+   "risk": "safe",
+   "pieces": [ [ "power", "balanced", "balanced" ]
+   ]
+  },
+  {
+   "id": "optimizer:powerPlanRestore",
+   "category": "power",
+   "risk": "safe",
+   "action": true,
+   "title": [ "Plano de Energia: Restaurar anterior", "Power Plan: Restore previous" ],
+   "desc": [ "Volta ao plano de energia que estava ativo antes do DarkHub trocar por Alto Desempenho ou Desempenho Máximo. Só funciona depois de uma troca feita por aqui.", "Goes back to the power plan that was active before DarkHub switched it. Only works after a change made here."
+   ]
+  },
+  {
+   "id": "optimizer:disableTelemetry",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "uses": [ "tweak:disableTelemetry"
+   ]
+  },
+  {
+   "id": "optimizer:disableLocation",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "uses": [ "tweak:disableLocation" ],
+   "warning": [ "Desativa clima/mapas locais, fuso horário automático e \"Encontrar meu dispositivo\".", "Turns off local weather and maps, automatic time zone and \"Find my device\"."
+   ]
+  },
+  {
+   "id": "optimizer:disableActivityHistory",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "uses": [ "tweak:disableActivityHistory"
+   ]
+  },
+  {
+   "id": "optimizer:disableCortana",
+   "category": "privacy",
+   "risk": "safe",
+   "admin": true,
+   "uses": [ "tweak:disableCortana"
+   ]
+  },
+  {
+   "id": "optimizer:disableAiAndAds",
+   "category": "privacy",
+   "risk": "moderate",
+   "admin": true,
+   "uses": [ "tweak:disableAiAndAds"
+   ]
+  },
+  {
+   "id": "optimizer:blockAdsAndSuggestions",
+   "category": "privacy",
+   "risk": "safe",
+   "uses": [ "tweak:blockAdsAndSuggestions"
+   ]
+  },
+  {
+   "id": "optimizer:disableGameBar",
+   "category": "gaming",
+   "risk": "safe",
+   "uses": [ "tweak:disableGameDvr"
+   ]
+  },
+  {
+   "id": "optimizer:optimizeAudioLatency",
+   "category": "audio",
+   "risk": "safe",
+   "admin": true,
+   "action": true
+  },
+  {
+   "id": "optimizer:optimizeGameRoute",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "uses": [ "tweak:mmcssGames"
+   ]
+  },
+  {
+   "id": "optimizer:disableServices",
+   "category": "services",
+   "risk": "advanced",
+   "admin": true,
+   "pieces": [ [ "service:WSearch", "4", "2|1" ], [ "service:DiagTrack", "4", "2|0" ], [ "service:CDPSvc", "4", "2|1" ], [ "service:lfsvc", "4", "3|0" ]
+   ]
+  },
+  {
+   "id": "optimizer:disableCoreIsolation",
+   "category": "security",
+   "risk": "advanced",
+   "admin": true,
+   "reboot": true,
+   "security": true,
+   "uses": [ "tweak:disableVBS", "tweak:disableHibernation" ],
+   "pieces": [ [ "lastaccess", "2147483649", "2147483650" ]
+   ]
+  },
+  {
+   "id": "optimizer:disableVisualEffects",
+   "category": "visuals",
+   "risk": "safe",
+   "uses": [ "group:visualEffects"
+   ]
+  },
+  {
+   "id": "optimizer:classicContextMenu",
+   "category": "system",
+   "risk": "safe",
+   "uses": [ "tweak:classicContextMenu"
+   ]
+  },
+  {
+   "id": "optimizer:taskbarTweaks",
+   "category": "system",
+   "risk": "safe",
+   "uses": [ "tweak:taskbarAlignLeft", "tweak:hideSearchBox", "tweak:hideTaskViewButton", "tweak:taskbarEndTask"
+   ]
+  },
+  {
+   "id": "optimizer:taskbarEndTask",
+   "category": "system",
+   "risk": "safe",
+   "uses": [ "tweak:taskbarEndTask"
+   ]
+  },
+  {
+   "id": "optimizer:darkModeAndColors",
+   "category": "system",
+   "risk": "safe",
+   "uses": [ "tweak:darkModeAndColors"
+   ]
+  },
+  {
+   "id": "optimizer:explorerTweaks",
+   "category": "system",
+   "risk": "safe",
+   "uses": [ "tweak:explorerOpenThisPC", "tweak:showFileExtensions", "tweak:explorerCompactMode"
+   ]
+  },
+  {
+   "id": "optimizer:edgeOptimizations",
+   "category": "system",
+   "risk": "safe",
+   "admin": true,
+   "uses": [ "tweak:edgeOptimizations"
+   ]
+  },
+  {
+   "id": "optimizer:disableMouseAcceleration",
+   "category": "gaming",
+   "risk": "safe",
+   "uses": [ "tweak:disableMouseAcceleration"
+   ]
+  },
+  {
+   "id": "optimizer:preventAutoBitLocker",
+   "category": "system",
+   "risk": "moderate",
+   "admin": true,
+   "security": true,
+   "uses": [ "tweak:preventAutoBitLocker"
+   ]
+  },
+  {
+   "id": "optimizer:disableHibernation",
+   "category": "storage",
+   "risk": "moderate",
+   "admin": true,
+   "uses": [ "tweak:disableHibernation"
+   ]
+  },
+  {
+   "id": "optimizer:deepCleanOneDrive",
+   "category": "storage",
+   "risk": "moderate",
+   "action": true
+  },
+  {
+   "id": "optimizer:removeCapabilities",
+   "category": "system",
+   "risk": "advanced",
+   "admin": true,
+   "warning": [ "Pode não ter volta: desfazer precisa baixar os componentes de novo pelo Windows Update, o que pode demorar muito ou falhar. Remove o login por reconhecimento facial.", "May not be reversible: undoing has to download the components again from Windows Update, which can take very long or fail. Removes face-recognition sign-in."
+   ],
+   "pieces": [ [ "capability:OneCoreUAP.OneSync", "NotPresent", null ], [ "capability:App.Support.QuickAssist", "NotPresent", null ], [ "capability:Hello.Face.18967", "NotPresent", null ], [ "capability:Hello.Face.Migration.18967", "NotPresent", null ], [ "capability:Hello.Face.20134", "NotPresent", null ], [ "capability:Microsoft.Windows.WordPad", "NotPresent", null ], [ "feature:Recall", "Disabled", null ]
+   ]
+  },
+  {
+   "id": "optimizer:kernelExtreme",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "uses": [ "group:kernelCore", "tweak:mmcssGames" ],
+   "pieces": [ [ "lastaccess", "2147483649", "2147483650" ], [ "bcd:disabledynamictick", "Yes", "" ]
+   ]
+  },
+  {
+   "id": "optimizer:timerTuning",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "pieces": [ [ "bcd:disabledynamictick", "Yes", "" ]
+   ]
+  },
+  {
+   "id": "optimizer:networkExtreme",
+   "category": "network",
+   "risk": "moderate",
+   "admin": true,
+   "pieces": [ [ "tcp:rsc", "disabled", "enabled" ], [ "tcp:rss", "enabled", "enabled" ]
+   ]
+  },
+  {
+   "id": "optimizer:advancedNetwork",
+   "category": "network",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched", "NonBestEffortLimit", "REG_DWORD", "0", null ] ],
+   "dynamic": "nics"
+  },
+  {
+   "id": "optimizer:cpuUnpark",
+   "category": "power",
+   "risk": "moderate",
+   "admin": true,
+   "dynamic": "cpu"
+  },
+  {
+   "id": "optimizer:msiMode",
+   "category": "gaming",
+   "risk": "advanced",
+   "admin": true,
+   "reboot": true,
+   "dynamic": "msi"
+  }
+ ],
+ "profiles": [
+  {
+   "id": "safe",
+   "risk": "safe",
+   "items": [ "optimizer:cleanTemp", "optimizer:flushDns", "optimizer:optimizeRAM", "optimizer:classicContextMenu", "optimizer:taskbarTweaks", "optimizer:darkModeAndColors", "optimizer:explorerTweaks"
+   ]
+  },
+  {
+   "id": "recommended",
+   "risk": "safe",
+   "items": [ "optimizer:cleanTemp", "optimizer:flushDns", "optimizer:optimizeRAM", "optimizer:classicContextMenu", "optimizer:taskbarTweaks", "optimizer:darkModeAndColors", "optimizer:explorerTweaks", "optimizer:disableActivityHistory", "optimizer:disableCortana", "optimizer:edgeOptimizations", "optimizer:blockAdsAndSuggestions"
+   ]
+  },
+  {
+   "id": "gaming",
+   "risk": "moderate",
+   "items": [ "optimizer:cleanTemp", "optimizer:flushDns", "optimizer:optimizeRAM", "optimizer:classicContextMenu", "optimizer:taskbarTweaks", "optimizer:darkModeAndColors", "optimizer:explorerTweaks", "optimizer:disableActivityHistory", "optimizer:disableCortana", "optimizer:edgeOptimizations", "optimizer:blockAdsAndSuggestions", "optimizer:disableGameBar", "optimizer:optimizeGameRoute", "optimizer:optimizeAudioLatency", "optimizer:disableVisualEffects", "optimizer:disableMouseAcceleration"
+   ]
+  },
+  {
+   "id": "advanced",
+   "risk": "advanced",
+   "items": [ "optimizer:cleanTemp", "optimizer:flushDns", "optimizer:optimizeRAM", "optimizer:classicContextMenu", "optimizer:taskbarTweaks", "optimizer:darkModeAndColors", "optimizer:explorerTweaks", "optimizer:disableActivityHistory", "optimizer:disableCortana", "optimizer:edgeOptimizations", "optimizer:blockAdsAndSuggestions", "optimizer:disableGameBar", "optimizer:optimizeGameRoute", "optimizer:optimizeAudioLatency", "optimizer:disableVisualEffects", "optimizer:disableMouseAcceleration", "optimizer:disableTelemetry", "optimizer:disableLocation", "optimizer:disableAiAndAds", "optimizer:disableHibernation", "optimizer:preventAutoBitLocker", "optimizer:deepCleanOneDrive", "optimizer:disableServices", "optimizer:disableCoreIsolation"
+   ]
+  },
+  {
+   "id": "lowLatency",
+   "risk": "moderate",
+   "items": [ "optimizer:kernelExtreme", "optimizer:networkExtreme", "optimizer:advancedNetwork", "optimizer:cpuUnpark"
+   ]
+  }
+ ],
+ "bloatware": [
+  [
+   "Microsoft.Copilot",
+   "Microsoft Copilot"
+  ],
+  [
+   "Microsoft.Windows.Ai.Copilot.Provider",
+   "Windows AI Copilot Provider"
+  ],
+  [
+   "Microsoft.549981C3F5F10",
+   "Cortana"
+  ],
+  [
+   "Microsoft.MicrosoftOfficeHub",
+   "Microsoft 365 (Office Hub)"
+  ],
+  [
+   "Microsoft.OneDrive",
+   "Microsoft OneDrive (desinstalação)"
+  ],
+  [
+   "Microsoft.BingSearch",
+   "Bing Search"
+  ],
+  [
+   "Microsoft.BingNews",
+   "Notícias (Bing News)"
+  ],
+  [
+   "Microsoft.BingWeather",
+   "Clima (Bing Weather)"
+  ],
+  [
+   "MicrosoftCorporationII.MicrosoftFamily",
+   "Microsoft Family Safety"
+  ],
+  [
+   "Microsoft.WindowsFeedbackHub",
+   "Hub de Comentários (Feedback Hub)"
+  ],
+  [
+   "Microsoft.GetHelp",
+   "Obter Ajuda (Get Help)"
+  ],
+  [
+   "Microsoft.Getstarted",
+   "Dicas (Get Started)"
+  ],
+  [
+   "microsoft.windowscommunicationsapps",
+   "Email e Calendário (Mail/Calendar)"
+  ],
+  [
+   "Microsoft.WindowsMaps",
+   "Mapas (Windows Maps)"
+  ],
+  [
+   "Microsoft.MixedReality.Portal",
+   "Portal de Realidade Misturada"
+  ],
+  [
+   "Microsoft.Office.OneNote",
+   "OneNote for Windows"
+  ],
+  [
+   "Microsoft.OutlookForWindows",
+   "Novo Outlook para Windows"
+  ],
+  [
+   "Microsoft.MSPaint",
+   "Paint 3D"
+  ],
+  [
+   "Microsoft.People",
+   "Pessoas (People)"
+  ],
+  [
+   "MicrosoftCorporationII.QuickAssist",
+   "Assistência Rápida (Quick Assist)"
+  ],
+  [
+   "Microsoft.SkypeApp",
+   "Skype"
+  ],
+  [
+   "Microsoft.MicrosoftSolitaireCollection",
+   "Solitaire Collection"
+  ],
+  [
+   "Microsoft.MicrosoftStickyNotes",
+   "Notas Autoadesivas (Sticky Notes)"
+  ],
+  [
+   "Microsoft.Todos",
+   "Microsoft To Do"
+  ],
+  [
+   "Microsoft.Wallet",
+   "Microsoft Wallet"
+  ],
+  [
+   "Microsoft.YourPhone",
+   "Vincular ao Celular (Phone Link)"
+  ],
+  [
+   "Microsoft.XboxApp",
+   "Xbox (app antigo)"
+  ],
+  [
+   "Microsoft.ZuneMusic",
+   "Groove Música / Media Player antigo"
+  ],
+  [
+   "Microsoft.ZuneVideo",
+   "Filmes e TV"
+  ],
+  [
+   "Microsoft.3DBuilder",
+   "3D Builder"
+  ]
+ ],
+ "dns": [
+  [
+   "Cloudflare",
+   "1.1.1.1",
+   "1.0.0.1",
+   true
+  ],
+  [
+   "Google DNS",
+   "8.8.8.8",
+   "8.8.4.4",
+   true
+  ],
+  [
+   "OpenDNS",
+   "208.67.222.222",
+   "208.67.220.220",
+   true
+  ],
+  [
+   "Quad9",
+   "9.9.9.9",
+   "149.112.112.112",
+   true
+  ],
+  [
+   "AdGuard DNS",
+   "94.140.14.14",
+   "94.140.15.15",
+   true
+  ],
+  [
+   "Level3",
+   "209.244.0.3",
+   "209.244.0.4",
+   true
+  ],
+  [
+   "Verisign",
+   "64.6.64.6",
+   "64.6.65.6",
+   true
+  ],
+  [
+   "DNS.Watch",
+   "84.200.69.80",
+   "84.200.70.40",
+   true
+  ],
+  [
+   "Comodo Secure DNS",
+   "8.26.56.26",
+   "8.20.247.20",
+   true
+  ],
+  [
+   "Dyn",
+   "216.146.35.35",
+   "216.146.36.36",
+   true
+  ],
+  [
+   "UncensoredDNS",
+   "91.239.100.100",
+   "89.233.43.71",
+   true
+  ]
+ ],
+ "features": [
+  [
+   "wsl",
+   "feature",
+   [ "Microsoft-Windows-Subsystem-Linux"
+   ]
+  ],
+  [
+   "vmplatform",
+   "feature",
+   [ "VirtualMachinePlatform"
+   ]
+  ],
+  [
+   "hyperv",
+   "feature",
+   [ "Microsoft-Hyper-V-All"
+   ]
+  ],
+  [
+   "sandbox",
+   "feature",
+   [ "Containers-DisposableClientVM"
+   ]
+  ],
+  [
+   "netfx3",
+   "feature",
+   [ "NetFx3"
+   ]
+  ],
+  [
+   "legacymedia",
+   "feature",
+   [ "LegacyComponents", "DirectPlay", "MediaPlayback", "WindowsMediaPlayer"
+   ]
+  ],
+  [
+   "nfs",
+   "feature",
+   [ "ServicesForNFS-ClientOnly", "ClientForNFS-Infrastructure", "NFS-Administration"
+   ]
+  ],
+  [
+   "openssh",
+   "capability",
+   [ "OpenSSH.Server"
+   ]
+  ]
+ ],
+ "panels": [
+  [
+   "control",
+   "control.exe",
+   []
+  ],
+  [
+   "programs",
+   "control.exe",
+   [ "appwiz.cpl"
+   ]
+  ],
+  [
+   "computer",
+   "mmc.exe",
+   [ "compmgmt.msc"
+   ]
+  ],
+  [
+   "devices",
+   "mmc.exe",
+   [ "devmgmt.msc"
+   ]
+  ],
+  [
+   "disks",
+   "mmc.exe",
+   [ "diskmgmt.msc"
+   ]
+  ],
+  [
+   "services",
+   "mmc.exe",
+   [ "services.msc"
+   ]
+  ],
+  [
+   "events",
+   "mmc.exe",
+   [ "eventvwr.msc"
+   ]
+  ],
+  [
+   "network",
+   "control.exe",
+   [ "ncpa.cpl"
+   ]
+  ],
+  [
+   "power",
+   "control.exe",
+   [ "powercfg.cpl"
+   ]
+  ],
+  [
+   "printers",
+   "control.exe",
+   [ "printers"
+   ]
+  ],
+  [
+   "sound",
+   "control.exe",
+   [ "mmsys.cpl"
+   ]
+  ],
+  [
+   "mouse",
+   "control.exe",
+   [ "main.cpl"
+   ]
+  ],
+  [
+   "system",
+   "SystemPropertiesAdvanced.exe",
+   []
+  ],
+  [
+   "datetime",
+   "control.exe",
+   [ "timedate.cpl"
+   ]
+  ],
+  [
+   "region",
+   "control.exe",
+   [ "intl.cpl"
+   ]
+  ],
+  [
+   "firewall",
+   "control.exe",
+   [ "firewall.cpl"
+   ]
+  ],
+  [
+   "security",
+   "control.exe",
+   [ "wscui.cpl"
+   ]
+  ],
+  [
+   "restore",
+   "rstrui.exe",
+   []
+  ],
+  [
+   "msconfig",
+   "msconfig.exe",
+   []
+  ]
+ ]
+}

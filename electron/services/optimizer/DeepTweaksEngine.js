@@ -7,6 +7,7 @@ import Logger from '../../services/LoggerService.js';
 import { runPowerShell, runPowerShellJson } from '../PowerShellRunner.js';
 import { buildMoreTweaks, candidateChanges, factsFromProbe, resolveTweak, FACTS_SCRIPT } from './MoreTweaks.js';
 import {
+  PS_APPLY_MOUSE_SPI,
   buildRegistryReadScript,
   buildRegistryScript,
   fallbackRevertOp,
@@ -259,6 +260,12 @@ function buildPublicTweaks() {
         ['HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR', 'AppCaptureEnabled', DW, 0, 1],
         ['HKCU\\System\\GameConfigStore', 'GameDVR_Enabled', DW, 0, 1]
       ]
+    }),
+    defineTweak({
+      id: 'tweak:globalTimer', category: 'gaming', requiresAdmin: true, requiresReboot: true, minBuild: 22000,
+      title: 'Timer global (Windows 11)',
+      description: 'Desde o Windows 10 2004, a resolução do timer pedida por um programa vale só para ele. Este ajuste devolve o comportamento antigo: o pedido de qualquer programa vale para o sistema todo, e o timer de 0,5 ms do modo Ultra passa a alcançar o jogo. Exige reiniciar, aumenta o consumo em repouso e não garante mais FPS.',
+      rows: [['HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel', 'GlobalTimerResolutionRequests', DW, 1, null]]
     }),
     defineTweak({
       id: 'tweak:mmcssGames', category: 'gaming', requiresAdmin: true,
@@ -718,15 +725,7 @@ function snapshotNumber(snap, key, name) {
 
 // Live (no logoff) application of settings stored in HKCU. Values are read back from the registry.
 const LIVE_ACTIONS = {
-  mouse: `
-$sig = @'
-using System; using System.Runtime.InteropServices;
-public static class DhSpi { [DllImport("user32.dll", SetLastError=true)] public static extern bool SystemParametersInfo(uint a, uint b, int[] c, uint d); }
-'@
-Add-Type -TypeDefinition $sig -ErrorAction Stop
-$m = Get-ItemProperty -LiteralPath 'HKCU:\\Control Panel\\Mouse'
-$p = [int[]]@([int]$m.MouseThreshold1, [int]$m.MouseThreshold2, [int]$m.MouseSpeed)
-if (-not [DhSpi]::SystemParametersInfo(0x0004, 0, $p, 3)) { throw 'SPI_SETMOUSE falhou' }`,
+  mouse: PS_APPLY_MOUSE_SPI,
   stickykeys: `
 $sig = @'
 using System; using System.Runtime.InteropServices;
@@ -982,14 +981,39 @@ class DeepTweaksEngine {
     return { capturedAt: Date.now(), entries, applied: (def.changes || []).filter((c) => !c.deleteKey) };
   }
 
-  /** Captures the state before applying (only once: re-applying never overwrites the original snapshot). */
+  /**
+   * Captures the state before applying (only once: re-applying never overwrites the original snapshot). Values the
+   * snapshot does not know yet (a network adapter plugged in later) are added to it.
+   */
   async captureSnapshot(def, readMap = null) {
-    if (this.deepTweaksUndoStore.has(def.id)) return false;
     const map = readMap || await this.readEntries(this._entriesFor(def));
     if (!map) throw new Error('Não foi possível ler o estado atual do registro para criar o ponto de restauração do ajuste.');
+    const existing = this.deepTweaksUndoStore.get(def.id);
+    if (existing) {
+      existing.entries = existing.entries || [];
+      const known = new Set(existing.entries.map((e) => regEntryId(e.key, e.name)));
+      const added = this._buildSnapshot(def, map).entries.filter((e) => !e.unknown && !known.has(regEntryId(e.key, e.name)));
+      if (added.length) {
+        existing.entries.push(...added);
+        this.saveUndoStore();
+      }
+      return false;
+    }
     this.deepTweaksUndoStore.set(def.id, this._buildSnapshot(def, map));
     this.saveUndoStore();
     return true;
+  }
+
+  /** True when the snapshot holds exactly what the tweak writes: it was already active before DarkHub applied it. */
+  _snapshotIsNoop(d, snap) {
+    const changes = (d.changes || []).filter((c) => !c.deleteKey);
+    if (!changes.length || !d.revertChanges?.length) return false;
+    const byId = new Map((snap?.entries || []).map((e) => [regEntryId(e.key, e.name), e]));
+    return changes.every((c) => {
+      const e = byId.get(regEntryId(c.key, c.name));
+      if (!e || e.unknown) return false;
+      return c.deleteValue ? !e.existed : regValueMatches(c, { exists: e.existed, type: e.type, value: e.data });
+    });
   }
 
   /** Best-effort tweaks are judged only on the rows Windows accepted (recorded in the snapshot). */
@@ -1035,11 +1059,28 @@ class DeepTweaksEngine {
     const status = {};
     const partial = {};
     for (const d of all) {
-      const r = this._evalDefStatus(d, map, this._writtenRows(d));
+      let rows = this._writtenRows(d);
+      if (dynamic.includes(d)) {
+        // the key of an adapter that no longer exists says nothing about the ones that do
+        rows = d.changes.filter((c) => map.get(regEntryId(c.key, c.name))?.keyExists !== false);
+        if (!rows.length) { status[d.id] = false; continue; }
+      }
+      const r = this._evalDefStatus(d, map, rows);
+      if (r.active && d.liveCheck && !(await this._liveCheck(d.liveCheck))) { r.active = false; r.partial = true; }
       status[d.id] = r.active;
       if (r.partial) partial[d.id] = true;
     }
     return { ok: true, status, partial };
+  }
+
+  /** Read-only script of a tweak whose registry marker alone proves nothing: prints 0 when Windows undid it. */
+  async _liveCheck(script) {
+    try {
+      const r = await runPowerShell(script, { timeoutMs: 20000, trim: true });
+      return r.code !== 0 || String(r.stdout || '').trim() !== '0'; // unreadable: keep what the marker says
+    } catch {
+      return true;
+    }
   }
 
   // ------------------------------------------------------------------ side effects
@@ -1153,8 +1194,13 @@ class DeepTweaksEngine {
     // values that did change impossible to restore to what the user had before.
     defs.forEach((d, di) => {
       if (!results[di].ok && freshSnapshots.has(d.id) && !touched.has(di)) this.deepTweaksUndoStore.delete(d.id);
-      else if (results[di].ok && this.deepTweaksUndoStore.has(d.id)) {
-        this.deepTweaksUndoStore.get(d.id).applied = (writtenFor(d, di) || d.changes || []).filter((c) => !c.deleteKey);
+      else if ((results[di].ok || touched.has(di)) && this.deepTweaksUndoStore.has(d.id)) {
+        const snap = this.deepTweaksUndoStore.get(d.id);
+        const now = (writtenFor(d, di) || d.changes || []).filter((c) => !c.deleteKey);
+        // rows written by an earlier apply (an adapter that is offline today) still have to be restored one day
+        const nowIds = new Set(now.map((c) => regEntryId(c.key, c.name)));
+        const before = d.bestEffort ? [] : (snap.applied || []).filter((c) => !nowIds.has(regEntryId(c.key, c.name)));
+        snap.applied = [...before, ...now];
       }
     });
     this.saveUndoStore();
@@ -1242,7 +1288,7 @@ class DeepTweaksEngine {
     return this._exclusive(() => this._restoreDefsUnlocked(defs, eventSender, opts));
   }
 
-  async _restoreDefsUnlocked(defs, eventSender, { requireSnapshot = false, runLabel = 'darkHubRevert', fallbackFor = null, extraCommand = '' } = {}) {
+  async _restoreDefsUnlocked(defs, eventSender, { requireSnapshot = false, runLabel = 'darkHubRevert', fallbackFor = null, extraCommand = '', exact = true } = {}) {
     const runId = `${runLabel}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
     eventSender('optimizer:runEvent', { runId, type: 'run-start', total: defs.length, concurrency: 1, startedAt: Date.now() });
     const results = defs.map((d) => ({ id: d.id, ok: false, error: '', verified: false, usedSnapshot: false }));
@@ -1253,7 +1299,9 @@ class DeepTweaksEngine {
     const owner = [];
     const expectations = []; // per op: { op, defIdx }
     defs.forEach((d, di) => {
-      const snap = this.deepTweaksUndoStore.get(d.id);
+      let snap = this.deepTweaksUndoStore.get(d.id);
+      // already active before the first apply: writing the same values back would leave it on while reporting success
+      if (snap && !exact && this._snapshotIsNoop(d, snap)) snap = null;
       if (!snap && requireSnapshot) { results[di].error = 'Sem ponto de restauração salvo para este ajuste'; return; }
       results[di].usedSnapshot = !!snap;
       let defOps = [];
@@ -1330,14 +1378,18 @@ class DeepTweaksEngine {
     return this._finishRun(eventSender, runId, defs, results, notes, batchStdout);
   }
 
-  /** opts.extraCommand: a PowerShell block run in the same elevated batch (its output is in the returned stdout). */
-  async revertTweaks(idsInput, eventSender = () => {}, { extraCommand = '' } = {}) {
+  /**
+   * opts.extraCommand: a PowerShell block run in the same elevated batch (its output is in the returned stdout).
+   * opts.exact: always go back to the snapshot. Without it, a tweak that was already active before DarkHub applied it
+   * goes to the Windows default, because turning it off is what was asked.
+   */
+  async revertTweaks(idsInput, eventSender = () => {}, { extraCommand = '', exact = false } = {}) {
     if (process.platform !== 'win32') return { ok: false, error: 'Only Windows' };
     const ids = (Array.isArray(idsInput) ? idsInput : []).filter((i) => typeof i === 'string');
     await this.ensureResolved();
     const defs = ids.map((id) => this.getDefinition(id)).filter(Boolean);
     if (defs.length === 0) return { ok: false, error: 'Nenhum tweak válido selecionado' };
-    const run = await this._restoreDefs(defs, eventSender, { extraCommand });
+    const run = await this._restoreDefs(defs, eventSender, { extraCommand, exact });
     const out = this._summarize('revertido(s)', defs, run);
     Logger.auditOptimizer({ type: 'tweaks-revert', ids: defs.map((d) => d.id), ok: out.ok, error: out.error });
     return out;
@@ -1357,7 +1409,12 @@ class DeepTweaksEngine {
   async restoreChangeSet({ id, title, fallbackChanges, explorerRestart, liveAction, commands, statusOnly, requiresReboot }, eventSender = () => {}) {
     if (process.platform !== 'win32') return { ok: false, error: 'Only Windows' };
     const snap = this.deepTweaksUndoStore.get(id);
-    const changes = snap?.applied || fallbackChanges || [];
+    let changes = snap?.applied || fallbackChanges || [];
+    if (snap) {
+      // older versions kept only the last apply in `applied`: every value the snapshot knows goes back
+      const listed = new Set([...changes, ...(statusOnly || []).map(([key, name]) => ({ key, name }))].map((c) => regEntryId(c.key, c.name)));
+      changes = [...changes, ...(snap.entries || []).filter((e) => !listed.has(regEntryId(e.key, e.name))).map((e) => ({ key: e.key, name: e.name }))];
+    }
     const def = {
       id, title: title || id, changes: changes.map((c) => ({ ...c })), revertChanges: fallbackChanges, explorerRestart, liveAction, commands,
       statusOnly: statusOnly || [], requiresReboot

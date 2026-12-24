@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["app", "core", "crates/*"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+dh_core = { path = "core" }
+dh_optimizer = { path = "crates/optimizer" }
+dh_system = { path = "crates/system" }
+dh_hardware = { path = "crates/hardware" }
+dh_network = { path = "crates/network" }
+dh_games = { path = "crates/games" }
+dh_media = { path = "crates/media" }
+dh_tools = { path = "crates/tools" }
+darkhub_cleaner = { path = "../native_cleaner" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+egui_extras = { version = "0.38", features = ["svg", "image"] }
+egui_kittest = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+sysinfo = "0.37"
+nvml-wrapper = "0.11"
+rfd = "0.15"
+sha1 = "0.10"
+sha2 = "0.10"
+sha3 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+regex = "1"
+getrandom = "0.3"
+chrono = "0.4"
+rayon = "1.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
+winreg = "0.55"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Services", "Win32_System_SystemInformation", "Win32_System_TaskScheduler", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# one changed line, marked "DarkHub": lets the program ask for EGL (ANGLE) where Windows has no OpenGL 2
+[patch.crates-io]
+eframe = { path = "patches/eframe" }
+
+# release speed without the five-minute link, for trying things in the virtual machine
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

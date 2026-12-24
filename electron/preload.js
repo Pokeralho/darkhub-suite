@@ -192,6 +192,8 @@ const darkhubApi = {
     getVideoInfo: (payload) => ipcRenderer.invoke('youtube:getVideoInfo', payload),
     download: (payload) => ipcRenderer.invoke('youtube:download', payload),
     cancel: () => ipcRenderer.invoke('youtube:cancel'),
+    engine: (payload) => ipcRenderer.invoke('youtube:engine', payload),
+    showLast: () => ipcRenderer.invoke('youtube:showLast'),
     onProgress: (callback) => {
       const listener = (_event, data) => callback(data)
       ipcRenderer.on('youtube:downloadProgress', listener)
@@ -376,6 +378,11 @@ const darkhubApi = {
     unlock: (payload) => ipcRenderer.invoke('vault:unlock', payload),
     unlockWithRecoveryWords: (payload) => ipcRenderer.invoke('vault:unlockWithRecoveryWords', payload),
     lock: () => ipcRenderer.invoke('vault:lock'),
+    onLocked: (callback) => {
+      const handler = (_e, info) => callback(info)
+      ipcRenderer.on('vault:locked', handler)
+      return () => ipcRenderer.removeListener('vault:locked', handler)
+    },
     list: () => ipcRenderer.invoke('vault:list'),
     add: (payload) => ipcRenderer.invoke('vault:add', payload),
     update: (payload) => ipcRenderer.invoke('vault:update', payload),
@@ -416,7 +423,6 @@ const darkhubApi = {
     disablePhishingShield: () => ipcRenderer.invoke('security:disablePhishingShield'),
     getPhishingShieldStatus: () => ipcRenderer.invoke('security:getPhishingShieldStatus'),
     getLiveNetworkConnections: () => ipcRenderer.invoke('security:getLiveNetworkConnections'),
-    checkRansomwareArmor: () => ipcRenderer.invoke('security:checkRansomwareArmor'),
     getCommunityRules: () => ipcRenderer.invoke('security:getCommunityRules'),
     importCommunityRules: (payload) => ipcRenderer.invoke('security:importCommunityRules', payload),
     resetCommunityRules: () => ipcRenderer.invoke('security:resetCommunityRules'),
@@ -695,6 +701,14 @@ const darkhubApi = {
   hwsensors: {
     status: () => ipcRenderer.invoke('hwsensors:status'),
     setEnabled: (payload) => ipcRenderer.invoke('hwsensors:setEnabled', payload)
+  },
+  sensors: {
+    history: (payload) => ipcRenderer.invoke('sensors:history', payload),
+    status: () => ipcRenderer.invoke('sensors:status'),
+    setAlerts: (payload) => ipcRenderer.invoke('sensors:setAlerts', payload),
+    record: (payload) => ipcRenderer.invoke('sensors:record', payload),
+    showRecording: () => ipcRenderer.invoke('sensors:showRecording'),
+    resetMinMax: () => ipcRenderer.invoke('sensors:resetMinMax')
   },
   diskscan: {
     drives: () => ipcRenderer.invoke('diskscan:drives'),

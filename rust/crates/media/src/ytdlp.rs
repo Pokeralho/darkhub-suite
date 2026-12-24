@@ -1,0 +1,608 @@
+//! Video downloads through yt-dlp: engine kept current with its published SHA-256, command lines, progress and errors.
+use crate::ytlogin;
+use serde_json::Value;
+use dh_core::{proc::{self, Ran}, sys::{self, on_path}, web};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, SystemTime};
+
+const RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+const CHECK_EVERY: Duration = Duration::from_secs(12 * 3600);
+pub const BROWSERS: [&str; 6] = ["firefox", "chrome", "edge", "brave", "opera", "vivaldi"];
+
+pub const CONTAINERS: [&str; 3] = ["mp4", "mkv", "webm"];
+pub const AUDIO: [&str; 5] = ["mp3", "m4a", "opus", "flac", "wav"];
+
+pub const CLIENTS: [&str; 5] = ["", "tv", "mweb", "web_safari", "web_embedded"];
+pub const SPONSOR: [&str; 8] = ["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic", "filler"];
+
+/// What the user chose, remembered between downloads. Text from the settings file is checked again in `download_args`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub dir: PathBuf,
+    pub audio: bool,
+    /// One of `AUDIO`.
+    pub sound: String,
+    /// Best quality up to this height; 0 = no limit.
+    pub height: u32,
+    pub container: String,
+    /// "best", "h264" or "av1".
+    pub codec: String,
+    pub cover: bool,
+    pub tags: bool,
+    pub subtitles: bool,
+    pub auto_subtitles: bool,
+    pub languages: String,
+    /// "", "embed" or "split".
+    pub chapters: String,
+    pub sponsor: Vec<String>,
+    pub sponsor_mark: bool,
+    pub rate: String,
+    pub skip_done: bool,
+    pub cover_file: bool,
+    pub description: bool,
+    pub client: String,
+    pub interval: u32,
+    pub cookies_browser: Option<String>,
+    pub cookies_file: Option<PathBuf>,
+    // of this video only
+    #[serde(skip)]
+    pub playlist: bool,
+    #[serde(skip)]
+    pub format: String,
+    #[serde(skip)]
+    pub from: String,
+    #[serde(skip)]
+    pub to: String,
+    #[serde(skip)]
+    pub items: String,
+}
+impl Default for Options {
+    fn default() -> Self {
+        let s = String::new;
+        Self {
+            dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads"),
+            audio: false, sound: "mp3".into(), height: 1080, container: "mp4".into(), codec: "best".into(), cover: true, tags: true, subtitles: false, auto_subtitles: false, languages: "pt.*,en.*".into(), chapters: "embed".into(),
+            sponsor: vec![], sponsor_mark: false, rate: s(), skip_done: false, cover_file: false, description: false, client: s(), interval: 0, cookies_browser: None, cookies_file: None,
+            playlist: false, format: s(), from: s(), to: s(), items: s(),
+        }
+    }
+}
+
+/// A failure: `code` has a text in the catalogue (`youtube.err.*`), `detail` is the original message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fail {
+    pub code: &'static str,
+    pub detail: String,
+}
+type R<T> = Result<T, Fail>;
+fn fail<T>(code: &'static str, detail: impl ToString) -> R<T> {
+    Err(Fail { code, detail: detail.to_string() })
+}
+
+pub fn clean_url(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let s = if regex::Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:").unwrap().is_match(s) { s.to_string() } else { format!("https://{s}") };
+    let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (host.contains('.') && !s.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(s)
+}
+
+/// The link of a video that also says the playlist where it was open: the video is what was copied.
+pub fn one_video(url: &str) -> bool {
+    let (base, query) = url.split('#').next().unwrap_or("").split_once('?').unwrap_or((url, ""));
+    let has = |k: &str| query.split('&').any(|p| p.strip_prefix(k).is_some_and(|v| !v.is_empty()));
+    has("list=") && (has("v=") || base.split_once("://").and_then(|(_, r)| r.strip_prefix("youtu.be/")).is_some_and(|id| !id.is_empty()))
+}
+
+/// "1:30", "01:02:03" or "90" in seconds.
+pub fn parse_time(s: &str) -> Option<f64> {
+    regex::Regex::new(r"^((\d{1,2}:)?\d{1,2}:\d{2}(\.\d+)?|\d+(\.\d+)?)$").unwrap().is_match(s.trim()).then(|| s.trim().split(':').fold(0.0, |a, p| a * 60.0 + p.parse::<f64>().unwrap_or(0.0)))
+}
+
+fn connection(o: &Options) -> Vec<String> {
+    let mut a: Vec<String> = ["--ignore-config", "--encoding", "utf-8"].map(Into::into).into();
+    if let Some(n) = node() {
+        a.extend(["--js-runtimes".into(), format!("node:{}", n.display())]);
+    }
+    if let Some(d) = ffmpeg().and_then(|f| f.parent().map(Path::to_path_buf)) {
+        a.extend(["--ffmpeg-location".into(), d.display().to_string()]);
+    }
+    if let Some(f) = &o.cookies_file {
+        a.extend(["--cookies".into(), f.display().to_string()]);
+    } else if let Some(b) = o.cookies_browser.as_ref().filter(|b| BROWSERS.contains(&b.as_str())) {
+        a.extend(["--cookies-from-browser".into(), b.clone()]);
+    }
+    if CLIENTS[1..].contains(&o.client.as_str()) {
+        a.extend(["--extractor-args".into(), format!("youtube:player_client={}", o.client)]);
+    }
+    a
+}
+
+const PROGRESS: &str = "download:DHP|%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.vcodec)s|%(info.acodec)s|%(info.playlist_autonumber)s|%(info.n_entries)s|%(progress.fragment_index)s|%(progress.fragment_count)s";
+
+/// `archive`: the list of what was already downloaded.
+pub fn download_args(url: &str, o: &Options, archive: &Path) -> R<Vec<String>> {
+    let matches = |r: &str, s: &str| regex::Regex::new(r).unwrap().is_match(s);
+    let one_of = |list: &[&'static str], s: &str| list.iter().find(|x| **x == s).copied().unwrap_or(list[0]);
+    let (sound, container) = (one_of(&AUDIO, &o.sound), one_of(&CONTAINERS, &o.container));
+    let mut a = connection(o);
+    let mut add = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
+    let (from, to) = (parse_time(&o.from), parse_time(&o.to));
+    // a typo must not download the whole video
+    if (from.is_none() && !o.from.trim().is_empty()) || (to.is_none() && !o.to.trim().is_empty()) || to.is_some_and(|t| t <= from.unwrap_or(0.0)) {
+        return fail("bad-trim", "");
+    }
+    let trim = from.is_some() || to.is_some();
+    let clock = |s: f64| format!("{}m{:02}s", s as u64 / 60, s % 60.0);
+    let cut = if trim { format!(" ({}-{})", clock(from.unwrap_or(0.0)), to.map_or(String::new(), clock)) } else { String::new() };
+    // what differs is part of the name, or yt-dlp takes one for the other and downloads nothing: 720p and 1080p, two parts
+    // of a video, two videos with the same title (in a playlist the number does it)
+    let res = if o.audio { "" } else { "%(height& [{}p]| [video])s" };
+    let id = if o.playlist { "" } else { " [%(id).40B]" };
+    let name = format!("%(title).180B{cut}{res}{id}.%(ext)s");
+    let template = if o.playlist { format!("%(playlist_title,playlist)s/%(playlist_index)02d - {name}") } else { name };
+    add(&["--newline", "--progress", "--no-quiet", "--no-simulate", "--progress-template", PROGRESS, "--print", "after_move:DHF|%(filepath)s"]);
+    add(&["-P", &o.dir.display().to_string(), "-o", &template, "--windows-filenames", "--no-mtime", "--retries", "10", "--fragment-retries", "10", "--concurrent-fragments", "4"]);
+    add(&[if o.playlist { "--yes-playlist" } else { "--no-playlist" }]);
+    let items: String = o.items.split_whitespace().collect();
+    if !o.playlist {
+        add(&["--playlist-items", "1"]);
+    } else if !items.is_empty() {
+        if !matches(r"^(\d+(-\d*)?|-\d+)(,(\d+(-\d*)?|-\d+))*$", &items) {
+            return fail("bad-items", items);
+        }
+        add(&["--playlist-items", &items]);
+    }
+    if o.tags {
+        add(&["--embed-metadata"]);
+    }
+    if o.cover && ["mp3", "flac", "opus", "m4a", "mp4", "mkv"].contains(if o.audio { &sound } else { &container }) {
+        add(&["--embed-thumbnail"]);
+    }
+    if o.audio {
+        add(&["-f", "ba/b", "-x", "--audio-format", sound]);
+        if sound == "mp3" {
+            add(&["--audio-quality", "320K"]);
+        }
+    } else {
+        // `res` is the shorter side, so 1080p means the same for a vertical Short
+        let res = if o.height > 0 { format!("res:{}", o.height) } else { "res".into() };
+        let best = match (o.codec.as_str(), o.height) {
+            ("av1", 0) => "vcodec:av01,res".into(),
+            // AV1 may exist only above the limit: the resolution decides first
+            ("av1", _) => format!("{res},vcodec:av01"),
+            _ => res.clone(),
+        };
+        let sort = match container {
+            "webm" => format!("ext:webm:webm,{best}"), // WebM holds neither H.264 nor AAC
+            _ if o.codec == "h264" => format!("vcodec:h264,{res},acodec:m4a"),
+            "mp4" => format!("{best},acodec:m4a"), // many players are mute with Opus in MP4
+            _ => best,
+        };
+        let which = match o.format.trim() {
+            "" => "bv*+ba/b".into(),
+            f if matches(r"^[\w.+-]{1,60}$", f) => format!("{f}+ba/{f}"),
+            f => return fail("format", f),
+        };
+        add(&["-f", &which, "--merge-output-format", container, "-S", &sort]);
+        if o.subtitles {
+            let mut l: Vec<&str> = o.languages.split(',').map(str::trim).filter(|x| matches(r"^[a-zA-Z.*-]{1,12}$", x)).take(8).collect();
+            if l.is_empty() {
+                l = vec!["pt.*", "en.*"];
+            }
+            add(&["--write-subs", "--sub-langs", &l.join(","), "--embed-subs"]);
+            if o.auto_subtitles {
+                add(&["--write-auto-subs"]);
+            }
+            if container != "webm" {
+                add(&["--convert-subs", "srt"]);
+            }
+        }
+    }
+    match o.chapters.as_str() {
+        "embed" => add(&["--embed-chapters"]),
+        "split" => add(&["--split-chapters", "-o", "chapter:%(title).120B/%(section_number)02d - %(section_title).120B.%(ext)s"]),
+        _ => {}
+    }
+    let cut: Vec<&str> = SPONSOR.into_iter().filter(|c| o.sponsor.iter().any(|x| x == c)).collect();
+    if !cut.is_empty() {
+        add(&[if o.sponsor_mark { "--sponsorblock-mark" } else { "--sponsorblock-remove" }, &cut.join(",")]);
+    }
+    let rate = o.rate.trim().to_uppercase();
+    if !rate.is_empty() {
+        if !matches(r"^\d+(\.\d+)?[KMG]?$", &rate) {
+            return fail("bad-rate", rate);
+        }
+        add(&["-r", &rate]);
+    }
+    if o.interval > 0 {
+        let n = o.interval.min(60).to_string();
+        add(&["--sleep-interval", &n, "--max-sleep-interval", &n]);
+    }
+    // a part is not the whole: it neither counts as downloaded nor is skipped for it
+    if o.skip_done && !trim {
+        add(&["--download-archive", &archive.display().to_string()]);
+    }
+    if o.description {
+        add(&["--write-description"]);
+    }
+    if o.cover_file {
+        add(&["--write-thumbnail", "--convert-thumbnails", "jpg"]);
+    }
+    if trim {
+        add(&["--download-sections", &format!("*{}-{}", from.unwrap_or(0.0), to.map_or("inf".into(), |t| t.to_string())), "--force-keyframes-at-cuts"]);
+    }
+    add(&["--", url]);
+    Ok(a)
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Progress {
+    /// Suffix of `youtube.stage.*`.
+    pub stage: &'static str,
+    pub percent: f64,
+    pub item: u32,
+    pub items: u32,
+    pub speed: Option<f64>,
+    pub eta: Option<f64>,
+}
+
+/// Video and audio are separate downloads: video fills 0-88, audio 88-96, conversion the rest, spread over the playlist.
+pub struct Parser {
+    pub files: Vec<PathBuf>,
+    /// Items skipped because the file or the list of downloads already had them.
+    pub there: usize,
+    pub now: Progress,
+    saw_video: bool,
+}
+
+impl Default for Parser {
+    fn default() -> Self {
+        Self { files: vec![], there: 0, now: Progress { stage: "preparing", item: 1, items: 1, ..Default::default() }, saw_video: false }
+    }
+}
+
+impl Parser {
+    fn at(&mut self, stage: &'static str, p: f64) {
+        self.now.stage = stage;
+        self.now.percent = self.now.percent.max(((f64::from(self.now.item) - 1.0 + p / 100.0) / f64::from(self.now.items) * 100.0).min(100.0));
+    }
+    pub fn push(&mut self, line: &str) {
+        let line = line.trim();
+        if let Some(f) = line.strip_prefix("DHF|") {
+            self.files.push(f.into());
+        } else if let Some(r) = line.strip_prefix("[download] Downloading item ") {
+            let mut n = r.split(" of ").filter_map(|x| x.trim().parse().ok());
+            if let (Some(i), Some(of)) = (n.next(), n.next()) {
+                (self.now.item, self.now.items, self.saw_video) = (i, u32::max(of, 1), false);
+                self.at("item", 0.0);
+            }
+        } else if line.ends_with("has already been downloaded") || line.contains("has already been recorded in the archive") {
+            self.there += 1;
+        } else if line.starts_with("DHP|") {
+            let f: Vec<&str> = line.split('|').collect();
+            if f.len() < 13 {
+                return;
+            }
+            let num = |i: usize| f[i].parse::<f64>().ok().filter(|v| v.is_finite());
+            let part = match (num(2), num(3).or(num(4)).filter(|t| *t > 0.0), num(11), num(12).filter(|t| *t > 0.0)) {
+                (Some(d), Some(t), ..) => d / t,
+                (_, None, Some(i), Some(n)) => i / n,
+                _ => 0.0,
+            }.clamp(0.0, 1.0);
+            (self.now.speed, self.now.eta) = (num(5), num(6));
+            let video_only = f[7] != "none" && f[7] != "NA" && f[8] == "none";
+            self.saw_video |= video_only;
+            let p = if video_only { part * 88.0 } else if self.saw_video { 88.0 + part * 8.0 } else { part * 96.0 };
+            self.at(if video_only { "video" } else if f[7] == "none" { "audio" } else { "file" }, p);
+        } else if ["[ExtractAudio]", "[Merger]", "[SplitChapters]", "[VideoConvertor]", "[VideoRemuxer]", "[EmbedThumbnail]", "[ThumbnailsConvertor]", "[Metadata]", "[ModifyChapters]", "[EmbedSubtitle]", "[SubtitlesConvertor]"].iter().any(|t| line.starts_with(t)) {
+            (self.now.speed, self.now.eta) = (None, None);
+            self.at("processing", 97.0);
+        }
+    }
+}
+
+pub fn classify(stderr: &str) -> Fail {
+    let errors: Vec<&str> = stderr.lines().filter(|l| l.starts_with("ERROR:")).collect();
+    let last = errors.last().copied().or_else(|| stderr.trim().lines().last()).unwrap_or("");
+    let detail: String = last.trim_start_matches("ERROR:").trim().chars().take(400).collect();
+    let text = if errors.is_empty() { stderr.to_string() } else { errors.join("\n") };
+    let rules = [
+        ("cookies-browser", r"(?i)could not (find|copy).*cookies?|failed to decrypt|DPAPI|app.?bound|cookies? database|unsupported keyring"),
+        ("age", r"(?i)confirm your age|age.restricted|inappropriate for some users"),
+        ("bot", r"(?i)not a bot|sign in to confirm"),
+        ("rate-limit", r"(?i)HTTP Error 429|too many requests|rate.?limit"),
+        ("private", r"(?i)private video|members.only|join this channel|login required|requires? (purchase|payment)|premium"),
+        ("geo", r"(?i)not (made this video )?available in your (country|location)|geo.?restrict"),
+        ("live", r"(?i)live event will begin|premieres in|is not currently live"),
+        ("unavailable", r"(?i)video unavailable|has been removed|no longer available|does not exist|HTTP Error 404|HTTP Error 410|account .* terminated"),
+        ("drm", r"DRM"),
+        ("unsupported", r"(?i)unsupported url|no video formats found|no suitable extractor"),
+        ("format", r"(?i)requested format is not available"),
+        ("disk", r"(?i)no space left|errno 28"),
+        ("network", r"(?i)getaddrinfo|timed out|connection (reset|refused|aborted)|unable to connect|network is unreachable|failed to resolve"),
+    ];
+    let code = rules.iter().find(|(_, r)| regex::Regex::new(r).unwrap().is_match(&text)).map_or("unknown", |r| r.0);
+    Fail { code, detail }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Info {
+    pub playlist: bool,
+    pub title: String,
+    pub author: String,
+    pub seconds: f64,
+    pub views: f64,
+    pub max_height: u32,
+    pub count: usize,
+    /// Title and seconds.
+    pub entries: Vec<(String, f64)>,
+    pub formats: Vec<Format>,
+    pub picture: Option<Vec<u8>>,
+    picture_url: String,
+}
+/// One exact stream, for who wants to choose it.
+#[derive(Clone, Debug, Default)]
+pub struct Format {
+    pub id: String,
+    /// Extension, codec, size of the picture and frames.
+    pub text: String,
+    pub bytes: f64,
+}
+
+pub fn summarize(d: &Value) -> Info {
+    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    let author = Some(s(d, "uploader")).filter(|x| !x.is_empty()).unwrap_or_else(|| s(d, "channel"));
+    if d["_type"] == "playlist" || d["entries"].is_array() {
+        let e: Vec<&Value> = d["entries"].as_array().into_iter().flatten().filter(|e| !e.is_null()).collect();
+        return Info { playlist: true, title: s(d, "title"), author, count: e.len(), entries: e.iter().take(200).map(|e| (Some(s(e, "title")).filter(|t| !t.is_empty()).unwrap_or_else(|| s(e, "id")), e["duration"].as_f64().unwrap_or(0.0))).collect(), picture_url: picture(d), ..Default::default() };
+    }
+    let video: Vec<&Value> = d["formats"].as_array().into_iter().flatten().filter(|f| f["vcodec"].as_str().is_some_and(|v| v != "none")).collect();
+    let max_height = video.iter().map(|f| f["height"].as_f64().unwrap_or(0.0).min(f["width"].as_f64().unwrap_or(f64::MAX)) as u32).max().unwrap_or(0);
+    let formats = video.iter().rev().filter(|f| f["format_id"].is_string()).map(|f| {
+        let codec = s(f, "vcodec");
+        let mut t = vec![s(f, "ext"), codec.split('.').next().unwrap_or("").into(), s(f, "resolution")];
+        t.extend(f["fps"].as_f64().map(|v| format!("{v:.0} fps")));
+        t.retain(|x| !x.is_empty());
+        Format { id: s(f, "format_id"), text: t.join(" · "), bytes: f["filesize"].as_f64().or(f["filesize_approx"].as_f64()).unwrap_or(0.0) }
+    }).collect();
+    Info { title: s(d, "title"), author, seconds: d["duration"].as_f64().unwrap_or(0.0), views: d["view_count"].as_f64().unwrap_or(0.0), max_height, count: 1, formats, picture_url: picture(d), ..Default::default() }
+}
+/// The smallest cover that is wide enough to show.
+fn picture(d: &Value) -> String {
+    let all = || d["thumbnails"].as_array().into_iter().flatten().filter(|t| t["url"].as_str().is_some_and(|u| u.starts_with("https://")));
+    let w = |t: &&Value| t["width"].as_u64().unwrap_or(0);
+    all().filter(|t| w(t) >= 300).min_by_key(w).and_then(|t| t["url"].as_str()).or(d["thumbnail"].as_str().filter(|u| u.starts_with("https://"))).unwrap_or("").to_string()
+}
+
+// ---- programs ----
+
+pub fn node() -> Option<PathBuf> {
+    on_path("node.exe")
+}
+
+pub fn ffmpeg() -> Option<PathBuf> {
+    sys::bundled("node_modules/ffmpeg-static/ffmpeg.exe").or_else(|| on_path("ffmpeg.exe"))
+}
+
+pub fn parse_sums(text: &str, asset: &str) -> Option<String> {
+    text.lines().filter_map(|l| l.trim().split_once(char::is_whitespace)).find(|(h, n)| n.trim_start().trim_start_matches('*') == asset && h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|x| x.0.to_lowercase())
+}
+
+pub fn installed(tools: &Path) -> bool {
+    std::fs::metadata(tools.join("yt-dlp.exe")).is_ok_and(|m| m.len() > 1 << 20)
+}
+/// Path of a current yt-dlp. Installed only after its SHA-256 matches the published one. Offline, the installed copy is used.
+pub fn engine(tools: &Path, force: bool, cancel: &AtomicBool) -> R<PathBuf> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _only_one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let exe = tools.join("yt-dlp.exe");
+    let stamp = tools.join("yt-dlp.checked");
+    let have = installed(tools);
+    let fresh = std::fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|d| d < CHECK_EVERY);
+    if have && fresh && !force {
+        return Ok(exe);
+    }
+    let update = || -> Result<(), String> {
+        let want = parse_sums(&web::get_text(&format!("{RELEASE}/SHA2-256SUMS"))?, "yt-dlp.exe").ok_or("SHA2-256SUMS")?;
+        if !have || web::sha256_file(&exe).map_err(|e| e.to_string())? != want {
+            web::download(&format!("{RELEASE}/yt-dlp.exe"), &exe, Some(&want), 200 << 20, cancel, |_, _| {})?;
+        }
+        std::fs::write(&stamp, b"").map_err(|e| e.to_string())
+    };
+    match update() {
+        _ if cancel.load(Relaxed) => fail("cancelled", ""),
+        Err(e) if !have || force => fail("network", format!("yt-dlp: {e}")),
+        _ => Ok(exe),
+    }
+}
+
+pub fn version(exe: &Path) -> Option<String> {
+    let o = proc::hidden(exe).args(["--ignore-config", "--version"]).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+fn run(exe: &Path, args: &[String], silence: Duration, cancel: &AtomicBool, line: impl FnMut(String)) -> R<Ran> {
+    let mut c = proc::hidden(exe);
+    c.args(args);
+    proc::run(c, None, silence, cancel, line).map_err(|e| match e {
+        proc::Stop::Cancelled => Fail { code: "cancelled", detail: String::new() },
+        proc::Stop::Silent(d) => Fail { code: "timeout", detail: d },
+        proc::Stop::NotStarted(d) => Fail { code: "unknown", detail: d },
+    })
+}
+
+pub fn lookup(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool) -> R<Info> {
+    connected(o)?;
+    let (o, _lent) = &session(tools, o)?;
+    let exe = engine(tools, false, cancel)?;
+    let mut a = connection(o);
+    a.extend(["-J", "--flat-playlist", "--", url].map(String::from));
+    let mut out = String::new();
+    let r = run(&exe, &a, Duration::from_secs(90), cancel, |l| out += &l)?;
+    if r.code != Some(0) {
+        return Err(classify(&r.stderr));
+    }
+    let mut i = summarize(&serde_json::from_str(&out).or_else(|e| fail("unknown", e))?);
+    if !i.picture_url.is_empty() {
+        // a cover that does not come is not a failure of the search
+        i.picture = web::agent(Duration::from_secs(15)).get(&i.picture_url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()).filter(|b| image::guess_format(b).is_ok());
+    }
+    Ok(i)
+}
+
+pub struct Done {
+    pub files: Vec<PathBuf>,
+    /// Some items failed though others were saved.
+    pub failed: usize,
+    /// What yt-dlp said of each one.
+    pub why: Vec<String>,
+    pub there: usize,
+}
+
+fn connected(o: &Options) -> R<()> {
+    match &o.cookies_file {
+        Some(f) if !f.is_file() => fail("cookies-missing", f.display()),
+        _ => Ok(()),
+    }
+}
+
+/// The Google sign-in is used unless the user chose a browser or a file.
+fn session(tools: &Path, o: &Options) -> R<(Options, Option<ytlogin::Lent>)> {
+    let lent = if o.cookies_browser.is_none() && o.cookies_file.is_none() { ytlogin::lend(tools)? } else { None };
+    Ok((Options { cookies_file: lent.as_ref().map(|l| l.file()).or(o.cookies_file.clone()), ..o.clone() }, lent))
+}
+
+pub fn download(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool, progress: &Mutex<Progress>) -> R<Done> {
+    connected(o)?;
+    let (o, _lent) = &session(tools, o)?;
+    // the same video as MP3 is another download: one list for each kind
+    let args = download_args(url, o, &tools.join(if o.audio { "done-audio.txt" } else { "done-video.txt" }))?;
+    let exe = engine(tools, false, cancel)?;
+    let mut p = Parser::default();
+    let r = run(&exe, &args, Duration::from_secs(300), cancel, |l| {
+        p.push(&l);
+        *progress.lock().unwrap_or_else(|e| e.into_inner()) = p.now.clone();
+    })?;
+    if r.code != Some(0) && p.files.is_empty() {
+        return Err(classify(&r.stderr));
+    }
+    let why: Vec<String> = if r.code == Some(0) { vec![] } else { r.stderr.lines().filter_map(|l| l.strip_prefix("ERROR:")).map(|l| l.trim().chars().take(300).collect()).collect() };
+    let failed = if r.code == Some(0) { 0 } else { why.len().max(1) };
+    Ok(Done { files: p.files, failed, why, there: p.there })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn opts() -> Options {
+        Options { dir: "C:\\out".into(), height: 720, ..Default::default() }
+    }
+    fn args(o: Options) -> String {
+        download_args("u", &o, Path::new("C:\\done.txt")).unwrap().join(" ")
+    }
+    fn refused(o: Options) -> &'static str {
+        download_args("u", &o, Path::new("x")).unwrap_err().code
+    }
+    #[test]
+    fn urls() {
+        assert_eq!(clean_url(" youtu.be/x ").as_deref(), Some("https://youtu.be/x"));
+        assert!(clean_url("file:///c:/x").is_none() && clean_url("--exec calc").is_none() && clean_url("").is_none());
+    }
+    #[test]
+    fn a_video_inside_a_playlist() {
+        for u in ["https://www.youtube.com/watch?v=a&list=b&index=3", "https://www.youtube.com/watch?list=b&v=a", "https://youtu.be/a?list=b"] {
+            assert!(one_video(u), "{u}");
+        }
+        for u in ["https://www.youtube.com/playlist?list=b", "https://www.youtube.com/watch?v=a", "https://youtu.be/a", "https://www.youtube.com/@x/videos", "https://www.youtube.com/watch?v=&list=b"] {
+            assert!(!one_video(u), "{u}");
+        }
+    }
+    #[test]
+    fn names_tell_downloads_apart() {
+        let a = args(Options { from: "5:00".into(), to: "6:01.5".into(), skip_done: true, ..opts() });
+        assert!(a.contains("%(title).180B (5m00s-6m1.5s)%(height& [{}p]| [video])s [%(id).40B].%(ext)s") && !a.contains("--download-archive"), "{a}");
+        assert!(args(Options { from: "90".into(), audio: true, ..opts() }).contains("%(title).180B (1m30s-) [%(id).40B].%(ext)s"));
+        assert!(args(Options { playlist: true, audio: true, ..opts() }).contains("%(playlist_index)02d - %(title).180B.%(ext)s"));
+    }
+    #[test]
+    fn arguments() {
+        let a = download_args("https://e.com/v", &opts(), Path::new("x")).unwrap();
+        assert_eq!(a[a.len() - 2..], ["--", "https://e.com/v"]);
+        assert!(a.contains(&"res:720,acodec:m4a".to_string()) && a.contains(&"--no-playlist".to_string()) && a.contains(&"--embed-chapters".to_string()));
+        let w = args(Options { audio: true, sound: "wav".into(), ..opts() });
+        assert!(!w.contains("--embed-thumbnail") && w.contains(" -x "));
+        let all = args(Options { codec: "av1".into(), format: "137".into(), subtitles: true, auto_subtitles: true, languages: "pt, x;rm".into(), chapters: "split".into(), sponsor: vec!["filler".into(), "sponsor".into(), "--exec".into()], rate: "5m".into(), interval: 3, skip_done: true, cover_file: true, description: true, ..opts() });
+        for x in ["-S res:720,vcodec:av01,acodec:m4a", "-f 137+ba/137", "--sub-langs pt --embed-subs --write-auto-subs --convert-subs srt", "--split-chapters -o chapter:", "--sponsorblock-remove sponsor,filler", "-r 5M", "--sleep-interval 3 --max-sleep-interval 3", "--download-archive C:\\done.txt", "--write-thumbnail", "--write-description"] {
+            assert!(all.contains(x), "{x}: {all}");
+        }
+        assert!(connection(&Options { client: "tv".into(), ..opts() }).contains(&"youtube:player_client=tv".to_string()));
+        assert!(!connection(&Options { client: "x;y".into(), cookies_browser: Some("--x".into()), ..opts() }).iter().any(|a| a.contains("player") || a.contains("--x")));
+        assert_eq!(refused(Options { from: "abc".into(), ..opts() }), "bad-trim");
+        assert_eq!(refused(Options { from: "2:00".into(), to: "1:00".into(), ..opts() }), "bad-trim");
+        assert_eq!(refused(Options { playlist: true, items: "1;2".into(), ..opts() }), "bad-items");
+        assert_eq!(refused(Options { rate: "rápido".into(), ..opts() }), "bad-rate");
+        assert_eq!(refused(Options { format: "137 --exec".into(), ..opts() }), "format");
+        assert_eq!(connected(&Options { cookies_file: Some("C:\\nope\\c.txt".into()), ..opts() }).unwrap_err().code, "cookies-missing");
+        assert_eq!(parse_time("1:02:03"), Some(3723.0));
+    }
+    #[test]
+    fn progress_never_goes_back() {
+        let mut p = Parser::default();
+        p.push("DHP|downloading|50|100|NA|1000|5|avc1|none|NA|NA|NA|NA");
+        assert_eq!((p.now.stage, p.now.percent.round()), ("video", 44.0));
+        p.push("DHP|downloading|0|100|NA|NA|NA|none|opus|NA|NA|NA|NA");
+        assert_eq!((p.now.stage, p.now.percent.round()), ("audio", 88.0));
+        p.push("[Merger] Merging");
+        p.push("DHF|C:\\out\\a.mp4");
+        assert_eq!((p.now.percent.round(), p.files.len()), (97.0, 1));
+        let mut l = Parser::default();
+        l.push("[download] Downloading item 2 of 4");
+        assert_eq!(l.now.percent, 25.0);
+        l.push("DHP|short");
+        l.push("[download] a: has already been recorded in the archive");
+        assert_eq!(l.there, 1);
+        let i = summarize(&serde_json::json!({"title": "t", "thumbnails": [{"url": "https://a/s", "width": 120}, {"url": "https://a/m", "width": 320}, {"url": "https://a/l", "width": 1280}], "formats": [{"format_id": "a", "vcodec": "none"}, {"format_id": "137", "ext": "mp4", "vcodec": "avc1.64", "width": 1920, "height": 1080, "resolution": "1920x1080", "fps": 30}]}));
+        assert_eq!((i.max_height, i.formats[0].text.as_str(), i.picture_url.as_str()), (1080, "mp4 · avc1 · 1920x1080 · 30 fps", "https://a/m"));
+    }
+    #[test]
+    fn errors_and_sums() {
+        assert_eq!(classify("WARNING: x\nERROR: [youtube] a: Sign in to confirm you're not a bot").code, "bot");
+        assert_eq!(classify("ERROR: Unsupported URL: x").code, "unsupported");
+        let h = "a".repeat(64);
+        assert_eq!(parse_sums(&format!("{h}  yt-dlp\n{h} *yt-dlp.exe"), "yt-dlp.exe"), Some(h));
+        assert_eq!(parse_sums("abc  yt-dlp.exe", "yt-dlp.exe"), None);
+    }
+    /// Real download from a public test clip. Run with `cargo test -- --ignored`: needs internet.
+    #[test]
+    #[ignore = "needs internet"]
+    fn downloads_a_real_file() {
+        let d = std::env::temp_dir().join(format!("dh-yt-{}", std::process::id()));
+        let tools = std::env::temp_dir().join("dh-native-tools");
+        std::fs::create_dir_all(&d).unwrap();
+        let o = Options { dir: d.clone(), audio: true, ..opts() };
+        let no = AtomicBool::new(false);
+        let url = "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4";
+        let i = lookup(&tools, url, &o, &no).unwrap();
+        println!("{i:?} engine {:?}", version(&tools.join("yt-dlp.exe")));
+        let v = download(&tools, url, &Options { audio: false, height: 0, ..o.clone() }, &no, &Mutex::default()).unwrap();
+        println!("{:?}", v.files);
+        assert!(v.failed == 0 && v.files[0].metadata().unwrap().len() > 100_000);
+        // the first public video of YouTube, 19 seconds: a refusal must at least be one we can explain
+        for x in [Options { audio: false, height: 0, ..o.clone() }, o.clone()] {
+            match download(&tools, "https://www.youtube.com/watch?v=jNQXAC9IVRw", &x, &no, &Mutex::default()) {
+                Ok(v) => println!("YouTube: {:?} {:?}", v.files, v.files.iter().map(|f| f.metadata().map(|m| m.len()).ok()).collect::<Vec<_>>()),
+                Err(e) => {
+                    println!("YouTube refused: {} {}", e.code, e.detail);
+                    assert_ne!(e.code, "unknown");
+                }
+            }
+        }
+        no.store(true, Relaxed);
+        assert_eq!(download(&tools, url, &o, &no, &Mutex::default()).err().unwrap().code, "cancelled");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

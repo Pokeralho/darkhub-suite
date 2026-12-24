@@ -115,7 +115,7 @@ const dict: Record<string, string> = {
   "pwr.cal.err.error": "Algo deu errado. Tente de novo.",
   "pwr.title": "Consumo, eficiência e custo",
   "pwr.waiting": "Aguardando os sensores avançados. Ative-os na aba de temperaturas.",
-  "pwr.help": "Leituras diretas da GPU, CPU e RAM, e estimativas de fonte e custo. O que tem * é estimado ou derivado; o que a placa ou o driver não expõe aparece como — (nunca zero).",
+  "pwr.help": "Leituras diretas da GPU, CPU e RAM, e estimativas de fonte e custo. O que tem * é estimado ou derivado; o que a placa ou o driver não expõe aparece como \"--\" (nunca zero).",
   "pwr.reset": "Zerar energia",
   "pwr.resetHelp": "Zera a energia acumulada (kJ) e a média da sessão",
   "pwr.usage": "Uso",

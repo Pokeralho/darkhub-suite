@@ -73,7 +73,7 @@
   // ------------------------------------------------------------------------------------------------------------
   // Inline icon (closed shadow root so the page cannot reach into it through the DOM).
 
-  const MARK = '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12L12 2.5M12 5.8l1.81-2.01M12 5.8l-1.81-2.01M12 12L3.77 7.25M6.63 8.9l-.83-2.57M6.63 8.9l-2.64.56M12 12l-8.23 4.75M6.63 15.1l-2.64-.56M6.63 15.1l-.83 2.57M12 12v9.5M12 18.2l-1.81 2.01M12 18.2l1.81 2.01M12 12l8.23 4.75M17.37 15.1l.83 2.57M17.37 15.1l2.64-.56M12 12l8.23-4.75M17.37 8.9l2.64.56M17.37 8.9l.83-2.57" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
+  const MARK = '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><mask id="dhm"><path fill="#fff" d="M0 0h24v24H0z"/><circle cx="5.9" cy="18.1" r="4.25"/></mask><path mask="url(#dhm)" fill="currentColor" fill-rule="evenodd" d="M2.5 12a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0-19 0ZM3.35 12.95a7.7 7.7 0 1 0 15.4 0a7.7 7.7 0 1 0-15.4 0Z"/><circle cx="5.9" cy="18.1" r="3.1" fill="currentColor"/></svg>'
   const PT = (navigator.language || '').toLowerCase().startsWith('pt')
   const tr = (pt, en) => (PT ? pt : en)
 
@@ -89,27 +89,27 @@
     shadow.innerHTML = `
       <style>
         :host{all:initial}
-        .btn{position:absolute;width:22px;height:22px;border-radius:6px;border:1px solid oklch(0.34 0.013 255);background:oklch(0.193 0.011 255);
-          display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;color:#2ee6f2;
-          box-shadow:0 1px 3px oklch(0.1 0.01 255 / .5);transition:border-color 150ms cubic-bezier(.23,1,.32,1),transform 140ms cubic-bezier(.23,1,.32,1)}
-        .btn:hover{border-color:oklch(0.81 0.085 228)}
+        .btn{position:absolute;width:22px;height:22px;border-radius:6px;border:1px solid oklch(0.34 0.005 80);background:oklch(0.193 0.004 80);
+          display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;color:oklch(0.92 0.030 88);
+          box-shadow:0 1px 3px oklch(0.1 0.004 80 / .5);transition:border-color 150ms cubic-bezier(.23,1,.32,1),transform 140ms cubic-bezier(.23,1,.32,1)}
+        .btn:hover{border-color:oklch(0.90 0.034 88)}
         .btn:active{transform:scale(.94)}
-        .btn:focus-visible{outline:1.5px solid oklch(0.81 0.085 228);outline-offset:2px}
-        .menu{position:absolute;min-width:232px;max-width:320px;background:oklch(0.193 0.011 255);color:oklch(0.945 0.006 255);
-          border:1px solid oklch(0.262 0.012 255);border-radius:10px;padding:4px;font:13px/1.35 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
-          box-shadow:0 12px 32px oklch(0.1 0.01 255 / .55);transform-origin:top left;
+        .btn:focus-visible{outline:1.5px solid oklch(0.90 0.034 88);outline-offset:2px}
+        .menu{position:absolute;min-width:232px;max-width:320px;background:oklch(0.193 0.004 80);color:oklch(0.945 0.002 80);
+          border:1px solid oklch(0.262 0.005 80);border-radius:10px;padding:4px;font:13px/1.35 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+          box-shadow:0 12px 32px oklch(0.1 0.004 80 / .55);transform-origin:top left;
           transition:opacity 150ms cubic-bezier(.23,1,.32,1),transform 150ms cubic-bezier(.23,1,.32,1)}
         @starting-style{.menu{opacity:0;transform:scale(.97) translateY(-2px)}}
-        .head{display:flex;align-items:center;gap:6px;padding:6px 8px 5px;color:oklch(0.67 0.014 255);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
-        .head svg{color:#2ee6f2}
+        .head{display:flex;align-items:center;gap:6px;padding:6px 8px 5px;color:oklch(0.67 0.005 80);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+        .head svg{color:oklch(0.92 0.030 88)}
         .item{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:0;color:inherit;padding:6px 8px;border-radius:7px;cursor:pointer;font:inherit}
-        .item:hover,.item:focus-visible{background:oklch(0.225 0.012 255);outline:none}
-        .av{flex:none;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;background:oklch(0.158 0.010 255);
-          border:1px solid oklch(0.262 0.012 255);color:oklch(0.81 0.085 228);font-weight:600;font-size:12px}
+        .item:hover,.item:focus-visible{background:oklch(0.225 0.005 80);outline:none}
+        .av{flex:none;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;background:oklch(0.158 0.004 80);
+          border:1px solid oklch(0.262 0.005 80);color:oklch(0.90 0.034 88);font-weight:600;font-size:12px}
         .who{min-width:0}
         .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .sub{color:oklch(0.55 0.015 255);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-        .msg{padding:8px;color:oklch(0.67 0.014 255)}
+        .sub{color:oklch(0.55 0.006 80);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .msg{padding:8px;color:oklch(0.67 0.005 80)}
         @media (prefers-reduced-motion: reduce){.btn,.menu{transition:none}}
       </style>
       <button class="btn" part="btn" title="DarkHub Vault" aria-label="DarkHub Vault">${MARK}</button>

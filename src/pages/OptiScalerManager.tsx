@@ -28,6 +28,8 @@ import {
 } from '../components/icons';
 import PageHeader from '../components/ui/PageHeader';
 
+type FrameGen = 'off' | 'fsrfg' | 'xefg';
+
 export interface OptiScalerConfig {
   enabled?: boolean;
   applyOnLaunch?: boolean;
@@ -35,6 +37,7 @@ export interface OptiScalerConfig {
   loader?: string;
   upscaler?: string;
   inputApi?: string;
+  frameGen?: FrameGen;
   includeAgilitySdk?: boolean;
   sourceVersion?: string;
   lastInstalledAt?: number | null;
@@ -140,7 +143,7 @@ export default function OptiScalerManager({ onNavigate }: OptiScalerManagerProps
   const [selectedLoader, setSelectedLoader] = useState<string>('auto');
   const [customTargetDir, setCustomTargetDir] = useState<string>('');
   const [includeAgilitySdk, setIncludeAgilitySdk] = useState<boolean>(false);
-  const [frameGen, setFrameGen] = useState<'off' | 'fsrfg' | 'xefg'>('off');
+  const [frameGen, setFrameGen] = useState<FrameGen>('off');
   const [release, setRelease] = useState<{ current: string | null; latest: string | null; busy: boolean; error?: string }>({ current: null, latest: null, busy: false });
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
@@ -250,6 +253,7 @@ export default function OptiScalerManager({ onNavigate }: OptiScalerManagerProps
     setCustomTargetDir('');
     setStatus(null);
 
+    setFrameGen(selectedGame.optiscaler?.frameGen ?? 'off');
     // If game has saved optiscaler preferences, load them
     if (selectedGame.optiscaler) {
       if (selectedGame.optiscaler.upscaler) setSelectedPreset(selectedGame.optiscaler.upscaler);
@@ -342,6 +346,9 @@ export default function OptiScalerManager({ onNavigate }: OptiScalerManagerProps
       analysisCache.current[gameItem.id] = res;
       if (seq !== analyzeSeq.current) return;
       setAnalysis(res);
+      // installed before this choice was saved in the library (or a Steam game outside it): show what is in the folder
+      const installedFg = res?.manifest?.optiscaler?.frameGen as FrameGen | undefined;
+      if (!gameItem.optiscaler?.frameGen && installedFg) setFrameGen(installedFg);
       await loadBackups(payload, seq);
 
       // Auto-tune preset if RDNA 2 GPU is detected
@@ -655,7 +662,7 @@ export default function OptiScalerManager({ onNavigate }: OptiScalerManagerProps
                       <Gamepad2 size={20} className="text-zinc-700" />
                     )}
                     {isSelected && (
-                      <span className="absolute top-1.5 left-1.5 h-5 w-5 rounded-md bg-zinc-100 text-zinc-950 flex items-center justify-center" aria-hidden="true">
+                      <span className="absolute top-1.5 left-1.5 h-5 w-5 rounded-md bg-blue-400 text-zinc-950 flex items-center justify-center" aria-hidden="true">
                         <Check size={12} />
                       </span>
                     )}
@@ -706,7 +713,7 @@ export default function OptiScalerManager({ onNavigate }: OptiScalerManagerProps
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 pb-5 border-b border-zinc-800/80">
             <div className="min-w-0">
               <div className="flex items-center gap-3 flex-wrap">
-                <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-zinc-50">{selectedGame.name}</h2>
+                <h2 className="text-[17px] font-semibold tracking-[-0.006em] text-zinc-50">{selectedGame.name}</h2>
                 {isInstalledOnGame ? (
                   <span className="inline-flex items-center gap-1.5 text-[12px] text-emerald-300">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
@@ -901,7 +908,7 @@ export default function OptiScalerManager({ onNavigate }: OptiScalerManagerProps
           <div className="border-t border-zinc-800/80 pt-3 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] items-start">
             <div className="min-w-0">
               <span className="dh-label block mb-1.5">{t('optiscaler.fg', 'Frame Generation')}</span>
-              <select className="dh-input w-full md:w-72" value={frameGen} onChange={(e) => setFrameGen(e.target.value as 'off' | 'fsrfg' | 'xefg')}>
+              <select className="dh-input w-full md:w-72" value={frameGen} onChange={(e) => setFrameGen(e.target.value as FrameGen)}>
                 <option value="off">{t('optiscaler.fgOff', 'Desligado')}</option>
                 <option value="fsrfg">{t('optiscaler.fgFsr', 'FSR Frame Generation (qualquer GPU, DX12)')}</option>
                 <option value="xefg">{t('optiscaler.fgXe', 'XeSS Frame Generation (Intel; NVIDIA/AMD via fakenvapi)')}</option>

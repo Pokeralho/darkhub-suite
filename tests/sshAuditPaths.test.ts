@@ -109,7 +109,9 @@ function sftpHandlers(sftp: any, base: string) {
 }
 
 beforeAll(async () => {
-  const hostKey = utils.generateKeyPairSync('ed25519').private
+  // ssh2 sometimes writes an unreadable ed25519 key (about 1 in 200): generate until it parses
+  let hostKey = utils.generateKeyPairSync('ed25519').private
+  while (utils.parseKey(hostKey) instanceof Error) hostKey = utils.generateKeyPairSync('ed25519').private
   server = new Server({ hostKeys: [hostKey] }, (client: any) => {
     client.on('authentication', (ctx: any) => (ctx.method === 'password' && ctx.username === 'dh' && ctx.password === 'pw' ? ctx.accept() : ctx.reject(['password'])))
     client.on('ready', () => {

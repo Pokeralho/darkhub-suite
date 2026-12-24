@@ -22,6 +22,12 @@ const PROTECTED_FILES: &[&str] = &[
     "ntuser.dat", "usrclass.dat", "desktop.ini",
 ];
 const PROTECTED_EXT: &[&str] = &[".kdbx", ".kdb", ".pfx", ".p12", ".ovpn", ".wallet"];
+/// Deleting these signs people out of sites or loses their history and open tabs. Allowed, but never without saying so.
+const PERSONAL_FILES: &[&str] = &[
+    "cookies", "cookies-journal", "cookies.sqlite", "cookies.sqlite-wal", "history", "history-journal", "web data", "visited links", "top sites",
+    "formhistory.sqlite", "webappsstore.sqlite", "current session", "current tabs", "last session", "last tabs", "sessionstore.js", "sessionstore.jsonlz4",
+];
+const PERSONAL_DIRS: &[&str] = &["sessions", "sessionstore-backups", "session storage", "local storage", "indexeddb"];
 /// Folder names that are never entered (shader caches are kept on purpose: rebuilding them causes stutter in games).
 const PROTECTED_DIRS: &[&str] = &[
     "d3dscache", "directxshadercache", "nv_shader_cache", "nvcache", "dxcache", "glcache", "vkcache", "credentials", "protect",
@@ -170,6 +176,14 @@ impl Env {
         Ok(())
     }
 
+    /// Inside a Temp folder, where a running installer keeps what it still needs.
+    pub fn is_temp(&self, dir: &Path) -> bool {
+        let d = norm(dir);
+        let sub = |k: &str| self.one(k).map(|p| p.join("Temp"));
+        let temps = ["temp", "tmp"].iter().flat_map(|k| self.vars.get(*k).into_iter().flatten().cloned());
+        temps.chain(sub("localappdata")).chain(sub("windir")).any(|t| depth_under(&d, &norm(&t)).is_some())
+    }
+
     /// The most specific allowed root that contains `dir` (normalized), as `check_rule` picks it.
     pub fn matched_root(&self, dir: &Path) -> Option<String> {
         let d = norm(dir);
@@ -192,6 +206,19 @@ impl Env {
 pub fn is_protected_file(name: &str) -> bool {
     let n = name.to_lowercase();
     PROTECTED_FILES.contains(&n.as_str()) || PROTECTED_EXT.iter().any(|e| n.ends_with(e))
+}
+
+/// Cookies, history or sessions, by the name of the file or of a folder in its path.
+pub fn is_personal(p: &Path) -> bool {
+    let full = norm(p);
+    let mut names = full.rsplit('\\');
+    names.next().is_some_and(|n| PERSONAL_FILES.contains(&n)) || names.any(|n| PERSONAL_DIRS.contains(&n))
+}
+
+/// The same for a rule, before anything is read from the disk.
+pub fn is_personal_rule(dir: &Path, patterns: &[String]) -> bool {
+    let named = |p: &String| p != "*" && p != "*.*" && PERSONAL_FILES.iter().any(|f| crate::util::wild_match(p, f));
+    is_personal(&dir.join("x")) || patterns.iter().any(named)
 }
 
 /// A pattern aimed at protected files ("Login Data*", "key4.db"). Broad ones ("*", "*.db") are not: the files

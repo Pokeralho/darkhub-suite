@@ -170,9 +170,10 @@ ConvertTo-Json -InputObject @($out) -Compress`;
         eeeBefore = Array.isArray(parsed) ? parsed : [parsed];
       }
     } catch { /* adapters without EEE support simply do not appear */ }
-    if (!DeepTweaksEngine.getExtra(EEE_SNAPSHOT) || eeeBefore.some((e) => String(e.value) !== '0')) {
-      DeepTweaksEngine.saveExtra(EEE_SNAPSHOT, { adapters: eeeBefore });
-    }
+    // keep what was saved for adapters that are offline now, and never replace an original value with our own 0
+    const eeeSaved = new Map((DeepTweaksEngine.getExtra(EEE_SNAPSHOT)?.adapters || []).map((a) => [a.name, a]));
+    for (const e of eeeBefore) if (!eeeSaved.has(e.name) || String(e.value) !== '0') eeeSaved.set(e.name, e);
+    DeepTweaksEngine.saveExtra(EEE_SNAPSHOT, { adapters: [...eeeSaved.values()] });
 
     const eeeTargets = eeeBefore.filter((e) => String(e.value) !== '0');
     const eeeScript = eeeTargets.length ? buildEeeSetScript(eeeTargets.map((e) => ({ name: e.name, value: 0 }))) : null;
@@ -230,7 +231,7 @@ ConvertTo-Json -InputObject @($out) -Compress`;
       releaseShared(DeepTweaksEngine, GAME_ROUTE_OP, ['tweak:mmcssGames']);
       return { ok: true, msg: 'Perfil MMCSS de jogos mantido porque outra otimização aplicada (Kernel e Latência) ainda o usa.' };
     }
-    const res = await DeepTweaksEngine.revertTweaks(['tweak:mmcssGames']);
+    const res = await DeepTweaksEngine.revertTweaks(['tweak:mmcssGames'], undefined, { exact: true });
     if (res.ok) releaseShared(DeepTweaksEngine, GAME_ROUTE_OP, ['tweak:mmcssGames']);
     return res.ok ? { ok: true, msg: res.msg } : { ok: false, error: res.error };
   }

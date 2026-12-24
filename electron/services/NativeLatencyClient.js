@@ -209,6 +209,12 @@ class NativeLatencyClient extends EventEmitter {
     return res?.ok ? res.data : null
   }
 
+  /** Puts back the priority class boostProcess reported as `prev_priority`. */
+  async setPriority(pid, priority) {
+    const res = await this.sendCommand({ cmd: 'boost_process', pid: Number(pid), priority: String(priority), p_cores_only: false })
+    return Boolean(res?.ok && res.data?.priority_ok)
+  }
+
   async setAffinity(pid, maskHex) {
     const res = await this.sendCommand({
       cmd: 'set_affinity',

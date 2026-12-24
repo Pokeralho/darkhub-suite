@@ -4,8 +4,9 @@ import App from './App';
 import { loadLocale } from './i18n/store';
 import { readInitialLang } from './i18n/I18nProvider';
 import ErrorBoundary from './components/ErrorBoundary';
-import '@fontsource-variable/geist';
-import '@fontsource-variable/geist-mono';
+import '@fontsource-variable/red-hat-text';
+import '@fontsource-variable/red-hat-display';
+import '@fontsource-variable/red-hat-mono';
 import './style.css';
 import { installHorizontalWheel } from './utils/horizontalWheel';
 

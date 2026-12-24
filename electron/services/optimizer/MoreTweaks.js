@@ -157,6 +157,14 @@ foreach ($k in @(Get-ChildItem -LiteralPath $cls)) {
 // the marker key is shared by several tweaks: removed only when nothing is left in it
 const dropEmptyMarker = "$mk = Get-Item -LiteralPath 'HKLM:\\SOFTWARE\\DarkHub\\Tweaks' -ErrorAction SilentlyContinue; if ($mk -and $mk.ValueCount -eq 0 -and $mk.SubKeyCount -eq 0) { Remove-Item -LiteralPath 'HKLM:\\SOFTWARE\\DarkHub\\Tweaks' -ErrorAction SilentlyContinue }";
 
+/** Prints 0 when a telemetry task is on again (feature updates bring them back). Readable without admin rights. */
+const TELEMETRY_TASKS_CHECK = `$on = 0
+foreach ($t in @(${TELEMETRY_TASKS.map(([p, n]) => `@{ p = '${p}'; n = '${n}' }`).join(', ')})) {
+  $x = Get-ScheduledTask -TaskPath $t.p -TaskName $t.n -ErrorAction SilentlyContinue
+  if ($x -and [string]$x.State -ne 'Disabled') { $on++ }
+}
+if ($on) { '0' } else { '1' }`;
+
 /** Scheduled-task tweak: disables only the tasks that are enabled and remembers which ones, to re-enable exactly those. */
 function telemetryTasksCommands() {
   const list = `@(${TELEMETRY_TASKS.map(([p, n]) => `@{ p = '${p}'; n = '${n}' }`).join(', ')})`;
@@ -251,7 +259,8 @@ export function buildMoreTweaks(defineTweak) {
       title: 'Desativar tarefas agendadas de telemetria',
       description: 'Desativa as tarefas que coletam inventário de compatibilidade e dados do Programa de Aperfeiçoamento (Compatibility Appraiser, ProgramDataUpdater, CEIP Consolidator, UsbCeip, Feedback DmClient e outras). Só as tarefas que estavam ligadas são desativadas, e Desfazer liga exatamente essas de volta.',
       statusOnly: [['HKLM\\SOFTWARE\\DarkHub\\Tweaks', 'TelemetryTasks', DW, 1]],
-      commands: telemetryTasksCommands()
+      commands: telemetryTasksCommands(),
+      liveCheck: TELEMETRY_TASKS_CHECK
     }),
     defineTweak({
       id: 'tweak:disableAutoLoggers', category: 'privacy', requiresAdmin: true, requiresReboot: true,

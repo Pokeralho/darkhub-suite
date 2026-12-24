@@ -3,6 +3,10 @@ name = "darkhub_cleaner"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "cleaner_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "DarkHub_Cleaner"
 path = "src/main.rs"

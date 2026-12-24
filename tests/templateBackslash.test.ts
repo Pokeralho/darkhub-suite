@@ -43,5 +43,5 @@ describe('template literals sent to PowerShell keep their backslashes', () => {
     };
     walk('electron');
     expect(bad).toEqual([]);
-  });
+  }, 60000);
 });

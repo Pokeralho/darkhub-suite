@@ -18,6 +18,19 @@ class HardwareService {
     this._boundWindow = null;
     this._windowListeners = null;
     this._lastSentRefs = {};
+    this._listeners = new Set();
+    this._holds = new Map();
+  }
+
+  /** Called with every sample, once a second while something uses the sensors. */
+  onSnapshot(fn) {
+    this._listeners.add(fn);
+    return () => this._listeners.delete(fn);
+  }
+
+  /** The window shows sensors, or a hold asked for samples of its own (alerts, recording). */
+  _wantsTicks() {
+    return (this.activeConsumers > 0 && !this._paused) || [...this._holds.values()].some((h) => h.tick);
   }
 
   init(mainWindow) {
@@ -105,13 +118,13 @@ class HardwareService {
 
     if (paused) {
 
-      this._stopTimer();
+      if (!this._wantsTicks()) this._stopTimer();
       this._clearIdleTimer();
 
       this._idleTimer = setTimeout(() => {
         this._idleTimer = null;
         // the game overlay keeps the sensors alive while DarkHub is hidden
-        if (!this._paused || this._holds?.size) return;
+        if (!this._paused || this._holds.size) return;
         Logger.info('HardwareService', 'Janela oculta há um tempo — encerrando daemons de sensores.');
         this._stopDaemons();
       }, IDLE_TEARDOWN_MS);
@@ -130,9 +143,11 @@ class HardwareService {
   }
 
   emitSnapshot() {
-    if (!this.mainWindow || this.mainWindow.isDestroyed()) return;
-
     const snapshot = HAL.getSnapshot();
+    for (const fn of this._listeners) {
+      try { fn(snapshot); } catch (err) { Logger.warn('HardwareService', 'Falha em um consumidor de sensores', err?.message ?? String(err)); }
+    }
+    if (this.activeConsumers === 0 || this._paused || !this.mainWindow || this.mainWindow.isDestroyed()) return;
 
     const diff = {};
     let hasChanges = false;
@@ -184,31 +199,36 @@ class HardwareService {
 
   stop() {
     Logger.info('HardwareService', 'Pausando telemetria de hardware (sensores permanecem vivos por 60s)...');
-    this._stopTimer();
+    if (!this._wantsTicks()) this._stopTimer();
     this._lastSentRefs = {};
     this._clearIdleTimer();
     this._idleTimer = setTimeout(() => {
       this._idleTimer = null;
-      if (this.activeConsumers === 0 && !this._holds?.size) {
+      if ((this.activeConsumers === 0 || this._paused) && !this._holds.size) {
         Logger.info('HardwareService', 'Nenhum consumidor de telemetria ativo por 60s — encerrando daemons de sensores.');
         this._stopDaemons();
       }
     }, IDLE_TEARDOWN_MS);
   }
 
-  /** Keeps the sensor daemons running for a main-process consumer (the game overlay), even with the window hidden. */
-  holdSensors(tag) {
-    (this._holds ||= new Set()).add(tag);
+  /**
+   * Keeps the sensor daemons running for a main-process consumer (the game overlay), even with the window hidden.
+   * tick: also keep the once-a-second samples going (onSnapshot).
+   */
+  holdSensors(tag, { tick = false } = {}) {
+    this._holds.set(tag, { tick });
     this._clearIdleTimer();
     if (!this._daemonsUp) {
       HAL.init();
       this._daemonsUp = true;
     }
+    if (tick && !this.timer) this.timer = setInterval(() => this.emitSnapshot(), EMIT_INTERVAL_MS);
   }
 
   releaseSensors(tag) {
-    this._holds?.delete(tag);
-    if (!this._holds?.size && this.activeConsumers === 0) this.stop();
+    if (!this._holds.delete(tag)) return;
+    if (!this._wantsTicks()) this._stopTimer();
+    if (!this._holds.size && (this.activeConsumers === 0 || this._paused)) this.stop();
   }
 
   /** Latest readings (same shape the renderer receives). */

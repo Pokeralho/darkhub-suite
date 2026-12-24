@@ -11,7 +11,8 @@ import PageHeader from '../components/ui/PageHeader';
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useSecurityScore } from '../hooks/useSecurityScore';
 import { useJunkScanner } from '../hooks/useJunkScanner';
-import { useRecentActivity, ActivityType } from '../hooks/useRecentActivity';
+import { activityText, timeAgo, useRecentActivity, ActivityType } from '../hooks/useRecentActivity';
+import { numberOf, readSensor, type Reading as SensorReading } from '../utils/sensorReading';
 import { Sparkline } from '../components/library/Sparkline';
 import { useSensorHistory } from '../hooks/useSensorHistory';
 import { useDialogA11y } from '../hooks/useDialogA11y';
@@ -25,19 +26,11 @@ const formatBytes = (bytes: number | null | undefined) => {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 };
 
-function timeAgo(ts: number): string {
-  if (!Number.isFinite(ts)) return '';
-  const diff = Math.floor((Date.now() - ts) / 1000);
-  if (diff < 60) return 'agora mesmo';
-  if (diff < 3600) return `há ${Math.floor(diff / 60)} min`;
-  if (diff < 86400) return `há ${Math.floor(diff / 3600)} h`;
-  return `há ${Math.floor(diff / 86400)} d`;
-}
-
 const activityIcon: Record<ActivityType, React.ReactNode> = {
   gameStarted: <Gamepad2 size={14} className="text-zinc-500" />,
   gameStopped: <Gamepad2 size={14} className="text-zinc-500" />,
   gameUpdated: <Gamepad2 size={14} className="text-zinc-500" />,
+  bulkGamesImported: <Gamepad2 size={14} className="text-zinc-500" />,
   optimization: <Wrench size={14} className="text-zinc-500" />,
   security: <Shield size={14} className="text-zinc-500" />,
   junkClean: <Trash2 size={14} className="text-zinc-500" />,
@@ -50,12 +43,13 @@ const Skel = ({ w = 'w-14', h = 'h-[18px]' }: { w?: string; h?: string }) => (
   <span aria-hidden="true" className={`inline-block ${h} ${w} rounded bg-zinc-800/80 animate-pulse align-middle`} />
 );
 
-// Renders a polled reading: '...' = not yet received (skeleton), 'Erro' = sensor failed, else value + dim unit.
-const Reading = ({ value, unit, tone = 'text-zinc-50' }: { value: string; unit?: string; tone?: string }) => {
+// Renders a polled reading: skeleton while waiting, "--" when this PC has no such sensor, else value + dim unit.
+const Reading = ({ value, unit, digits = 1, scale = 1, prefix = '', tone = 'text-zinc-50' }: { value: SensorReading; unit?: string; digits?: number; scale?: number; prefix?: string; tone?: string }) => {
   const { t } = useI18n();
-  if (value === '...') return <Skel />;
-  if (value === 'Erro') return <span className="text-[13px] text-red-400">{t('common.error', 'Erro')}</span>;
-  return <span className={tone}>{value}{unit ? <span className="ml-0.5 text-[12px] text-zinc-500">{unit}</span> : null}</span>;
+  if (value === 'pending') return <Skel />;
+  if (value === 'error') return <span className="text-[13px] text-red-400">{t('common.error', 'Erro')}</span>;
+  if (value === 'unavailable') return <span className="text-zinc-600" title={t('dashboard.noSensor', 'Sensor indisponível neste PC')}>--</span>;
+  return <span className={tone}>{prefix}{(value * scale).toFixed(digits)}{unit ? <span className="ml-0.5 text-[12px] text-zinc-500">{unit}</span> : null}</span>;
 };
 
 // One cell of the metric strip. Clickable cells keep their original behaviour (navigate / run action).
@@ -123,69 +117,29 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     }).catch(() => {});
   }, []);
 
-  const { cpuLoad, cpuVal } = useMemo(() => {
-    const s = metrics?.cpu?.status;
-    const vObj = metrics?.cpu?.values?.currentLoad;
-    const v = vObj?.value;
-    const vNum = typeof v === 'number' ? v : (v != null && !isNaN(Number(v)) ? Number(v) : null);
-    const load = s === 'OK' && vNum !== null ? vNum.toFixed(1) : (s === 'Error' ? 'Erro' : '...');
-    return { cpuLoad: load, cpuVal: vNum };
-  }, [metrics?.cpu]);
+  const cpuLoad = readSensor(metrics?.cpu, metrics?.cpu?.values?.currentLoad?.value);
+  const cpuVal = numberOf(cpuLoad);
 
-  const { memUsage, memPct } = useMemo(() => {
-    const s = metrics?.ram?.status;
-    const mem = metrics?.ram?.values;
-    const pct = s === 'OK' && mem && mem.total?.value > 0 ? mem.percent?.value : null;
-    const pctNum = typeof pct === 'number' ? pct : (pct != null && !isNaN(Number(pct)) ? Number(pct) : null);
-    const usage = pctNum !== null ? pctNum.toFixed(1) : (s === 'Error' ? 'Erro' : '...');
-    return { memUsage: usage, memPct: pctNum };
-  }, [metrics?.ram]);
+  const mem = metrics?.ram?.values;
+  const memUsage = readSensor(metrics?.ram, mem?.total?.value > 0 ? mem.percent?.value : null);
+  const memPct = numberOf(memUsage);
 
-  const { diskUse, diskReadKb, diskWriteKb, diskActivityPct, diskStatus, diskActivityVal } = useMemo(() => {
-    const storageStatus = metrics?.storage?.status;
-    const primaryDisk = storageStatus === 'OK' && Array.isArray(metrics?.storage?.values?.disks)
-      ? metrics.storage.values.disks.find((d: any) => String(d?.mount ?? '').toLowerCase().startsWith('c:')) ?? metrics.storage.values.disks[0]
-      : null;
+  const disks = metrics?.storage?.values?.disks;
+  const primaryDisk = Array.isArray(disks)
+    ? disks.find((d: any) => String(d?.mount ?? '').toLowerCase().startsWith('c:')) ?? disks[0]
+    : null;
+  const diskUse = numberOf(readSensor(metrics?.storage, primaryDisk?.use));
 
-    const dUseVal = primaryDisk?.use != null ? Number(primaryDisk.use) : null;
-    const dUse = dUseVal !== null && !isNaN(dUseVal) ? dUseVal.toFixed(1) : '...';
-    const ioStatus = metrics?.diskIo?.status;
-    const ioVals = metrics?.diskIo?.values;
+  const io = metrics?.diskIo?.values;
+  const diskReadBps = numberOf(readSensor(metrics?.diskIo, io?.readBps?.value));
+  const diskWriteBps = numberOf(readSensor(metrics?.diskIo, io?.writeBps?.value));
+  // Only the real active-time counter; no estimate from throughput when it is missing.
+  const rawActivity = readSensor(metrics?.diskIo, io?.activity?.value);
+  const diskActivity = typeof rawActivity === 'number' ? Math.max(0, Math.min(100, rawActivity)) : rawActivity;
+  const diskActivityVal = numberOf(diskActivity);
 
-    let rKb = '...', wKb = '...', actPct = '...', actVal: number | null = null;
-
-    if (ioStatus === 'OK' && ioVals) {
-      const readVal = ioVals.readBps?.value;
-      const writeVal = ioVals.writeBps?.value;
-      const actV = ioVals.activity?.value;
-
-      if (Number.isFinite(readVal)) rKb = (readVal / 1024).toFixed(0);
-      if (Number.isFinite(writeVal)) wKb = (writeVal / 1024).toFixed(0);
-
-      // Only the real active-time counter; no estimate from throughput when it is missing.
-      if (Number.isFinite(actV)) {
-        actVal = Math.max(0, Math.min(100, actV));
-        actPct = actVal.toFixed(1);
-      }
-    }
-
-    return {
-      diskUse: storageStatus === 'Error' ? 'Erro' : dUse,
-      diskReadKb: ioStatus === 'Error' ? 'Erro' : rKb,
-      diskWriteKb: ioStatus === 'Error' ? 'Erro' : wKb,
-      diskActivityPct: ioStatus === 'Error' ? 'Erro' : actPct,
-      diskActivityVal: actVal,
-      diskStatus: ioStatus
-    };
-  }, [metrics?.storage, metrics?.diskIo]);
-
-  const { rxKb, txKb, netStatus } = useMemo(() => {
-    const status = metrics?.network?.status;
-    const vals = metrics?.network?.values;
-    const r = status === 'OK' && vals && Number.isFinite(vals.rxBps?.value) ? (vals.rxBps.value / 1024).toFixed(0) : (status === 'Error' ? 'Erro' : '...');
-    const tx = status === 'OK' && vals && Number.isFinite(vals.txBps?.value) ? (vals.txBps.value / 1024).toFixed(0) : (status === 'Error' ? 'Erro' : '...');
-    return { rxKb: r, txKb: tx, netStatus: status };
-  }, [metrics?.network]);
+  const rxBps = readSensor(metrics?.network, metrics?.network?.values?.rxBps?.value);
+  const txBps = numberOf(readSensor(metrics?.network, metrics?.network?.values?.txBps?.value));
 
   const { isHealthy, healthFactors } = useMemo(() => {
     const factors: string[] = [];
@@ -195,8 +149,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     if (memPct != null && memPct >= 90) { healthy = false; factors.push(`RAM ${memPct.toFixed(0)}%`); }
     if (diskActivityVal != null && diskActivityVal >= 95) { healthy = false; factors.push(`${t('dashboard.health.disk', 'Disco')} ${diskActivityVal.toFixed(0)}%`); }
 
-    const dUseNum = parseFloat(diskUse);
-    if (!isNaN(dUseNum) && dUseNum >= 90) { healthy = false; factors.push(t('dashboard.health.diskFull', 'C: cheio {n}%').replace('{n}', dUseNum.toFixed(0))); }
+    if (diskUse != null && diskUse >= 90) { healthy = false; factors.push(t('dashboard.health.diskFull', 'C: cheio {n}%').replace('{n}', diskUse.toFixed(0))); }
 
     const errorCount = [metrics?.cpu?.status, metrics?.ram?.status, metrics?.storage?.status, metrics?.network?.status]
       .filter(s => s === 'Error').length;
@@ -208,23 +161,14 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   }, [cpuVal, memPct, diskActivityVal, diskUse, metrics, securityScore, t]);
 
   const junkText = useMemo(() => {
-    if (junkLoading && !junk) return 'Buscando...';
     if (junk?.ok && typeof junk?.bytes === 'number') {
       return `${junk?.truncated ? '≥ ' : ''}${formatBytes(junk.bytes)}`;
     }
     return '--';
-  }, [junk, junkLoading]);
+  }, [junk]);
 
-  const securityText = useMemo(() => {
-    if (securityLoading && securityScore == null) return 'Calculando...';
-    if (securityScore != null) return `${securityScore}/100`;
-    return 'Offline';
-  }, [securityScore, securityLoading]);
-
-  const gpuLoadVal = useMemo(() => {
-    const v = metrics?.gpu?.values?.gpus?.[0]?.utilization?.value;
-    return v != null && Number.isFinite(Number(v)) ? Number(v) : null;
-  }, [metrics?.gpu]);
+  const gpuLoad = readSensor(metrics?.gpu, metrics?.gpu?.values?.gpus?.[0]?.utilization?.value);
+  const gpuLoadVal = numberOf(gpuLoad);
 
   const gpuName = useMemo(() => {
     return metrics?.gpu?.values?.gpus?.[0]?.name || 'GPU';
@@ -237,10 +181,8 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     return v != null && Number.isFinite(Number(v)) ? Number(v).toFixed(0) : null;
   }, [metrics?.temps, metrics?.gpu]);
 
-  const dpcVal = useMemo(() => {
-    const v = metrics?.latency?.values?.dpcsQueued?.value;
-    return v != null && Number.isFinite(Number(v)) ? Number(v) : null;
-  }, [metrics?.latency]);
+  const dpcRate = readSensor(metrics?.latency, metrics?.latency?.values?.dpcsQueued?.value);
+  const dpcVal = numberOf(dpcRate);
 
   const cpuLoadHistory = useSensorHistory(cpuVal, 40, metrics);
   const memPctHistory = useSensorHistory(memPct, 40, metrics);
@@ -251,26 +193,26 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     if (e) e.stopPropagation();
     if (isOptimizingRam) return;
     setIsOptimizingRam(true);
-    setCleanFeedback('Otimizando memória RAM e liberando WorkingSets...');
+    setCleanFeedback(t('dashboard.ram.running', 'Liberando memória RAM...'));
     try {
       if (window.darkhub?.optimizer?.applyTweak) {
         const res = await window.darkhub.optimizer.applyTweak('optimize-ram');
         if (res?.ok) {
           const mbFreed = res?.freedBytes ? Math.round(res.freedBytes / (1024 * 1024)) : 0;
           setCleanFeedback(mbFreed > 0
-            ? `Memória RAM otimizada! (${mbFreed} MB liberados)`
-            : 'Nenhuma RAM adicional pôde ser liberada. O Windows já gerencia a memória.');
+            ? t('dashboard.ram.done', 'Memória RAM liberada: {n} MB.').replace('{n}', String(mbFreed))
+            : t('dashboard.ram.nothing', 'Não havia RAM para liberar. O Windows já gerencia a memória.'));
           addActivity?.({
             type: 'optimization',
-            label: 'Otimização de Memória RAM',
-            sublabel: `${mbFreed} MB liberados (medido)`
+            label: t('dashboard.ram.activity', 'Liberação de memória RAM'),
+            sublabel: t('dashboard.ram.freed', '{n} MB liberados (medido)').replace('{n}', String(mbFreed))
           });
         } else {
-          setCleanFeedback(res?.error ?? 'Falha na otimização de RAM.');
+          setCleanFeedback(res?.error ?? t('dashboard.ram.fail', 'Não foi possível liberar RAM.'));
         }
       }
     } catch (err: any) {
-      setCleanFeedback(err?.message ?? 'Erro ao otimizar RAM');
+      setCleanFeedback(err?.message ?? t('dashboard.ram.fail', 'Não foi possível liberar RAM.'));
     } finally {
       setIsOptimizingRam(false);
       setTimeout(() => setCleanFeedback(null), 4000);
@@ -281,7 +223,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     if (e) e.stopPropagation();
     if (isCleaningJunk) return;
     setIsCleaningJunk(true);
-    setCleanFeedback('Limpando arquivos temporários e cache...');
+    setCleanFeedback(t('dashboard.clean.running', 'Limpando arquivos temporários e cache...'));
     try {
       if (window.darkhub?.optimizer?.applyTweak) {
         const res = await window.darkhub.optimizer.applyTweak('clean-temp');
@@ -301,11 +243,11 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           });
           refreshJunk?.(true);
         } else {
-          setCleanFeedback(res?.error ?? 'Falha na limpeza.');
+          setCleanFeedback(res?.error ?? t('dashboard.clean.fail', 'A limpeza falhou.'));
         }
       }
     } catch (err: any) {
-      setCleanFeedback(err?.message ?? 'Erro na limpeza');
+      setCleanFeedback(err?.message ?? t('dashboard.clean.fail', 'A limpeza falhou.'));
     } finally {
       setIsCleaningJunk(false);
       setTimeout(() => setCleanFeedback(null), 4000);
@@ -317,17 +259,17 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     try {
       const res = await window.darkhub?.optimizer?.createRestorePoint?.();
       if (res?.ok) {
-        setCleanFeedback('Ponto de restauração criado!');
+        setCleanFeedback(t('dashboard.restore.done', 'Ponto de restauração criado.'));
         addActivity?.({
           type: 'system',
-          label: 'Ponto de Restauração Criado',
-          sublabel: 'Proteção do Sistema'
+          label: t('dashboard.restore.done', 'Ponto de restauração criado.').replace(/\.$/, ''),
+          sublabel: t('dashboard.restore.sub', 'Proteção do sistema')
         });
       } else {
-        setCleanFeedback(res?.error ?? 'Falha ao criar ponto');
+        setCleanFeedback(res?.error ?? t('dashboard.restore.fail', 'Não foi possível criar o ponto de restauração.'));
       }
     } catch (e: any) {
-      setCleanFeedback(e?.message ?? 'Erro ao criar ponto');
+      setCleanFeedback(e?.message ?? t('dashboard.restore.fail', 'Não foi possível criar o ponto de restauração.'));
     } finally {
       setQuickActionBusy(null);
       setTimeout(() => setCleanFeedback(null), 4000);
@@ -340,15 +282,15 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       if (window.darkhub?.optimizer?.applyTweak) {
         const res = await window.darkhub.optimizer.applyTweak('repair-windows');
         if (!res?.ok) { setCleanFeedback(res?.error ?? t('dashboard.repairFail', 'O reparo não foi iniciado.')); return; }
-        setCleanFeedback('Processo de reparo SFC/DISM iniciado em nova janela.');
+        setCleanFeedback(t('dashboard.repair.started', 'Reparo SFC/DISM iniciado em uma nova janela.'));
         addActivity?.({
           type: 'optimization',
-          label: 'Reparo do Windows (SFC / DISM)',
-          sublabel: 'Verificação de integridade'
+          label: t('dashboard.repair.activity', 'Reparo do Windows (SFC / DISM)'),
+          sublabel: t('dashboard.repair.sub', 'Verificação de integridade')
         });
       }
     } catch (e: any) {
-      setCleanFeedback(e?.message ?? 'Erro ao iniciar reparo');
+      setCleanFeedback(e?.message ?? t('dashboard.repairFail', 'O reparo não foi iniciado.'));
     } finally {
       setQuickActionBusy(null);
       setTimeout(() => setCleanFeedback(null), 4000);
@@ -399,11 +341,13 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const telemetry = [
     {
       key: 'cpu', icon: Cpu, label: 'CPU Core Load', onClick: () => onNavigate && onNavigate('monitor'),
+      reading: cpuLoad,
       value: cpuVal != null ? <span className={cpuTone}>{cpuVal.toFixed(1)}<span className="text-zinc-500">%</span></span> : null,
       chart: <Sparkline data={cpuLoadHistory} min={0} max={100} color={glacier} height={32} strokeWidth={1.25} />
     },
     {
       key: 'gpu', icon: Monitor, label: gpuName || 'GPU 3D Engine', onClick: () => onNavigate && onNavigate('monitor'),
+      reading: gpuLoad,
       value: gpuLoadVal != null
         ? <span>{gpuLoadVal.toFixed(1)}<span className="text-zinc-500">%</span>{gpuTemp ? <span className="ml-1.5 text-zinc-500">{gpuTemp}°C</span> : null}</span>
         : null,
@@ -411,11 +355,13 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
     },
     {
       key: 'ram', icon: Server, label: t('dashboard.ramInUse', 'RAM em uso'), onClick: handleOptimizeRam, title: t('dashboard.cell.ramFlushTitle', 'Clique para flush imediato de RAM'),
+      reading: memUsage,
       value: memPct != null ? <span className={memTone}>{memPct.toFixed(1)}<span className="text-zinc-500">%</span></span> : null,
       chart: <Sparkline data={memPctHistory} min={0} max={100} color={glacier} height={32} strokeWidth={1.25} />
     },
     {
       key: 'dpc', icon: Activity, label: t('dashboard.dpcRate', 'DPCs por segundo'), onClick: () => onNavigate && onNavigate('monitor'),
+      reading: dpcRate,
       value: dpcVal != null ? <span>{dpcVal}<span className="text-zinc-500"> /s</span></span> : null,
       chart: <Sparkline data={dpcHistory} min={0} max={Math.max(500, ...(dpcHistory || [500]))} color={glacier} height={32} strokeWidth={1.25} />
     }
@@ -494,11 +440,11 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           label={t('dashboard.diskActivity', 'Atividade de disco')}
           title={t('dashboard.cell.diskTitle', 'Clique para abrir as Otimizações de Disco e Sistema')}
           onClick={() => onNavigate && onNavigate('optimizer')}
-          sub={diskStatus === 'OK' && diskReadKb !== '...'
-            ? <>R {diskReadKb}<span className="text-zinc-600">K</span> · W {diskWriteKb}<span className="text-zinc-600">K</span></>
-            : <span className="font-sans">{t('dashboard.checkingDrive', 'Checking C:')}</span>}
+          sub={diskReadBps != null && diskWriteBps != null
+            ? <>R {(diskReadBps / 1024).toFixed(0)}<span className="text-zinc-600">K</span> · W {(diskWriteBps / 1024).toFixed(0)}<span className="text-zinc-600">K</span></>
+            : diskActivity === 'pending' ? <span className="font-sans">{t('dashboard.checkingDrive', 'Checking C:')}</span> : null}
         >
-          <Reading value={diskActivityPct} unit="%" tone={diskTone} />
+          <Reading value={diskActivity} unit="%" tone={diskTone} />
         </MetricCell>
 
         <MetricCell
@@ -506,11 +452,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           label={t('dashboard.network')}
           title={t('dashboard.cell.netTitle', 'Clique para abrir Ferramentas e Diagnóstico de Rede')}
           onClick={() => onNavigate && onNavigate('networktools')}
-          sub={netStatus === 'OK' && rxKb !== '...' ? <>↑ {txKb}<span className="text-zinc-600"> KB/s</span></> : null}
+          sub={txBps != null ? <>↑ {(txBps / 1024).toFixed(0)}<span className="text-zinc-600"> KB/s</span></> : null}
         >
-          {netStatus === 'OK' && rxKb !== '...'
-            ? <span className="text-zinc-50">↓ {rxKb}<span className="ml-0.5 text-[12px] text-zinc-500">KB/s</span></span>
-            : netStatus === 'Error' ? <Reading value="Erro" /> : <Skel w="w-20" />}
+          <Reading value={rxBps} scale={1 / 1024} digits={0} prefix="↓ " unit="KB/s" />
         </MetricCell>
 
         <MetricCell
@@ -523,7 +467,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
             ? <Skel w="w-16" />
             : securityScore != null
               ? <span className={scoreTone}>{securityScore}<span className="text-[12px] text-zinc-500">/100</span></span>
-              : <span className="text-[13px] text-zinc-500 font-sans">{securityText}</span>}
+              : <span className="text-[13px] text-zinc-500 font-sans">{t('dashboard.scoreOffline', 'Indisponível')}</span>}
         </MetricCell>
       </section>
 
@@ -553,7 +497,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-zinc-800/60">
-          {telemetry.map(({ key, icon: Icon, label, onClick, value, chart, title }: any) => (
+          {telemetry.map(({ key, icon: Icon, label, onClick, reading, value, chart, title }: any) => (
             <div
               key={key}
               role="button"
@@ -568,7 +512,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                   <Icon size={13} className="shrink-0 group-hover:text-blue-300 transition-colors" />
                   <span className="truncate">{label}</span>
                 </span>
-                <span className="font-mono text-[13px] text-zinc-50 tabular-nums whitespace-nowrap">{value ?? <Skel w="w-10" h="h-3.5" />}</span>
+                <span className="font-mono text-[13px] text-zinc-50 tabular-nums whitespace-nowrap">{value ?? (reading === 'pending' ? <Skel w="w-10" h="h-3.5" /> : <Reading value={reading} />)}</span>
               </div>
               <div className="mt-2 h-8">{chart}</div>
             </div>
@@ -617,7 +561,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           >
             <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-3.5 border-b border-zinc-800/80">
               <div>
-                <h2 id="dash-sec-title" className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-50">{t('dashboard.securityScoreTitle', 'System Security Score')}</h2>
+                <h2 id="dash-sec-title" className="text-[15px] font-semibold tracking-[-0.002em] text-zinc-50">{t('dashboard.securityScoreTitle', 'System Security Score')}</h2>
                 <p className="dh-help mt-0.5">{t('dashboard.securityScoreSubtitle', 'Native audit with 1-click issue resolution')}</p>
               </div>
               <button type="button" onClick={() => setSecurityOpen(false)} className="dh-btn dh-btn-sm">
@@ -640,8 +584,8 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                   (securityChecks ?? []).map((c: any) => (
                     <div key={c.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-zinc-950/40 transition-colors">
                       <div className="min-w-0">
-                        <div className="text-[12.5px] text-zinc-200 truncate">{c.title}</div>
-                        <div className="text-[11px] text-zinc-500 mt-0.5">Peso no Score: <span className="font-mono">{c.weight}</span> pontos</div>
+                        <div className="text-[12.5px] text-zinc-200 truncate">{t(`dashboard.sec.${c.id}`, c.title)}</div>
+                        <div className="text-[11px] text-zinc-500 mt-0.5">{t('dashboard.sec.weight', 'Vale {n} pontos').replace('{n}', String(c.weight))}</div>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
                         <span className={`flex items-center gap-1.5 text-[11.5px] ${c.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
@@ -661,7 +605,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                     </div>
                   ))
                 ) : securityLoading ? (
-                  <div className="p-3.5 space-y-3" aria-label="Executando auditoria do sistema...">
+                  <div className="p-3.5 space-y-3" aria-label={t('dashboard.sec.running', 'Executando a auditoria do sistema')}>
                     {[0, 1, 2, 3].map(i => (
                       <div key={i} className="flex items-center justify-between">
                         <Skel w="w-48" h="h-3" />
@@ -670,7 +614,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                     ))}
                   </div>
                 ) : (
-                  <p className="px-4 py-6 text-[12.5px] text-zinc-500 text-center">Sem detalhes de auditoria disponíveis.</p>
+                  <p className="px-4 py-6 text-[12.5px] text-zinc-500 text-center">{t('dashboard.sec.none', 'Sem detalhes da auditoria.')}</p>
                 )}
               </div>
 
@@ -678,7 +622,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
                 <span className="dh-help">{t('dashboard.checkGlobalWinSec', 'Check Windows Security Settings?')}</span>
                 <button onClick={handleOpenWindowsSecurity} className="dh-btn dh-btn-sm">
                   <Shield size={13} />
-                  <span>Abrir Central de Segurança do Windows</span>
+                  <span>{t('dashboard.sec.open', 'Abrir a Segurança do Windows')}</span>
                 </button>
               </div>
             </div>
@@ -697,18 +641,21 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <p className="py-5 text-[12.5px] text-zinc-500">{t('dashboard.noActivity', 'No activity recorded yet.')}</p>
         ) : (
           <ul className="divide-y divide-zinc-800/80">
-            {activities.slice(0, 6).map((a: any) => (
+            {activities.slice(0, 6).map((a: any) => {
+              const text = activityText(a, t);
+              return (
               <li key={a.id} className="flex items-center justify-between gap-4 py-2.5">
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="shrink-0">{(activityIcon as any)[a.type] ?? activityIcon.system}</span>
                   <div className="min-w-0">
-                    <span className="block text-[12.5px] text-zinc-200 truncate">{a.label}</span>
-                    {a.sublabel && <span className="block text-[11.5px] text-zinc-500 truncate">{a.sublabel}</span>}
+                    <span className="block text-[12.5px] text-zinc-200 truncate">{text.label}</span>
+                    {text.sublabel && <span className="block text-[11.5px] text-zinc-500 truncate">{text.sublabel}</span>}
                   </div>
                 </div>
-                <span className="shrink-0 text-[11px] text-zinc-500 font-mono whitespace-nowrap">{timeAgo(a.timestamp)}</span>
+                <span className="shrink-0 text-[11px] text-zinc-500 font-mono whitespace-nowrap">{timeAgo(a.timestamp, t)}</span>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>

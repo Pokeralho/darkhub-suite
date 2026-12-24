@@ -46,10 +46,15 @@ import { registerVaultBridgeIPC } from './ipc/vaultBridgeIpc.js'
 import { upgradeWrapperIfWeak, backupVaultFile } from './services/vaultBridge/vaultHardening.js'
 import Logger from './services/LoggerService.js'
 import { runCommand, runPowerShell, runPowerShellJson, stripBom } from './services/PowerShellRunner.js'
+import { createPlainLauncher } from './services/library/launchGame.js'
 import { AutoClickerService } from './services/autoclicker/AutoClickerService.js'
 import { makePointPicker } from './services/autoclicker/PointPicker.js'
 import { HotkeyService } from './services/hotkeys/HotkeyService.js'
-import { wingetOutcome, parseWingetShow, silentInstall, signerMatches, isFetchableUrl } from './services/setup/wingetFallback.js'
+import { parseWingetShow, silentInstall, signerMatches, isFetchableUrl } from './services/setup/wingetFallback.js'
+import { runInstallQueue } from './services/setup/installQueue.js'
+import { describeNetworkAdapters } from './services/setup/hardwareSummary.js'
+import { createArchiveOps } from './services/archive/archiveOps.js'
+import { createVaultAutoLock } from './services/vault/vaultAutoLock.js'
 import { CpuLoadTracker } from './services/CpuLoadTracker.js'
 import HardwareService from './services/HardwareService.js'
 import HardwareHAL from './hal/HardwareHAL.js'
@@ -88,6 +93,7 @@ import { registerConverterIPC } from './ipc/converterIpc.js'
 import { registerKakuganIPC } from './ipc/kakuganIpc.js'
 import { registerHubIPC } from './ipc/hubIpc.js'
 import { registerUpscaleIPC } from './ipc/upscaleIpc.js'
+import { registerYoutubeIPC } from './ipc/youtubeIpc.js'
 import { registerMetadataIPC } from './ipc/metadataIpc.js'
 import { SYSTEM_TAR } from './services/SecureDownload.js'
 import { createFramePacerOverlay, closeFramePacerOverlay, toggleFramePacerOverlay, setOverlayClickThrough, setOverlayConfig, getOverlayStatus } from './services/FramePacerOverlay.js'
@@ -259,7 +265,7 @@ safeRegister('wintools', () => registerWinToolsIPC({ ipcMain, logger: Logger }))
 safeRegister('diskscan', () => registerDiskScanIPC({ ipcMain, dialog, shell, BrowserWindow, logger: Logger }))
 safeRegister('recovery', () => registerRecoveryIPC({ ipcMain, dialog, BrowserWindow, powerSaveBlocker, app, logger: Logger }))
 safeRegister('cleaner', () => registerCleanerIPC({ app, ipcMain, shell, logger: Logger }))
-safeRegister('hwsensors', () => registerHwSensorsIPC({ app, ipcMain, logger: Logger }))
+safeRegister('hwsensors', () => registerHwSensorsIPC({ app, ipcMain, dialog, shell, Notification, getWindow: () => mainWindow, logger: Logger }))
 safeRegister('realtime', () => registerRealtimeIPC({ app, ipcMain, dialog, BrowserWindow, Notification, logger: Logger }))
 safeRegister('code', () => registerCodeRunnerIPC({ ipcMain, logger: Logger }))
 safeRegister('startup', () => registerStartupIPC({ app, ipcMain, logger: Logger }))
@@ -281,6 +287,7 @@ safeRegister('kakugan', () => registerKakuganIPC({
   app, ipcMain, shell, safeStorage, Notification, logger: Logger,
   openPage: (page) => { showMainWindow(); mainWindow?.webContents.executeJavaScript(`location.hash = ${JSON.stringify('#' + page)}`).catch(() => {}) }
 }))
+safeRegister('youtube', () => registerYoutubeIPC({ app, ipcMain, shell, getToolsDir, getFfmpegPath, assertFileAccessGranted, hasFileAccessGrant, logger: Logger }))
 safeRegister('metadata', () => registerMetadataIPC({ ipcMain, assertFileAccessGranted, hasFileAccessGrant, getFfmpegPath, logger: Logger }))
 safeRegister('converter', () => registerConverterIPC({ app, ipcMain, BrowserWindow, session, getSharp, getFfmpegPath, getExiftool, assertFileAccessGrantedMany, assertOutputDirGranted, logger: Logger }))
 
@@ -306,7 +313,16 @@ const LATENCY_CHANNELS = [
   'latency:enableUltra', 'latency:enableUltraStable', 'latency:disableUltra', 'latency:toggleUltra',
   'latency:boostNow', 'latency:launchGameWithProfile'
 ]
+// Without the Guardian (off in Settings, failed or still starting) library games still open, just without their profile.
+const launchWithoutProfile = createPlainLauncher(
+  { app, getLibraryStore, broadcast: broadcastLibraryEvent },
+  () => latencyServiceState
+)
 for (const ch of LATENCY_CHANNELS) {
+  if (ch === 'latency:launchGameWithProfile') {
+    ipcMain.handle(ch, async (_event, payload) => launchWithoutProfile(payload))
+    continue
+  }
   ipcMain.handle(ch, async () => ({
     ok: false,
     error: latencyServiceState === 'disabled' ? 'latency-service-disabled' : 'latency-service-starting'
@@ -577,7 +593,7 @@ function createMainWindow() {
     autoHideMenuBar: true,
     show: false,
     paintWhenInitiallyHidden: true,
-    backgroundColor: '#09090b',
+    backgroundColor: '#0b0a09',
     ...(appIconPath ? { icon: appIconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -1246,6 +1262,7 @@ ipcMain.handle('library:upsertBulk', async (_event, payload) => {
       broadcastLibraryEvent('library:activityLogged', {
         type: 'bulkGamesImported',
         gameName: `${res.count} jogos`,
+        count: res.count,
         timestamp: Date.now()
       })
     }
@@ -1409,6 +1426,17 @@ ipcMain.handle('library:discover', async () => {
   } catch {}
 
   // ── 3. GOG Galaxy ─────────────────────────────────────────────────────────
+  const gogFound = new Set()
+  try {
+    const { listGogGames } = await import('./services/library/gogGames.js')
+    for (const g of await listGogGames({ findExe: scanDirectoryForBestExe })) {
+      gogFound.add(g.dir.toLowerCase())
+      discovered.push({ platform: 'GOG', name: g.name, exePath: g.exePath, workingDir: path.dirname(g.exePath) })
+    }
+  } catch (err) {
+    log.warn('[library] GOG registry lookup failed:', err?.message ?? String(err))
+  }
+  // folders GOG no longer has in the registry (Windows reinstalled, game copied from another PC)
   try {
     const gogDirs = ['C:\\Program Files (x86)\\GOG Galaxy\\Games', 'C:\\GOG Games'];
     for (const dir of gogDirs) {
@@ -1417,6 +1445,7 @@ ipcMain.handle('library:discover', async () => {
         for (const entry of entries) {
           if (!entry.isDirectory()) continue;
           const gameDir = path.join(dir, entry.name);
+          if (gogFound.has(gameDir.toLowerCase())) continue;
           const bestExe = await scanDirectoryForBestExe(gameDir);
           if (bestExe) {
             discovered.push({ platform: 'GOG', name: entry.name, exePath: bestExe, workingDir: path.dirname(bestExe) });
@@ -1842,6 +1871,10 @@ ipcMain.handle('injector:inject', async (_event, payload) => {
 // ============================================================
 // FRAMEPACER IPC HANDLERS
 // ============================================================
+// a limiter that dies on its own (antivirus, crash loop) must show as stopped, with the reason
+FramePacerEngine.on('status', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('framepacer:metrics', FramePacerEngine.getMetrics())
+})
 ipcMain.handle('framepacer:start', async (_event, payload) => {
   return FramePacerEngine.start(payload)
 })
@@ -2153,281 +2186,24 @@ ipcMain.handle('optimizer:applyCpuUnpark', async () => {
 // files:convertImages / convertMedia / convertDocuments / checkLibreOffice / cancelConvert / converterCapabilities:
 // electron/ipc/converterIpc.js (registered with the other features near the top of this file).
 
+const archiveOps = createArchiveOps({ run: runCommand, tar: SYSTEM_TAR })
 ipcMain.handle('files:archiveOperation', async (_event, payload) => {
   const { action, inputFiles, outputArchive, extractDir } = payload ?? {}
   if (action === 'compress') {
     if (!Array.isArray(inputFiles) || inputFiles.length === 0 || !outputArchive) throw new Error('Invalid arguments')
     assertFileAccessGrantedMany(inputFiles, 'arquivo para compactar')
     assertOutputDirGranted(path.dirname(outputArchive), inputFiles)
-    // "--" ends the options and "./" keeps a file called "-x..." or "@other.tar" a plain file name for bsdtar
-    const names = inputFiles.map((f) => path.basename(f)).map((n) => (/^[-@]/.test(n) ? `./${n}` : n))
-    const args = ['-a', '-c', '-f', outputArchive, '--', ...names]
-    const cwd = path.dirname(inputFiles[0])
-    // runCommand only forwards spawnOptions: a top-level cwd was ignored and tar looked for the names in the
-    // app's own folder
-    const { code, stderr } = await runCommand(SYSTEM_TAR, args, { spawnOptions: { cwd }, timeoutMs: 10 * 60 * 1000 })
-    if (code !== 0) throw new Error(stderr || `tar exited with code ${code}`)
-    return { ok: true, outputArchive }
+    return archiveOps.compress(inputFiles, outputArchive)
   } else if (action === 'extract') {
     if (!Array.isArray(inputFiles) || inputFiles.length === 0 || !extractDir) throw new Error('Invalid arguments')
-    assertFileAccessGranted(inputFiles[0], 'arquivo compactado')
+    assertFileAccessGrantedMany(inputFiles, 'arquivo compactado')
     assertOutputDirGranted(extractDir, inputFiles)
-    await fs.mkdir(extractDir, { recursive: true })
-    const args = ['-x', '-f', inputFiles[0], '-C', extractDir]
-    const { code, stderr } = await runCommand(SYSTEM_TAR, args, { timeoutMs: 10 * 60 * 1000 })
-    if (code !== 0) throw new Error(stderr || `tar exited with code ${code}`)
-    return { ok: true, extractDir }
+    return archiveOps.extract(inputFiles, extractDir)
   }
   throw new Error('Invalid action')
 })
 
-ipcMain.handle('youtube:getVideoInfo', async (_event, payload) => {
-  try {
-    const url = typeof payload === 'string' ? payload : payload?.url
-    const cookiesPath = typeof payload === 'object' ? payload?.cookiesPath : null
-    const cookiesFromBrowserRaw = typeof payload === 'object' ? payload?.cookiesFromBrowser : null
-    const userAgentRaw = typeof payload === 'object' ? payload?.userAgent : null
-    const clientRaw = typeof payload === 'object' ? payload?.client : null
-    if (typeof url !== 'string' || url.trim().length === 0) throw new Error('Missing URL')
-    // yt-dlp also writes the cookie jar back on exit, so require a dialog grant as youtube:download does.
-    if (typeof cookiesPath === 'string' && cookiesPath.trim().length) {
-      assertFileAccessGranted(cookiesPath, 'arquivo de cookies')
-    }
-
-    const toolsDir = await getToolsDir()
-    const ffmpegPath = await getFfmpegPath()
-    const ffmpegLocation = typeof ffmpegPath === 'string' && fsRaw.existsSync(ffmpegPath)
-      ? path.dirname(ffmpegPath)
-      : (fsRaw.existsSync(path.join(toolsDir, 'ffmpeg.exe')) ? toolsDir : null)
-    let ytDlpError = null
-
-    try {
-      const { ensureYtDlp, runYtDlp } = await getYtDlpTools()
-      const ytdlpPath = await ensureYtDlp(toolsDir, process.platform)
-
-      const buildArgs = (clientType, isPlaylistCheck = false) => {
-        const args = ['-J', '--no-warnings']
-        if (!isPlaylistCheck) args.push('--flat-playlist')
-        if (ffmpegLocation && fsRaw.existsSync(ffmpegLocation)) args.push('--ffmpeg-location', ffmpegLocation)
-        if (typeof cookiesPath === 'string' && cookiesPath.trim().length) {
-          args.push('--cookies', cookiesPath)
-        } else if (typeof cookiesFromBrowserRaw === 'string' && cookiesFromBrowserRaw.trim().length) {
-          args.push('--cookies-from-browser', cookiesFromBrowserRaw.trim().slice(0, 80))
-        }
-        if (typeof userAgentRaw === 'string' && userAgentRaw.trim().length) {
-          args.push('--add-headers', `User-Agent:${userAgentRaw.trim().slice(0, 300)}`)
-        }
-        const client = clientType || (typeof clientRaw === 'string' && clientRaw.trim().length ? clientRaw.trim() : 'android,web')
-        args.push('--extractor-args', `youtube:player_client=${client}`)
-        args.push('--', String(url))
-        return args
-      }
-
-      let res = await runYtDlp(ytdlpPath, buildArgs(), { timeoutMs: 45000 })
-
-      if (res.code !== 0 && (res.stderr?.includes('Sign in') || res.stderr?.includes('bot') || res.stderr?.includes('403'))) {
-        res = await runYtDlp(ytdlpPath, buildArgs('ios,android'), { timeoutMs: 45000 })
-      }
-
-      if (res.code !== 0) throw new Error(res.stderr || 'yt-dlp failed')
-      const data = JSON.parse(res.stdout)
-
-      const isPlaylist = data._type === 'playlist' || (Array.isArray(data.entries) && data.entries.length > 1)
-      if (isPlaylist) {
-        const entries = Array.isArray(data.entries) ? data.entries : []
-        return {
-          isPlaylist: true,
-          title: data.title || 'Playlist do YouTube',
-          author: data.uploader ?? data.channel ?? data.channel_title ?? 'YouTube Playlist',
-          thumbnail: data.thumbnails?.[0]?.url || entries[0]?.thumbnails?.[0]?.url || '',
-          itemCount: entries.length || data.playlist_count || 0,
-          entries: entries.slice(0, 100).map((e) => ({
-            id: e.id,
-            title: e.title || 'Faixa',
-            duration: e.duration || 0,
-            uploader: e.uploader || e.channel || ''
-          })),
-          extractor: 'yt-dlp'
-        }
-      }
-
-      const formats = Array.isArray(data.formats) ? data.formats : []
-      return {
-        isPlaylist: false,
-        title: data.title,
-        author: data.uploader ?? data.channel ?? '',
-        thumbnail: data.thumbnail,
-        duration: data.duration ?? 0,
-        viewCount: data.view_count ?? 0,
-        extractor: 'yt-dlp',
-        formats: formats
-          .filter((f) => f && f.format_id)
-          .map((f) => ({
-            id: String(f.format_id),
-            ext: f.ext,
-            acodec: f.acodec,
-            vcodec: f.vcodec,
-            resolution: f.resolution ?? (f.width && f.height ? `${f.width}x${f.height}` : null),
-            fps: f.fps ?? null,
-            abr: f.abr ?? null,
-            vbr: f.vbr ?? null,
-            filesize: f.filesize ?? f.filesize_approx ?? null,
-            formatNote: f.format_note ?? null
-          }))
-      }
-    } catch (err) {
-      ytDlpError = err?.message ?? String(err)
-    }
-
-    throw new Error(`yt-dlp falhou: ${ytDlpError}`)
-  } catch (err) {
-    log.warn('youtube:getVideoInfo failed', err?.message ?? String(err))
-    throw new Error(`Erro ao obter informações do vídeo/playlist: ${err.message}`)
-  }
-})
-
-ipcMain.handle('youtube:download', async (event, payload) => {
-  const {
-    url,
-    outputDir,
-    formatId,
-    mode,
-    cookiesPath,
-    cookiesFromBrowser,
-    userAgent,
-    client,
-    sleepIntervalSec,
-    downloadEntirePlaylist,
-    embedThumbnail = true,
-    embedMetadata = true,
-    extra = {}
-  } = payload
-  if (!url || !outputDir) throw new Error('Missing URL or output directory')
-  assertFileAccessGranted(outputDir, 'pasta de destino')
-  if (typeof cookiesPath === 'string' && cookiesPath.trim().length) {
-    assertFileAccessGranted(cookiesPath, 'arquivo de cookies')
-  }
-
-  try {
-    const toolsDir = await getToolsDir()
-    const { ensureYtDlp, runYtDlp } = await getYtDlpTools()
-    const ytdlpPath = await ensureYtDlp(toolsDir, process.platform)
-    const ffmpegPath = await getFfmpegPath()
-    const ffmpegLocation = typeof ffmpegPath === 'string' && fsRaw.existsSync(ffmpegPath)
-      ? path.dirname(ffmpegPath)
-      : (fsRaw.existsSync(path.join(toolsDir, 'ffmpeg.exe')) ? toolsDir : null)
-
-    const { buildExtraArgs } = await import('./services/ytdlpOptions.js')
-    const extraOpts = { ...(extra && typeof extra === 'object' ? extra : {}) }
-    if (extraOpts.skipDownloaded) extraOpts.archivePath = path.join(app.getPath('userData'), 'ytdlp-archive.txt')
-    else delete extraOpts.archivePath
-    const { args: extraArgs, container } = buildExtraArgs(extraOpts, String(mode || '').startsWith('audio-'))
-
-    const isPlaylistMode = downloadEntirePlaylist === true
-    const template = isPlaylistMode
-      ? '%(playlist_title,playlist)s/%(playlist_index)02d - %(title).180B.%(ext)s'
-      : '%(title).180B.%(ext)s'
-
-    const args = [
-      '--no-warnings',
-      '-P', outputDir,
-      '-o', template,
-      '--no-mtime',
-      '--retries', '10',
-      '--fragment-retries', '10',
-      '--concurrent-fragments', '4'
-    ]
-
-    if (ffmpegLocation && fsRaw.existsSync(ffmpegLocation)) {
-      args.push('--ffmpeg-location', ffmpegLocation)
-    }
-
-    if (downloadEntirePlaylist === false) {
-      args.push('--no-playlist')
-    }
-
-    if (embedMetadata) args.push('--embed-metadata')
-    if (embedThumbnail) args.push('--embed-thumbnail')
-
-    if (typeof cookiesPath === 'string' && cookiesPath.trim().length) {
-      await fs.access(cookiesPath)
-      args.push('--cookies', cookiesPath)
-    } else if (typeof cookiesFromBrowser === 'string' && cookiesFromBrowser.trim().length) {
-      args.push('--cookies-from-browser', cookiesFromBrowser.trim().slice(0, 80))
-    }
-    if (typeof userAgent === 'string' && userAgent.trim().length) {
-      args.push('--add-headers', `User-Agent:${userAgent.trim().slice(0, 300)}`)
-    }
-
-    const clientType = typeof client === 'string' && client.trim().length ? client.trim().slice(0, 40) : 'android,web'
-    args.push('--extractor-args', `youtube:player_client=${clientType}`)
-
-    const sleepSec = Number(sleepIntervalSec)
-    if (Number.isFinite(sleepSec) && sleepSec > 0) {
-      const s = Math.max(1, Math.min(20, Math.trunc(sleepSec)))
-      args.push('--sleep-interval', String(s), '--max-sleep-interval', String(s))
-    }
-
-    if (mode === 'audio-mp3') {
-      args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0')
-    } else if (mode === 'audio-wav') {
-      args.push('-x', '--audio-format', 'wav')
-    } else if (mode === 'audio-flac') {
-      args.push('-x', '--audio-format', 'flac')
-    } else if (mode === 'audio-m4a') {
-      args.push('-x', '--audio-format', 'm4a')
-    } else if (mode === 'audio-opus') {
-      args.push('-x', '--audio-format', 'opus')
-    } else if (mode === 'video-4k') {
-      args.push('-f', 'bestvideo[height>=2160]+bestaudio/bestvideo+bestaudio/best', '--merge-output-format', 'mp4')
-    } else if (mode === 'video-1440p') {
-      args.push('-f', 'bestvideo[height<=1440]+bestaudio/bestvideo+bestaudio/best', '--merge-output-format', 'mp4')
-    } else if (mode === 'video-1080p') {
-      args.push('-f', 'bv*[height<=1080]+ba/b[height<=1080]/best', '--merge-output-format', 'mp4')
-    } else if (mode === 'video-720p') {
-      args.push('-f', 'bv*[height<=720]+ba/b[height<=720]/best', '--merge-output-format', 'mp4')
-    } else if (mode === 'video-480p') {
-      args.push('-f', 'bv*[height<=480]+ba/b[height<=480]/best', '--merge-output-format', 'mp4')
-    } else if (typeof formatId === 'string' && formatId.trim().length) {
-      args.push('-f', `${formatId.trim()}+bestaudio/best`, '--merge-output-format', 'mp4')
-    } else {
-      args.push('-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bestvideo+bestaudio/best', '--merge-output-format', 'mp4')
-    }
-
-    for (let i = 0; i < args.length; i++) if (args[i] === '--merge-output-format') args[i + 1] = container
-    args.push(...extraArgs)
-    args.push('--', String(url))
-
-    const { code, stderr, canceled } = await runYtDlp(ytdlpPath, args, {
-      timeoutMs: 60 * 60 * 1000,
-      track: true,
-      onProgress: (prog) => {
-        try {
-          if (!event.sender.isDestroyed()) {
-            event.sender.send('youtube:downloadProgress', prog)
-          }
-        } catch {}
-      }
-    })
-
-    if (canceled) return { ok: false, canceled: true }
-    if (code !== 0) throw new Error(stderr || 'Download via yt-dlp falhou.')
-    return { ok: true, msg: isPlaylistMode ? 'Playlist baixada e convertida com sucesso!' : 'Download concluído com sucesso.' }
-  } catch (err) {
-    log.warn('youtube:download failed', err?.message ?? String(err))
-    throw new Error(`Download falhou: ${err.message}`)
-  }
-})
-
-ipcMain.handle('youtube:cancel', async () => {
-  try {
-    const { cancelActiveYtDlp } = await import('./ytdlp.js')
-    const stopped = cancelActiveYtDlp()
-    return { ok: true, stopped }
-  } catch (err) {
-    return { ok: false, error: err?.message ?? String(err) }
-  }
-})
+// youtube:*: electron/ipc/youtubeIpc.js
 
 ipcMain.handle('ocr:extractText', async (_event, payload) => {
   const imagePath = typeof payload === 'string' ? payload : payload?.imagePath
@@ -2486,34 +2262,20 @@ const vaultFilePath = () => path.join(app.getPath('userData'), 'vault.dhv')
 let vaultUnlocked = false
 let vaultKey = null
 let vaultData = null
-let vaultAutoLockMinutes = 10
-let vaultLockTimer = null
 
-function setVaultAutoLockMinutes(value) {
-  const n = Number(value)
-  if (!Number.isFinite(n)) return
-  vaultAutoLockMinutes = Math.max(0, Math.min(240, Math.trunc(n)))
-  scheduleVaultAutoLock()
-}
-
-function clearVaultAutoLock() {
-  if (vaultLockTimer) {
-    clearTimeout(vaultLockTimer)
-    vaultLockTimer = null
+const vaultAutoLock = createVaultAutoLock({
+  isUnlocked: () => vaultUnlocked,
+  onExpire: () => lockVault('idle'),
+  load: async () => (await (await import('./configManager.js')).loadConfig()).app?.vaultAutoLockMinutes,
+  save: async (minutes) => {
+    const { loadConfig: loadPersistedConfig, saveConfig } = await import('./configManager.js')
+    const current = await loadPersistedConfig()
+    await saveConfig({ ...current, app: { ...current.app, vaultAutoLockMinutes: minutes } })
   }
-}
-
-function scheduleVaultAutoLock() {
-  clearVaultAutoLock()
-  if (!vaultUnlocked) return
-  if (!vaultAutoLockMinutes) return
-  vaultLockTimer = setTimeout(() => {
-    lockVault()
-  }, vaultAutoLockMinutes * 60 * 1000)
-}
+})
 
 function touchVault() {
-  scheduleVaultAutoLock()
+  vaultAutoLock.touch()
 }
 
 async function vaultFileExists() {
@@ -2557,13 +2319,17 @@ let vaultUnlockedVia = null
 // Bumped whenever the data key is replaced, so queued writes never use a stale key.
 let vaultKeyGen = 0
 
-function lockVault() {
+function lockVault(reason = 'user') {
   const oldKey = vaultKey
   vaultUnlocked = false
   vaultKey = null
   vaultData = null
   vaultUnlockedVia = null
-  clearVaultAutoLock()
+  vaultAutoLock.stop()
+  if (oldKey) {
+    // the open screen must stop showing the entries, whoever locked the vault (timer, extension, import)
+    for (const w of BrowserWindow.getAllWindows()) { try { w.webContents.send('vault:locked', { reason }) } catch { /* closing */ } }
+  }
   // Wipe the data key from memory. Not at once: a save already queued (persistVaultData) or a recovery wrapper being
   // built (scrypt) captured this Buffer before the lock and still has to use it, and a zeroed key would seal the vault
   // with zeros. After the queued writes drain plus a grace period nothing can still hold it.
@@ -2607,7 +2373,7 @@ async function loadVaultUsingWrapper(wrapper, password) {
   vaultKey = vk
   vaultData = data
   vaultUnlockedVia = wrapper
-  scheduleVaultAutoLock()
+  touchVault()
   return { file, data }
 }
 
@@ -2632,12 +2398,12 @@ async function persistVaultData() {
 
 ipcMain.handle('vault:status', async () => {
   const initialized = await vaultFileExists()
-  return { initialized, locked: !vaultUnlocked, autoLockMinutes: vaultAutoLockMinutes, unlockedVia: vaultUnlocked ? vaultUnlockedVia : null }
+  await vaultAutoLock.ready()
+  return { initialized, locked: !vaultUnlocked, autoLockMinutes: vaultAutoLock.minutes, autoLockSaved: vaultAutoLock.saved, unlockedVia: vaultUnlocked ? vaultUnlockedVia : null }
 })
 
 ipcMain.handle('vault:setAutoLockMinutes', async (_event, minutes) => {
-  setVaultAutoLockMinutes(minutes)
-  return { ok: true }
+  return vaultAutoLock.set(minutes)
 })
 
 ipcMain.handle('vault:init', async (_event, payload) => {
@@ -2777,6 +2543,10 @@ ipcMain.handle('vault:update', async (_event, payload) => {
   const entries = vaultData.entries ?? []
   const idx = entries.findIndex((e) => e.id === id)
   if (idx === -1) return { ok: false, error: 'Not found' }
+
+  if ((payload?.site != null && !String(payload.site).trim()) || (payload?.username != null && !String(payload.username).trim()) || payload?.password === '') {
+    return { ok: false, error: 'Missing fields' }
+  }
 
   const current = entries[idx]
   const next = {
@@ -3463,12 +3233,6 @@ process.on('unhandledRejection', (reason) => {
   log.error('unhandledRejection', reason?.stack ?? reason?.message ?? String(reason))
 })
 
-const WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/;
-
-function isValidWingetId(id) {
-  return typeof id === 'string' && WINGET_ID_RE.test(id.trim());
-}
-
 // Open-source apps published only as GitHub releases (not on winget). Allow-listed repos only: the renderer sends
 // "gh:<owner>/<repo>" and nothing else is ever downloaded. The MSI must match the SHA-256 digest GitHub publishes.
 const GITHUB_RELEASE_APPS = new Set([
@@ -3499,7 +3263,8 @@ async function installGithubReleaseMsi(repo, progress) {
       p.on('close', resolve)
       p.on('error', () => resolve(-1))
     })
-    if (code !== 0 && code !== 3010) throw new Error(`msiexec terminou com código ${code}`)
+    if (![0, 3010, 1641].includes(code)) throw new Error(`msiexec terminou com código ${code}`)
+    return code === 0 ? 'ok' : 'reboot'
   } finally {
     await staging.cleanup()
   }
@@ -3540,6 +3305,7 @@ async function installFromOfficialUrl(id, progress) {
       p.on('error', () => resolve(-1))
     })
     if (![0, 3010, 1641].includes(code)) throw new Error(`o instalador terminou com código ${code}`)
+    return code === 0 ? 'ok' : 'reboot'
   } finally {
     await staging.cleanup()
   }
@@ -3551,27 +3317,6 @@ ipcMain.handle('setup:installWinget', async (event, appIds) => {
   const progress = (msg) => {
     try { if (!event.sender.isDestroyed()) event.sender.send('setup:installProgress', msg) } catch {}
   };
-
-  const ghIds = appIds.map((id) => String(id ?? '').trim()).filter((id) => id.startsWith('gh:') && GITHUB_RELEASE_APPS.has(id.slice(3)));
-  const validIds = appIds.map((id) => String(id ?? '').trim()).filter(isValidWingetId);
-  const rejectedCount = appIds.length - validIds.length - ghIds.length;
-  if (validIds.length === 0 && ghIds.length === 0) return { ok: false, error: 'Nenhum ID de aplicativo válido informado' };
-  if (rejectedCount > 0) {
-    progress(`[AppStore] ${rejectedCount} ID(s) inválido(s) foram ignorados.`);
-  }
-
-  progress(`[AppStore] Iniciando fila de ${validIds.length + ghIds.length} aplicativos...`);
-
-  for (const id of ghIds) {
-    const repo = id.slice(3)
-    progress(`[AppStore] Preparando: ${repo} (GitHub)...`)
-    try {
-      await installGithubReleaseMsi(repo, progress)
-      progress(`[AppStore] ${repo} instalado com sucesso!`)
-    } catch (err) {
-      progress(`[AppStore] FALHA: ${repo}: ${err?.message ?? err}`)
-    }
-  }
 
   const runWinget = (args) => new Promise((resolve) => {
     let text = ''
@@ -3590,32 +3335,13 @@ ipcMain.handle('setup:installWinget', async (event, appIds) => {
     p.on('error', (e) => resolve({ code: -1, text: String(e?.message ?? e) }))
   })
 
-  for (const id of validIds) {
-    progress(`[AppStore] Preparando: ${id}...`);
-    // ids without a dot are Microsoft Store products (e.g. WhatsApp); they need the Store
-    const store = !id.includes('.')
-    const r = await runWinget(['install', '-e', '--id', id, '--source', store ? 'msstore' : 'winget', '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity'])
-    let outcome = wingetOutcome(r.code, r.text)
-
-    if (outcome === 'hash') {
-      progress(`[AppStore] O fabricante trocou o instalador de ${id} antes do catálogo do winget ser atualizado. Baixando do endereço oficial e conferindo a assinatura digital...`)
-      try {
-        await installFromOfficialUrl(id, progress)
-        outcome = 'ok'
-      } catch (err) {
-        progress(`[AppStore] ${id}: ${err?.message ?? err}`)
-      }
-    }
-
-    if (outcome === 'ok') progress(`[AppStore] ${id} instalado com sucesso!`)
-    else if (outcome === 'installed') progress(`[AppStore] ${id} já está instalado e atualizado.`)
-    else if (outcome === 'store') progress(`[AppStore] FALHA: ${id} vem da Microsoft Store, que não está disponível neste Windows. Instale a Loja (Pós-Formatação > Restaurar componentes) ou baixe o app no site oficial.`)
-    else if (outcome === 'notFound') progress(`[AppStore] FALHA: ${id} não existe mais no catálogo do winget.`)
-    else progress(`[AppStore] FALHA: não foi possível instalar ${id} (winget ${r.code ? '0x' + (r.code >>> 0).toString(16).toUpperCase() : 'erro'}).`)
-  }
-
-  progress(`[AppStore] Fila concluída!`);
-  return { ok: true };
+  return runInstallQueue(appIds, {
+    isGithubApp: (repo) => GITHUB_RELEASE_APPS.has(repo),
+    installGithub: (repo) => installGithubReleaseMsi(repo, progress),
+    installFromOfficialUrl: (id) => installFromOfficialUrl(id, progress),
+    runWinget,
+    progress
+  })
 })
 
 ipcMain.handle('setup:detectHardware', async () => {
@@ -3637,7 +3363,7 @@ ipcMain.handle('setup:detectHardware', async () => {
       baseboard: { product: baseboard.model || 'Desconhecido', manufacturer: baseboard.manufacturer || 'Desconhecido' },
       ram: mem.map(m => ({ manufacturer: m.manufacturer, size: m.size, type: m.type, clock: m.clockSpeed })),
       disks: diskLayout.map(d => ({ name: d.name, type: d.type, size: d.size, interface: d.interfaceType })),
-      network: network.filter(n => !n.virtual).map(n => ({ model: n.speed ? 'Gigabit' : 'Padrão', mac: n.mac, type: n.type })),
+      network: describeNetworkAdapters(network),
       audio: audio.map(a => ({ name: a.name || a.manufacturer, manufacturer: a.manufacturer })),
       bluetooth: bluetooth.map(b => ({ name: b.name, manufacturer: b.manufacturer }))
     };
@@ -3713,7 +3439,8 @@ app.whenReady().then(async () => {
         latencyServiceState = 'failed'
         for (const ch of LATENCY_CHANNELS) {
           try { ipcMain.removeHandler(ch) } catch {}
-          ipcMain.handle(ch, async () => ({ ok: false, error: 'latency-service-failed' }))
+          if (ch === 'latency:launchGameWithProfile') ipcMain.handle(ch, async (_event, payload) => launchWithoutProfile(payload))
+          else ipcMain.handle(ch, async () => ({ ok: false, error: 'latency-service-failed' }))
         }
       }
     }

@@ -240,7 +240,7 @@
  },
  "op:networkExtreme": {
   "kind": "op",
-  "title": "Pilha TCP: RSC desligado, RSS ligado, timestamps off",
+  "title": "Pilha TCP: RSC desligado, RSS ligado",
   "risk": "medium",
   "securityRelated": false,
   "reversible": true,
@@ -693,6 +693,12 @@
  "tweak:fastKeyboardRepeat": {
   "kind": "tweak",
   "title": "Repetição de teclado mais rápida",
+  "risk": "low",
+  "securityRelated": false
+ },
+ "tweak:globalTimer": {
+  "kind": "tweak",
+  "title": "Timer global (Windows 11)",
   "risk": "low",
   "securityRelated": false
  },

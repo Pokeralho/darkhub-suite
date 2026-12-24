@@ -2,8 +2,8 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from
 import { Server, Key, Route, Code, ShieldCheck, Terminal, FolderOpen, X, Plus, LayoutTemplate, Radio, AlertTriangle, Search, Settings, FileCode, Usb } from '../components/icons';
 import PageHeader from '../components/ui/PageHeader';
 import { useI18n } from '../i18n/I18nProvider';
-import type { SshAuthPrompt, SshHostKeyPrompt, SshVaultState } from '../global';
-import HostsView, { useConnect } from '../components/ssh/HostsView';
+import type { SshHost, SshAuthPrompt, SshHostKeyPrompt, SshVaultState } from '../global';
+import HostsView, { PasswordPrompt, useConnect } from '../components/ssh/HostsView';
 import KeychainView, { KnownHostsView, HostKeyPrompt } from '../components/ssh/KeychainView';
 import SnippetsView, { SnippetRunnerPanel } from '../components/ssh/SnippetsView';
 import TunnelsView from '../components/ssh/TunnelsView';
@@ -67,12 +67,15 @@ function TerminalTabView({ tab, vault, visible, reload }: { tab: TermTab; vault:
   };
   const [runner, setRunner] = useState(false);
   const [splitPick, setSplitPick] = useState<'row' | 'col' | null>(null);
+  const [askPw, setAskPw] = useState<{ host: SshHost; direction: 'row' | 'col' } | null>(null);
   const targets = tab.broadcast ? tab.panes.filter((p) => p.status === 'connected').map((p) => p.sessionId) : null;
   const settings = vault.settings.terminal;
   const themeOf = (hostId: string) => vault.hosts.find((h) => h.id === hostId)?.themeId ?? settings.defaultThemeId;
   const split = (direction: 'row' | 'col', hostId: string) => {
     const h = vault.hosts.find((x) => x.id === hostId);
-    if (h) openTerminal(h.id, h.label, tab.id, direction);
+    // a host without a saved credential needs its password typed, as when it is opened in a new tab
+    if (h && !vault.credentials.some((c) => c.id === h.credentialId)) setAskPw({ host: h, direction });
+    else if (h) openTerminal(h.id, h.label, tab.id, direction);
     setSplitPick(null);
   };
   useEffect(() => {
@@ -126,6 +129,7 @@ function TerminalTabView({ tab, vault, visible, reload }: { tab: TermTab; vault:
         {runner ? <SnippetRunnerPanel vault={vault} sessionIds={targets?.length ? targets : [tab.activePane]} onClose={() => setRunner(false)} /> : null}
       </div>
       {splitPick ? <QuickConnect vault={vault} onClose={() => setSplitPick(null)} onPick={(id) => split(splitPick, id)} /> : null}
+      {askPw ? <PasswordPrompt host={askPw.host} onCancel={() => setAskPw(null)} onSubmit={(pw) => { openTerminal(askPw.host.id, askPw.host.label, tab.id, askPw.direction, pw); setAskPw(null); }} /> : null}
     </div>
   );
 }
@@ -212,20 +216,23 @@ export default function SshClient() {
           <button type="button" className="dh-btn" onClick={() => setQuick(true)} title="Ctrl+Shift+T"><Plus size={14} />{t('ssh.quick.button', 'Conexão rápida')}</button>
         </>} />
 
-      <ScrollRow className="-mt-3 mb-3" innerClassName="items-center gap-1 border-b border-zinc-900">
-        <button type="button" onClick={() => setActive('vault')} className={`flex items-center gap-1.5 h-8 px-3 text-[12.5px] border-b-2 shrink-0 ${store.active === 'vault' ? 'border-blue-400 text-zinc-50' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}><Server size={13} />{t('ssh.tab.vault', 'Cofre')}</button>
+      <ScrollRow role="tablist" ariaLabel={t('ssh.tab.list', 'Abas abertas')} className="-mt-3 mb-3" innerClassName="items-center gap-1 border-b border-zinc-900">
+        <button type="button" role="tab" aria-selected={store.active === 'vault'} onClick={() => setActive('vault')} className={`flex items-center gap-1.5 h-8 px-3 text-[12.5px] border-b-2 shrink-0 ${store.active === 'vault' ? 'border-blue-400 text-zinc-50' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}><Server size={13} />{t('ssh.tab.vault', 'Cofre')}</button>
         {store.tabs.map((tb) => {
           const title = tb.kind === 'terminal' ? (tb.panes.length > 1 ? `${tb.panes[0].title} +${tb.panes.length - 1}` : tb.panes[0]?.title) : tb.title;
           const live = tb.kind === 'terminal' && tb.panes.some((p) => p.status === 'connected');
           return (
-            <div key={tb.id} className={`group flex items-center gap-1.5 h-8 pl-3 pr-1.5 text-[12.5px] border-b-2 cursor-pointer shrink-0 ${store.active === tb.id ? 'border-blue-400 text-zinc-50' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}
-              onClick={() => setActive(tb.id)} onAuxClick={(e) => { if (e.button === 1) requestClose(tb.id); }} title={tb.kind === 'editor' ? `${tb.hostLabel}:${tb.path}` : undefined}>
+            <div key={tb.id} role="presentation" className={`group flex items-center h-8 pr-1.5 text-[12.5px] border-b-2 shrink-0 ${store.active === tb.id ? 'border-blue-400 text-zinc-50' : 'border-transparent text-zinc-400 hover:text-zinc-200'}`}
+              onAuxClick={(e) => { if (e.button === 1) requestClose(tb.id); }}>
+              <button type="button" role="tab" aria-selected={store.active === tb.id} onClick={() => setActive(tb.id)} className="flex items-center gap-1.5 h-full pl-3 pr-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-blue-400/60"
+                title={tb.kind === 'editor' ? `${tb.hostLabel}:${tb.path}` : undefined}>
               {tb.kind === 'terminal' ? (tb.panes[0]?.kind === 'serial' ? <Usb size={13} /> : <Terminal size={13} />) : tb.kind === 'sftp' ? <FolderOpen size={13} /> : <FileCode size={13} />}
               {tb.kind === 'terminal' ? <span className={`w-1.5 h-1.5 rounded-full ${live ? 'bg-emerald-400' : 'bg-zinc-600'}`} /> : null}
               <span className="max-w-[160px] truncate font-mono">{title}</span>
               {tb.kind === 'editor' && tb.dirty ? <span className="w-1.5 h-1.5 rounded-full bg-amber-400" title={t('ssh.ed.unsaved', 'não salvo')} /> : null}
               {tb.kind === 'terminal' && tb.broadcast ? <Radio size={12} className="text-amber-300" /> : null}
-              <button type="button" className="ml-1 text-zinc-600 hover:text-zinc-200" onClick={(e) => { e.stopPropagation(); requestClose(tb.id); }}><X size={12} /></button>
+              </button>
+              <button type="button" aria-label={t('ssh.tab.close', 'Fechar {n}').replace('{n}', title ?? '')} className="p-1 text-zinc-600 hover:text-zinc-200" onClick={() => requestClose(tb.id)}><X size={12} /></button>
             </div>
           );
         })}

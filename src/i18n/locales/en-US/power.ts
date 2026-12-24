@@ -46,7 +46,7 @@ const dict: Record<string, string> = {
   "ovle.group.cost": "Energy cost*",
   "pwr.title": "Power, efficiency and cost",
   "pwr.waiting": "Waiting for the advanced sensors. Turn them on in the temperatures tab.",
-  "pwr.help": "Direct GPU, CPU and RAM readings, plus PSU and cost estimates. Anything with * is estimated or derived; what the card or driver does not expose shows as — (never zero).",
+  "pwr.help": "Direct GPU, CPU and RAM readings, plus PSU and cost estimates. Anything with * is estimated or derived; what the card or driver does not expose shows as \"--\" (never zero).",
   "pwr.reset": "Reset energy",
   "pwr.resetHelp": "Zeroes the accumulated energy (kJ) and the session averages",
   "pwr.usage": "Usage",

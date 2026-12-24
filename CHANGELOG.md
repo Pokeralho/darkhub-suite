@@ -6,6 +6,109 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Anteiku** in the DarkHub services: the hosting of Discord bots (console, files, backups, GitHub, plans) inside the
+  app, with a sign-in of its own. Payment opens in the browser.
+- Settings: start with Windows already as administrator, as the Electron edition did, only if you turn it on.
+- Community translations cover every text, and the template no longer brings about a thousand unused ones.
+- RizeTune and Kalkan-RS in Post-Install, and a tip on the dashboard only for PCs with the Kalkan Aura LCD 240 display.
+
+### Changed
+- **DarkHub 1.0.0 in native Rust** (`rust/`), without Electron. It installs as an update of the Electron edition, from
+  its own update button: it replaces the program and keeps settings, shortcuts, start with Windows and paired browsers.
+  The password vault opens with the same master password. What still differs is in `rust/PARITY.md`.
+- **Movement** across the native edition: pages and cards arrive in turn, the light of the menu and of the tabs slides to
+  what you chose, dialogs and lists open from their place and close quickly, sections fold, buttons give in. It follows
+  Windows' "Animation effects" setting and draws nothing while still. New check boxes, option chips and loading sign.
+- DarkOS: the ISO download goes on from where it stopped, "Apply all" follows the search and says how many of each kind,
+  and the page stays on screen while it is read again. Presets: opening a package brings it into view, an update shows
+  what changes first, and a preset of your PC no longer needs a GitHub user.
+
+### Fixed
+- Real time says when it has nothing to compare files with, and turns the threat lists on. A Windows notification tells of
+  each threat, the history survives closing the app, and trusted files can be removed. "Close" rules ask first.
+- Dashboard: firewall, UAC and Windows Security open the right Windows screen, and results are read again on return.
+- DarkPacer enters only games of your library, of store folders, or the one you pick, and never one with anti-cheat (VAC
+  included). It says when a game shows no frames after 10 s.
+- Optimizer: changing DNS covers IPv6 too, no longer turns hidden files on, waits for an uninstaller only while you want,
+  and says why something failed. Ultra Low Latency no longer touches the network and asks for the game when it needs it.
+- OptiScaler and DLSS: never put an older file over a newer one, keep your settings file, look for anti-cheat in the
+  whole game folder. Save backup: automatic copies do not push out yours, and a restore leaves no newer save mixed in.
+- Overlay: old frames are not shown as current, "1% low" is the mean of the slowest 1%, and it closes with the game.
+- Benchmarks: a quick run is not compared with a full one, and a disk error keeps the other results.
+- Closing DarkHub while it installs, copies or repairs something asks first, and says what would be cut.
+- Monitor: the CPU stress test ends on time and at the temperature limit with the window minimised or on another page.
+- Drivers: the camera repair turns a disabled camera on and says what it could not do; Windows Update goes back to how it
+  was even if DarkHub closes midway. USB: a keyboard, mouse or drive turned off returns by itself unless you confirm.
+- Network: address renewal and stack reset check the result, the speed test warns how much data it uses, and bufferbloat
+  measures upload and lost packets too. DNS shares its undo with the Optimizer.
+- SSH: transfers never overwrite by accident and go on after one bad file, tunnels reconnect and say why they fell, and a
+  command with an empty variable never runs by itself.
+- Bulk install: Battle.net and .NET 10 install, a stuck installer can be stopped, and refusals say what to do.
+- Temporary files are deleted only when made and changed over 24 hours ago. Crash dumps and the downloads of a pending
+  Windows update stay. A late maintenance task waits until the PC is idle.
+- Disk Studio: every write checks it is still the same disk, not just the same number; a disk unplugged during a copy is
+  reported as such, never as identical; and nothing is written if the table changed after the preview.
+- Disk map: user profile folders cannot be removed, and a file that could not go to the Recycle Bin is not called removed.
+- Cleaner: cleaning keeps files made after the analysis, personal browser data is never selected for you, and long jobs
+  show progress and can be stopped.
+- Passwords: changing the master password keeps the copies of other vaults, an unfinished entry survives the automatic
+  lock, and a kept copy can be restored from the screen.
+- Security: attack surface rules in audit only are no longer shown as protection, and safe DNS covers IPv6, with undo.
+- PowerShell tools: "clean old files" uses the Recycle Bin, checks each file got there, and refuses drives without one.
+- Text editor: Ctrl+S saves the last letters typed too, and "Save as" leaves the original file as it was.
+- Screen capture for OCR and the AutoClicker points hides DarkHub first and always brings it back.
+- Susuya: the screenshot hotkeys work before the page is opened, can be turned back on, and refuse a key that would go off
+  while you type. Several files copy every link, what was not sent is listed, and closing DarkHub during an upload asks.
+- Updating, installing over and uninstalling never cut work in progress (a disk copy, a driver): they wait for it. The
+  version in use stays whole until the new one takes its place. An interrupted download goes on from where it was.
+- New versions are looked for once a day, also from the notification area, and not only when the app opens.
+- "Start with Windows" shows when Windows itself has it turned off. The shortcut brings the window back also when DarkHub
+  runs as administrator. The window opens where it was, and a crash is told the next time.
+- Menu: the search finds Settings and shows what Enter opens, and the icon-only menu has a button to open it again. The
+  first language follows Windows.
+- Kakugan: every account is paused when a game opens even if one fails, signing out resumes them first, "stopped" warns
+  once, an ended session says so, and the list of games stays open until the site accepts it.
+- LuluFlix and Juuzou: a Back button, the name of any other site you are taken to, downloads that show their progress and
+  go on with another page open, and "Home page" works after a failure. A torrent link without a torrent program says so.
+
+## [0.10.0] - Unreleased
+
+### Added
+- **New identity, "Eclipse"**: new mark, app icon, typeface (Red Hat), graphite palette with one ivory light, rounder
+  shapes, new home screen. The menu has a search box (Ctrl+K) that knows what each tool does, and sections fold.
+- **Monitor > History and alerts**: the last hour of temperatures, usage, clocks, power and network; Windows alerts when
+  the CPU, GPU or a drive stays above a limit you choose; recording of every sensor to a spreadsheet (CSV).
+- Processor tab with live temperature, clock and power per core; graphics tab with clocks, power, fan and memory
+  temperature; reset of the min/max values in the full sensor list.
+- Optimizer: "Global timer (Windows 11)". Password vault: edit an entry, confirm before deleting.
+
+### Changed
+- **Sensors** come from one place for every brand of graphics card (AMD and Intel included), refresh once a second, and
+  recover by themselves when a helper program stops answering. What the hardware does not report shows as "--".
+- **DPC/ISR latency** is judged by the processor time spent in drivers, not by the number of calls per second.
+- **Video downloader** rebuilt: chosen quality respected and written in the file name, clear error messages, real cancel,
+  and an audio download no longer deletes a video with the same name.
+- FramePacer's "Reflex" mode is now "Low latency" and does what it says in 64-bit games.
+- Libraries updated (Electron 45.8, Vite 8.4, React 19.3, ssh2 2, xterm 6, js-yaml 5 and others); no known
+  vulnerabilities in what ships with the app.
+- Disk rescue no longer clones or restores an image onto a disk that has an EFI partition. Table repair is unchanged.
+
+### Fixed
+- Reports that claimed success after a failure: process scan, winget installs, ClamAV update, IP renewal, latency restore.
+- Undo of core parking, TCP, network adapter and priority tweaks now puts the previous values back.
+- Archives: compressing files from different folders and extracting several archives. Live connections, traceroute, GOG
+  games, Steam covers, network adapter details.
+- SHA3 followed the pre-standard Keccak; both are now offered with the right names. Text editors keep unsaved text when
+  you change screens. The text editor no longer offers C# or Java when the installed version cannot run a single file.
+- Undoing a DNS change no longer clears IPv6 servers you had typed.
+- SSH: ed25519 key generation. Converter: HTML inside EPUB and Markdown is sanitized.
+- DDS and RAW conversion on a Windows without the Visual C++ runtime. "Remove optional features" says it may not be
+  reversible and left the Advanced profile.
+
+### Removed
+- The "ransomware armor" code, which was never connected to anything.
+
 ## [0.9.7] - 2026-11-23
 
 ### Fixed

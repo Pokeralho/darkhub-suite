@@ -5,6 +5,15 @@ import { ProfileEditor } from './ProfileEditor'
 import { useI18n } from '../../i18n/I18nProvider'
 
 import ScrollRow from '../ui/ScrollRow';
+// The values optiscalerManager.js accepts; anything else (older saves) falls back to automatic there, so show it as such.
+const LOADERS = ['auto', 'dxgi.dll', 'winmm.dll', 'version.dll', 'dbghelp.dll', 'd3d12.dll', 'wininet.dll', 'winhttp.dll', 'OptiScaler.asi']
+const UPSCALERS = ['auto', 'fsr22', 'fsr31', 'fsr4', 'fsr4_rdna3', 'fsr4_rdna2', 'xess', 'dlss']
+const INPUT_APIS = ['auto', 'dlss', 'fsr', 'xess']
+const known = (list: string[], value?: string) => list.find((x) => x.toLowerCase() === String(value ?? '').toLowerCase()) ?? 'auto'
+
+export const parseTags = (text: string) =>
+  Array.from(new Set(text.split(',').map(x => x.trim().toLowerCase()).filter(Boolean))).slice(0, 30)
+
 interface GameEditorModalProps {
   game: Game
   onSave: (game: Game) => void
@@ -31,11 +40,8 @@ export function GameEditorModal({
     initialGame.defaultProfileId || (initialGame.profiles?.[0]?.id) || 'default'
   )
 
-  const handleTagsChange = (val: string) => {
-    const tags = val.split(',').map(x => x.trim()).filter(Boolean).map(x => x.toLowerCase())
-    const uniq = Array.from(new Set(tags)).slice(0, 30)
-    setEditing({ ...editing, tags: uniq })
-  }
+  // raw text while typing; parsing on every key ate the comma that separates the next tag
+  const [tagsText, setTagsText] = useState(() => (Array.isArray(initialGame.tags) ? initialGame.tags.join(', ') : ''))
 
   const updateOptiscaler = (patch: Partial<OptiScalerConfig>) => {
     setEditing(prev => ({
@@ -84,14 +90,14 @@ export function GameEditorModal({
   }
 
   const handleSave = () => {
-    onSave(editing)
+    onSave({ ...editing, tags: parseTags(tagsText) })
   }
 
   return (
     <div className="fixed inset-0 z-50 bg-zinc-950/70 flex items-center justify-center p-4" onClick={onCancel}>
       <div className="w-full max-w-4xl rounded-xl border border-zinc-800 bg-zinc-900 shadow-2xl flex flex-col max-h-[90vh] animate-in" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 pt-4 pb-3 shrink-0">
-          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-50">{editing.id ? t('library.editGame', 'Editar jogo') : t('library.newGame', 'Novo jogo')}</h2>
+          <h2 className="text-[15px] font-semibold tracking-[-0.002em] text-zinc-50">{editing.id ? t('library.editGame', 'Editar jogo') : t('library.newGame', 'Novo jogo')}</h2>
           <button type="button" onClick={onCancel} aria-label={t('library.cancel', 'Cancelar')} className="dh-btn dh-btn-ghost dh-btn-sm px-2">
             <X size={14} />
           </button>
@@ -176,14 +182,14 @@ export function GameEditorModal({
                 <div>
                   <div className="dh-label mb-1.5">{t('library.form.tags', 'Tags (separadas por vírgula)')}</div>
                   <input
-                    value={Array.isArray(editing.tags) ? editing.tags.join(', ') : ''}
-                    onChange={(e) => handleTagsChange(e.target.value)}
+                    value={tagsText}
+                    onChange={(e) => setTagsText(e.target.value)}
                     placeholder="fps, competitivo, dx12"
                     className="dh-input w-full"
                   />
                 </div>
                 <div>
-                  <div className="dh-label mb-1.5">Steam AppID (Opcional)</div>
+                  <div className="dh-label mb-1.5">{t('library.form.steamAppId', 'Steam AppID (opcional)')}</div>
                   <input
                     type="number"
                     value={editing.steamAppId || ''}
@@ -212,7 +218,7 @@ export function GameEditorModal({
                             : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
                         }`}
                       >
-                        <div className="text-[12.5px] truncate">{p.name} {editing.defaultProfileId === p.id && <span className="dh-tag ml-1">padrão</span>}</div>
+                        <div className="text-[12.5px] truncate">{p.name} {editing.defaultProfileId === p.id && <span className="dh-tag ml-1">{t('library.profiles.defaultTag', 'padrão')}</span>}</div>
                       </button>
                     ))}
                   </div>
@@ -284,28 +290,28 @@ export function GameEditorModal({
                     <div>
                       <div className="dh-label mb-1.5">{t('library.optiscaler.loader', 'OptiScaler Loader')}</div>
                       <select
-                        value={editing.optiscaler?.loader ?? 'auto'}
+                        value={known(LOADERS, editing.optiscaler?.loader)}
                         onChange={(e) => updateOptiscaler({ loader: e.target.value })}
                         className="dh-input w-full"
                       >
-                        <option value="auto">Auto-Detect</option>
-                        <option value="nvngx">NVIDIA DLSS (nvngx.dll)</option>
-                        <option value="fsr2">AMD FSR 2</option>
-                        <option value="xess">Intel XeSS</option>
+                        {LOADERS.map((x) => <option key={x} value={x}>{x === 'auto' ? t('library.optiscaler.opt.auto', 'Automático') : x}</option>)}
                       </select>
                     </div>
                     <div>
                       <div className="dh-label mb-1.5">{t('library.optiscaler.upscaler', 'Tecnologia Destino (Upscaler)')}</div>
                       <select
-                        value={editing.optiscaler?.upscaler ?? 'auto'}
+                        value={known(UPSCALERS, editing.optiscaler?.upscaler)}
                         onChange={(e) => updateOptiscaler({ upscaler: e.target.value })}
                         className="dh-input w-full"
                       >
-                        <option value="auto">Auto (Hardware Detect)</option>
+                        <option value="auto">{t('library.optiscaler.opt.auto', 'Automático')}</option>
                         <option value="fsr22">AMD FSR 2.2.1</option>
                         <option value="fsr31">AMD FSR 3.1</option>
+                        <option value="fsr4">{t('library.optiscaler.opt.fsr4', 'AMD FSR 4 (RDNA 4)')}</option>
+                        <option value="fsr4_rdna3">{t('library.optiscaler.opt.fsr4Rdna3', 'AMD FSR 4 (RDNA 3)')}</option>
+                        <option value="fsr4_rdna2">{t('library.optiscaler.opt.fsr4Rdna2', 'AMD FSR 4.1.1b INT8 (RDNA 2, mod da comunidade)')}</option>
                         <option value="xess">Intel XeSS</option>
-                        <option value="dlss">NVIDIA DLSS (Pass-through)</option>
+                        <option value="dlss">{t('library.optiscaler.opt.dlss', 'NVIDIA DLSS (nativo)')}</option>
                       </select>
                     </div>
                   </div>
@@ -314,14 +320,14 @@ export function GameEditorModal({
                     <div>
                       <div className="dh-label mb-1.5">{t('library.optiscaler.inputApi', 'API de Captura (Input API)')}</div>
                       <select
-                        value={editing.optiscaler?.inputApi ?? 'auto'}
+                        value={known(INPUT_APIS, editing.optiscaler?.inputApi)}
                         onChange={(e) => updateOptiscaler({ inputApi: e.target.value })}
                         className="dh-input w-full"
                       >
-                        <option value="auto">Automático</option>
-                        <option value="dx11">DirectX 11</option>
-                        <option value="dx12">DirectX 12</option>
-                        <option value="vulkan">Vulkan</option>
+                        <option value="auto">{t('library.optiscaler.opt.auto', 'Automático')}</option>
+                        <option value="dlss">NVIDIA DLSS</option>
+                        <option value="fsr">AMD FSR</option>
+                        <option value="xess">Intel XeSS</option>
                       </select>
                     </div>
                     <div>

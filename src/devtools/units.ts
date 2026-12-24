@@ -124,6 +124,35 @@ export function formatNumber(n: number): string {
   return String(s);
 }
 
+/**
+ * Strict number parser for typed text; null when it is not one number ("12abc", "1.2.3").
+ * Accepts '.' or ',' as the decimal mark, grouping ("1.234,5", "1,234.5", "1 234.5") and exponents. A single comma before
+ * exactly three digits is ambiguous: grouping when `commaGroups` (English), decimal otherwise. A single '.' is always decimal.
+ */
+export function parseNumber(text: string, commaGroups = false): number | null {
+  let s = text.replace(/[\s\u00a0\u202f]/g, '');
+  const dots = s.split('.').length - 1, commas = s.split(',').length - 1;
+  let group = '';
+  if (dots && commas) group = s.lastIndexOf(',') > s.lastIndexOf('.') ? '.' : ',';
+  else if (dots > 1) group = '.';
+  else if (commas > 1 || (commas === 1 && commaGroups && /^[+-]?[1-9]\d{0,2},\d{3}$/.test(s))) group = ',';
+  if (group) {
+    const g = group === '.' ? '\\.' : ',';
+    if (!new RegExp(`^[+-]?\\d{1,3}(${g}\\d{3})+(?![\\d${g}])`).test(s)) return null;
+    s = s.split(group).join('');
+  }
+  s = s.replace(',', '.');
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** X in "A is to B as C is to X" (direct) or "A x B = C x X" (inverse). Null when undefined (division by zero). */
+export function ruleOfThree(a: number, b: number, c: number, inverse: boolean): number | null {
+  const x = inverse ? (a * b) / c : (b * c) / a;
+  return Number.isFinite(x) ? x : null;
+}
+
 // ---------- number bases ----------
 export const BASES = [2, 8, 10, 16] as const;
 const DIGITS: Record<number, RegExp> = { 2: /^[01]+$/, 8: /^[0-7]+$/, 10: /^\d+$/, 16: /^[0-9a-f]+$/i };
@@ -155,8 +184,13 @@ export function unixToIso(value: number, unit: TsUnit = 's'): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
+/** The field is labelled UTC: a date and time without an offset is read as UTC (Date.parse would use the PC's timezone). */
 export function isoToUnix(text: string, unit: TsUnit = 's'): number | null {
-  const ms = Date.parse(text.trim());
+  const s = text.trim();
+  const wall = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?)$/i);
+  const dateOnly = /^\d{4}(-\d{2}){0,2}$/.test(s); // UTC by the ECMAScript spec
+  const zoned = /\d{2}:\d{2}.*(?:Z|GMT|UTC|[+-]\d{2}:?\d{2})$/i.test(s);
+  const ms = wall ? Date.parse(`${wall[1]}T${wall[2].replace(',', '.')}Z`) : dateOnly || zoned ? Date.parse(s) : NaN;
   if (Number.isNaN(ms)) return null;
   return unit === 's' ? Math.floor(ms / 1000) : ms;
 }

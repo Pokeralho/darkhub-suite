@@ -131,6 +131,7 @@ const dict: Record<string, string> = {
   "secx.proc.empty": "Nenhuma varredura nesta sessão.",
   "secx.proc.clean": "Nenhum processo com indicadores de atenção",
   "secx.proc.cleanDesc": "Todos os executáveis em execução são assinados e têm entropia normal.",
+  "secx.proc.scanFailed": "A varredura não terminou, então não há resultado. Tente de novo.",
   "secx.proc.risk": "Risco",
   "secx.proc.process": "Processo",
   "secx.proc.memory": "Memória",

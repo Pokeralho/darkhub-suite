@@ -123,10 +123,6 @@ class SecurityService {
       return await this.getLiveNetworkConnections();
     });
 
-    ipcMain.handle('security:checkRansomwareArmor', async () => {
-      return await this.checkRansomwareArmor();
-    });
-
 
     ipcMain.handle('security:getCommunityRules', async () => {
       return this.getCommunityRules();
@@ -182,17 +178,16 @@ class SecurityService {
     }
   }
 
-  async runPowerShell(script, timeoutMs = 20000) {
+  /** Rows of a read-only query. Throws when PowerShell fails, times out or prints nothing: "no data" is not "no findings". */
+  async queryRows(script, timeoutMs = 20000) {
     try {
       const { code, stdout, stderr } = await runPowerShellShared(script, { timeoutMs, trim: true });
-      if (code !== 0) {
-        Logger.warn('SecurityService', `PowerShell exit code ${code}: ${stderr || '(sem stderr)'}`);
-        return '[]';
-      }
-      return stdout;
+      if (code !== 0) throw new Error(stderr || `PowerShell exit code ${code}`);
+      if (!stdout) throw new Error('PowerShell returned no data');
+      return [].concat(JSON.parse(stdout) ?? []);
     } catch (err) {
       Logger.warn('SecurityService', `PowerShell falhou: ${err?.message ?? String(err)}`);
-      return '[]';
+      throw err;
     }
   }
 
@@ -283,12 +278,10 @@ class SecurityService {
         $results | ConvertTo-Json -Compress
       `;
 
-      const raw = await this.runPowerShell(script);
-      let processes = [];
-      try {
-        const parsed = JSON.parse(raw);
-        processes = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
-      } catch(e) { processes = []; }
+      // checking the signature of every running executable takes from 20 s to over a minute
+      let processes;
+      try { processes = await this.queryRows(script, 180000); }
+      catch (err) { return { ok: false, error: err?.message ?? String(err), processes: [] }; }
 
       const analyzed = await Promise.all(processes.map(async (proc) => {
         let score = 0;
@@ -337,7 +330,7 @@ class SecurityService {
         };
       }));
 
-      return analyzed.filter(a => a.score > 0).sort((a, b) => b.score - a.score);
+      return { ok: true, processes: analyzed.filter(a => a.score > 0).sort((a, b) => b.score - a.score) };
     });
   }
 
@@ -562,34 +555,33 @@ class SecurityService {
     if (process.platform !== 'win32') return { ok: false, error: 'Only Windows supported' };
     const script = `
       $ErrorActionPreference = 'SilentlyContinue'
-      $conns = Get-NetTCPConnection | Where-Object { $_.State -eq 'Listen' -or $_.State -eq 'Established' } | Select-Object -First 60 LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess
+      $conns = Get-NetTCPConnection | Where-Object { $_.State -eq 'Listen' -or $_.State -eq 'Established' } | Sort-Object @{ Expression = { [string]$_.State } }, OwningProcess
       $procs = Get-Process | Select-Object Id, ProcessName
       $procMap = @{}
-      foreach ($p in $procs) { $procMap[$p.Id] = $p.ProcessName }
+      foreach ($p in $procs) { $procMap[[int]$p.Id] = $p.ProcessName }
 
-      $results = @()
-      foreach ($c in $conns) {
-        $pName = if ($procMap[$c.OwningProcess]) { $procMap[$c.OwningProcess] } else { "PID: " + $c.OwningProcess }
+      $results = foreach ($c in $conns) {
+        # OwningProcess is UInt32 and the table keys are Int32: without the cast no name is ever found
+        $ownerPid = [int]$c.OwningProcess
+        $pName = if ($procMap[$ownerPid]) { $procMap[$ownerPid] } else { "PID: $ownerPid" }
         $isSuspicious = $false
         # Portas conhecidas de trojans / backdoors / IRC maliciosos
         if ($c.LocalPort -in @(4444, 5555, 6666, 6667, 1337, 31337, 8888, 9999) -or $c.RemotePort -in @(4444, 5555, 6666, 6667, 1337, 31337)) {
           $isSuspicious = $true
         }
-        $results += [PSCustomObject]@{
+        [PSCustomObject]@{
           Local = "$($c.LocalAddress):$($c.LocalPort)"
           Remote = if ($c.RemoteAddress) { "$($c.RemoteAddress):$($c.RemotePort)" } else { "N/A" }
-          State = $c.State
-          Pid = $c.OwningProcess
+          State = [string]$c.State
+          Pid = $ownerPid
           ProcessName = $pName
           IsSuspicious = $isSuspicious
         }
       }
       $results | ConvertTo-Json -Compress
     `;
-    const raw = await this.runPowerShell(script);
     try {
-      const parsed = JSON.parse(raw);
-      const list = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+      const list = await this.queryRows(script, 45000);
       // Tag remote addresses that appear on the downloaded IP blocklists (Spamhaus DROP, Feodo, IPsum).
       for (const c of list) {
         const ip = String(c?.Remote || '').replace(/:\d+$/, '');
@@ -601,49 +593,6 @@ class SecurityService {
     } catch (e) {
       return { ok: false, error: e.message, connections: [] };
     }
-  }
-
-  async checkRansomwareArmor() {
-    if (process.platform !== 'win32') return { ok: false, error: 'Only Windows supported' };
-    const script = `
-      $ErrorActionPreference = 'SilentlyContinue'
-      $vss = (Get-Service -Name "VSS" -ErrorAction SilentlyContinue).Status
-      $smb1 = (Get-WindowsOptionalFeature -Online -FeatureName "SMB1Protocol" -ErrorAction SilentlyContinue).State
-
-      [PSCustomObject]@{
-        vssRunning = ($vss -eq 'Running')
-        vssStatus = [string]$vss
-        smb1Disabled = ($smb1 -ne 'Enabled')
-      } | ConvertTo-Json -Compress
-    `;
-    const raw = await this.runPowerShell(script);
-    try {
-      const parsed = JSON.parse(raw);
-      return { ok: true, armor: parsed };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }
-
-  async enableRansomwareArmor() {
-    if (process.platform !== 'win32') return { ok: false, error: 'Only Windows supported' };
-    const script = `
-      $ErrorActionPreference = 'SilentlyContinue'
-      # 1. Configura e inicia serviço de Volume Shadow Copy (VSS)
-      Set-Service -Name "VSS" -StartupType Automatic
-      Start-Service -Name "VSS" -ErrorAction SilentlyContinue
-
-      # 2. Desativa protocolo SMBv1 vulnerável a exploits estilo WannaCry / EternalBlue
-      Disable-WindowsOptionalFeature -Online -FeatureName "SMB1Protocol" -NoRestart -ErrorAction SilentlyContinue
-      Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force -ErrorAction SilentlyContinue
-
-      # 3. Cria Ponto de Restauração Imediato
-      Enable-ComputerRestore -Drive "C:\\" -ErrorAction SilentlyContinue
-      Checkpoint-Computer -Description "DarkHub Ransomware Armor Checkpoint" -RestorePointType "MODIFY_SETTINGS" -ErrorAction SilentlyContinue
-    `;
-    const { code, stderr } = await ElevationHelper.runElevatedPowerShell(script);
-    if (code !== 0) return { ok: false, error: stderr };
-    return { ok: true, msg: 'Blindagem Anti-Ransomware ATIVADA: VSS configurado, SMBv1 bloqueado e Checkpoint gerado.' };
   }
 
   _getRulesFilePath() {

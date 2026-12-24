@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { visibleInterval } from '../utils/visibleInterval'
 import { Zap, X } from './icons'
+import { useI18n } from '../i18n/I18nProvider'
 
 /** Fired on window by screens that change the latency config (e.g. turning the widget on). */
 export const LATENCY_CONFIG_EVENT = 'darkhub:latency-config'
 const GUARDIAN_IDLE_POLL_MS = 15000
 
 export default function GuardianWidget() {
+  const { t } = useI18n()
   const [enabled, setEnabled] = useState(false)
   const [ultraOn, setUltraOn] = useState(false)
   const [ping, setPing] = useState<number | null>(null)
@@ -140,11 +142,11 @@ export default function GuardianWidget() {
           <div className="flex items-center gap-2 text-[12px]">
             <span className={`w-1.5 h-1.5 rounded-full ${ultraOn ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
             <Zap size={13} className={ultraOn ? 'text-zinc-200' : 'text-zinc-500'} />
-            <span className={ultraOn ? 'font-medium text-zinc-100' : 'text-zinc-400'}>{ultraOn ? 'Boost on' : 'Boost off'}</span>
+            <span className={ultraOn ? 'font-medium text-zinc-100' : 'text-zinc-400'}>{ultraOn ? t('guardian.boostOn', 'Boost ligado') : t('guardian.boostOff', 'Boost desligado')}</span>
           </div>
           <button
             onClick={disableOverlay}
-            aria-label="Fechar widget"
+            aria-label={t('guardian.close', 'Fechar widget')}
             className="p-1 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
           >
             <X size={13} />

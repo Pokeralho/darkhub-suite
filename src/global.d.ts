@@ -1,5 +1,18 @@
 /// <reference types="vite/client" />
 
+/** code: see classifyError in electron/services/youtube/ytdlpCommand.js; text in the locale key youtube.err.<code>. */
+export type YoutubeFailure = { ok: false; code: string; detail?: string };
+export type YoutubeInfo =
+  | { isPlaylist: true; title: string; author: string; thumbnail: string; itemCount: number; entries: { id: string; title: string; duration: number; uploader: string }[] }
+  | {
+      isPlaylist: false; title: string; author: string; thumbnail: string; duration: number; viewCount: number; maxHeight: number;
+      formats: { id: string; ext?: string; vcodec?: string; acodec?: string; resolution: string | null; fps: number | null; filesize: number | null; formatNote: string | null }[];
+    };
+export type YoutubeProgress = {
+  stage: 'item' | 'video' | 'audio' | 'file' | 'processing'; percent: number; currentItem: number; totalItems: number;
+  totalBytes?: number | null; speedBps?: number | null; etaSec?: number | null;
+};
+
 export interface UsbPort {
   instanceId: string; name: string; kind: 'input' | 'keyboard' | 'mouse' | 'gamepad' | 'storage' | 'camera' | 'audio' | 'serial' | 'hid' | 'other';
   port: number; hub: number; status: string; enabled: boolean; problemCode: number; children: { instanceId: string; name: string; class: string }[];
@@ -685,13 +698,19 @@ export interface DarkHubAPI {
     converterCapabilities: () => Promise<ConverterCapabilities>;
     docTargets: (exts: string[]) => Promise<{ outputs: string[] }>;
     onConvertProgress: (callback: (info: ConvertProgress) => void) => () => void;
-    archiveOperation: (payload: any) => Promise<any>;
+    /** extract returns one result per archive. */
+    archiveOperation: (payload: any) => Promise<{ ok: boolean; error?: string; outputArchive?: string; extractDir?: string; results?: ConvertResult[] }>;
   };
   youtube: {
-    getVideoInfo: (payload: any) => Promise<any>;
-    download: (payload: any) => Promise<any>;
-    cancel: () => Promise<{ ok: boolean; stopped?: boolean; error?: string }>;
-    onProgress: (callback: (data: { percent: number; totalSize: string; speed: string; eta: string; line: string }) => void) => () => void;
+    getVideoInfo: (payload: { url: string; cookiesPath?: string | null; cookiesFromBrowser?: string; client?: string }) => Promise<{ ok: true; info: YoutubeInfo } | YoutubeFailure>;
+    /** count = files saved; failed > 0 = part of a playlist could not be downloaded. */
+    download: (payload: Record<string, unknown>) => Promise<{ ok: true; count: number; failed: number; existing?: number; code?: string; detail?: string } | { ok: false; canceled: true; count: number } | YoutubeFailure>;
+    cancel: () => Promise<{ ok: boolean; stopped?: boolean }>;
+    /** yt-dlp version; update: true looks for a newer one now (it is also checked twice a day). */
+    engine: (payload?: { update?: boolean }) => Promise<{ ok: true; version: string | null; checkedAt: number | null } | YoutubeFailure>;
+    /** Opens the folder with the last downloaded file selected. */
+    showLast: () => Promise<{ ok: boolean; code?: string }>;
+    onProgress: (callback: (data: YoutubeProgress) => void) => () => void;
   };
   ocr: {
     extractText: (payload: any) => Promise<any>;
@@ -863,12 +882,15 @@ export interface DarkHubAPI {
     cancel: () => Promise<{ ok: boolean }>;
   };
   vault: {
-    status: () => Promise<{ initialized: boolean; locked: boolean; autoLockMinutes: number; unlockedVia?: 'master' | 'recovery' | null }>;
-    setAutoLockMinutes: (minutes: number) => Promise<{ ok: boolean }>;
+    /** autoLockSaved: false until the auto-lock choice is stored by the main process (older versions kept it in localStorage). */
+    status: () => Promise<{ initialized: boolean; locked: boolean; autoLockMinutes: number; autoLockSaved?: boolean; unlockedVia?: 'master' | 'recovery' | null }>;
+    setAutoLockMinutes: (minutes: number) => Promise<{ ok: boolean; error?: string }>;
     init: (payload: { masterPassword: string }) => Promise<any>;
     unlock: (payload: { masterPassword: string }) => Promise<any>;
     unlockWithRecoveryWords: (payload: { words: string }) => Promise<any>;
     lock: () => Promise<{ ok: boolean }>;
+    /** The vault was locked in the main process; reason 'idle' = auto-lock. */
+    onLocked: (callback: (info?: { reason?: 'idle' | 'user' }) => void) => () => void;
     list: () => Promise<any>;
     add: (payload: { site: string; username: string; password: string; notes?: string }) => Promise<any>;
     update: (payload: { id: string; site?: string; username?: string; password?: string; notes?: string }) => Promise<any>;
@@ -893,7 +915,7 @@ export interface DarkHubAPI {
     onBridgeChanged: (callback: () => void) => () => void;
   };
   security: {
-    scanProcesses: () => Promise<any>;
+    scanProcesses: () => Promise<{ ok: boolean; error?: string; processes: any[] }>;
     killProcess: (pid: number) => Promise<any>;
     auditTracking: () => Promise<any>;
     blockTracking: () => Promise<any>;
@@ -906,7 +928,6 @@ export interface DarkHubAPI {
     disablePhishingShield: () => Promise<any>;
     getPhishingShieldStatus: () => Promise<any>;
     getLiveNetworkConnections: () => Promise<any>;
-    checkRansomwareArmor: () => Promise<any>;
     getCommunityRules: () => Promise<any>;
     importCommunityRules: (payload: any) => Promise<any>;
     resetCommunityRules: () => Promise<any>;
@@ -974,7 +995,8 @@ export interface DarkHubAPI {
     onActivityLogged: (callback: (data: any) => void) => () => void;
   };
   setup: {
-    installWinget: (apps: string[]) => Promise<any>;
+    /** Lists of ids; ok only when nothing failed. `error` alone means the queue did not run. */
+    installWinget: (apps: string[]) => Promise<{ ok: boolean; error?: string; installed?: string[]; already?: string[]; reboot?: string[]; failed?: string[] }>;
     detectHardware: () => Promise<any>;
     onInstallProgress: (callback: (log: any) => void) => () => void;
   };
@@ -1017,7 +1039,7 @@ export interface DarkHubAPI {
     onMetrics: (callback: (metrics: any) => void) => () => void;
   };
   framepacer: {
-    start: (payload?: { targetFps?: number; pacingMode?: string }) => Promise<{ ok: boolean; isRunning: boolean; targetFps?: number; pacingMode?: string }>;
+    start: (payload?: { targetFps?: number; pacingMode?: string }) => Promise<{ ok: boolean; isRunning: boolean; targetFps?: number; pacingMode?: string; error?: string | null }>;
     stop: () => Promise<{ ok: boolean; isRunning: boolean }>;
     updateConfig: (payload: { targetFps?: number; pacingMode?: string }) => Promise<{ ok: boolean; targetFps?: number; pacingMode?: string }>;
     getMetrics: () => Promise<{
@@ -1033,6 +1055,8 @@ export interface DarkHubAPI {
       frametimeJitterMs: number;
       stutterCount: number;
       activeGame?: string | null;
+      injectStatus?: string;
+      error?: string | null;
       history: number[];
     }>;
     createOverlay: () => Promise<{ ok: boolean }>;
@@ -1215,13 +1239,22 @@ export interface DarkHubAPI {
     quarantineRestore: (id: string) => Promise<{ ok: boolean; error?: string; restoredTo?: string }>;
     quarantineDelete: (id: string) => Promise<{ ok: boolean; error?: string }>;
     clamavInstall: () => Promise<{ ok: boolean; error?: string; status?: ClamAvStatus }>;
-    clamavUpdate: () => Promise<{ ok: boolean; error?: string; status?: ClamAvStatus }>;
-    scanFiles: () => Promise<{ ok: boolean; error?: string; queued?: number }>;
+    clamavUpdate: () => Promise<{ ok: boolean; error?: string; stale?: boolean; status?: ClamAvStatus }>;
+    scanFiles: () => Promise<{ ok: boolean; error?: string; queued?: number; canceled?: boolean }>;
     onEvent: (callback: (e: RealtimeEvent) => void) => () => void;
   };
   hwsensors: {
     status: () => Promise<HwSensorsStatus>;
     setEnabled: (payload: { enabled: boolean }) => Promise<HwSensorsStatus & { reboot?: boolean }>;
+  };
+  /** Sensor history (last hour), temperature alerts and recording to CSV. */
+  sensors: {
+    history: (payload: { minutes: 5 | 15 | 60 }) => Promise<SensorHistoryData>;
+    status: () => Promise<SensorRecorderStatus>;
+    setAlerts: (payload: { alerts: SensorAlerts; lang: string }) => Promise<SensorRecorderStatus>;
+    record: (payload: { on: boolean; lang?: string }) => Promise<SensorRecorderStatus>;
+    showRecording: () => Promise<{ ok: boolean }>;
+    resetMinMax: () => Promise<{ ok: boolean }>;
   };
   diskscan: {
     drives: () => Promise<{ ok: boolean; error?: string; drives?: DiskMapDrive[] }>;
@@ -1370,7 +1403,8 @@ export interface DarkHubAPI {
     dnsInfo: () => Promise<any>;
     tracert: (host: string) => Promise<any>;
     adapterInfo: () => Promise<any>;
-    renewIp: () => Promise<any>;
+    /** lost: adapters that had an address before and are left without one. */
+    renewIp: () => Promise<{ ok: boolean; output: string; lost?: string[] }>;
     latencyPresets: () => Promise<{ ok: boolean; presets?: NetLatencyPreset[]; error?: string }>;
     probe: (payload: { host: string; mode?: 'icmp' | 'tcp' }) => Promise<{ ok: boolean; ms?: number | null; mode?: string; error?: string }>;
     traceHops: (payload: { host: string; maxHops?: number }) => Promise<{ ok: boolean; hops?: NetTraceHop[]; output?: string; error?: string }>;
@@ -1447,6 +1481,12 @@ export interface RealtimeStatus {
   quarantine: number;
 }
 
+export type SensorMetricId = 'cpuTemp' | 'gpuTemp' | 'gpuHotspot' | 'diskTemp' | 'cpuLoad' | 'gpuLoad' | 'ramUsed' | 'diskActivity' | 'cpuClock' | 'gpuClock' | 'cpuPower' | 'gpuPower' | 'netDown' | 'netUp';
+export interface SensorSeries { unit: string; data: ({ min: number; avg: number; max: number } | null)[]; last: number | null; stats: { min: number; avg: number; max: number } | null }
+export interface SensorHistoryData { ok: boolean; error?: string; from: number; step: number; points: number; metrics: Record<SensorMetricId, SensorSeries> }
+/** A null limit = that alert is off. */
+export interface SensorAlerts { enabled: boolean; limits: { cpuTemp: number | null; gpuTemp: number | null; diskTemp: number | null } }
+export interface SensorRecorderStatus { ok: boolean; canceled?: boolean; error?: string | null; alerts: SensorAlerts; recording: { file: string; rows: number; startedAt: number } | null; lastFile: string | null }
 export interface HwSensorsStatus { ok: boolean; error?: string | null; enabled?: boolean; available?: boolean; running?: boolean; pawnio?: boolean; lastSample?: number }
 export type DiskMapTag = 'red' | 'yellow' | 'green' | 'blue';
 export interface DiskMapDrive { root: string; label: string; fs: string; total: number; free: number; type: 'local' | 'removable' | 'network' }

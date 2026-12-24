@@ -46,6 +46,35 @@ const PIECE_LABEL = {
 
 export { wrapMarkedScript, parseMarkedOutput };
 
+/** Core parking settings are hidden: `powercfg /query` prints nothing for them, /qh does. Last two values = AC, DC. */
+const PS_READ_CPU_AC = `function DhAc([string]$scheme, [string]$alias) {
+  $t = (& powercfg.exe /qh $scheme SUB_PROCESSOR $alias) | Out-String
+  $m = [regex]::Matches($t, '0x[0-9a-fA-F]{8}')
+  if ($m.Count -ge 2) { return [Convert]::ToInt32($m[$m.Count-2].Value.Substring(2), 16) }
+  return '-'
+}`;
+
+/** Only SYSTEM can write the plans' registry keys, so values go back through powercfg and are read again. */
+const PS_RESTORE_CPU_AC = `function DhDefault([string]$scheme, [string]$alias) {
+  $ids = @{ CPMINCORES = '0cc5b647-c1df-4637-891a-dec35c318583'; CPMAXCORES = 'ea062031-0e34-4ff1-9b6d-eb1059334028' }
+  $k = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\PowerSettings\\54533251-82be-4824-96c1-47b60b740d00\\$($ids[$alias])\\DefaultPowerSchemeValues"
+  foreach ($s in $scheme, '381b4222-f694-41f0-9685-ff5bb260df2e') {
+    $v = (Get-ItemProperty -LiteralPath "$k\\$s" -Name AcSettingIndex -ErrorAction SilentlyContinue).AcSettingIndex
+    if ($null -ne $v) { return [int]$v }
+  }
+  throw "sem valor padrao para $alias"
+}
+function DhSetAc([string]$scheme, [string]$alias, [int]$value) {
+  & powercfg.exe /setacvalueindex $scheme SUB_PROCESSOR $alias $value | Out-Null
+  DhCheck "powercfg $alias"
+  if ([string](DhAc $scheme $alias) -ne [string]$value) { throw "o Windows nao manteve $alias" }
+}`;
+
+/** Saved values, one entry per power plan. */
+const cpuSnapshots = (extra) => [extra, ...(Array.isArray(extra?.others) ? extra.others : [])]
+  .filter((x) => /^[0-9a-fA-F-]{36}$/.test(String(x?.scheme || '')))
+  .map(({ scheme, CPMINCORES, CPMAXCORES }) => ({ scheme, CPMINCORES, CPMAXCORES }));
+
 class SystemEngine {
   /** Same protocol as ElevationHelper.runMarked (kept as a method so callers/tests can stub it per engine). */
   _runMarked(script, timeoutMs = 120000) {
@@ -289,12 +318,12 @@ if ($laM.Success) { Write-Output ('@TAG@|lastaccess|' + $laM.Groups[1].Value) } 
     if (freeTweaks.length && (t || la)) {
       // registry, BCD and NTFS restored in ONE elevated run: a single UAC prompt when the app is not elevated
       const plan = this._revertLowLevelPlan({ timer: t, lastAccess: la });
-      const reg = await DeepTweaksEngine.revertTweaks(freeTweaks, undefined, { extraCommand: `${DH_CHECK_FN}\r\n${plan.script}` });
+      const reg = await DeepTweaksEngine.revertTweaks(freeTweaks, undefined, { exact: true, extraCommand: `${DH_CHECK_FN}\r\n${plan.script}` });
       if (!reg.ok) problems.push(reg.error);
       const low = plan.finish(reg.stdout || '');
       if (!low.ok) problems.push(low.error);
     } else if (freeTweaks.length) {
-      const reg = await DeepTweaksEngine.revertTweaks(freeTweaks);
+      const reg = await DeepTweaksEngine.revertTweaks(freeTweaks, undefined, { exact: true });
       if (!reg.ok) problems.push(reg.error);
     } else if (t || la) {
       const low = await this._revertLowLevel({ timer: t, lastAccess: la });
@@ -383,37 +412,41 @@ if ($laM.Success) { Write-Output ('@TAG@|lastaccess|' + $laM.Groups[1].Value) } 
 
   // ------------------------------------------------------------------ network (extreme)
   /**
-   * What is real: Receive Segment Coalescing off (lower per-packet latency, more CPU), RSS on and the "InternetCustom"
-   * TCP template (the one Windows uses by default) with timestamps off / normal autotuning. Removed: InitialRto=2000
-   * (higher than the 1000 ms default: slower retransmits), DefaultTTL, EnableTCPA/EnableRSS (obsolete values).
+   * What is real: Receive Segment Coalescing off (lower per-packet latency, more CPU) and RSS on. Removed: InitialRto=2000
+   * (higher than the 1000 ms default: slower retransmits), DefaultTTL, EnableTCPA/EnableRSS (obsolete values) and
+   * timestamps/autotuning on the "InternetCustom" template: Windows gives connections the "Internet" one, so they
+   * changed nothing.
    */
   async applyExtremeNetworkMod() {
     if (process.platform !== 'win32') return NOT_WINDOWS;
     const readBlock = (tag) => `$o = Get-NetOffloadGlobalSetting -ErrorAction Stop
-$t = Get-NetTCPSetting -SettingName InternetCustom -ErrorAction Stop
 Write-Output ('${tag}|rsc|' + $o.ReceiveSegmentCoalescing)
-Write-Output ('${tag}|rss|' + $o.ReceiveSideScaling)
-Write-Output ('${tag}|timestamps|' + $t.Timestamps)
-Write-Output ('${tag}|autotuning|' + $t.AutoTuningLevelLocal)`;
+Write-Output ('${tag}|rss|' + $o.ReceiveSideScaling)`;
     const script = `${readBlock('DHSNAP')}
 Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled -ReceiveSideScaling Enabled -ErrorAction Stop
-Set-NetTCPSetting -SettingName InternetCustom -Timestamps Disabled -AutoTuningLevelLocal Normal -ErrorAction Stop
 ${readBlock('DHAFT')}`;
     const r = await this._runMarked(script, 90000);
     const before = parseDhSnapLines(r.out, 'DHSNAP');
     const after = parseDhSnapLines(r.out, 'DHAFT');
-    if (before.rsc && (!DeepTweaksEngine.getExtra(NETWORK_EXTRA) || /^enabled$/i.test(before.rsc))) {
-      DeepTweaksEngine.saveExtra(NETWORK_EXTRA, before);
-    }
+    const saved = DeepTweaksEngine.getExtra(NETWORK_EXTRA);
+    if (before.rsc && (!saved || /^enabled$/i.test(before.rsc))) DeepTweaksEngine.saveExtra(NETWORK_EXTRA, { ...saved, ...before });
     if (!r.ok) return { ok: false, error: `Falha ao ajustar a pilha TCP: ${r.error}` };
     const bad = [];
     if (!/^disabled$/i.test(after.rsc || '')) bad.push('RSC');
     if (!/^enabled$/i.test(after.rss || '')) bad.push('RSS');
-    if (!/^disabled$/i.test(after.timestamps || '')) bad.push('Timestamps');
-    if (!/^normal$/i.test(after.autotuning || '')) bad.push('AutoTuning');
     if (bad.length) return { ok: false, error: `O Windows não confirmou: ${bad.join(', ')}` };
     markApplied(DeepTweaksEngine, OP_NETWORK);
-    return { ok: true, verified: true, msg: 'Pilha TCP ajustada e verificada: RSC desligado (menos latência por pacote, um pouco mais de CPU), RSS ligado, timestamps desligados, autotuning normal. NÃO aumenta a velocidade da internet; o efeito em ping é pequeno.' };
+    return { ok: true, verified: true, msg: 'Pilha TCP ajustada e verificada: RSC desligado (menos latência por pacote, um pouco mais de CPU) e RSS ligado. NÃO aumenta a velocidade da internet; o efeito em ping é pequeno.' };
+  }
+
+  /** Applied by DarkHub and still in force (a driver or another tool can turn RSC back on). */
+  async networkExtremeStatus() {
+    if (!DeepTweaksEngine.getExtra(`sys:applied:${OP_NETWORK}`)) return false;
+    try {
+      const r = await runPowerShell('[string](Get-NetOffloadGlobalSetting -ErrorAction Stop).ReceiveSegmentCoalescing', { timeoutMs: 20000, trim: true });
+      if (r.code === 0 && r.stdout) return /^disabled$/i.test(String(r.stdout).trim());
+    } catch { /* unreadable: keep what the marker says */ }
+    return true;
   }
 
   async revertExtremeNetworkMod() {
@@ -421,9 +454,10 @@ ${readBlock('DHAFT')}`;
     const snap = DeepTweaksEngine.getExtra(NETWORK_EXTRA);
     const word = /^[A-Za-z]{3,30}$/;
     const v = (k, d) => (word.test(String(snap?.[k] || '')) ? snap[k] : d);
+    // versions up to 0.9.7 also changed this template
+    const legacyTemplate = snap?.timestamps ? `Set-NetTCPSetting -SettingName InternetCustom -Timestamps ${v('timestamps', 'Disabled')} -AutoTuningLevelLocal ${v('autotuning', 'Normal')} -ErrorAction Stop\n` : '';
     const script = `Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing ${v('rsc', 'Enabled')} -ReceiveSideScaling ${v('rss', 'Enabled')} -ErrorAction Stop
-Set-NetTCPSetting -SettingName InternetCustom -Timestamps ${v('timestamps', 'Disabled')} -AutoTuningLevelLocal ${v('autotuning', 'Normal')} -ErrorAction Stop
-$o = Get-NetOffloadGlobalSetting
+${legacyTemplate}$o = Get-NetOffloadGlobalSetting
 Write-Output ('DHAFT|rsc|' + $o.ReceiveSegmentCoalescing)`;
     const r = await this._runMarked(script, 60000);
     if (!r.ok) return { ok: false, error: `Falha ao restaurar a pilha TCP: ${r.error}` };
@@ -437,26 +471,13 @@ Write-Output ('DHAFT|rsc|' + $o.ReceiveSegmentCoalescing)`;
   // ------------------------------------------------------------------ CPU core parking
   async applyCpuUnpark() {
     if (process.platform !== 'win32') return NOT_WINDOWS;
-    const readFn = `function DhAc([string]$scheme, [string]$alias) {
-  $t = (& powercfg.exe /query $scheme SUB_PROCESSOR $alias) | Out-String
-  $m = [regex]::Matches($t, '0x[0-9a-fA-F]{8}')
-  if ($m.Count -ge 2) { return [Convert]::ToInt32($m[$m.Count-2].Value.Substring(2), 16) }
-  # Core parking settings are hidden by default and /query prints nothing for them: read the stored AC index.
-  $ids = @{ CPMINCORES = '0cc5b647-c1df-4637-891a-dec35c318583'; CPMAXCORES = 'ea062031-0e34-4ff1-9b6d-eb1059334028'; PROCFREQMAX = '75b0ae3f-bce0-45a7-8c89-c9611c25e100' }
-  if ($ids.ContainsKey($alias)) {
-    $k = "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\$scheme\\54533251-82be-4824-96c1-47b60b740d00\\$($ids[$alias])"
-    $v = (Get-ItemProperty -LiteralPath $k -Name ACSettingIndex -ErrorAction SilentlyContinue).ACSettingIndex
-    if ($null -ne $v) { return [int]$v }
-  }
-  return '-'
-}
+    const script = `${PS_READ_CPU_AC}
 $act = (& powercfg.exe /getactivescheme) | Out-String
 $g = [regex]::Match($act, '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 if (-not $g.Success) { throw 'nao foi possivel identificar o plano de energia ativo' }
-$scheme = $g.Value`;
-    const script = `${readFn}
+$scheme = $g.Value
 Write-Output ('DHSNAP|scheme|' + $scheme)
-foreach ($a in 'CPMINCORES','CPMAXCORES','PROCFREQMAX') { Write-Output ('DHSNAP|' + $a + '|' + (DhAc $scheme $a)) }
+foreach ($a in 'CPMINCORES','CPMAXCORES') { Write-Output ('DHSNAP|' + $a + '|' + (DhAc $scheme $a)) }
 & powercfg.exe /setacvalueindex $scheme SUB_PROCESSOR CPMINCORES 100 | Out-Null
 DhCheck 'powercfg CPMINCORES'
 & powercfg.exe /setacvalueindex $scheme SUB_PROCESSOR CPMAXCORES 100 | Out-Null
@@ -466,37 +487,65 @@ foreach ($a in 'CPMINCORES','CPMAXCORES') { Write-Output ('DHAFT|' + $a + '|' + 
     const r = await this._runMarked(script, 60000);
     const before = parseDhSnapLines(r.out, 'DHSNAP');
     const after = parseDhSnapLines(r.out, 'DHAFT');
-    if (before.scheme && (!DeepTweaksEngine.getExtra(CPU_EXTRA) || before.CPMINCORES !== '100')) DeepTweaksEngine.saveExtra(CPU_EXTRA, before);
+    if (before.scheme) {
+      // one snapshot per plan: applying again after switching plans must not lose the first plan's values
+      const saved = cpuSnapshots(DeepTweaksEngine.getExtra(CPU_EXTRA));
+      const known = saved.some((x) => x.scheme === before.scheme);
+      if (!known || before.CPMINCORES !== '100') {
+        DeepTweaksEngine.saveExtra(CPU_EXTRA, { ...before, others: saved.filter((x) => x.scheme !== before.scheme) });
+      }
+    }
     if (!r.ok) return { ok: false, error: `Falha ao ajustar o estacionamento de núcleos: ${r.error}` };
     if (after.CPMINCORES !== '100') return { ok: false, error: 'O Windows não confirmou o valor (CPMINCORES) no plano ativo.' };
     markApplied(DeepTweaksEngine, OP_CPU);
     return { ok: true, verified: true, msg: 'Núcleos mantidos ativos (mínimo 100%) no plano de energia ativo, quando ligado na tomada. Só vale para o plano atual; aumenta consumo e calor. Em CPUs híbridas/Windows 11 o ganho costuma ser mínimo.' };
   }
 
+  /** Applied by DarkHub and still true for the plan that is active NOW (each plan has its own value). */
+  async cpuUnparkStatus(activeScheme) {
+    if (!DeepTweaksEngine.getExtra(`sys:applied:${OP_CPU}`)) return false;
+    if (!activeScheme) return true;
+    try {
+      const r = await runCommand('powercfg.exe', ['/qh', activeScheme, 'SUB_PROCESSOR', 'CPMINCORES'], { timeoutMs: 15000 });
+      const values = String(r.stdout || '').match(/0x[0-9a-f]{8}/gi) || [];
+      if (values.length >= 2) return Number.parseInt(values[values.length - 2], 16) === 100; // last two = AC, DC
+    } catch { /* unreadable: keep what the marker says */ }
+    return true;
+  }
+
   async revertCpuUnpark() {
     if (process.platform !== 'win32') return NOT_WINDOWS;
-    const snap = DeepTweaksEngine.getExtra(CPU_EXTRA);
-    if (!snap?.scheme || !/^[0-9a-fA-F-]{36}$/.test(snap.scheme)) {
+    const snaps = cpuSnapshots(DeepTweaksEngine.getExtra(CPU_EXTRA));
+    if (!snaps.length) {
       return { ok: false, error: 'Não há valores salvos para restaurar o estacionamento de núcleos. Use "Equilibrado" no plano de energia para voltar ao padrão.' };
     }
     const lines = [];
-    // '-' = the plan had no value of its own (hidden setting, Windows default): drop the value we wrote so the
-    // default applies again. Before, such a snapshot could never be reverted.
-    const ids = { CPMINCORES: '0cc5b647-c1df-4637-891a-dec35c318583', CPMAXCORES: 'ea062031-0e34-4ff1-9b6d-eb1059334028' };
-    for (const a of ['CPMINCORES', 'CPMAXCORES']) {
-      const val = Number.parseInt(snap[a], 10);
-      if (Number.isInteger(val) && val >= 0 && val <= 100) lines.push(`& powercfg.exe /setacvalueindex ${snap.scheme} SUB_PROCESSOR ${a} ${val} | Out-Null\r\nDhCheck 'powercfg ${a}'`);
-      else if (snap[a] === '-') lines.push(`Remove-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\${snap.scheme}\\54533251-82be-4824-96c1-47b60b740d00\\${ids[a]}' -Name ACSettingIndex -ErrorAction SilentlyContinue`);
-    }
-    if (!lines.length) return { ok: false, error: 'Snapshot sem valores utilizáveis.' };
-    // Re-activate only when the snapshotted plan is still the active one (that reloads its values). If the user has
-    // switched plans since, a /setactive here would silently switch them back.
-    lines.push(`$dhAct = (& powercfg.exe /getactivescheme) | Out-String
+    for (const snap of snaps) {
+      const sets = [];
+      for (const a of ['CPMINCORES', 'CPMAXCORES']) {
+        const val = Number.parseInt(snap[a], 10);
+        if (Number.isInteger(val) && val >= 0 && val <= 100) sets.push(`DhSetAc '${snap.scheme}' '${a}' ${val}`);
+        // '-' = versions up to 0.9.7 could not read the hidden setting: go back to the Windows default for the plan
+        else if (snap[a] === '-') sets.push(`DhSetAc '${snap.scheme}' '${a}' (DhDefault '${snap.scheme}' '${a}')`);
+      }
+      if (!sets.length) continue;
+      // a plan deleted since then has nothing to restore. Re-activate only the plan that is active now (that reloads
+      // its values): /setactive on another one would silently switch the user's plan.
+      lines.push(`if ($dhPlans -match '${snap.scheme}') {
+${sets.join('\r\n')}
 if ($dhAct -match '${snap.scheme}') {
   & powercfg.exe /setactive ${snap.scheme} | Out-Null
   DhCheck 'powercfg /setactive'
+}
 }`);
-    const r = await this._runMarked(lines.join('\r\n'), 60000);
+    }
+    if (!lines.length) return { ok: false, error: 'Snapshot sem valores utilizáveis.' };
+    const r = await this._runMarked(`${PS_READ_CPU_AC}
+${PS_RESTORE_CPU_AC}
+$dhPlans = (& powercfg.exe /list) | Out-String
+$dhAct = (& powercfg.exe /getactivescheme) | Out-String
+${lines.join('\r\n')}
+$global:LASTEXITCODE = 0`, 60000);
     if (!r.ok) return { ok: false, error: `Falha ao restaurar: ${r.error}` };
     DeepTweaksEngine.clearExtra(CPU_EXTRA);
     clearApplied(DeepTweaksEngine, OP_CPU);

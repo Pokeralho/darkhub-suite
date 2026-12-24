@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self' local-resource:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: local-resource:; media-src 'self' blob: local-resource:; connect-src 'self' https: ws://localhost:5173; frame-src 'self' darkhub-ext:; object-src 'none'; base-uri 'self'; form-action 'none';">
     <title>DarkHub Suite</title>
-    <!-- Geist + Geist Mono are bundled locally via @fontsource (see src/main.tsx) so the UI renders offline. -->
+    <!-- The Red Hat fonts are bundled locally via @fontsource (see src/main.tsx) so the UI renders offline. -->
     <style>
       html,
       body,
@@ -13,20 +13,19 @@
         width: 100%;
         min-height: 100%;
         margin: 0;
-        background: #0b0d10;
-        color: #eef0f3;
+        background: #0b0a09;
+        color: #f1efeb;
       }
 
       body {
-        font-family: 'Geist Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
-        font-feature-settings: "ss01";
+        font-family: 'Red Hat Text Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
       }
 
       .boot-fallback {
         min-height: 100vh;
         display: flex;
         flex-direction: column;
-        background: #0b0d10;
+        background: #0b0a09;
       }
 
       .boot-titlebar {
@@ -34,8 +33,8 @@
         display: flex;
         align-items: center;
         padding: 0 12px;
-        background: #0b0d10;
-        border-bottom: 1px solid #24282d;
+        background: #0b0a09;
+        border-bottom: 1px solid #282623;
         box-sizing: border-box;
       }
 
@@ -43,7 +42,7 @@
         width: 120px;
         height: 12px;
         border-radius: 4px;
-        background: #24282d;
+        background: #282623;
       }
 
       .boot-body {
@@ -55,8 +54,8 @@
 
       .boot-sidebar {
         padding: 8px;
-        border-right: 1px solid #24282d;
-        background: #0b0d10;
+        border-right: 1px solid #282623;
+        background: #0b0a09;
         box-sizing: border-box;
       }
 
@@ -64,7 +63,7 @@
         height: 28px;
         margin-bottom: 4px;
         border-radius: 6px;
-        background: #16191d;
+        background: #191816;
       }
 
       .boot-nav:nth-child(n+4) {
@@ -82,7 +81,7 @@
         height: 34px;
         margin-bottom: 24px;
         border-radius: 8px;
-        background: #16191d;
+        background: #191816;
       }
 
       .boot-grid {
@@ -94,7 +93,7 @@
 
       .boot-panel {
         height: 132px;
-        border: 1px solid #24282d;
+        border: 1px solid #282623;
         border-radius: 8px;
         background: #111317;
       }

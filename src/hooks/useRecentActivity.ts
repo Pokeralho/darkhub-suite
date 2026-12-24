@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useSyncExternalStore } from 'react'
 
 export type ActivityType =
   | 'gameStarted'
   | 'gameStopped'
   | 'gameUpdated'
+  | 'bulkGamesImported'
   | 'optimization'
   | 'security'
   | 'junkClean'
@@ -15,8 +16,14 @@ export interface ActivityEntry {
   type: ActivityType
   label: string
   sublabel?: string
+  /** gameStopped: length of the session */
+  durationSeconds?: number
+  /** bulkGamesImported: how many games */
+  count?: number
   timestamp: number
 }
+
+type Translate = (key: string, pt: string) => string
 
 const STORAGE_KEY = 'darkhub.dashboard.recentActivity'
 const MAX_ENTRIES = 20
@@ -50,62 +57,80 @@ function makeId() {
   return `act_${Date.now()}_${++idCounter}`
 }
 
-export function useRecentActivity() {
-  const [activities, setActivities] = useState<ActivityEntry[]>(loadPersisted)
+// The list lives outside React: a game that starts or closes while another screen is open must be recorded too.
+let entries: ActivityEntry[] | null = null
+const listeners = new Set<() => void>()
+const current = () => (entries ??= loadPersisted())
+function commit(next: ActivityEntry[]) {
+  entries = next
+  persist(next)
+  listeners.forEach((l) => l())
+}
 
-  // the dashboard's quick actions push without a timestamp: stamp it here (they showed "há NaN d")
-  const push = useCallback((entry: Omit<ActivityEntry, 'id' | 'timestamp'> & { timestamp?: number }) => {
-    setActivities(prev => {
-      const timestamp = Number.isFinite(entry.timestamp) ? Number(entry.timestamp) : Date.now()
-      const next = [{ ...entry, timestamp, id: makeId() }, ...prev].slice(0, MAX_ENTRIES)
-      persist(next)
-      return next
-    })
-  }, [])
+// the dashboard's quick actions push without a timestamp: stamp it here (they showed "há NaN d")
+export function pushActivity(entry: Omit<ActivityEntry, 'id' | 'timestamp'> & { timestamp?: number }) {
+  const timestamp = Number.isFinite(entry.timestamp) ? Number(entry.timestamp) : Date.now()
+  commit([{ ...entry, timestamp, id: makeId() }, ...current()].slice(0, MAX_ENTRIES))
+}
 
-  useEffect(() => {
-    if (!window.darkhub?.library) return
-
-    const unsubStarted = window.darkhub.library.onGameStarted?.((data: any) => {
-      push({
-        type: 'gameStarted',
-        label: data?.gameName ?? 'Jogo',
-        sublabel: 'Iniciado',
-        timestamp: data?.timestamp ?? Date.now()
-      })
-    })
-
-    const unsubStopped = window.darkhub.library.onGameStopped?.((data: any) => {
-      const dur = typeof data?.durationSeconds === 'number' ? formatDuration(data.durationSeconds) : null
-      push({
+/** Records library events for as long as the app is open. Called once by App; returns the unsubscribe. */
+export function startActivityLog(): () => void {
+  const library = window.darkhub?.library
+  if (!library) return () => {}
+  const offs = [
+    library.onGameStarted?.((data: any) => {
+      pushActivity({ type: 'gameStarted', label: data?.gameName ?? '', timestamp: data?.timestamp })
+    }),
+    library.onGameStopped?.((data: any) => {
+      pushActivity({
         type: 'gameStopped',
-        label: data?.gameName ?? 'Jogo',
-        sublabel: dur ? `Sessão de ${dur}` : 'Encerrado',
-        timestamp: data?.timestamp ?? Date.now()
+        label: data?.gameName ?? '',
+        durationSeconds: typeof data?.durationSeconds === 'number' ? data.durationSeconds : undefined,
+        timestamp: data?.timestamp
       })
-    })
-
-    const unsubActivity = window.darkhub.library.onActivityLogged?.((data: any) => {
+    }),
+    library.onActivityLogged?.((data: any) => {
       if (data?.type === 'gameStarted' || data?.type === 'gameStopped') return
-      push({
+      pushActivity({
         type: (data?.type as ActivityType) ?? 'system',
-        label: data?.label ?? data?.gameName ?? 'Atividade',
+        label: data?.label ?? data?.gameName ?? '',
         sublabel: data?.sublabel,
-        timestamp: data?.timestamp ?? Date.now()
+        count: typeof data?.count === 'number' ? data.count : undefined,
+        timestamp: data?.timestamp
       })
     })
+  ]
+  return () => offs.forEach((off) => { if (typeof off === 'function') off() })
+}
 
-    return () => {
-      if (typeof unsubStarted === 'function') unsubStarted()
-      if (typeof unsubStopped === 'function') unsubStopped()
-      if (typeof unsubActivity === 'function') unsubActivity()
-    }
-  }, [push])
+/** Texts of an entry in the current language (entries keep facts, not sentences, so switching language works). */
+export function activityText(a: ActivityEntry, t: Translate): { label: string; sublabel?: string } {
+  if (a.type === 'bulkGamesImported' && typeof a.count === 'number') {
+    return { label: t('dashboard.act.imported', '{n} jogo(s) importado(s)').replace('{n}', String(a.count)) }
+  }
+  const isGame = a.type === 'gameStarted' || a.type === 'gameStopped' || a.type === 'gameUpdated'
+  const label = a.label || (isGame ? t('dashboard.act.game', 'Jogo') : t('dashboard.act.generic', 'Atividade'))
+  if (a.type === 'gameStarted') return { label, sublabel: t('dashboard.act.started', 'Iniciado') }
+  if (a.type === 'gameStopped') {
+    if (typeof a.durationSeconds === 'number') return { label, sublabel: t('dashboard.act.session', 'Sessão de {d}').replace('{d}', formatDuration(a.durationSeconds)) }
+    // entries saved by older versions already carry their sentence
+    return { label, sublabel: a.sublabel ?? t('dashboard.act.ended', 'Encerrado') }
+  }
+  return { label, sublabel: a.sublabel }
+}
 
-  const clear = useCallback(() => {
-    setActivities([])
-    persist([])
-  }, [])
+export function timeAgo(ts: number, t: Translate, now = Date.now()): string {
+  if (!Number.isFinite(ts)) return ''
+  const diff = Math.floor((now - ts) / 1000)
+  if (diff < 60) return t('dashboard.ago.now', 'agora mesmo')
+  if (diff < 3600) return t('dashboard.ago.min', 'há {n} min').replace('{n}', String(Math.floor(diff / 60)))
+  if (diff < 86400) return t('dashboard.ago.h', 'há {n} h').replace('{n}', String(Math.floor(diff / 3600)))
+  return t('dashboard.ago.d', 'há {n} d').replace('{n}', String(Math.floor(diff / 86400)))
+}
 
-  return { activities, push, clear }
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+
+export function useRecentActivity() {
+  const activities = useSyncExternalStore(subscribe, current, current)
+  return { activities, push: pushActivity }
 }

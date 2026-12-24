@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Cpu, Fan, HardDrive, LayoutTemplate, MemoryStick, Monitor, Network, Search, Server, Zap } from '../icons';
+import { ChevronDown, ChevronRight, Cpu, Fan, HardDrive, LayoutTemplate, MemoryStick, Monitor, Network, RotateCcw, Search, Server, Zap } from '../icons';
 import { useI18n } from '../../i18n/I18nProvider';
 
 interface LhmSensor { type: string; name: string; value: number; min?: number; max?: number }
@@ -70,10 +70,13 @@ export default function LhmSensorTree({ lhm }: { lhm: LhmData }) {
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className="dh-help">{t('monitor.lhm.summary', '{n} sensores de {h} componentes, lidos pelo LibreHardwareMonitor. Mín e máx desde que os sensores foram ligados.').replace('{n}', String(total)).replace('{h}', String(lhm.tree.length))}</p>
-        <label className="relative shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+        <button type="button" className="dh-btn dh-btn-sm" onClick={() => void window.darkhub?.sensors?.resetMinMax()}><RotateCcw size={13} />{t('monitor.lhm.reset', 'Zerar mín e máx')}</button>
+        <label className="relative">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('monitor.lhm.filter', 'Filtrar sensores')} aria-label={t('monitor.lhm.filter', 'Filtrar sensores')} className="dh-input pl-8 w-full sm:w-56" />
         </label>
+        </div>
       </div>
 
       {!lhm.ring0 ? (

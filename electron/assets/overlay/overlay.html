@@ -208,7 +208,7 @@
       if (p.stats.length) html += '<div class="sep"></div><div class="st" id="stats"></div>'
       box.innerHTML = html + '</div>'
       registerCanvases(p.graphs.map((g, i) => ({ id: 'g' + i, kind: 'graph', sources: g.sources, mode: g.mode, height: 40, grid: true }))
-        .concat(p.threads ? [{ id: 'th', kind: 'bars', height: 26, colors: ['#60a5fa', '#fbbf24', '#f87171'], values: p.threads }] : []))
+        .concat(p.threads ? [{ id: 'th', kind: 'bars', height: 26, colors: ['#e6dcc6', '#fbbf24', '#f87171'], values: p.threads }] : []))
     }
     let lines = ''
     for (const l of p.lines) {
@@ -271,7 +271,7 @@
     if (sig !== lastSig) {
       lastSig = sig
       box.innerHTML = '<div id="rows"></div>' + (d.graph ? '<canvas id="g"></canvas>' : '')
-      registerCanvases(d.graph ? [{ id: 'g', kind: 'graph', sources: [{ key: 'frametime', color: '#60a5fa' }], mode: 'ft', height: 34, width: 150, grid: false }] : [])
+      registerCanvases(d.graph ? [{ id: 'g', kind: 'graph', sources: [{ key: 'frametime', color: '#e6dcc6' }], mode: 'ft', height: 34, width: 150, grid: false }] : [])
     }
     document.getElementById('rows').innerHTML = d.rows.map((r) => r.big
       ? `<div class="row"><span class="v fps ${r.tone || ''}">${esc(r.value)}</span><span class="k">${esc(r.label)}</span></div>`

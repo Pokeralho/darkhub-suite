@@ -3,6 +3,10 @@ name = "darkhub_disk_rescue"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "disk_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "DarkHub_DiskRescue"
 path = "src/main.rs"

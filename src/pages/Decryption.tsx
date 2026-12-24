@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Shield, Key, FileDigit, Link, ArrowRightLeft, Copy, Trash2, Search } from '../components/icons';
 import PageHeader from '../components/ui/PageHeader';
 import { useI18n } from '../i18n/I18nProvider';
-import { transform, cipher, hash, identify, decodeJwt, caesarBruteForce, HASHES, type TextMode, type CipherMode, type HashName } from '../lib/cipherTools';
+import { transform, cipher, hash, identify, decodeJwt, caesarBruteForce, morseUnsupported, HASHES, type TextMode, type CipherMode, type HashName } from '../lib/cipherTools';
 
 type Mode = TextMode | CipherMode | 'hash' | 'identify';
 type Icon = React.ComponentType<{ size?: number; className?: string }>;
@@ -69,6 +69,8 @@ const Decryption = () => {
   const jwt = useMemo(() => { try { return guesses.includes('jwt') ? decodeJwt(input) : null; } catch { return null; } }, [guesses, input]);
   const brute = useMemo(() => (mode === 'caesar' && input && !secretKey ? caesarBruteForce(input.slice(0, 300)) : []), [mode, input, secretKey]);
 
+  const morseLost = useMemo(() => (mode === 'morse' && output ? morseUnsupported(input) : []), [mode, input, output]);
+
   const copy = (v: string) => { if (v) void navigator.clipboard.writeText(v); };
   const clearAll = () => { setInput(''); setOutput(''); setError(''); };
 
@@ -129,11 +131,12 @@ const Decryption = () => {
               {hashes.length === 0 && <p className="dh-help">{t('dec.hash.empty', 'Digite algo na entrada para ver todos os hashes.')}</p>}
               {hashes.map(({ h, v }) => (
                 <div key={h} className="flex items-center gap-3 min-w-0">
-                  <span className="w-24 shrink-0 text-[12px] text-zinc-400">{secretKey ? `HMAC-${h}` : h}</span>
+                  <span className="w-28 shrink-0 text-[12px] text-zinc-400">{secretKey ? `HMAC-${h}` : h}</span>
                   <code className="flex-1 min-w-0 truncate font-mono text-[12px] text-zinc-200" title={v}>{v}</code>
                   <button onClick={() => copy(v)} className="dh-btn dh-btn-ghost dh-btn-sm" aria-label={t('dec.copy', 'Copiar')}><Copy size={13} /></button>
                 </div>
               ))}
+              {hashes.length > 0 && <p className="dh-help pt-1">{t('dec.hash.keccak', 'SHA3 segue o padrão FIPS 202. Keccak é a versão anterior ao padrão, usada pelo Ethereum; até a versão 0.9.7 o DarkHub mostrava esse valor com o nome SHA3.')}</p>}
             </div>
           ) : mode === 'identify' ? (
             <div className="space-y-3">
@@ -169,6 +172,7 @@ const Decryption = () => {
                 {output && <button onClick={() => { setInput(output); setOutput(''); }} className="dh-btn dh-btn-ghost">{t('dec.useOutput', 'Usar saída como entrada')}</button>}
                 {error && <span role="alert" className="text-[12.5px] text-red-400 ml-1">{error}</span>}
               </div>
+              {morseLost.length > 0 && <p role="status" className="text-[12.5px] text-amber-300">{t('dec.morse.lost', 'Sem código Morse, ficaram de fora: {chars}').replace('{chars}', morseLost.join(' '))}</p>}
 
               {brute.length > 0 && (
                 <div>

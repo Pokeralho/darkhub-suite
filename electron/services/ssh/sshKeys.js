@@ -80,13 +80,23 @@ export function parsePrivateKey(text, passphrase) {
   }
 }
 
+/** ssh2 1.x writes an unreadable ed25519 private key about once in 200 generations (neither ssh2 nor
+ *  ssh-keygen can load it), so every new key is read back and a bad one is generated again. */
+const KEYGEN_ATTEMPTS = 8
+
 /** New OpenSSH-format key pair (private key encrypted with aes256-ctr when a passphrase is given). */
-export function generateSshKeyPair(algorithm, { passphrase, comment } = {}) {
+export async function generateSshKeyPair(algorithm, { passphrase, comment } = {}) {
   const opts = { comment: comment || 'darkhub' }
   if (passphrase) Object.assign(opts, { passphrase, cipher: 'aes256-ctr', rounds: 16 })
-  return new Promise((resolve, reject) => {
+  const once = () => new Promise((resolve, reject) => {
     const done = (err, keys) => (err ? reject(err) : resolve({ privateKey: keys.private, publicKey: keys.public.trim() }))
     if (algorithm === 'rsa-4096') utils().generateKeyPair('rsa', { ...opts, bits: 4096 }, done)
     else utils().generateKeyPair('ed25519', opts, done)
   })
+  for (let attempt = 1; ; attempt++) {
+    const keys = await once()
+    const parsed = utils().parseKey(keys.privateKey, passphrase || undefined)
+    if (!(parsed instanceof Error)) return keys
+    if (attempt >= KEYGEN_ATTEMPTS) throw new Error(`Generated SSH key could not be read back: ${parsed.message}`)
+  }
 }

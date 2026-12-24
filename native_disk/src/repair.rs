@@ -4,6 +4,7 @@ use crate::device::{read_sectors, BlockDevice};
 use crate::parts::{self, build_mbr, detect_vbr, parse_mbr, read_gpt_state, relocate_header, MbrEntry, Vbr};
 use crate::util::{cancelled, hex, Fail, Progress, R};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 
@@ -24,9 +25,14 @@ impl Plan {
     pub fn describe(&self, dev: &mut dyn BlockDevice) -> R<Value> {
         let ss = dev.sector_size() as u64;
         let mut items = Vec::new();
+        let mut digest = Sha256::new();
         for w in &self.writes {
             let n = (w.data.len() as u64).div_ceil(ss);
             let before = read_sectors(dev, w.lba, n)?;
+            digest.update(w.lba.to_le_bytes());
+            digest.update((w.data.len() as u64).to_le_bytes());
+            digest.update(&before);
+            digest.update(&w.data);
             let changed = before.iter().zip(&w.data).filter(|(a, b)| a != b).count() + w.data.len().saturating_sub(before.len());
             items.push(json!({
                 "lba": w.lba, "sectors": n, "what": w.what, "changed_bytes": changed,
@@ -34,7 +40,8 @@ impl Plan {
                 "after_hex": hex(&w.data[..w.data.len().min(ss as usize)]),
             }));
         }
-        Ok(json!({ "writes": items, "notes": self.notes }))
+        // what is there and what goes there: writing asks for this same value
+        Ok(json!({ "writes": items, "notes": self.notes, "digest": hex(&digest.finalize()) }))
     }
 }
 
@@ -171,6 +178,12 @@ pub fn apply(dev: &mut dyn BlockDevice, plan: &Plan, backup_path: &str) -> R<Val
     }
     let ranges: Vec<(u64, u64)> = plan.writes.iter().map(|w| (w.lba, w.data.len() as u64 / ss)).collect();
     let backup_bytes = save_backup(dev, &ranges, backup_path)?;
+    write_all(dev, plan).map_err(|e| Fail { backup: Some(backup_path.into()), ..e })?;
+    Ok(json!({ "applied": plan.writes.len(), "backup_file": backup_path, "backup_bytes": backup_bytes }))
+}
+
+fn write_all(dev: &mut dyn BlockDevice, plan: &Plan) -> R<()> {
+    let ss = dev.sector_size() as u64;
     for w in &plan.writes {
         dev.write_at(w.lba * ss, &w.data)?;
     }
@@ -182,7 +195,7 @@ pub fn apply(dev: &mut dyn BlockDevice, plan: &Plan, backup_path: &str) -> R<Val
             return Err(Fail::new("verify_failed", format!("o setor {} não ficou como esperado depois da gravação", w.lba)));
         }
     }
-    Ok(json!({ "applied": plan.writes.len(), "backup_file": backup_path, "backup_bytes": backup_bytes }))
+    Ok(())
 }
 
 // ---------------------------------------------------------------- GPT
@@ -199,6 +212,9 @@ pub fn plan_restore_gpt(dev: &mut dyn BlockDevice, mode: &str) -> R<Plan> {
     let target = match mode {
         "primary" => "primary",
         "backup" => "backup",
+        _ if (p_ok || b_ok) && parts::plain_mbr(&read_sectors(dev, 0, 1)?) => {
+            return Err(Fail::new("mbr_in_use", "O disco usa MBR e tem partições; o GPT encontrado é resto de uma tabela antiga."));
+        }
         _ if !p_ok && b_ok => "primary",
         _ if p_ok && !b_ok => "backup",
         _ if p_ok && b_ok => {
@@ -261,7 +277,14 @@ pub fn plan_fix_gpt_after_grow(dev: &mut dyn BlockDevice) -> R<Plan> {
     let last = dev.total_sectors() - 1;
     let st = read_gpt_state(dev)?;
     let mut plan = Plan::default();
-    let Some(p) = st.primary.filter(|p| p.valid()) else { return Ok(plan) };
+    let Some(p) = st.primary.filter(|p| p.valid()) else {
+        // the copy did not reach the end: an old secondary GPT there would bring back the partitions of before
+        if read_sectors(dev, last, 1)?.starts_with(b"EFI PART") {
+            plan.writes.push(SectorWrite { lba: last, data: vec![0; ss], what: "GPT antigo do destino".into() });
+            plan.notes.push("O resto do GPT antigo no fim do destino foi apagado.".into());
+        }
+        return Ok(plan);
+    };
     if p.header.alternate_lba == last {
         return Ok(plan);
     }
@@ -344,6 +367,10 @@ pub fn scan_vbrs(dev: &mut dyn BlockDevice, max_lba: Option<u64>, prog: &mut Pro
 pub fn plan_rebuild_mbr(dev: &mut dyn BlockDevice, vbrs: &[Value], active_first: bool) -> R<Plan> {
     let ss = dev.sector_size() as usize;
     let total = dev.total_sectors();
+    let st = read_gpt_state(dev)?;
+    if [&st.primary, &st.backup].into_iter().flatten().any(|c| c.valid()) {
+        return Err(Fail::new("gpt_valid", "O disco tem um GPT íntegro: um MBR novo esconderia as partições dele. Use a análise do GPT."));
+    }
     let mut plan = Plan::default();
     let mut entries: Vec<MbrEntry> = Vec::new();
     let mut end = 0u64;

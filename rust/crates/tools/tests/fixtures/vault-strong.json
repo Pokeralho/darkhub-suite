@@ -1,0 +1,47 @@
+{
+ "version": 1,
+ "createdAt": "2026-01-02T03:04:05.000Z",
+ "wrappers": {
+  "master": {
+   "kdf": {
+    "name": "scrypt",
+    "saltB64": "TGzocjgXejdR2trsPn/N0A==",
+    "N": 65536,
+    "r": 8,
+    "p": 2,
+    "keyLen": 32
+   },
+   "cipher": {
+    "name": "aes-256-gcm",
+    "ivB64": "OKuVn54FoIEz8rCU",
+    "tagB64": "I+Vy1lDVTB6ggACOpfsd6A==",
+    "dataB64": "raexyOYIx/jutOHAdc+VD0KAMIicZE4QiAlBharXru8="
+   }
+  },
+  "recovery": {
+   "kdf": {
+    "name": "scrypt",
+    "saltB64": "xJ+9euRi6V+Ct7WRdoM0Jg==",
+    "N": 65536,
+    "r": 8,
+    "p": 2,
+    "keyLen": 32
+   },
+   "cipher": {
+    "name": "aes-256-gcm",
+    "ivB64": "s/pWQggwcqrHiiAH",
+    "tagB64": "6fIl3oe6NIbmdmMZO4Cv6g==",
+    "dataB64": "VQq44kb0N0PlvAjOWsiJfQvbtVLMtzS4YLihP/SUk1Q="
+   },
+   "derive": 2
+  }
+ },
+ "data": {
+  "cipher": {
+   "name": "aes-256-gcm",
+   "ivB64": "qa2zv2NguA2hIqH8",
+   "tagB64": "DZldSKLaem6+rYPIwR4/YA==",
+   "dataB64": "1Bk4zIzKkcFNPc/nv1LGdSLTlwofv9Xlaq9cANQR7p/hKcyweoZUXtSpZiIyYl6O8nGlMPkCmn/pU3I0n4jOPNM9gEZbtjZAnhVLhVN+gZidBalNDWs00zdm0nN45RebnBF3TJWgUSr0uKiLIhU+uFaipVCwktjuUEofqz70jJmnpLuYxAU8cIWzx3KCJ6gQ/6ZsWnakb+edYlGyf8G8B6x/psxU8k8dYwwsKWIbDzICo2UsaSOh1ppScQaCQ09QWk2F7W4yAg9E3Mx8+n/gDrTQINgl8YlSW8p/hIUrPxWX886h1ITBB5jvWou0uZelfg0hfxlQ/wMdK7nQtNX2AzaoCsAVQ65nhaZgdTOBbe20/6b9K1TAh+P3NPfCpFSK+jOOsulA/eVziMADfiXyRzXBT5yOZkUWFg9I7NvYJjGSCwWvJeuQ3jbr7+NNu22FGk+DjYYHNoJliu+BRm+HWVsJ9fFYhZz4FaPk8eZqhovtorKOJ5T3XPXvg9RG2geVzWby2eDyHIeng63U9+c9Dz2BwGF7i4akqr4RJu768/PdwkfAmY82RdL26HioEpRrEX5ry2djKUawGLceKIWgE/S+nndXGYw0I3wEQrLPK14r+9Hmr3a83R+mWRkQMtgTJZJjcOn+gOYftEBHbyJjRbhc2v5b+q0r1YHrhjzj6SbAOhq0HW33B5Qcsg9r"
+  }
+ }
+}

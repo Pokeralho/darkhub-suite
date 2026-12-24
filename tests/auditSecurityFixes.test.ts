@@ -116,7 +116,7 @@ describe('yt-dlp install and cancel', () => {
     }
     const p = await ensureYtDlp(dir, 'win32', { downloadToFile: fakeDownload })
     expect(expected).toBe('b'.repeat(64))
-    expect(fs.readdirSync(dir)).toEqual(['yt-dlp.exe'])
+    expect(fs.readdirSync(dir)).toEqual(['yt-dlp.exe', 'yt-dlp.exe.json'])
     expect(p).toBe(path.join(dir, 'yt-dlp.exe'))
     fs.rmSync(dir, { recursive: true, force: true })
   })

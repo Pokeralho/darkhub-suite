@@ -86,6 +86,7 @@ export default function UltraLowLatency() {
     gpuHighPerformance: false,
     qosForExe: false,
     disableNagle: false,
+    tcpStack: false,
     killBackground: false,
     dnsCloudflare: false
   })
@@ -116,6 +117,7 @@ export default function UltraLowLatency() {
         shieldBeep
       })
       if (!res?.ok) setError(res?.error ?? t('ull.errorActivate', 'Falha ao ativar.'))
+      else if (res.hotkey && !res.hotkey.ok) setError(res.hotkey.error)
       if (res?.applied) setLastApplied(res.applied)
       try { window.dispatchEvent(new Event('darkhub:latency-config')) } catch {}
       await refresh()
@@ -213,6 +215,7 @@ export default function UltraLowLatency() {
     try {
       const res = await persistConfig()
       if (!res?.ok) setError(res?.error ?? t('ull.page.err.save', 'Falha ao salvar.'))
+      else if (res.hotkey && !res.hotkey.ok) setError(res.hotkey.error)
       await refresh()
     } catch (e: any) {
       setError(e?.message ?? String(e))
@@ -247,7 +250,11 @@ export default function UltraLowLatency() {
     setLoading(true)
     try {
       const res = await window.darkhub.latency.disableUltra()
-      if (!res?.ok) setError(res?.error ?? t('ull.errorDisable', 'Falha ao desativar.'))
+      if (!res?.ok) {
+        setError(res?.partial
+          ? t('ull.page.err.restore', 'O Ultra foi desligado, mas parte das configurações não foi restaurada.')
+          : res?.error ?? t('ull.errorDisable', 'Falha ao desativar.'))
+      }
       await refresh()
     } catch (e: any) {
       setError(e?.message ?? String(e))
@@ -274,9 +281,7 @@ export default function UltraLowLatency() {
 
   const status = data?.status
   const metrics = data?.metrics
-  const prioSkipped =
-    uiMode === 'simple' &&
-    (lastApplied?.processPriorityHigh?.status === 'skipped' || (!status?.game?.pid && Boolean(status?.ultraEnabled)))
+  const prioSkipped = Boolean(status?.ultraEnabled) && lastApplied?.processPriorityHigh?.error === 'waiting-for-game'
 
   const bridgeMissing = !window.darkhub?.latency
   const waiting = !data && !bridgeMissing
@@ -306,16 +311,36 @@ export default function UltraLowLatency() {
 
   const tweakList: Array<[string, string]> = [
     ['powerPlanHigh', t('ull.page.tweak.powerPlanHigh', 'Power Plan High Performance')],
-    ['timerResolution05', t('ull.page.tweak.timerResolution05', 'Timer Resolution 0.5ms')],
+    ['timerResolution05', t('ull.page.tweak.timerResolution05', 'Timer de 0,5 ms (só o DarkHub, salvo com Timer global ativo)')],
     ['processPriorityHigh', t('ull.page.tweak.processPriorityHigh', 'Prioridade High (jogo)')],
     ['disableMouseAcceleration', t('ull.page.tweak.disableMouseAcceleration', 'Desativar Mouse Acceleration')],
     ['disableFullscreenOptimizations', t('ull.page.tweak.disableFullscreenOptimizations', 'Disable Fullscreen Optimizations')],
     ['gpuHighPerformance', t('ull.page.tweak.gpuHighPerformance', 'GPU High Performance (por exe)')],
     ['dnsCloudflare', t('ull.page.tweak.dnsCloudflare', 'DNS Cloudflare + Flush')],
     ['disableNagle', t('ull.page.tweak.disableNagle', 'Desativar Nagle (interface ativa)')],
+    ['tcpStack', t('ull.page.tweak.tcpStack', 'Ajustar pilha TCP global (RSC, timestamps e ECN desligados; 2 tentativas SYN)')],
     ['qosForExe', t('ull.page.tweak.qosForExe', 'QoS (DSCP) por exe')],
     ['killBackground', t('ull.page.tweak.killBackground', 'Encerrar processos de fundo')]
   ]
+  // names used by the undo record, for the "not restored" list
+  const undoToTweak: Record<string, string> = {
+    powerPlan: 'powerPlanHigh', fullscreen: 'disableFullscreenOptimizations', mouseAccel: 'disableMouseAcceleration',
+    gpuPref: 'gpuHighPerformance', qos: 'qosForExe', nagle: 'disableNagle', dns: 'dnsCloudflare', tcpStack: 'tcpStack'
+  }
+  const tweakLabel = (key: string) => tweakList.find(([k]) => k === (undoToTweak[key] ?? key))?.[1] ?? key
+  const restoreFailed: Array<{ key: string; error: string }> = Array.isArray(status?.restoreFailed) ? status.restoreFailed : []
+  const statusText: Record<string, string> = {
+    ok: t('ull.page.status.ok', 'aplicado'),
+    failed: t('ull.page.status.failed', 'falhou'),
+    skipped: t('ull.page.status.skipped', 'não aplicado'),
+    unverified: t('ull.page.status.unverified', 'sem confirmação'),
+    limited: t('ull.page.status.limited', 'parcial')
+  }
+  const reasonText: Record<string, string> = {
+    'waiting-for-game': t('ull.page.reason.waiting-for-game', 'Aguardando o jogo abrir.'),
+    'timer-own-process': t('ull.page.reason.timer-own-process', 'O Windows aplica este timer só ao processo do DarkHub, não ao jogo.'),
+    'previous-restore-pending': t('ull.page.reason.previous-restore-pending', 'O valor original deste item ainda não foi restaurado.')
+  }
 
   return (
     <div className="w-full max-w-6xl mx-auto space-y-6">
@@ -329,7 +354,7 @@ export default function UltraLowLatency() {
               sections={[
                 { title: t('ull.basic', 'Básico'), content: t('ull.page.help.basicBody', 'Um botão único para ativar o perfil com aplicação best-effort e foco em estabilidade.') },
                 { title: t('ull.advanced', 'Avançado'), content: t('ull.page.help.advBody', 'Ajustes individuais (power plan, prioridade, QoS, Nagle, etc.), com mais risco e mais controle.') },
-                { title: t('ull.page.help.tipTitle', 'Dica'), content: t('ull.page.help.tipBody', 'Se o jogo não estiver rodando, a prioridade High pode ser adiada (comportamento mais estável). Abra o jogo e clique Ativar novamente.') }
+                { title: t('ull.page.help.tipTitle', 'Dica'), content: t('ull.page.help.tipBody', 'Pode ativar antes de abrir o jogo: a prioridade High é aplicada sozinha quando ele abrir.') }
               ]}
               example={t('ull.page.help.example', 'Exemplo: selecione o executável do jogo, use “Básico” para aplicar o preset e, se necessário, ajuste no “Avançado”.')}
               buttonLabel={t('ull.page.help.button', 'Ajuda')}
@@ -365,6 +390,23 @@ export default function UltraLowLatency() {
           <button onClick={() => { setError(null); refresh() }} className="dh-btn dh-btn-ghost dh-btn-sm shrink-0">
             {t('monitor.tabRetry', 'Tentar Novamente')}
           </button>
+        </div>
+      ) : null}
+
+      {restoreFailed.length ? (
+        <div role="alert" className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/[0.04] px-3.5 py-2.5">
+          <div className="min-w-0 text-[12.5px]">
+            <p className="font-medium text-amber-300">{t('ull.page.restore.title', 'Nem tudo voltou ao original')}</p>
+            <p className="mt-0.5 text-zinc-400">{t('ull.page.restore.body', 'O DarkHub guardou os valores originais e tenta de novo ao abrir. Itens pendentes:')}</p>
+            <ul className="mt-1.5 space-y-0.5">
+              {restoreFailed.map((f) => (
+                <li key={f.key} className="text-zinc-300 break-words">{tweakLabel(f.key)}: <span className="text-zinc-500">{f.error}</span></li>
+              ))}
+            </ul>
+          </div>
+          {ultraOn ? null : (
+            <button onClick={disable} disabled={loading} className="dh-btn dh-btn-sm shrink-0">{t('ull.page.restore.retry', 'Restaurar de novo')}</button>
+          )}
         </div>
       ) : null}
 
@@ -433,7 +475,7 @@ export default function UltraLowLatency() {
                   {
                     title: t('ull.page.sec.notes', 'Observações'),
                     content:
-                      t('ull.page.exe.notesBody', 'Se o jogo não estiver aberto, a prioridade High do processo será pulada (comportamento estável). Abra o jogo e aplique novamente se quiser esse ajuste.')
+                      t('ull.page.exe.notesBody', 'Se o jogo não estiver aberto, a prioridade High espera por ele e é aplicada quando o processo aparecer.')
                   }
                 ]}
                 example="C:\\Games\\MeuJogo\\game.exe"
@@ -462,7 +504,7 @@ export default function UltraLowLatency() {
               description={t('ull.page.auto.desc', 'Quando ativado, o Guardian tenta detectar o jogo pelo executável configurado e liga/desliga o Ultra Mode automaticamente.')}
               sections={[
                 { title: t('ull.page.sec.input', 'Entrada'), content: t('ull.page.auto.inputBody', 'Requer que o Executável do jogo esteja configurado.') },
-                { title: t('ull.page.sec.output', 'Saída'), content: t('ull.page.auto.outputBody', 'Ultra Mode liga quando encontra o processo e desliga quando o processo some.') },
+                { title: t('ull.page.sec.output', 'Saída'), content: t('ull.page.auto.outputBody', 'Ultra Mode liga quando encontra o processo e desliga quando o processo some. Se você desativar durante o jogo, ele só volta a ligar na próxima vez que o jogo abrir.') },
                 { title: t('ull.page.sec.stability', 'Estabilidade'), content: t('ull.page.auto.stabilityBody', 'Evita aplicar prioridade/QoS/otros em processos inexistentes; o modo Básico é recomendado.') }
               ]}
             />
@@ -644,7 +686,7 @@ export default function UltraLowLatency() {
                 <span>{ultraOn ? t('ull.page.btn.disableStable', 'Desativar (Estável)') : t('ull.applyPreset', 'Ativar (Estável)')}</span>
               </button>
               <p className="dh-help max-w-[75ch]">
-                {t('ull.page.stablePresetNote', 'Preset estável: Power Plan + Prioridade do jogo (quando detectado) + Mouse Acceleration OFF. Tweaks agressivos ficam no modo Avançado.')}
+                {t('ull.page.stablePresetNote', 'Preset estável: plano de energia de alto desempenho (mantém o atual se já for dessa família), prioridade do jogo e aceleração do mouse desligada. Não mexe na rede. Os outros tweaks ficam no modo Avançado.')}
               </p>
             </div>
           ) : (
@@ -668,7 +710,7 @@ export default function UltraLowLatency() {
           )}
           {prioSkipped ? (
             <p role="status" className="mt-3 text-[12px] text-amber-300">
-              {t('ull.page.prioSkipped', 'Abra o jogo e clique Ativar novamente para aplicar prioridade High.')}
+              {t('ull.page.prioSkipped', 'Aguardando o jogo abrir: a prioridade High será aplicada automaticamente.')}
             </p>
           ) : null}
         </div>
@@ -682,14 +724,14 @@ export default function UltraLowLatency() {
               const v = lastApplied?.[k]
               const st = typeof v === 'string' ? v : v?.status
               const err = typeof v === 'object' ? v?.error : null
-              const color = st === 'ok' ? 'text-emerald-300' : st === 'failed' ? 'text-red-300' : 'text-zinc-400'
+              const color = st === 'ok' ? 'text-emerald-300' : st === 'failed' ? 'text-red-300' : st === 'limited' || st === 'unverified' ? 'text-amber-300' : 'text-zinc-400'
               return (
                 <li key={k} className="py-2 border-b border-zinc-800/80">
                   <div className="flex items-center justify-between gap-3 text-[12.5px]">
-                    <span className="font-mono text-zinc-200 truncate">{k}</span>
-                    <span className={`${color} font-mono whitespace-nowrap`}>{st}</span>
+                    <span className="text-zinc-200 truncate" title={tweakLabel(k)}>{tweakLabel(k)}</span>
+                    <span className={`${color} whitespace-nowrap`}>{statusText[st] ?? st}</span>
                   </div>
-                  {err ? <div className="mt-0.5 text-[11.5px] text-zinc-500 break-all">{err}</div> : null}
+                  {err ? <div className="mt-0.5 text-[11.5px] text-zinc-500 break-words">{reasonText[err] ?? err}</div> : null}
                 </li>
               )
             })}

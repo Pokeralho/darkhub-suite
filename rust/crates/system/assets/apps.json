@@ -1,0 +1,869 @@
+[
+ {
+  "key": "setuphub.cat.drivers",
+  "name": "Drivers & Desinstaladores Limpos",
+  "apps": [
+   {
+    "id": "Wagnardsoft.DisplayDriverUninstaller",
+    "name": "Display Driver Uninstaller (DDU)",
+    "desc": "Remove completamente drivers GPU sem sobras"
+   },
+   {
+    "id": "TechPowerUp.NVCleanstall",
+    "name": "NVCleanstall",
+    "desc": "Instalação customizada de drivers NVIDIA sem bloatware"
+   },
+   {
+    "id": "Klocman.BulkCrapUninstaller",
+    "name": "Bulk Crap Uninstaller (BCU)",
+    "desc": "Desinstalador em lote avançado"
+   },
+   {
+    "id": "GeekUninstaller.GeekUninstaller",
+    "name": "Geek Uninstaller",
+    "desc": "Desinstalador rápido e limpo"
+   },
+   {
+    "id": "RevoUninstaller.RevoUninstaller",
+    "name": "Revo Uninstaller Free",
+    "desc": "Remove registros e arquivos órfãos"
+   },
+   {
+    "id": "BleachBit.BleachBit",
+    "name": "BleachBit",
+    "desc": "Limpeza de privacidade open-source"
+   },
+   {
+    "id": "OO-Software.ShutUp10",
+    "name": "O&O ShutUp10++",
+    "desc": "Painel de privacidade com centenas de chaves do Windows"
+   },
+   {
+    "id": "IObit.IObitUnlocker",
+    "name": "IObit Unlocker",
+    "desc": "Destrava arquivos bloqueados pelo Windows"
+   },
+   {
+    "id": "Intel.IntelDriverAndSupportAssistant",
+    "name": "Intel Driver & Support Assistant",
+    "desc": "Encontra e atualiza os drivers da Intel"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.disks",
+  "name": "Discos, Partições & Backup",
+  "apps": [
+   {
+    "id": "AOMEI.Backupper.Standard",
+    "name": "AOMEI Backupper Standard",
+    "desc": "Backup e sincronização de arquivos e partições"
+   },
+   {
+    "id": "AOMEI.PartitionAssistant",
+    "name": "AOMEI Partition Assistant",
+    "desc": "Gerenciador de partições e MBR/GPT"
+   },
+   {
+    "id": "MiniTool.PartitionWizard.Free",
+    "name": "MiniTool Partition Wizard",
+    "desc": "Redimensionar, formatar e recuperar partições"
+   },
+   {
+    "id": "EaseUS.PartitionMaster",
+    "name": "EaseUS Partition Master",
+    "desc": "Gerenciamento de partições e discos"
+   },
+   {
+    "id": "EaseUS.TodoBackup",
+    "name": "EaseUS Todo Backup",
+    "desc": "Software de backup e clonagem de sistema"
+   },
+   {
+    "id": "Rufus.Rufus",
+    "name": "Rufus",
+    "desc": "Criador de pendrive bootável Windows e Linux"
+   },
+   {
+    "id": "Ventoy.Ventoy",
+    "name": "Ventoy",
+    "desc": "Pendrive multi-ISO de inicialização direta"
+   },
+   {
+    "id": "Balena.Etcher",
+    "name": "Balena Etcher",
+    "desc": "Gravação de imagens ISO/IMG em cartões e USB"
+   },
+   {
+    "id": "JAMSoftware.TreeSize.Free",
+    "name": "TreeSize Free",
+    "desc": "Visualizador de espaço em disco por pastas"
+   },
+   {
+    "id": "AntibodySoftware.WizTree",
+    "name": "WizTree",
+    "desc": "Scanner de disco ultra-rápido via MFT"
+   },
+   {
+    "id": "CrystalDewWorld.CrystalDiskInfo",
+    "name": "CrystalDiskInfo",
+    "desc": "Monitor de integridade e saúde SMART"
+   },
+   {
+    "id": "CrystalDewWorld.CrystalDiskMark",
+    "name": "CrystalDiskMark",
+    "desc": "Benchmark de velocidade de leitura e escrita"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.diagnostics",
+  "name": "Diagnóstico, Benchmarks & Sysinternals",
+  "apps": [
+   {
+    "id": "CPUID.CPU-Z",
+    "name": "CPU-Z",
+    "desc": "Identificação de processador, placa mãe e memória"
+   },
+   {
+    "id": "TechPowerUp.GPU-Z",
+    "name": "GPU-Z",
+    "desc": "Informações detalhadas de placa de vídeo"
+   },
+   {
+    "id": "REALiX.HWiNFO",
+    "name": "HWiNFO64",
+    "desc": "Monitoramento global de hardware e sensores"
+   },
+   {
+    "id": "CPUID.HWMonitor",
+    "name": "HWMonitor",
+    "desc": "Voltagens, temperaturas e rotações de fans"
+   },
+   {
+    "id": "OCBase.OCCT.Personal",
+    "name": "OCCT",
+    "desc": "Teste de estabilidade de CPU, GPU, RAM e fonte"
+   },
+   {
+    "id": "Geeks3D.FurMark.2",
+    "name": "FurMark",
+    "desc": "Teste de estresse térmico para GPU"
+   },
+   {
+    "id": "mersenne.prime95",
+    "name": "Prime95",
+    "desc": "Teste de estresse pesado para CPU e memória"
+   },
+   {
+    "id": "Maxon.CinebenchR23",
+    "name": "Cinebench R23",
+    "desc": "Benchmark clássico de renderização para CPU"
+   },
+   {
+    "id": "WinsiderSS.SystemInformer",
+    "name": "System Informer (Process Hacker 3)",
+    "desc": "Gerenciador avançado de tarefas e processos"
+   },
+   {
+    "id": "Microsoft.Sysinternals.Autoruns",
+    "name": "Sysinternals Autoruns",
+    "desc": "Gerencia tudo que inicializa com o Windows"
+   },
+   {
+    "id": "Microsoft.Sysinternals.ProcessExplorer",
+    "name": "Sysinternals Process Explorer",
+    "desc": "Explorador avançado de DLLs e handles"
+   },
+   {
+    "id": "Microsoft.Sysinternals.TCPView",
+    "name": "Sysinternals TCPView",
+    "desc": "Monitor de conexões de rede em tempo real"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.runtimes",
+  "name": "Runtimes & Bibliotecas Essenciais",
+  "apps": [
+   {
+    "id": "abbodi1406.vcredist",
+    "name": "Visual C++ All-In-One (2005-2022)",
+    "desc": "Todas as DLLs de redistribuição essenciais"
+   },
+   {
+    "id": "Microsoft.DotNet.DesktopRuntime.10",
+    "name": ".NET Desktop Runtime 10.0",
+    "desc": "Versão atual do .NET com suporte longo (LTS)"
+   },
+   {
+    "id": "Microsoft.DotNet.DesktopRuntime.8",
+    "name": ".NET Desktop Runtime 8.0",
+    "desc": "Sem suporte desde novembro de 2026; só para programas que pedem o .NET 8"
+   },
+   {
+    "id": "Microsoft.DotNet.DesktopRuntime.6",
+    "name": ".NET Desktop Runtime 6.0",
+    "desc": "Sem suporte desde novembro de 2024; só para programas que pedem o .NET 6"
+   },
+   {
+    "id": "Oracle.JavaRuntimeEnvironment",
+    "name": "Java Runtime Environment (JRE)",
+    "desc": "Máquina virtual Java oficial"
+   },
+   {
+    "id": "Microsoft.DirectX",
+    "name": "DirectX End-User Runtimes (Web)",
+    "desc": "Instalador de bibliotecas legadas DirectX 9/10/11"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.browsers",
+  "name": "Navegadores",
+  "apps": [
+   {
+    "id": "Google.Chrome",
+    "name": "Google Chrome",
+    "desc": "Navegador padrão Google"
+   },
+   {
+    "id": "Mozilla.Firefox",
+    "name": "Mozilla Firefox",
+    "desc": "Navegador open-source e focado em privacidade"
+   },
+   {
+    "id": "Brave.Brave",
+    "name": "Brave Browser",
+    "desc": "Bloqueio nativo de anúncios e rastreadores"
+   },
+   {
+    "id": "Microsoft.Edge",
+    "name": "Microsoft Edge",
+    "desc": "Navegador baseado em Chromium da Microsoft"
+   },
+   {
+    "id": "Opera.Opera",
+    "name": "Opera",
+    "desc": "Navegador com recursos integrados"
+   },
+   {
+    "id": "Opera.OperaGX",
+    "name": "Opera GX",
+    "desc": "Navegador gamer com limitador de recursos"
+   },
+   {
+    "id": "Vivaldi.Vivaldi",
+    "name": "Vivaldi",
+    "desc": "Navegador altamente personalizável"
+   },
+   {
+    "id": "Ablaze.Floorp",
+    "name": "Floorp",
+    "desc": "Navegador Firefox super veloz e customizável"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.compression",
+  "name": "Compactadores",
+  "apps": [
+   {
+    "id": "7zip.7zip",
+    "name": "7-Zip",
+    "desc": "Compactador rápido e open-source"
+   },
+   {
+    "id": "RARLab.WinRAR",
+    "name": "WinRAR",
+    "desc": "Clássico descompactador de arquivos RAR e ZIP"
+   },
+   {
+    "id": "M2Team.NanaZip",
+    "name": "NanaZip",
+    "desc": "Fork moderno do 7-Zip integrado ao menu do Win11"
+   },
+   {
+    "id": "Giorgiotani.Peazip",
+    "name": "PeaZip",
+    "desc": "Gerenciador de arquivos compactados completo"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.utilities",
+  "name": "Utilidades & Produtividade",
+  "apps": [
+   {
+    "id": "voidtools.Everything",
+    "name": "Everything",
+    "desc": "Busca instantânea de arquivos no disco"
+   },
+   {
+    "id": "Microsoft.PowerToys",
+    "name": "Microsoft PowerToys",
+    "desc": "Suíte de produtividade oficial da Microsoft"
+   },
+   {
+    "id": "Notepad++.Notepad++",
+    "name": "Notepad++",
+    "desc": "Editor de texto leve e avançado"
+   },
+   {
+    "id": "ShareX.ShareX",
+    "name": "ShareX",
+    "desc": "Captura de tela, gravação e OCR"
+   },
+   {
+    "id": "OBSProject.OBSStudio",
+    "name": "OBS Studio",
+    "desc": "Gravação de tela e streaming profissional"
+   },
+   {
+    "id": "Flameshot.Flameshot",
+    "name": "Flameshot",
+    "desc": "Prints com setas, texto e destaque"
+   },
+   {
+    "id": "KeePassXCTeam.KeePassXC",
+    "name": "KeePassXC",
+    "desc": "Cofre de senhas offline"
+   },
+   {
+    "id": "Bitwarden.Bitwarden",
+    "name": "Bitwarden",
+    "desc": "Gerenciador de senhas com sincronização"
+   },
+   {
+    "id": "LocalSend.LocalSend",
+    "name": "LocalSend",
+    "desc": "Enviar arquivos entre PC e celular na rede local"
+   },
+   {
+    "id": "Syncthing.Syncthing",
+    "name": "Syncthing",
+    "desc": "Sincroniza pastas entre dispositivos sem nuvem"
+   },
+   {
+    "id": "qBittorrent.qBittorrent",
+    "name": "qBittorrent",
+    "desc": "Cliente BitTorrent sem anúncios"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.gaming",
+  "name": "Gamer & Launchers",
+  "apps": [
+   {
+    "id": "Valve.Steam",
+    "name": "Steam",
+    "desc": "Maior plataforma de jogos para PC"
+   },
+   {
+    "id": "EpicGames.EpicGamesLauncher",
+    "name": "Epic Games Launcher",
+    "desc": "Loja da Epic Games e Unreal Engine"
+   },
+   {
+    "id": "ElectronicArts.EADesktop",
+    "name": "EA App",
+    "desc": "Launcher oficial da Electronic Arts"
+   },
+   {
+    "id": "Ubisoft.Connect",
+    "name": "Ubisoft Connect",
+    "desc": "Plataforma oficial de jogos Ubisoft"
+   },
+   {
+    "id": "Blizzard.BattleNet",
+    "name": "Battle.net",
+    "desc": "Launcher da Blizzard Entertainment"
+   },
+   {
+    "id": "GOG.Galaxy",
+    "name": "GOG Galaxy",
+    "desc": "Launcher livre de DRM da CD Projekt"
+   },
+   {
+    "id": "RiotGames.LeagueOfLegends.BR",
+    "name": "League of Legends",
+    "desc": "Instala o Riot Client com o LoL (servidor BR)"
+   },
+   {
+    "id": "Guru3D.Afterburner",
+    "name": "MSI Afterburner",
+    "desc": "Overclocking e monitoramento de GPU"
+   },
+   {
+    "id": "Guru3D.RTSS",
+    "name": "RivaTuner Statistics Server (RTSS)",
+    "desc": "Estatísticas e medição de quadros"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.media",
+  "name": "Players & Multimídia",
+  "apps": [
+   {
+    "id": "VideoLAN.VLC",
+    "name": "VLC Media Player",
+    "desc": "Player multimídia universal"
+   },
+   {
+    "id": "clsid2.mpc-hc",
+    "name": "MPC-HC",
+    "desc": "Media Player Classic Home Cinema"
+   },
+   {
+    "id": "mpv.net",
+    "name": "MPV Player",
+    "desc": "Player minimalista e veloz"
+   },
+   {
+    "id": "Spotify.Spotify",
+    "name": "Spotify",
+    "desc": "Streaming de música e podcasts"
+   },
+   {
+    "id": "HandBrake.HandBrake",
+    "name": "HandBrake",
+    "desc": "Conversor de formatos de vídeo"
+   },
+   {
+    "id": "Gyan.FFmpeg",
+    "name": "FFmpeg",
+    "desc": "Suíte de processamento audiovisual"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.office",
+  "name": "Escritório, PDF & Estudos",
+  "apps": [
+   {
+    "id": "TheDocumentFoundation.LibreOffice",
+    "name": "LibreOffice",
+    "desc": "Word, Excel e PowerPoint livres; abre e salva .docx, .xlsx e .pptx"
+   },
+   {
+    "id": "ONLYOFFICE.DesktopEditors",
+    "name": "ONLYOFFICE",
+    "desc": "Documentos, planilhas e apresentações com visual do Office"
+   },
+   {
+    "id": "gh:storytold/wordcraft",
+    "name": "WordCraft (alfa)",
+    "desc": "Recriação open-source do Microsoft Word, em Rust"
+   },
+   {
+    "id": "gh:storytold/gridcraft",
+    "name": "GridCraft (alfa)",
+    "desc": "Planilhas no estilo Excel, open-source em Rust"
+   },
+   {
+    "id": "gh:storytold/deckcraft",
+    "name": "DeckCraft (alfa)",
+    "desc": "Apresentações no estilo PowerPoint, open-source"
+   },
+   {
+    "id": "gh:storytold/pdfcraft",
+    "name": "PdfCraft (alfa)",
+    "desc": "Leitor e editor de PDF no estilo Acrobat"
+   },
+   {
+    "id": "SumatraPDF.SumatraPDF",
+    "name": "SumatraPDF",
+    "desc": "Leitor de PDF, EPUB e quadrinhos leve e rápido"
+   },
+   {
+    "id": "PDFsam.PDFsam",
+    "name": "PDFsam Basic",
+    "desc": "Juntar, dividir e reorganizar PDFs"
+   },
+   {
+    "id": "KDE.Okular",
+    "name": "Okular",
+    "desc": "Leitor de documentos com anotações"
+   },
+   {
+    "id": "Xournal++.Xournal++",
+    "name": "Xournal++",
+    "desc": "Anotações à mão e assinatura em PDF"
+   },
+   {
+    "id": "Cyanfish.NAPS2",
+    "name": "NAPS2",
+    "desc": "Digitalizar documentos para PDF com OCR"
+   },
+   {
+    "id": "Joplin.Joplin",
+    "name": "Joplin",
+    "desc": "Notas e listas com sincronização"
+   },
+   {
+    "id": "Logseq.Logseq",
+    "name": "Logseq",
+    "desc": "Notas conectadas e diário"
+   },
+   {
+    "id": "DigitalScholar.Zotero",
+    "name": "Zotero",
+    "desc": "Referências e citações para trabalhos acadêmicos"
+   },
+   {
+    "id": "Anki.Anki",
+    "name": "Anki",
+    "desc": "Flashcards com repetição espaçada"
+   },
+   {
+    "id": "calibre.calibre",
+    "name": "calibre",
+    "desc": "Biblioteca e conversor de e-books"
+   },
+   {
+    "id": "Mozilla.Thunderbird",
+    "name": "Thunderbird",
+    "desc": "E-mail, agenda e contatos"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.design",
+  "name": "Imagem, Foto & Design",
+  "apps": [
+   {
+    "id": "GIMP.GIMP.3",
+    "name": "GIMP 3",
+    "desc": "Alternativa ao Photoshop: edição e retoque de imagens"
+   },
+   {
+    "id": "gh:storytold/photocraft",
+    "name": "PhotoCraft (alfa)",
+    "desc": "Recriação do Photoshop em Rust; abre e salva PSD com camadas"
+   },
+   {
+    "id": "KDE.Krita",
+    "name": "Krita",
+    "desc": "Pintura digital e ilustração profissional"
+   },
+   {
+    "id": "Inkscape.Inkscape",
+    "name": "Inkscape",
+    "desc": "Alternativa ao Illustrator: vetores e SVG"
+   },
+   {
+    "id": "gh:storytold/vectorcraft",
+    "name": "VectorCraft (alfa)",
+    "desc": "Recriação do Illustrator, open-source"
+   },
+   {
+    "id": "darktable.darktable",
+    "name": "darktable",
+    "desc": "Alternativa ao Lightroom: revelação de RAW e catálogo"
+   },
+   {
+    "id": "gh:storytold/lightcraft",
+    "name": "LightCraft (alfa)",
+    "desc": "Recriação do Lightroom, edição não destrutiva"
+   },
+   {
+    "id": "RawTherapee.RawTherapee",
+    "name": "RawTherapee",
+    "desc": "Processamento avançado de fotos RAW"
+   },
+   {
+    "id": "KDE.digiKam",
+    "name": "digiKam",
+    "desc": "Organizar e editar grandes coleções de fotos"
+   },
+   {
+    "id": "Scribus.Scribus",
+    "name": "Scribus",
+    "desc": "Alternativa ao InDesign: diagramação para impressão"
+   },
+   {
+    "id": "gh:storytold/designcraft",
+    "name": "DesignCraft (alfa)",
+    "desc": "Recriação do InDesign, layout de páginas"
+   },
+   {
+    "id": "gh:storytold/figcraft",
+    "name": "FigCraft (alfa)",
+    "desc": "Design de interfaces e protótipos no estilo Figma"
+   },
+   {
+    "id": "Upscayl.Upscayl",
+    "name": "Upscayl",
+    "desc": "Aumenta a resolução de imagens com IA local"
+   },
+   {
+    "id": "Pinta.Pinta",
+    "name": "Pinta",
+    "desc": "Editor simples no estilo Paint.NET"
+   },
+   {
+    "id": "OramaInteractive.Pixelorama",
+    "name": "Pixelorama",
+    "desc": "Pixel art e sprites animados"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.video",
+  "name": "Vídeo, Animação & Efeitos",
+  "apps": [
+   {
+    "id": "KDE.Kdenlive",
+    "name": "Kdenlive",
+    "desc": "Alternativa ao Premiere: edição de vídeo multipista"
+   },
+   {
+    "id": "Meltytech.Shotcut",
+    "name": "Shotcut",
+    "desc": "Editor de vídeo leve com muitos formatos"
+   },
+   {
+    "id": "gh:storytold/filmcraft",
+    "name": "FilmCraft (alfa)",
+    "desc": "Recriação do Premiere, edição não linear"
+   },
+   {
+    "id": "OpenShot.OpenShot",
+    "name": "OpenShot",
+    "desc": "Editor de vídeo simples para iniciantes"
+   },
+   {
+    "id": "Natron.Natron",
+    "name": "Natron",
+    "desc": "Alternativa ao After Effects: composição por nós"
+   },
+   {
+    "id": "gh:storytold/effectcraft",
+    "name": "EffectCraft (alfa)",
+    "desc": "Recriação do After Effects, motion graphics"
+   },
+   {
+    "id": "KDE.Glaxnimate",
+    "name": "Glaxnimate",
+    "desc": "Animação vetorial e Lottie"
+   },
+   {
+    "id": "ch.LosslessCut",
+    "name": "LosslessCut",
+    "desc": "Cortar vídeos sem perder qualidade, em segundos"
+   },
+   {
+    "id": "Avidemux.Avidemux",
+    "name": "Avidemux",
+    "desc": "Cortes, filtros e conversão rápida"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.audio",
+  "name": "Áudio & Música",
+  "apps": [
+   {
+    "id": "Audacity.Audacity",
+    "name": "Audacity",
+    "desc": "Gravação e edição de áudio"
+   },
+   {
+    "id": "TenacityTeam.Tenacity",
+    "name": "Tenacity",
+    "desc": "Editor de áudio derivado do Audacity"
+   },
+   {
+    "id": "gh:storytold/soundcraft",
+    "name": "SoundCraft (alfa)",
+    "desc": "Recriação do Pro Tools, estação de áudio"
+   },
+   {
+    "id": "LMMS.LMMS",
+    "name": "LMMS",
+    "desc": "Produção musical: sequenciador e sintetizadores"
+   },
+   {
+    "id": "Musescore.Musescore",
+    "name": "MuseScore",
+    "desc": "Escrita de partituras"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.cad",
+  "name": "3D, CAD & Engenharia",
+  "apps": [
+   {
+    "id": "BlenderFoundation.Blender",
+    "name": "Blender",
+    "desc": "Modelagem, animação e renderização 3D"
+   },
+   {
+    "id": "FreeCAD.FreeCAD",
+    "name": "FreeCAD",
+    "desc": "Alternativa ao AutoCAD/SolidWorks: CAD paramétrico"
+   },
+   {
+    "id": "gh:storytold/cadcraft",
+    "name": "CADCraft (alfa)",
+    "desc": "Recriação de CAD 2D/3D no estilo AutoCAD"
+   },
+   {
+    "id": "KiCad.KiCad",
+    "name": "KiCad",
+    "desc": "Projeto de circuitos e placas eletrônicas"
+   },
+   {
+    "id": "OpenSCAD.OpenSCAD",
+    "name": "OpenSCAD",
+    "desc": "Modelagem 3D por código"
+   },
+   {
+    "id": "Ultimaker.Cura",
+    "name": "UltiMaker Cura",
+    "desc": "Fatiador para impressão 3D"
+   },
+   {
+    "id": "Prusa3D.PrusaSlicer",
+    "name": "PrusaSlicer",
+    "desc": "Fatiador para impressoras 3D"
+   },
+   {
+    "id": "GodotEngine.GodotEngine",
+    "name": "Godot Engine",
+    "desc": "Motor para criar jogos 2D e 3D"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.cloud",
+  "name": "Nuvem & Sincronização",
+  "apps": [
+   {
+    "id": "Google.GoogleDrive",
+    "name": "Google Drive",
+    "desc": "Arquivos do Google Drive direto no Explorer"
+   },
+   {
+    "id": "Dropbox.Dropbox",
+    "name": "Dropbox",
+    "desc": "Sincronização e compartilhamento de arquivos"
+   },
+   {
+    "id": "Microsoft.OneDrive",
+    "name": "OneDrive",
+    "desc": "Nuvem da Microsoft integrada ao Windows"
+   },
+   {
+    "id": "Mega.MEGASync",
+    "name": "MEGA",
+    "desc": "Nuvem com criptografia de ponta a ponta"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.communication",
+  "name": "Comunicação",
+  "apps": [
+   {
+    "id": "Discord.Discord",
+    "name": "Discord",
+    "desc": "Chat de voz, texto e comunidades"
+   },
+   {
+    "id": "Telegram.TelegramDesktop",
+    "name": "Telegram",
+    "desc": "Mensageiro rápido e seguro para desktop"
+   },
+   {
+    "id": "9NKSQGP7F2NH",
+    "name": "WhatsApp",
+    "desc": "Aplicativo oficial WhatsApp para Windows"
+   },
+   {
+    "id": "Zoom.Zoom",
+    "name": "Zoom",
+    "desc": "Videoconferências e reuniões online"
+   },
+   {
+    "id": "SlackTechnologies.Slack",
+    "name": "Slack",
+    "desc": "Comunicação e colaboração em equipe"
+   },
+   {
+    "id": "Microsoft.Teams",
+    "name": "Microsoft Teams",
+    "desc": "Reuniões e chat do Microsoft 365"
+   },
+   {
+    "id": "OpenWhisperSystems.Signal",
+    "name": "Signal",
+    "desc": "Mensageiro com criptografia de ponta a ponta"
+   }
+  ]
+ },
+ {
+  "key": "setuphub.cat.dev",
+  "name": "Desenvolvimento",
+  "apps": [
+   {
+    "id": "Microsoft.VisualStudioCode",
+    "name": "VS Code",
+    "desc": "Editor de código mais popular do mundo"
+   },
+   {
+    "id": "VSCodium.VSCodium",
+    "name": "VSCodium",
+    "desc": "VS Code 100% open-source, sem telemetria"
+   },
+   {
+    "id": "Microsoft.VisualStudio.2022.Community",
+    "name": "Visual Studio 2022 Community",
+    "desc": "IDE completa para C++, C# e .NET"
+   },
+   {
+    "id": "Git.Git",
+    "name": "Git",
+    "desc": "Controle de versão distribuído"
+   },
+   {
+    "id": "GitHub.GitHubDesktop",
+    "name": "GitHub Desktop",
+    "desc": "Interface gráfica para repositórios Git"
+   },
+   {
+    "id": "Docker.DockerDesktop",
+    "name": "Docker Desktop",
+    "desc": "Ambiente de contêineres para desenvolvimento"
+   },
+   {
+    "id": "OpenJS.NodeJS",
+    "name": "Node.js",
+    "desc": "Runtime JavaScript assíncrono"
+   },
+   {
+    "id": "Python.Python.3.12",
+    "name": "Python 3.12",
+    "desc": "Linguagem de programação e interpretador"
+   },
+   {
+    "id": "Rustlang.Rustup",
+    "name": "Rust (Rustup)",
+    "desc": "Toolchain da linguagem Rust"
+   },
+   {
+    "id": "GoLang.Go",
+    "name": "Go (Golang)",
+    "desc": "Compilador e ferramentas Go"
+   },
+   {
+    "id": "Kitware.CMake",
+    "name": "CMake",
+    "desc": "Sistema de automação de compilação"
+   }
+  ]
+ }
+]

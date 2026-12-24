@@ -36,7 +36,7 @@ function GpuRails() {
   const reason = g.railsState === 'non_nvidia' ? t('prov.non_nvidia', 'Só em placas NVIDIA') : t('rails.notSensed', 'Esta placa/driver não mede a entrada por conector');
   const rails: Rail[] = g.rails || [];
   const fmt = (x: number | null | undefined, d: number) => (x == null || !Number.isFinite(x) ? null : x.toFixed(d));
-  const cellNa = <span className="text-zinc-600" title={t('prov.not_exposed', 'Não exposto por este hardware/driver')}>—</span>;
+  const cellNa = <span className="text-zinc-600" title={t('prov.not_exposed', 'Não exposto por este hardware/driver')}>--</span>;
   return (
     <div className="border-t border-zinc-800/80 pt-3">
       <h3 className="flex items-center gap-1.5 text-[12px] text-zinc-500 mb-2"><Zap size={14} />{t('rails.title', 'Entrada de energia da GPU por conector')}
@@ -57,7 +57,7 @@ function GpuRails() {
             );
           })}</tbody>
         </table>
-      ) : <p className="text-zinc-500 text-[12px]" title={reason}>— {reason}</p>}
+      ) : <p className="text-zinc-500 text-[12px]" title={reason}>{reason}</p>}
     </div>
   );
 }

@@ -63,6 +63,7 @@ export default function Library() {
 
   const discoverGames = async () => {
     setDiscovering(true)
+    setError(null)
     setDiscovered(null)
     setSelectedDiscovered({})
     try {
@@ -72,6 +73,8 @@ export default function Library() {
         const sel: Record<number, boolean> = {}
         res.discovered.forEach((_: any, i: number) => { sel[i] = true })
         setSelectedDiscovered(sel)
+      } else {
+        setError(res?.error ?? t('library.error.discover', 'Erro ao descobrir jogos.'))
       }
     } catch (e: any) {
       setError(e?.message ?? t('library.error.discover', 'Erro ao descobrir jogos.'))
@@ -187,6 +190,9 @@ export default function Library() {
         profile
       })
       if (!res?.ok) setError(res?.error ?? t('library.error.launch', 'Falha ao iniciar jogo.'))
+      else if (res.profileSkipped) {
+        if (profile.enableUltraOnLaunch) setNotice(t('library.launch.noProfile', '{name} aberto sem o perfil: o Latency Guardian não está ativo. Ligue-o em Configurações para aplicar as otimizações.').replace('{name}', g.name))
+      }
       else if (res.applyError) setError(`${t('library.apply.failed', 'O jogo abriu, mas as otimizações falharam')}: ${res.applyError}`)
       else if (res.applied) {
         const items = Object.entries(res.applied as Record<string, { status: string; error?: string }>)
@@ -208,7 +214,7 @@ export default function Library() {
     if (!window.darkhub?.dialog) return null
     const res = await window.darkhub.dialog.selectFiles({
       title: t('library.dialog.exe', 'Selecione o executável do jogo'),
-      filters: [{ name: 'Executável', extensions: ['exe'] }]
+      filters: [{ name: t('library.filter.exe', 'Executável'), extensions: ['exe'] }]
     })
     if (res?.canceled || !res?.filePaths?.[0]) return null
     const path = res.filePaths[0]

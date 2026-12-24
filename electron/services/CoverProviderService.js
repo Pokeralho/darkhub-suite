@@ -37,6 +37,42 @@ function httpsGet(url, redirectsLeft = MAX_REDIRECTS) {
   })
 }
 
+async function httpsGetJson(url) {
+  const res = await httpsGet(url)
+  if (!res) return null
+  return new Promise((resolve) => {
+    let data = ''
+    res.setEncoding('utf8')
+    res.on('data', (chunk) => {
+      data += chunk
+      if (data.length > MAX_JSON_BYTES) res.destroy(new Error('response too large'))
+    })
+    res.on('error', () => resolve(null))
+    res.on('end', () => { try { resolve(JSON.parse(data)) } catch { resolve(null) } })
+  })
+}
+
+const STEAM_ASSETS = 'https://shared.akamai.steamstatic.com/store_item_assets/'
+
+/**
+ * Cover candidates of a Steam app, best first. Recent games keep their art under a hashed folder that only the store
+ * API knows (`assets` of IStoreBrowseService/GetItems); the fixed addresses still serve the older ones. Portrait art
+ * comes before the wide store header, and the search thumbnail is the last resort. Pure.
+ */
+export function steamCoverUrls(appId, assets, tinyImage) {
+  const format = String(assets?.asset_url_format || '')
+  const asset = (name) => (format.includes('${FILENAME}') && typeof assets?.[name] === 'string' ? STEAM_ASSETS + format.replace('${FILENAME}', assets[name]) : null)
+  return [
+    asset('library_capsule_2x'),
+    asset('library_capsule'),
+    `${STEAM_ASSETS}steam/apps/${appId}/library_600x900_2x.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900.jpg`,
+    asset('header'),
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`,
+    typeof tinyImage === 'string' ? tinyImage : null
+  ].filter(Boolean)
+}
+
 export class CoverProviderService {
   constructor(app) {
     this.app = app
@@ -62,38 +98,13 @@ export class CoverProviderService {
       .trim()
     if (!searchName) return null
 
-    const url = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(searchName)}&l=english&cc=US`
-    const res = await httpsGet(url)
-    if (!res) return null
-
-    return new Promise((resolve) => {
-      let data = ''
-      res.setEncoding('utf8')
-      res.on('data', (chunk) => {
-        data += chunk
-        if (data.length > MAX_JSON_BYTES) res.destroy(new Error('response too large'))
-      })
-      res.on('error', () => resolve(null))
-      res.on('end', () => {
-        try {
-          const json = JSON.parse(data)
-          const appId = Number(json?.items?.[0]?.id)
-          if (Number.isInteger(appId) && appId > 0) {
-            // portrait art first (not every game has it), then the store header as a last resort
-            resolve([
-              `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900_2x.jpg`,
-              `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900.jpg`,
-              `https://steamcdn-a.akamaihd.net/steam/apps/${appId}/library_600x900.jpg`,
-              `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`
-            ])
-          } else {
-            resolve(null)
-          }
-        } catch {
-          resolve(null)
-        }
-      })
-    })
+    const found = await httpsGetJson(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(searchName)}&l=english&cc=US`)
+    const item = found?.items?.[0]
+    const appId = Number(item?.id)
+    if (!Number.isInteger(appId) || appId <= 0) return null
+    const query = JSON.stringify({ ids: [{ appid: appId }], context: { language: 'english', country_code: 'US' }, data_request: { include_assets: true } })
+    const details = await httpsGetJson(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=${encodeURIComponent(query)}`)
+    return steamCoverUrls(appId, details?.response?.store_items?.[0]?.assets, item.tiny_image)
   }
 
   /**

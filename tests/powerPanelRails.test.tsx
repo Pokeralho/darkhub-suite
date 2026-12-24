@@ -36,12 +36,12 @@ describe('power panel: GPU input rails', () => {
 
   it('a missing value on a sensed rail is a dash, never 0', () => {
     const { container } = mount(gpu({ railsState: 'ok', railsW: 20, rails: [{ id: 'PCIE', w: 20, v: null, a: null }] }))
-    expect(container.querySelector('[data-rail="PCIE"]')!.textContent).toMatch(/20\.0 W · — · —/)
+    expect(container.querySelector('[data-rail="PCIE"]')!.textContent).toMatch(/20\.0 W · -- · --/)
   })
 
   it('shows a dash with the reason when the card does not sense its connectors', () => {
     const { container } = mount(gpu({ railsState: 'unsupported', rails: null }))
-    expect(container.querySelector('[data-rails="none"]')!.textContent).toMatch(/—.*does not measure input power per connector/)
+    expect(container.querySelector('[data-rails="none"]')!.textContent).toMatch(/--.*does not measure input power per connector/)
     cleanup()
     const r2 = mount(gpu({ name: 'AMD Radeon RX 7900 XT', railsState: 'non_nvidia', rails: null }))
     expect(r2.container.querySelector('[data-rails="none"]')!.textContent).toMatch(/NVIDIA cards only/)

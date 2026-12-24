@@ -1,7 +1,7 @@
 //! Clone / image / verify / surface test. Reads tolerate bad sectors the way ddrescue does: retry the chunk,
 //! then fall back to single sectors, fill what stays unreadable with zeros and report it.
 use crate::device::BlockDevice;
-use crate::util::{cancelled, hex, Progress, R};
+use crate::util::{cancelled, hex, is_gone, Fail, Progress, R};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Instant;
@@ -29,11 +29,19 @@ impl ReadStats {
     }
 }
 
-/// Reads `buf` at `off`, never failing: unreadable sectors become zeros and go into `stats`.
-pub fn tolerant_read(dev: &mut dyn BlockDevice, off: u64, buf: &mut [u8], stats: &mut ReadStats) -> usize {
+/// Reads `buf` at `off`. Unreadable sectors become zeros and go into `stats`; it only fails when the device is gone.
+/// Stops early when the user cancels, so check `cancelled` before using the data.
+pub fn tolerant_read(dev: &mut dyn BlockDevice, off: u64, buf: &mut [u8], stats: &mut ReadStats) -> R<usize> {
+    let gone = |dev: &mut dyn BlockDevice, e: &std::io::Error| -> R<()> {
+        if is_gone(e) || !dev.alive() {
+            return Err(Fail::new("device_gone", "o disco foi desconectado ou parou de responder"));
+        }
+        Ok(())
+    };
     for _ in 0..2 {
-        if let Ok(n) = dev.read_at(off, buf) {
-            return n;
+        match dev.read_at(off, buf) {
+            Ok(n) => return Ok(n),
+            Err(e) => gone(dev, &e)?,
         }
     }
     let ss = dev.sector_size() as usize;
@@ -43,9 +51,15 @@ pub fn tolerant_read(dev: &mut dyn BlockDevice, off: u64, buf: &mut [u8], stats:
         let sector = &mut buf[done..end];
         let mut ok = false;
         for _ in 0..3 {
-            if dev.read_at(off + done as u64, sector).is_ok() {
-                ok = true;
-                break;
+            if cancelled() {
+                return Ok(done);
+            }
+            match dev.read_at(off + done as u64, sector) {
+                Ok(_) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => gone(dev, &e)?,
             }
         }
         if !ok {
@@ -54,7 +68,7 @@ pub fn tolerant_read(dev: &mut dyn BlockDevice, off: u64, buf: &mut [u8], stats:
         }
         done = end;
     }
-    buf.len()
+    Ok(buf.len())
 }
 
 pub struct CopyResult {
@@ -80,7 +94,11 @@ pub fn copy_region(src: &mut dyn BlockDevice, sr: Region, dst: &mut dyn BlockDev
         }
         let n = ((sr.len - pos) as usize).min(chunk);
         let b = &mut buf[..n];
-        let got = tolerant_read(src, sr.offset + pos, b, &mut stats);
+        let got = tolerant_read(src, sr.offset + pos, b, &mut stats)?;
+        if cancelled() {
+            was_cancelled = true;
+            break;
+        }
         if got < n {
             b[got..].fill(0);
         }
@@ -106,7 +124,10 @@ pub fn hash_region(dev: &mut dyn BlockDevice, r: Region, chunk: usize, phase: &s
         }
         let n = ((r.len - pos) as usize).min(chunk);
         let b = &mut buf[..n];
-        let got = tolerant_read(dev, r.offset + pos, b, &mut stats);
+        let got = tolerant_read(dev, r.offset + pos, b, &mut stats)?;
+        if cancelled() {
+            return Ok((String::new(), stats, true));
+        }
         if got < n {
             b[got..].fill(0);
         }
@@ -137,6 +158,9 @@ pub fn surface_test(dev: &mut dyn BlockDevice, r: Region, block: usize, cells: u
         let t = Instant::now();
         let res = dev.read_at(r.offset + pos, &mut buf[..n]);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if res.as_ref().is_err_and(|e| is_gone(e) || !dev.alive()) {
+            return Err(Fail::new("device_gone", "o disco foi desconectado ou parou de responder"));
+        }
         max_ms = max_ms.max(ms);
         let status = match res {
             Err(_) => {
@@ -167,7 +191,7 @@ pub fn surface_test(dev: &mut dyn BlockDevice, r: Region, block: usize, cells: u
         prog.tick("surface", pos, r.len, json!({ "slow": slow, "very_slow": very_slow, "bad": bad, "map": if send_map { json!(map.iter().map(|&x| x.to_string()).collect::<String>()) } else { Value::Null } }));
     }
     Ok(json!({
-        "bytes_tested": pos, "complete": pos >= r.len, "block_size": block, "blocks": pos.div_ceil(block as u64),
+        "bytes_tested": pos, "bytes_total": r.len, "complete": pos >= r.len, "block_size": block, "blocks": pos.div_ceil(block as u64),
         "slow": slow, "very_slow": very_slow, "bad": bad, "max_latency_ms": (max_ms * 10.0).round() / 10.0,
         "map": map.iter().map(|&x| x.to_string()).collect::<String>(), "bad_ranges": bad_ranges,
         "seconds": prog.elapsed(),

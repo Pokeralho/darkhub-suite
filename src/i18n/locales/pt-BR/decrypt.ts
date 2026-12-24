@@ -44,7 +44,9 @@ const dict: Record<string, string> = {
   "dec.useOutput": "Usar saída como entrada",
   "dec.brute": "Todos os deslocamentos",
   "dec.output": "Saída",
-  "dec.output.ph": "O resultado aparecerá aqui..."
+  "dec.output.ph": "O resultado aparecerá aqui...",
+  "dec.hash.keccak": "SHA3 segue o padrão FIPS 202. Keccak é a versão anterior ao padrão, usada pelo Ethereum; até a versão 0.9.7 o DarkHub mostrava esse valor com o nome SHA3.",
+  "dec.morse.lost": "Sem código Morse, ficaram de fora: {chars}"
 };
 
 export default dict;

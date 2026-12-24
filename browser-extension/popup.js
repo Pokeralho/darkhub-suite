@@ -99,7 +99,7 @@ function state(kind, title, body) {
 
 function render(...nodes) {
   root.textContent = ''
-  root.append(...nodes)
+  root.append(...nodes.filter((n) => n != null))
 }
 
 async function refresh() {
@@ -116,7 +116,7 @@ async function refresh() {
       startPolling()
       return render(
         state('', t('pairTitle'), t('pairWaiting')),
-        el('div', { className: 'code', 'aria-label': String(p.code).split('').join(' ') }, ...String(p.code).split('').map((d) => el('span', { 'aria-hidden': 'true' }, d))),
+        el('div', { className: 'code', 'aria-label': String(p.code).split('').join(' ') }, ...String(p.code).replace(/\s/g, '').split('').map((d) => el('span', { 'aria-hidden': 'true' }, d))),
         el('div', { className: 'waiting' }, el('i'), t('waitingConfirm')),
         el('div', { className: 'actions' }, el('button', { className: 'btn', onclick: async () => { await send('popup.pairCancel'); refresh() } }, t('cancel')))
       )

@@ -3,21 +3,21 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 /* darkened screen outside the selection: the selection box casts a huge shadow instead of four panels */
 #shade { position: fixed; inset: 0; background: rgba(5, 7, 10, .45); pointer-events: none; }
 #shade.off { background: transparent; }
-#sel { position: fixed; box-sizing: border-box; border: 1px solid #8fd3f4; box-shadow: 0 0 0 100vmax rgba(5, 7, 10, .45); pointer-events: none; }
+#sel { position: fixed; box-sizing: border-box; border: 1px solid #efe5d0; box-shadow: 0 0 0 100vmax rgba(5, 7, 10, .45); pointer-events: none; }
 #sel[hidden] { display: none; }
 #dim {
   position: absolute; left: 0; top: -24px; padding: 2px 7px; white-space: nowrap;
-  font: 500 11.5px/18px "Geist Mono", ui-monospace, Consolas, monospace; color: #0d1014; background: #8fd3f4;
+  font: 500 11.5px/18px "Cascadia Mono", ui-monospace, Consolas, monospace; color: #0c0b0a; background: #efe5d0;
 }
 #dim.inside { top: 4px; left: 4px; }
 #hint {
   position: fixed; left: 50%; top: 22px; transform: translateX(-50%); padding: 8px 14px; pointer-events: none;
-  font: 500 13px/1.3 Geist, "Segoe UI", system-ui, sans-serif; color: #eef2f6; background: rgba(13, 16, 20, .92);
-  border: 1px solid #2a313b; clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+  font: 500 13px/1.3 "Segoe UI", system-ui, sans-serif; color: #f3f1ed; background: rgba(12, 11, 10, .92);
+  border: 1px solid #33302b; border-radius: 10px;
 }
 #hint.hide { display: none; }
 /* magnifier: real screen pixels around the cursor, for exact edges on small text */
-#loupe { position: fixed; left: 0; top: 0; width: 150px; pointer-events: none; border: 1px solid #8fd3f4; background: #0d1014; box-shadow: 0 6px 18px rgba(0, 0, 0, .55); }
+#loupe { position: fixed; left: 0; top: 0; width: 150px; pointer-events: none; border: 1px solid #efe5d0; background: #0c0b0a; box-shadow: 0 6px 18px rgba(0, 0, 0, .55); }
 #loupe[hidden] { display: none; }
 #loupeCanvas { display: block; width: 150px; height: 150px; image-rendering: pixelated; }
-#loupeInfo { display: block; padding: 3px 6px; font: 500 11px/16px "Geist Mono", ui-monospace, Consolas, monospace; color: #c9d4de; border-top: 1px solid #2a313b; white-space: nowrap; }
+#loupeInfo { display: block; padding: 3px 6px; font: 500 11px/16px "Cascadia Mono", ui-monospace, Consolas, monospace; color: #d6d2ca; border-top: 1px solid #33302b; white-space: nowrap; }

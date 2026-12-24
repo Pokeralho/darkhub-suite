@@ -12,11 +12,50 @@ import ManagedProcessRegistry from './services/ManagedProcessRegistry.js'
 import { encodePowerShellScript, powerShellArgsForEncodedScript } from './services/PowerShellRunner.js'
 import { isSafeHost } from './services/network/hostValidation.js'
 import nativeLatencyClient from './services/NativeLatencyClient.js'
-import appEvents from './services/appEvents.js'
-import { persistableUndo, writeUndoRecord, readUndoRecord, clearUndoRecord, normalizeTcpPrev } from './services/latencyUndoStore.js'
-import { psQuote } from './services/optimizer/OptimizerUtils.js'
+import { launchTrackedGame, parseLaunchPayload } from './services/library/launchGame.js'
+import { persistableUndo, writeUndoRecord, readUndoRecord, clearUndoRecord, normalizeTcpPrev, parseNetshTcpGlobal } from './services/latencyUndoStore.js'
+import { dnsAutoScript, psQuote, PS_APPLY_MOUSE_SPI } from './services/optimizer/OptimizerUtils.js'
 
 const PROCESS_OWNER = 'latencyGuardian'
+const PRIORITY_NAMES = new Set(['idle', 'below_normal', 'normal', 'above_normal', 'high'])
+
+/** The stable preset. Everything that touches the network or other apps is opt-in. */
+export const DEFAULT_TWEAKS = Object.freeze({
+  powerPlanHigh: true,
+  timerResolution05: false,
+  processPriorityHigh: true,
+  disableFullscreenOptimizations: false,
+  disableMouseAcceleration: true,
+  gpuHighPerformance: false,
+  qosForExe: false,
+  disableNagle: false,
+  tcpStack: false,
+  killBackground: false,
+  dnsCloudflare: false
+})
+
+export function normalizeTweaks(tweaks) {
+  const t = tweaks && typeof tweaks === 'object' ? tweaks : {}
+  return Object.fromEntries(Object.entries(DEFAULT_TWEAKS).map(([k, def]) => [k, t[k] === undefined ? def : Boolean(t[k])]))
+}
+
+/**
+ * Busiest 3D engine, 0-100. The counter has one instance per process and engine: they are summed per engine (like
+ * Task Manager) and the highest one wins. The number is printed with a dot whatever the Windows language is.
+ */
+export const PS_GPU_3D_USAGE = `
+$ErrorActionPreference='Stop'
+$c = Get-Counter -Counter '\\GPU Engine(*engtype_3D)\\Utilization Percentage' -ErrorAction SilentlyContinue
+$sum = @{}
+foreach ($s in @($c.CounterSamples)) {
+  if ($null -eq $s) { continue }
+  $k = $s.InstanceName -replace '^pid_\\d+_', ''
+  $sum[$k] = [double]$sum[$k] + [double]$s.CookedValue
+}
+if ($sum.Count -eq 0) { '' } else {
+  [Math]::Round([double]($sum.Values | Measure-Object -Maximum).Maximum, 1).ToString([Globalization.CultureInfo]::InvariantCulture)
+}
+`
 
 function now() {
   return Date.now()
@@ -95,22 +134,13 @@ export function registerLatencyGuardian(deps) {
     smartCleanMinutes: 0,
     smartCleanDuringGaming: false,
     gpuPollingEnabled: false,
-    tweaks: {
-      powerPlanHigh: true,
-      timerResolution05: false,
-      processPriorityHigh: true,
-      disableFullscreenOptimizations: false,
-      disableMouseAcceleration: true,
-      gpuHighPerformance: false,
-      qosForExe: false,
-      disableNagle: false,
-      killBackground: false,
-      dnsCloudflare: false
-    }
+    tweaks: { ...DEFAULT_TWEAKS }
   }
 
   let state = {
     ultraEnabled: false,
+    // tweaks a previous disable could not put back; kept (and on disk) until a retry works
+    restoreFailed: [],
     lastError: null,
     appliedAt: null,
     game: null,
@@ -167,33 +197,7 @@ export function registerLatencyGuardian(deps) {
     config.smartCleanDuringGaming = Boolean(config.smartCleanDuringGaming)
     config.gpuPollingEnabled = Boolean(config.gpuPollingEnabled)
 
-    const baseTweaks =
-      config?.tweaks && typeof config.tweaks === 'object'
-        ? config.tweaks
-        : {
-            powerPlanHigh: true,
-            timerResolution05: false,
-            processPriorityHigh: true,
-            disableFullscreenOptimizations: false,
-            disableMouseAcceleration: true,
-            gpuHighPerformance: false,
-            qosForExe: false,
-            disableNagle: false,
-            killBackground: false,
-            dnsCloudflare: false
-          }
-    config.tweaks = {
-      powerPlanHigh: baseTweaks.powerPlanHigh !== false,
-      timerResolution05: baseTweaks.timerResolution05 !== false,
-      processPriorityHigh: baseTweaks.processPriorityHigh !== false,
-      disableFullscreenOptimizations: Boolean(baseTweaks.disableFullscreenOptimizations),
-      disableMouseAcceleration: baseTweaks.disableMouseAcceleration !== false,
-      gpuHighPerformance: Boolean(baseTweaks.gpuHighPerformance),
-      qosForExe: Boolean(baseTweaks.qosForExe),
-      disableNagle: Boolean(baseTweaks.disableNagle),
-      killBackground: Boolean(baseTweaks.killBackground),
-      dnsCloudflare: Boolean(baseTweaks.dnsCloudflare)
-    }
+    config.tweaks = normalizeTweaks(config.tweaks)
   }
 
   async function saveConfig() {
@@ -230,12 +234,25 @@ export function registerLatencyGuardian(deps) {
     return { pid: hit.pid, name: hit.name, path: hit.path }
   }
 
+  /** "Power plan personality" of a scheme (1 = high performance family). Locale independent; null when unreadable. */
+  async function powerPlanPersonality(guid) {
+    const r = await runCommand('powercfg', ['/qh', guid, 'SUB_NONE', '245d8541-3943-4422-b025-13a784f679b7'], { timeoutMs: 15000 }).catch(() => null)
+    const values = String(r?.stdout ?? '').match(/0x[0-9a-fA-F]{8}\b/g) ?? []
+    return r?.code === 0 && values.length >= 2 ? Number.parseInt(values[values.length - 2], 16) : null
+  }
+
   async function setPowerPlanHighPerformance() {
 
     const { code, stdout, stderr } = await runCommand('powercfg', ['/getactivescheme'], { timeoutMs: 15000 })
     if (code !== 0) throw new Error(stderr || `powercfg exited with code ${code}`)
     const prev = String(stdout ?? '').trim()
-    await runCommand('powercfg', ['/setactive', 'SCHEME_MIN'], { timeoutMs: 15000 })
+    // Ultimate Performance and DarkOS' own plan are already in this family and go further than the stock
+    // "High performance" one: switching would be a downgrade.
+    const guid = prev.match(/[0-9a-fA-F-]{36}/)?.[0]
+    if (guid && await powerPlanPersonality(guid) === 1) return { kept: true, verified: true }
+
+    const set = await runCommand('powercfg', ['/setactive', 'SCHEME_MIN'], { timeoutMs: 15000 })
+    if (set.code !== 0) throw new Error(set.stderr || `powercfg exited with code ${set.code}`)
 
     const check = await runCommand('powercfg', ['/getactivescheme'], { timeoutMs: 15000 }).catch(() => null)
     const verified = /SCHEME_MIN|8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c/i.test(String(check?.stdout ?? ''))
@@ -245,7 +262,25 @@ export function registerLatencyGuardian(deps) {
   async function restorePowerPlan(prev) {
     const m = String(prev ?? '').match(/([0-9a-fA-F-]{36})/)
     if (!m) return
-    await runCommand('powercfg', ['/setactive', m[1]], { timeoutMs: 15000 })
+    const r = await runCommand('powercfg', ['/setactive', m[1]], { timeoutMs: 15000 })
+    if (r.code === 0) return
+    // the plan may have been deleted meanwhile: then there is nothing left to go back to
+    const list = await runCommand('powercfg', ['/list'], { timeoutMs: 15000 }).catch(() => null)
+    if (list?.code === 0 && !String(list.stdout).toLowerCase().includes(m[1].toLowerCase())) return
+    throw new Error(r.stderr || `powercfg exited with code ${r.code}`)
+  }
+
+  /** Restores only count when the script really succeeded: a refused UAC prompt must not look like a revert. */
+  async function mustRun(promise, fallbackError) {
+    const r = await promise
+    if (r?.code !== 0) throw new Error(String(r?.stderr || '').trim() || fallbackError)
+    return r
+  }
+
+  /** Since Windows 10 2004 a timer request only affects the process that made it, unless this value is 1. */
+  async function globalTimerRequestsOn() {
+    const r = await runPowerShell(`(Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' -Name GlobalTimerResolutionRequests -ErrorAction SilentlyContinue).GlobalTimerResolutionRequests`, { timeoutMs: 8000 }).catch(() => null)
+    return r?.code === 0 && String(stripBom(r.stdout ?? '')).trim() === '1'
   }
 
   async function startTimerResolution05ms() {
@@ -293,20 +328,79 @@ public static class NtTimer {
     timerResolutionProc = null
   }
 
+  /** Raises the game to High and returns the priority it had, so disabling Ultra can put it back. */
   async function setGamePriorityHigh(pid) {
 
     try {
-      const res = await nativeLatencyClient.boostProcess(pid, { priority: 'high', pCoresOnly: true })
-      if (res && res.priority_ok) return res
+      const res = await nativeLatencyClient.boostProcess(pid, { priority: 'high' })
+      if (res && res.priority_ok) return PRIORITY_NAMES.has(res.prev_priority) ? res.prev_priority : 'normal'
     } catch {}
 
     const ps = `
       $ErrorActionPreference='Stop'
       $p = Get-Process -Id ${Number(pid)} -ErrorAction Stop
+      [string]$p.PriorityClass
       $p.PriorityClass = 'High'
     `
-    const { code, stderr } = await runPowerShell(ps, { timeoutMs: 8000 })
+    const { code, stdout, stderr } = await runPowerShell(ps, { timeoutMs: 8000 })
     if (code !== 0) throw new Error(stderr || 'Falha ao definir prioridade do jogo')
+    const prev = String(stripBom(stdout ?? '')).trim().replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()
+    return PRIORITY_NAMES.has(prev) ? prev : 'normal'
+  }
+
+  function pidAlive(pid) {
+    try { process.kill(pid, 0); return true } catch (e) { return e?.code === 'EPERM' }
+  }
+
+  async function boostGame(game) {
+    const prev = await setGamePriorityHigh(game.pid)
+    state.boosted = { pid: game.pid, name: game.name, prev }
+    ManagedProcessRegistry.claim(game.pid, PROCESS_OWNER)
+  }
+
+  async function restoreGamePriority() {
+    const b = state.boosted
+    state.boosted = null
+    ManagedProcessRegistry.releaseAllBy(PROCESS_OWNER)
+    if (!b || b.prev === 'high' || !pidAlive(b.pid)) return
+    // the pid must still belong to the game, not to a program that reused the number
+    processSnapshotCache = { ts: 0, list: [] }
+    const live = (await getProcessSnapshot()).find((p) => p.pid === b.pid)
+    if (!live || String(live.name).toLowerCase() !== String(b.name).toLowerCase()) return
+    if (await nativeLatencyClient.setPriority(b.pid, b.prev).catch(() => false)) return
+    const cls = b.prev.replace(/(^|_)([a-z])/g, (_m, _u, c) => c.toUpperCase())
+    await mustRun(runPowerShell(`$ErrorActionPreference='Stop'; (Get-Process -Id ${Number(b.pid)}).PriorityClass = '${cls}'`, { timeoutMs: 8000 }), 'Falha ao restaurar a prioridade do jogo')
+  }
+
+  let lastPriorityCheck = 0
+  let priorityFailedPid = null
+  /** Ultra can be turned on before the game opens (or the game restarted): the priority follows the running process. */
+  async function applyPendingPriority(force = false) {
+    if (!state.ultraEnabled || !state.priorityRequested) return
+    if (state.boosted && pidAlive(state.boosted.pid)) return
+    if (!force && now() - lastPriorityCheck < 5000) return
+    lastPriorityCheck = now()
+    const game = await findGameProcess()
+    const setPrio = (status, error) => { state.lastApplied = { ...state.lastApplied, processPriorityHigh: { status, ...(error ? { error } : {}) } } }
+    if (!game) {
+      if (state.boosted) {
+        state.boosted = null
+        state.game = null
+        ManagedProcessRegistry.releaseAllBy(PROCESS_OWNER)
+        setPrio('skipped', 'waiting-for-game')
+      }
+      return
+    }
+    state.game = game
+    if (!force && game.pid === priorityFailedPid) return
+    try {
+      await boostGame(game)
+      priorityFailedPid = null
+      setPrio('ok')
+    } catch (e) {
+      priorityFailedPid = game.pid
+      setPrio('failed', String(e?.message ?? e))
+    }
   }
 
   async function setDisableFullscreenOptimizations(exePath) {
@@ -323,11 +417,14 @@ public static class NtTimer {
     `
     const { code: c1, stdout: o1 } = await runPowerShell(psRead, { timeoutMs: 8000 })
     const prev = c1 === 0 ? String(stripBom(o1)).trim() : ''
+    // keep the user's other compatibility flags (RUNASADMIN, HIGHDPIAWARE...)
+    const flags = prev.split(/\s+/).filter((f) => f && f !== '~' && f !== 'DISABLEDXMAXIMIZEDWINDOWEDMODE')
+    const next = ['~', ...flags, 'DISABLEDXMAXIMIZEDWINDOWEDMODE'].join(' ')
 
     const psWrite = `
       $ErrorActionPreference='Stop'
       if (-not (Test-Path -LiteralPath "Registry::${key}")) { New-Item -Path "Registry::${key}" -Force | Out-Null }
-      Set-ItemProperty -Path "Registry::${key}" -Name ${name} -Value '~ DISABLEDXMAXIMIZEDWINDOWEDMODE' -Force
+      Set-ItemProperty -Path "Registry::${key}" -Name ${name} -Value ${psSingleQuote(next)} -Force
     `
     const { code: c2, stderr: e2 } = await runPowerShell(psWrite, { timeoutMs: 8000 })
     if (c2 !== 0) throw new Error(e2 || 'Falha ao desativar Fullscreen Optimizations')
@@ -342,7 +439,7 @@ public static class NtTimer {
         $ErrorActionPreference='SilentlyContinue'
         Remove-ItemProperty -Path "Registry::${key}" -Name ${psSingleQuote(exePath)} -ErrorAction SilentlyContinue
       `
-      await runPowerShell(psDel, { timeoutMs: 8000 })
+      await mustRun(runPowerShell(psDel, { timeoutMs: 8000 }), 'Falha ao restaurar o registro')
       return
     }
     const psWrite = `
@@ -350,7 +447,7 @@ public static class NtTimer {
       if (-not (Test-Path -LiteralPath "Registry::${key}")) { New-Item -Path "Registry::${key}" -Force | Out-Null }
       Set-ItemProperty -Path "Registry::${key}" -Name ${psSingleQuote(exePath)} -Value ${psSingleQuote(p)} -Force
     `
-    await runPowerShell(psWrite, { timeoutMs: 8000 })
+    await mustRun(runPowerShell(psWrite, { timeoutMs: 8000 }), 'Falha ao restaurar o registro')
   }
 
   async function setMouseAccelerationDisabled() {
@@ -373,11 +470,14 @@ public static class NtTimer {
       Set-ItemProperty -Path "Registry::${key}" -Name 'MouseSpeed' -Value '0' -Force
       Set-ItemProperty -Path "Registry::${key}" -Name 'MouseThreshold1' -Value '0' -Force
       Set-ItemProperty -Path "Registry::${key}" -Name 'MouseThreshold2' -Value '0' -Force
-      rundll32.exe user32.dll,UpdatePerUserSystemParameters
+${PS_APPLY_MOUSE_SPI}
     `
-    const { code: c2, stderr: e2 } = await runPowerShell(psWrite, { timeoutMs: 8000 })
-    if (c2 !== 0) throw new Error(e2 || 'Falha ao desativar aceleração do mouse')
-    return { prev }
+    const { code: c2, stderr: e2 } = await runPowerShell(psWrite, { timeoutMs: 15000 })
+    if (c2 !== 0) {
+      await restoreMouseAcceleration(prev).catch(() => {})
+      throw new Error(e2 || 'Falha ao desativar aceleração do mouse')
+    }
+    return { prev, verified: true }
   }
 
   async function restoreMouseAcceleration(prev) {
@@ -390,9 +490,9 @@ public static class NtTimer {
       Set-ItemProperty -Path "Registry::${key}" -Name 'MouseSpeed' -Value ${psSingleQuote(ms)} -Force
       Set-ItemProperty -Path "Registry::${key}" -Name 'MouseThreshold1' -Value ${psSingleQuote(t1)} -Force
       Set-ItemProperty -Path "Registry::${key}" -Name 'MouseThreshold2' -Value ${psSingleQuote(t2)} -Force
-      rundll32.exe user32.dll,UpdatePerUserSystemParameters
+${PS_APPLY_MOUSE_SPI}
     `
-    await runPowerShell(ps, { timeoutMs: 8000 })
+    await mustRun(runPowerShell(ps, { timeoutMs: 15000 }), 'Falha ao restaurar a aceleração do mouse')
   }
 
   async function setGpuHighPerformancePreference(exePath) {
@@ -408,11 +508,14 @@ public static class NtTimer {
     `
     const { code: c1, stdout: o1 } = await runPowerShell(psRead, { timeoutMs: 8000 })
     const prev = c1 === 0 ? String(stripBom(o1)).trim() : ''
+    // the same value also holds other per-app graphics switches (Auto HDR, windowed optimizations): keep them
+    const others = prev.split(';').filter((x) => x && !/^GpuPreference=/i.test(x))
+    const next = [...others, 'GpuPreference=2'].join(';') + ';'
 
     const psWrite = `
       $ErrorActionPreference='Stop'
       if (-not (Test-Path -LiteralPath "Registry::${key}")) { New-Item -Path "Registry::${key}" -Force | Out-Null }
-      Set-ItemProperty -Path "Registry::${key}" -Name ${psName} -Value 'GpuPreference=2;' -Force
+      Set-ItemProperty -Path "Registry::${key}" -Name ${psName} -Value ${psSingleQuote(next)} -Force
     `
     const { code: c2, stderr: e2 } = await runPowerShell(psWrite, { timeoutMs: 8000 })
     if (c2 !== 0) throw new Error(e2 || 'Falha ao forçar GPU em High Performance')
@@ -427,7 +530,7 @@ public static class NtTimer {
         $ErrorActionPreference='SilentlyContinue'
         Remove-ItemProperty -Path "Registry::${key}" -Name ${psSingleQuote(exePath)} -ErrorAction SilentlyContinue
       `
-      await runPowerShell(psDel, { timeoutMs: 8000 })
+      await mustRun(runPowerShell(psDel, { timeoutMs: 8000 }), 'Falha ao restaurar o registro')
       return
     }
     const psWrite = `
@@ -435,7 +538,7 @@ public static class NtTimer {
       if (-not (Test-Path -LiteralPath "Registry::${key}")) { New-Item -Path "Registry::${key}" -Force | Out-Null }
       Set-ItemProperty -Path "Registry::${key}" -Name ${psSingleQuote(exePath)} -Value ${psSingleQuote(p)} -Force
     `
-    await runPowerShell(psWrite, { timeoutMs: 8000 })
+    await mustRun(runPowerShell(psWrite, { timeoutMs: 8000 }), 'Falha ao restaurar o registro')
   }
 
   async function applyDnsCloudflareWithUndo() {
@@ -485,10 +588,9 @@ public static class NtTimer {
     if (prev.length === 0) {
       const ps = `
         $ErrorActionPreference='Stop'
-        $a=${psSingleQuote(adapter)}
-        Set-DnsClientServerAddress -InterfaceAlias $a -ResetServerAddresses
+        ${dnsAutoScript(adapter)}
       `
-      await runPowerShell(ps, { timeoutMs: 12000 })
+      await mustRun(runPowerShell(ps, { timeoutMs: 12000 }), `Falha ao restaurar o DNS de ${adapter}`)
       return
     }
     const safeServers = prev.map(psSingleQuote).join(',')
@@ -497,7 +599,7 @@ public static class NtTimer {
       $a=${psSingleQuote(adapter)}
       Set-DnsClientServerAddress -InterfaceAlias $a -ServerAddresses @(${safeServers})
     `
-    await runPowerShell(ps, { timeoutMs: 12000 })
+    await mustRun(runPowerShell(ps, { timeoutMs: 12000 }), `Falha ao restaurar o DNS de ${adapter}`)
   }
 
   async function setQosForExe(exePath) {
@@ -526,10 +628,11 @@ public static class NtTimer {
 
   async function removeQosPolicy(policyName) {
     const ps = `
-      $ErrorActionPreference='SilentlyContinue'
+      $ErrorActionPreference='Stop' # with SilentlyContinue the throw below is swallowed and the exit code is 0
       Remove-NetQosPolicy -Name ${psSingleQuote(policyName)} -Confirm:$false -ErrorAction SilentlyContinue
+      if (Get-NetQosPolicy -Name ${psSingleQuote(policyName)} -ErrorAction SilentlyContinue) { throw 'A politica de QoS continua ativa' }
     `
-    await ElevationHelper.runElevatedPowerShell(ps, { timeoutMs: 15000 })
+    await mustRun(ElevationHelper.runElevatedPowerShell(ps, { timeoutMs: 15000 }), 'Falha ao remover a política de QoS')
   }
 
   async function setNagleDisabledOnActiveInterface() {
@@ -585,64 +688,73 @@ public static class NtTimer {
     const key = prev?.key
     if (!key) return
     const names = ['TcpAckFrequency', 'TCPNoDelay', 'TcpDelAckTicks']
-    const psParts = [`$ErrorActionPreference='SilentlyContinue'`]
+    const k = psSingleQuote(key)
+    // an interface that is gone (removed adapter) has nothing to restore
+    const psParts = [`$ErrorActionPreference='Stop'`, `if (Test-Path -LiteralPath ${k}) {`]
     for (const n of names) {
       const v = prev?.[n]
+      const name = psSingleQuote(n)
       if (v === undefined || v === null || v === '') {
-        psParts.push(`Remove-ItemProperty -Path ${psSingleQuote(key)} -Name ${psSingleQuote(n)} -ErrorAction SilentlyContinue`)
+        psParts.push(`if ($null -ne (Get-ItemProperty -LiteralPath ${k} -Name ${name} -ErrorAction SilentlyContinue)) { Remove-ItemProperty -LiteralPath ${k} -Name ${name} }`)
       } else {
-        psParts.push(`Set-ItemProperty -Path ${psSingleQuote(key)} -Name ${psSingleQuote(n)} -Type DWord -Value ${Number(v)} -Force`)
+        psParts.push(`Set-ItemProperty -LiteralPath ${k} -Name ${name} -Type DWord -Value ${Number(v)} -Force`)
       }
     }
-    await ElevationHelper.runElevatedPowerShell(psParts.join('\n'), { timeoutMs: 15000 })
+    psParts.push('}')
+    await mustRun(ElevationHelper.runElevatedPowerShell(psParts.join('\n'), { timeoutMs: 15000 }), 'Falha ao restaurar o Nagle (requer Admin)')
   }
 
-  async function optimizeGlobalTcpStack() {
-    // RSC is the only switch here whose Windows default is "enabled" while some setups (NIC/driver advice) turn it
-    // off on purpose: remember it so the revert puts back what was there instead of guessing
-    let rscPrev = null
-    try {
-      const r = await runPowerShell(`(Get-NetOffloadGlobalSetting -ErrorAction Stop).ReceiveSegmentCoalescing`, { timeoutMs: 8000 })
-      const v = String(stripBom(r.stdout ?? '')).trim().toLowerCase()
-      if (r.code === 0 && (v === 'enabled' || v === 'disabled')) rscPrev = v
-    } catch {}
-    // the other switches too: "default" is not what many systems run (DarkOS ships timestamps off, SYN retries 4),
-    // and netsh refuses "maxsynretransmissions=default" outright. Read through the CIM class (not localized).
-    let prev = null
-    try {
-      const r = await runPowerShell(`$t = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop; [pscustomobject]@{ Timestamps = [string]$t.Timestamps; EcnCapability = [string]$t.EcnCapability; MaxSynRetransmissions = [int]$t.MaxSynRetransmissions } | ConvertTo-Json -Compress`, { timeoutMs: 8000 })
-      const o = r.code === 0 ? safeJsonParse(stripBom(r.stdout), null) : null
-      if (o) prev = normalizeTcpPrev({ timestamps: o.Timestamps, ecn: o.EcnCapability, maxSyn: o.MaxSynRetransmissions })
-    } catch {}
+  async function readGlobalTcpStack() {
+    const r = await runCommand('netsh', ['int', 'tcp', 'show', 'global'], { timeoutMs: 10000 }).catch(() => null)
+    return r?.code === 0 ? parseNetshTcpGlobal(r.stdout) : null
+  }
+
+  /** Runs `netsh int tcp set global` for each pair and throws naming the ones Windows refused. */
+  async function setGlobalTcp(pairs) {
     const ps = `
-      $ErrorActionPreference='SilentlyContinue'
-      netsh int tcp set global timestamps=disabled | Out-Null
-      netsh int tcp set global ecncapability=disabled | Out-Null
-      netsh int tcp set global rss=enabled | Out-Null
-      netsh int tcp set global rsc=disabled | Out-Null
-      netsh int tcp set global maxsynretransmissions=2 | Out-Null
-      netsh int tcp set global fastopen=enabled | Out-Null
+      $ErrorActionPreference='Continue'
+      $refused=@()
+      ${pairs.map(([k, v]) => `netsh int tcp set global ${k}=${v} | Out-Null; if ($LASTEXITCODE -ne 0) { $refused += '${k}' }`).join('\n      ')}
+      $global:LASTEXITCODE = 0
+      if ($refused.Count -gt 0) { throw ('netsh recusou: ' + ($refused -join ', ')) }
     `
-    await runPowerShell(ps, { timeoutMs: 10000 })
-    return prev ? { optimized: true, rscPrev, prev } : { optimized: true, rscPrev }
+    await mustRun(ElevationHelper.runElevatedPowerShell(ps, { timeoutMs: 20000 }), 'Falha ao alterar a pilha TCP (requer Admin)')
+  }
+
+  const TCP_TARGET = { timestamps: 'disabled', ecncapability: 'disabled', rss: 'enabled', rsc: 'disabled', maxsynretransmissions: 2, fastopen: 'enabled' }
+
+  async function optimizeGlobalTcpStack() {
+    // read from the source that is about to be written, otherwise the revert restores something else
+    const before = await readGlobalTcpStack()
+    if (!before) throw new Error('Não foi possível ler a configuração TCP atual')
+    const rscPrev = before.rsc
+    const prev = normalizeTcpPrev(before)
+    try {
+      await setGlobalTcp(Object.entries(TCP_TARGET))
+    } catch (e) {
+      const current = await readGlobalTcpStack()
+      if (JSON.stringify(current) !== JSON.stringify(before)) await restoreGlobalTcpStack(rscPrev, prev).catch(() => {})
+      throw e
+    }
+    const after = await readGlobalTcpStack()
+    const verified = Boolean(after) && after.timestamps === 'disabled' && after.ecn === 'disabled' && after.rss === 'enabled' &&
+      after.rsc === 'disabled' && after.maxSyn === 2
+    return { optimized: true, rscPrev, prev, verified }
   }
 
   async function restoreGlobalTcpStack(rscPrev, prevIn) {
     const rsc = rscPrev === 'enabled' || rscPrev === 'disabled' ? rscPrev : 'default'
     const prev = normalizeTcpPrev(prevIn) || {}
     // records written before the previous values were kept: Windows' own defaults (SYN retries: 4)
-    const ts = prev.timestamps || 'default'
-    const ecn = prev.ecn || 'default'
-    const syn = prev.maxSyn || 4
-    const ps = `
-      $ErrorActionPreference='SilentlyContinue'
-      netsh int tcp set global timestamps=${ts} | Out-Null
-      netsh int tcp set global ecncapability=${ecn} | Out-Null
-      netsh int tcp set global rsc=${rsc} | Out-Null
-      netsh int tcp set global maxsynretransmissions=${syn} | Out-Null
-      netsh int tcp set global fastopen=default | Out-Null
-    `
-    await runPowerShell(ps, { timeoutMs: 10000 })
+    const pairs = [
+      ['timestamps', prev.timestamps || 'default'],
+      ['ecncapability', prev.ecn || 'default'],
+      ['rsc', rsc],
+      ['maxsynretransmissions', prev.maxSyn || 4],
+      ['fastopen', prev.fastopen || 'default']
+    ]
+    if (prev.rss) pairs.push(['rss', prev.rss])
+    await setGlobalTcp(pairs)
   }
 
   async function killBackgroundProcesses() {
@@ -676,17 +788,33 @@ public static class NtTimer {
     return serializeTransition(() => ultraEnableImpl(...args))
   }
 
-  function ultraDisable() {
-    return serializeTransition(() => ultraDisableImpl())
+  function ultraDisable(byUser = false) {
+    return serializeTransition(() => ultraDisableImpl(byUser))
   }
 
-  async function ultraEnableImpl(manual = false) {
+  // "Disable" while the automatic mode sees the game running must hold until that game closes, otherwise the next
+  // loop tick turns Ultra right back on.
+  let autoHold = false
+
+  async function ultraEnableImpl(manual = false, overrides = null) {
 
     if (process.platform !== 'win32') throw new Error('Only supported on Windows')
-    if (state.ultraEnabled) return { ok: true, status: state }
+    normalizeConfig()
+    const tweaks = normalizeTweaks(overrides?.tweaks ?? config.tweaks)
+    const request = JSON.stringify([String(config.gameExePath ?? '').trim().toLowerCase(), tweaks])
+    if (state.ultraEnabled) {
+      if (!manual || state.request === request) {
+        await applyPendingPriority(manual)
+        return { ok: true, status: state, applied: state.lastApplied }
+      }
+      // a different selection was asked for: go back to the original system first, then apply the new one
+      await ultraDisableImpl()
+    } else if (Object.keys(state.undo).length) {
+      await retryRestore()
+    }
 
     state.lastError = null
-    state.undo = {}
+    const leftover = state.undo
     state.game = null
 
     const game = await findGameProcess()
@@ -694,151 +822,66 @@ public static class NtTimer {
 
     const exePath = game?.path || String(config.gameExePath || '').trim()
     if (!exePath) throw new Error('Selecione o executável do jogo')
-
-    normalizeConfig()
-    const overrides = arguments.length >= 2 && arguments[1] && typeof arguments[1] === 'object' ? arguments[1] : null
-    const effectiveTweaks = overrides?.tweaks && typeof overrides.tweaks === 'object' ? overrides.tweaks : config.tweaks || {}
-    const applied = {}
-    const setApplied = (key, status, error) => {
-      applied[key] = { status, ...(error ? { error } : {}) }
-    }
-
     try {
-      const p = String(exePath).trim()
-      if (p) await fs.access(p)
+      await fs.access(exePath)
     } catch (e) {
       throw new Error('Executável inválido ou inacessível')
     }
 
-    const tweaks = effectiveTweaks
-    const tPower = Boolean(tweaks.powerPlanHigh)
-    const tTimer = Boolean(tweaks.timerResolution05)
-    const tPrio = Boolean(tweaks.processPriorityHigh)
-    const tFso = Boolean(tweaks.disableFullscreenOptimizations)
-    const tMouse = Boolean(tweaks.disableMouseAcceleration)
-    const tGpu = Boolean(tweaks.gpuHighPerformance)
-    const tQos = Boolean(tweaks.qosForExe)
-    const tNagle = Boolean(tweaks.disableNagle)
-    const tBg = Boolean(tweaks.killBackground)
-    const tDns = Boolean(tweaks.dnsCloudflare)
+    const applied = {}
+    state.undo = { ...leftover }
 
-    if (tPower) {
+    /** Applies one tweak; `fn` returns its undo data and may report verified: false. */
+    const step = async (key, undoKey, fn) => {
+      if (!tweaks[key]) { applied[key] = { status: 'skipped' }; return }
+      // its original value is still waiting to be restored: applying again would record the tweaked value as original
+      if (leftover[undoKey]) { applied[key] = { status: 'failed', error: 'previous-restore-pending' }; return }
       try {
-        state.undo.powerPlan = await setPowerPlanHighPerformance()
-        setApplied('powerPlanHigh', state.undo.powerPlan.verified === false ? 'unverified' : 'ok')
+        const undo = await fn()
+        state.undo[undoKey] = undo
+        applied[key] = undo?.limited ? { status: 'limited', error: undo.limited } : { status: undo?.verified === false ? 'unverified' : 'ok' }
       } catch (e) {
-        state.undo.powerPlan = { error: String(e?.message ?? e) }
-        setApplied('powerPlanHigh', 'failed', String(e?.message ?? e))
+        applied[key] = { status: 'failed', error: String(e?.message ?? e) }
       }
-    } else setApplied('powerPlanHigh', 'skipped')
-
-    if (tTimer) {
-      try {
-        await startTimerResolution05ms()
-        state.undo.timerResolution = { enabled: true }
-        setApplied('timerResolution05', 'ok')
-      } catch (e) {
-        state.undo.timerResolution = { error: String(e?.message ?? e) }
-        setApplied('timerResolution05', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('timerResolution05', 'skipped')
-
-    if (tFso) {
-      try {
-        state.undo.fullscreen = await setDisableFullscreenOptimizations(exePath)
-        setApplied('disableFullscreenOptimizations', 'ok')
-      } catch (e) {
-        state.undo.fullscreen = { error: String(e?.message ?? e) }
-        setApplied('disableFullscreenOptimizations', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('disableFullscreenOptimizations', 'skipped')
-
-    if (tMouse) {
-      try {
-        state.undo.mouseAccel = await setMouseAccelerationDisabled()
-        setApplied('disableMouseAcceleration', 'ok')
-      } catch (e) {
-        state.undo.mouseAccel = { error: String(e?.message ?? e) }
-        setApplied('disableMouseAcceleration', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('disableMouseAcceleration', 'skipped')
-
-    if (tGpu) {
-      try {
-        state.undo.gpuPref = await setGpuHighPerformancePreference(exePath)
-        setApplied('gpuHighPerformance', 'ok')
-      } catch (e) {
-        state.undo.gpuPref = { error: String(e?.message ?? e) }
-        setApplied('gpuHighPerformance', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('gpuHighPerformance', 'skipped')
-
-    if (tQos) {
-      try {
-        state.undo.qos = await setQosForExe(exePath)
-        setApplied('qosForExe', state.undo.qos.verified === false ? 'unverified' : 'ok')
-      } catch (e) {
-        state.undo.qos = { error: String(e?.message ?? e) }
-        setApplied('qosForExe', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('qosForExe', 'skipped')
-
-    if (tNagle) {
-      try {
-        state.undo.nagle = await setNagleDisabledOnActiveInterface()
-        setApplied('disableNagle', state.undo.nagle.verified === false ? 'unverified' : 'ok')
-      } catch (e) {
-        state.undo.nagle = { error: String(e?.message ?? e) }
-        setApplied('disableNagle', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('disableNagle', 'skipped')
-
-    if (tDns) {
-      try {
-        state.undo.dns = await applyDnsCloudflareWithUndo()
-        setApplied('dnsCloudflare', state.undo.dns.verified === false ? 'unverified' : 'ok')
-      } catch (e) {
-        state.undo.dns = { error: String(e?.message ?? e) }
-        setApplied('dnsCloudflare', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('dnsCloudflare', 'skipped')
-
-    try {
-      state.undo.tcpStack = await optimizeGlobalTcpStack()
-      setApplied('tcpStack', 'ok')
-    } catch (e) {
-      setApplied('tcpStack', 'failed', String(e?.message ?? e))
     }
 
-    if (tBg) {
-      try {
-        state.undo.bg = await killBackgroundProcesses()
-        setApplied('killBackground', 'ok')
-      } catch (e) {
-        state.undo.bg = { error: String(e?.message ?? e) }
-        setApplied('killBackground', 'failed', String(e?.message ?? e))
-      }
-    } else setApplied('killBackground', 'skipped')
+    await step('powerPlanHigh', 'powerPlan', setPowerPlanHighPerformance)
+    await step('timerResolution05', 'timerResolution', async () => {
+      await startTimerResolution05ms()
+      return { enabled: true, ...(await globalTimerRequestsOn() ? {} : { limited: 'timer-own-process' }) }
+    })
+    await step('disableFullscreenOptimizations', 'fullscreen', async () => ({ ...(await setDisableFullscreenOptimizations(exePath)), exePath }))
+    await step('disableMouseAcceleration', 'mouseAccel', setMouseAccelerationDisabled)
+    await step('gpuHighPerformance', 'gpuPref', async () => ({ ...(await setGpuHighPerformancePreference(exePath)), exePath }))
+    await step('qosForExe', 'qos', () => setQosForExe(exePath))
+    await step('disableNagle', 'nagle', setNagleDisabledOnActiveInterface)
+    await step('dnsCloudflare', 'dns', applyDnsCloudflareWithUndo)
+    await step('tcpStack', 'tcpStack', optimizeGlobalTcpStack)
+    await step('killBackground', 'bg', killBackgroundProcesses)
 
-    if (tPrio && game?.pid) {
+    state.priorityRequested = tweaks.processPriorityHigh
+    priorityFailedPid = null
+    if (!tweaks.processPriorityHigh) applied.processPriorityHigh = { status: 'skipped' }
+    else if (!game?.pid) applied.processPriorityHigh = { status: 'skipped', error: 'waiting-for-game' }
+    else {
       try {
-        await setGamePriorityHigh(game.pid)
-
-        ManagedProcessRegistry.claim(game.pid, PROCESS_OWNER)
-        setApplied('processPriorityHigh', 'ok')
+        await boostGame(game)
+        applied.processPriorityHigh = { status: 'ok' }
       } catch (e) {
-        state.undo.priority = { error: String(e?.message ?? e) }
-        setApplied('processPriorityHigh', 'failed', String(e?.message ?? e))
+        priorityFailedPid = game.pid
+        applied.processPriorityHigh = { status: 'failed', error: String(e?.message ?? e) }
       }
-    } else if (tPrio) {
-      setApplied('processPriorityHigh', 'skipped', 'Jogo não detectado em execução')
-    } else setApplied('processPriorityHigh', 'skipped')
+    }
 
     state.ultraEnabled = true
+    state.request = request
+    // turned on by hand before the game opened: the automatic mode must not turn it off for "no game running"
+    state.manual = manual
+    state.gameSeen = Boolean(game)
+    if (manual) autoHold = false
     state.appliedAt = now()
     state.undoExePath = exePath
     config.enabled = true
-    if (manual) config.auto = false
     state.lastApplied = applied
     // on disk too: if DarkHub quits/crashes/updates while Ultra is on, the next start reverts these
     await writeUndoRecord(undoPath, persistableUndo(state.undo, { exePath })).catch(() => {})
@@ -847,43 +890,50 @@ public static class NtTimer {
     return { ok: true, status: state, applied }
   }
 
-  /** Reverts the system-wide tweaks of an undo record (in RAM, or the one left on disk by a previous run). */
+  /**
+   * Reverts the system-wide tweaks of an undo record (in RAM, or the one left on disk by a previous run).
+   * Returns what could not be reverted, so the original values are kept for another try.
+   */
   async function restoreUndo(undo, exePath) {
     const u = undo && typeof undo === 'object' ? undo : {}
     const done = (v) => v && typeof v === 'object' && !v.error
+    const failed = []
+    const remaining = {}
+    const step = async (undoKey, wanted, fn) => {
+      if (!wanted) return
+      try {
+        await fn()
+      } catch (e) {
+        failed.push({ key: undoKey, error: String(e?.message ?? e) })
+        remaining[undoKey] = u[undoKey]
+      }
+    }
 
-    try {
-      if (done(u.powerPlan)) await restorePowerPlan(u.powerPlan.prev)
-    } catch {}
+    await step('powerPlan', done(u.powerPlan), () => restorePowerPlan(u.powerPlan.prev))
+    // only when FSO was actually applied: restoring "nothing" would delete a flag the user set himself
+    const fsoExe = u.fullscreen?.exePath || exePath
+    await step('fullscreen', fsoExe && done(u.fullscreen), () => restoreFullscreenOptimizations(fsoExe, u.fullscreen.prev))
+    await step('mouseAccel', done(u.mouseAccel) && u.mouseAccel.prev, () => restoreMouseAcceleration(u.mouseAccel.prev))
+    const gpuExe = u.gpuPref?.exePath || exePath
+    await step('gpuPref', gpuExe && done(u.gpuPref), () => restoreGpuPreference(gpuExe, u.gpuPref.prev))
+    await step('qos', u.qos?.policyName, () => removeQosPolicy(u.qos.policyName))
+    await step('nagle', u.nagle?.key, () => restoreNagle(u.nagle))
+    await step('dns', u.dns?.adapter, () => restoreDns(u.dns.adapter, u.dns.prev))
+    await step('tcpStack', u.tcpStack?.optimized, () => restoreGlobalTcpStack(u.tcpStack.rscPrev, u.tcpStack.prev))
+    return { failed, remaining }
+  }
 
-    try {
-      // only when FSO was actually applied: restoring "nothing" would delete a flag the user set himself
-      if (exePath && done(u.fullscreen)) await restoreFullscreenOptimizations(exePath, u.fullscreen.prev)
-    } catch {}
+  /** Reverts `undo` and keeps (in RAM and on disk) only what failed. */
+  async function restoreAndKeepFailures(undo, exePath) {
+    const { failed, remaining } = await restoreUndo(undo, exePath)
+    state.undo = remaining
+    state.restoreFailed = failed
+    await writeUndoRecord(undoPath, persistableUndo(remaining, { exePath })).catch(() => {})
+    return failed
+  }
 
-    try {
-      if (done(u.mouseAccel) && u.mouseAccel.prev) await restoreMouseAcceleration(u.mouseAccel.prev)
-    } catch {}
-
-    try {
-      if (exePath && done(u.gpuPref)) await restoreGpuPreference(exePath, u.gpuPref.prev)
-    } catch {}
-
-    try {
-      if (u.qos?.policyName) await removeQosPolicy(u.qos.policyName)
-    } catch {}
-
-    try {
-      if (u.nagle?.key) await restoreNagle(u.nagle)
-    } catch {}
-
-    try {
-      if (u.dns?.adapter) await restoreDns(u.dns.adapter, u.dns.prev)
-    } catch {}
-
-    try {
-      if (u.tcpStack?.optimized) await restoreGlobalTcpStack(u.tcpStack.rscPrev, u.tcpStack.prev)
-    } catch {}
+  function retryRestore() {
+    return restoreAndKeepFailures(state.undo, String(state.undoExePath || config.gameExePath || '').trim())
   }
 
   /** A previous run quit with Ultra on (crash, update, kill): put the system back before anything else starts. */
@@ -891,43 +941,58 @@ public static class NtTimer {
     if (process.platform !== 'win32') return
     const record = await readUndoRecord(undoPath)
     if (!record) { await clearUndoRecord(undoPath); return }
-    await restoreUndo(record.undo, record.exePath)
-    await clearUndoRecord(undoPath)
+    state.undoExePath = record.exePath
+    await restoreAndKeepFailures(record.undo, record.exePath)
     if (config.enabled) {
       config.enabled = false
       await saveConfig().catch(() => {})
     }
   }
 
-  async function ultraDisableImpl() {
+  function disableResult(failed) {
+    if (!failed.length) return { ok: true, status: state }
+    return { ok: false, partial: true, error: 'restore-incomplete', failed, status: state }
+  }
 
-    if (!state.ultraEnabled) return { ok: true, status: state }
-    // the tweaks were applied to the exe found running (or the configured one) at enable time
-    const exePath = String(state.undoExePath || config.gameExePath || '').trim()
+  async function ultraDisableImpl(byUser = false) {
+
+    if (byUser && config.auto) autoHold = true
+    if (!state.ultraEnabled) return Object.keys(state.undo).length ? disableResult(await retryRestore()) : { ok: true, status: state }
 
     try {
       await stopTimerResolution()
     } catch {}
 
-    await restoreUndo(state.undo, exePath)
+    // the tweaks were applied to the exe found running (or the configured one) at enable time
+    const failed = await retryRestore()
+    try {
+      await restoreGamePriority()
+    } catch (e) {
+      // dies with the game, so it is reported but not kept for another try
+      failed.push({ key: 'processPriorityHigh', error: String(e?.message ?? e) })
+    }
 
-    ManagedProcessRegistry.releaseAllBy(PROCESS_OWNER)
-
-    await clearUndoRecord(undoPath)
     state.ultraEnabled = false
+    state.request = null
+    state.priorityRequested = false
     state.appliedAt = null
     state.game = null
-    state.undoExePath = null
+    if (!Object.keys(state.undo).length) state.undoExePath = null
     config.enabled = false
     await saveConfig().catch(() => {})
     syncLoops()
-    return { ok: true, status: state }
+    return disableResult(failed)
   }
 
+  // what is registered right now: `config.hotkey` may already hold the new choice when this one has to go
+  let registeredHotkey = null
+
   function unregisterHotkey() {
+    if (!registeredHotkey) return
     try {
-      if (config.hotkey) globalShortcut.unregister(config.hotkey)
+      globalShortcut.unregister(registeredHotkey)
     } catch {}
+    registeredHotkey = null
   }
 
   function registerHotkey() {
@@ -935,13 +1000,19 @@ public static class NtTimer {
     unregisterHotkey()
     const hk = String(config.hotkey ?? '').trim()
     if (!hk) return { ok: true, enabled: false }
-    const ok = globalShortcut.register(hk, async () => {
-      try {
-        if (state.ultraEnabled) await ultraDisable()
-        else await ultraEnable(false)
-      } catch {}
-    })
+    let ok = false
+    try {
+      ok = globalShortcut.register(hk, async () => {
+        try {
+          if (state.ultraEnabled) await ultraDisable(true)
+          else await ultraEnable(true)
+        } catch (e) {
+          state.lastError = String(e?.message ?? e)
+        }
+      })
+    } catch {}
     if (!ok) return { ok: false, error: 'Falha ao registrar hotkey (atalho inválido ou em uso).' }
+    registeredHotkey = hk
     return { ok: true, enabled: true, hotkey: hk }
   }
 
@@ -964,16 +1035,12 @@ public static class NtTimer {
       return
     }
     try {
-      const ps = `
-        $ErrorActionPreference='Stop'
-        $c = Get-Counter -Counter '\\\\GPU Engine(*engtype_3D*)\\\\Utilization Percentage' -ErrorAction Stop
-        $vals = @($c.CounterSamples | ForEach-Object { [double]$_.CookedValue } | Where-Object { $_ -ge 0 })
-        if ($vals.Count -eq 0) { '' } else { ($vals | Measure-Object -Average).Average }
-      `
-      const { code, stdout } = await runPowerShell(ps, { timeoutMs: 12000 })
+      const { code, stdout } = await runPowerShell(PS_GPU_3D_USAGE, { timeoutMs: 12000 })
       if (code === 0) {
-        const n = Number(String(stripBom(stdout)).trim())
-        if (Number.isFinite(n)) metrics.gpuPct = Math.max(0, Math.min(100, n))
+        const text = String(stripBom(stdout)).trim()
+        const n = Number(text)
+        if (!text) metrics.gpuPct = null
+        else if (Number.isFinite(n)) metrics.gpuPct = Math.max(0, Math.min(100, n))
       }
     } catch {}
   }
@@ -1065,17 +1132,21 @@ public static class Psapi {
     if (config.auto && !state.ultraEnabled) {
       try {
         const game = await findGameProcess()
-        if (game) await ultraEnable(false)
+        if (!game) autoHold = false
+        else if (!autoHold) await ultraEnable(false)
       } catch (e) {
         state.lastError = String(e?.message ?? e)
       }
-    }
-
-    if (config.auto && state.ultraEnabled) {
+    } else if (config.auto && state.ultraEnabled) {
       try {
         const game = await findGameProcess()
-        if (!game) await ultraDisable()
+        if (game) state.gameSeen = true
+        else if (!state.manual || state.gameSeen) await ultraDisable()
       } catch {}
+    }
+
+    if (state.ultraEnabled && state.priorityRequested) {
+      await serializeTransition(() => applyPendingPriority()).catch(() => {})
     }
 
     // nobody is reading the metrics any more and no feature needs the loop: go idle
@@ -1225,19 +1296,8 @@ public static class Psapi {
       }
       normalizeConfig()
       await saveConfig().catch(() => {})
-      const stableTweaks = {
-        powerPlanHigh: true,
-        timerResolution05: false,
-        processPriorityHigh: true,
-        disableFullscreenOptimizations: false,
-        disableMouseAcceleration: true,
-        gpuHighPerformance: false,
-        qosForExe: false,
-        disableNagle: false,
-        killBackground: false,
-        dnsCloudflare: false
-      }
-      return await ultraEnable(true, { tweaks: stableTweaks })
+      const hotkey = registerHotkey()
+      return { ...(await ultraEnable(true, { tweaks: DEFAULT_TWEAKS })), hotkey }
     } catch (e) {
       state.lastError = String(e?.message ?? e)
       return { ok: false, error: state.lastError }
@@ -1246,7 +1306,7 @@ public static class Psapi {
 
   ipcMain.handle('latency:disableUltra', async () => {
     try {
-      return await ultraDisable()
+      return await ultraDisable(true)
     } catch (e) {
       state.lastError = String(e?.message ?? e)
       return { ok: false, error: state.lastError }
@@ -1255,7 +1315,7 @@ public static class Psapi {
 
   ipcMain.handle('latency:toggleUltra', async () => {
     try {
-      if (state.ultraEnabled) return await ultraDisable()
+      if (state.ultraEnabled) return await ultraDisable(true)
       return await ultraEnable(true)
     } catch (e) {
       state.lastError = String(e?.message ?? e)
@@ -1282,43 +1342,11 @@ public static class Psapi {
     }
   })
 
-  function splitArgs(argString) {
-    const s = String(argString ?? '').trim()
-    if (!s) return []
-    const out = []
-    let cur = ''
-    let q = null
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i]
-      if (q) {
-        if (ch === q) {
-          q = null
-        } else {
-          cur += ch
-        }
-        continue
-      }
-      if (ch === '"' || ch === "'") {
-        q = ch
-        continue
-      }
-      if (ch === ' ') {
-        if (cur) out.push(cur)
-        cur = ''
-        continue
-      }
-      cur += ch
-    }
-    if (cur) out.push(cur)
-    return out
-  }
-
   ipcMain.handle('latency:launchGameWithProfile', async (_event, payload) => {
     if (process.platform !== 'win32') return { ok: false, error: 'Only supported on Windows' }
-    const exePath = String(payload?.exePath ?? '').trim()
+    const launch = parseLaunchPayload(payload)
+    const { exePath, args, workingDir } = launch
     if (!exePath) return { ok: false, error: 'exePath inválido' }
-    const args = payload?.argsArray && Array.isArray(payload.argsArray) ? payload.argsArray.map(String) : splitArgs(payload?.args)
-    const workingDir = String(payload?.workingDir ?? '').trim()
     const profile = payload?.profile && typeof payload.profile === 'object' ? payload.profile : {}
 
     if (launchedGame?.proc) {
@@ -1346,104 +1374,40 @@ public static class Psapi {
       await saveConfig().catch(() => {})
       registerHotkey()
 
-      const proc = spawn(exePath, args, {
-        cwd: workingDir || undefined,
-        windowsHide: false,
-        detached: false
-      })
-
-      // spawn() reports ENOENT/EACCES asynchronously via 'error'; without a
-      // listener it is an uncaught exception and launchedGame stays stuck,
-      // blocking every future launch.
-      const spawnError = await new Promise((resolve) => {
-        proc.once('error', resolve)
-        proc.once('spawn', () => resolve(null))
-      })
-      if (spawnError) throw spawnError
-      proc.on('error', () => {})
-
-      launchedGame = { proc, exePath, startedAt: now(), prevConfig, prevUltra, gameId: payload?.gameId, gameName: payload?.gameName ?? '' }
-
-      appEvents.emit('gameStarted', { gameId: payload?.gameId, gameName: payload?.gameName ?? '', exePath })
-      broadcastEvent('library:gameStarted', {
-        gameId: payload?.gameId,
-        gameName: payload?.gameName ?? '',
-        startedAt: launchedGame.startedAt,
-        timestamp: Date.now()
-      })
-      broadcastEvent('library:activityLogged', {
-        type: 'gameStarted',
-        gameName: payload?.gameName ?? '',
-        timestamp: Date.now()
-      })
-
-      proc.on('exit', async () => {
-        const g = launchedGame
+      let exited = false
+      const proc = await launchTrackedGame({ app, getLibraryStore, broadcast: broadcastEvent }, launch, async () => {
+        exited = true
         launchedGame = null
-        if (g?.gameId && typeof getLibraryStore === 'function') {
-          try {
-            const durationSeconds = Math.floor((now() - g.startedAt) / 1000)
-            const { updateGame } = await getLibraryStore()
-            const game = await updateGame(app, g.gameId, (entry) => {
-              entry.playtimeSeconds = (entry.playtimeSeconds || 0) + Math.max(0, durationSeconds)
-              entry.playCount = (entry.playCount || 0) + 1
-              entry.lastPlayedAt = Date.now()
-            }).catch(() => null)
-            if (game) {
-              const { loadLibrary } = await getLibraryStore()
-              const lib = await loadLibrary(app)
-
-              appEvents.emit('gameStopped', { gameId: g.gameId, gameName: g.gameName ?? '', exePath: g.exePath, durationSeconds })
-              broadcastEvent('library:gameStopped', {
-                gameId: g.gameId,
-                gameName: g.gameName ?? '',
-                durationSeconds,
-                playtimeSeconds: game.playtimeSeconds,
-                timestamp: Date.now()
-              })
-              broadcastEvent('library:updated', {
-                reason: 'playtime',
-                gameId: g.gameId,
-                games: lib.games
-              })
-              broadcastEvent('library:activityLogged', {
-                type: 'gameStopped',
-                gameName: g.gameName ?? '',
-                durationSeconds,
-                timestamp: Date.now()
-              })
-            }
-          } catch (err) {
-            console.error('Falha ao salvar horas jogadas', err)
-          }
-        }
         try {
-          if (profile.enableUltraOnLaunch && state.ultraEnabled) await ultraDisable()
+          // serialized after an enable that may still be running, so a game that closes early never leaves it on
+          if (profile.enableUltraOnLaunch) await ultraDisable()
         } catch {}
         try {
-          config = g?.prevConfig ?? config
+          config = prevConfig
           await saveConfig().catch(() => {})
           registerHotkey()
           syncLoops() // the restored config may have auto mode on again
-          if (g?.prevUltra && !state.ultraEnabled) {
+          if (prevUltra && !state.ultraEnabled) {
             try {
-              await ultraEnable(false)
+              await ultraEnable(true)
             } catch {}
           }
         } catch {}
       })
+      // a launcher stub may already have exited: do not leave it marked as running
+      if (!exited) launchedGame = { proc }
 
       // Per-process tweaks (priority etc.) need the game running: launchers start it a few seconds later,
       // so wait up to 15 s for the process before applying, and report what was applied.
       let applied = null
       let applyError = null
       if (profile.enableUltraOnLaunch) {
-        for (let i = 0; i < 15 && !(await findGameProcess()) && launchedGame?.proc === proc; i++) {
+        for (let i = 0; i < 15 && !(await findGameProcess()) && proc.exitCode === null && !exited; i++) {
           await new Promise((r) => setTimeout(r, 1000))
           processSnapshotCache = { ts: 0, list: [] }
         }
         // the exit handler undoes the tweaks: if the game already closed, there is nothing to apply
-        if (launchedGame?.proc === proc) {
+        if (proc.exitCode === null && !exited) {
           try {
             applied = (await ultraEnable(true))?.applied ?? state.lastApplied ?? null
           } catch (e) {
@@ -1465,7 +1429,8 @@ public static class Psapi {
   loadConfig()
     .then(async () => {
       normalizeConfig()
-      await revertLeftoverUndo().catch(() => {})
+      // queued with the Ultra transitions: enabling it meanwhile must not have its undo data overwritten
+      await serializeTransition(() => revertLeftoverUndo()).catch(() => {})
       registerHotkey()
       start()
     })

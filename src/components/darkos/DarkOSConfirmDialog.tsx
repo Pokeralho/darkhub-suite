@@ -45,7 +45,7 @@ export const DarkOSConfirmDialog: React.FC<DarkOSConfirmDialogProps> = ({
         <div className="flex items-start gap-3">
           <AlertTriangle size={18} className={`shrink-0 mt-0.5 ${danger ? 'text-red-400' : 'text-zinc-400'}`} />
           <div className="min-w-0 flex-1">
-            <h3 id={titleId} className="text-[14px] font-semibold text-zinc-100 tracking-[-0.01em]">{title}</h3>
+            <h3 id={titleId} className="text-[14px] font-semibold text-zinc-100 tracking-[-0.002em]">{title}</h3>
             {body ? <div className="mt-2 text-[12.5px] text-zinc-400 leading-relaxed">{body}</div> : null}
           </div>
         </div>

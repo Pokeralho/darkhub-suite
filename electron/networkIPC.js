@@ -6,6 +6,7 @@ import NetLatencyService from './services/NetLatencyService.js';
 
 // shared validator: also refuses a leading "-" (ping/tracert would read it as an option)
 import { assertSafeHost } from './services/network/hostValidation.js';
+import { renewIp, tracertText } from './services/network/netDiagnostics.js';
 
 async function runCmd(command, args = []) {
   try {
@@ -128,13 +129,7 @@ export function registerNetworkIPC() {
 
   ipcMain.handle('network:tracert', async (_event, host) => {
     try {
-      const safeHost = assertSafeHost(host);
-      const { code, stdout, stderr } = await runCommand(
-        'cmd.exe',
-        ['/c', 'chcp', '65001', '>', 'nul', '&&', 'tracert', '-d', '-h', '15', safeHost],
-        { timeoutMs: 30000 }
-      );
-      return { ok: code === 0, output: stdout + stderr };
+      return await tracertText(runCommand, assertSafeHost(host));
     } catch (err) {
       return { ok: false, output: err?.message ?? String(err) };
     }
@@ -154,12 +149,5 @@ export function registerNetworkIPC() {
     return { ok: true, output: lines.join('\n') };
   });
 
-  ipcMain.handle('network:renewIp', async () => {
-    const r1 = await runCmd('ipconfig', ['/release']);
-    const r2 = await runCmd('ipconfig', ['/renew']);
-    return {
-      ok: true,
-      output: '[Release]\n' + r1.output + '\n[Renew]\n' + r2.output
-    };
-  });
+  ipcMain.handle('network:renewIp', () => renewIp(runCommand));
 }

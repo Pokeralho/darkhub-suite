@@ -1,0 +1,24 @@
+[package]
+name = "dh_system"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dh_core.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+sha2.workspace = true
+regex.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+rfd.workspace = true
+ureq.workspace = true
+winreg.workspace = true
+windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_NetworkManagement_WindowsFirewall", "Win32_NetworkManagement_WiFi", "Win32_Security_Authorization"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true

@@ -49,6 +49,8 @@ function sanitizeProfile(input) {
       gpuHighPerformance: tweaks.gpuHighPerformance !== false,
       qosForExe: tweaks.qosForExe !== false,
       disableNagle: tweaks.disableNagle !== false,
+      // changes the TCP stack of the whole PC: only when asked for
+      tcpStack: tweaks.tcpStack === true,
       killBackground: tweaks.killBackground !== false,
       dnsCloudflare: tweaks.dnsCloudflare !== false
     }
@@ -60,6 +62,7 @@ function sanitizeOptiScaler(input) {
   const loader = String(o.loader ?? 'auto').trim()
   const upscaler = String(o.upscaler ?? 'auto').trim()
   const inputApi = String(o.inputApi ?? 'auto').trim()
+  const frameGen = String(o.frameGen ?? '').trim().toLowerCase()
   return {
     enabled: Boolean(o.enabled),
     applyOnLaunch: Boolean(o.applyOnLaunch),
@@ -67,6 +70,8 @@ function sanitizeOptiScaler(input) {
     loader: loader || 'auto',
     upscaler: upscaler || 'auto',
     inputApi: inputApi || 'auto',
+    // absent = never chosen: the launch keeps whatever is installed in the game folder
+    ...(['off', 'fsrfg', 'xefg'].includes(frameGen) ? { frameGen } : {}),
     includeAgilitySdk: Boolean(o.includeAgilitySdk),
     sourceVersion: String(o.sourceVersion ?? '').trim(),
     lastInstalledAt: Number.isFinite(Number(o.lastInstalledAt)) ? Number(o.lastInstalledAt) : null
@@ -104,6 +109,7 @@ function sanitizeGame(input) {
     args: String(g.args ?? '').trim().slice(0, 2000),
     workingDir: String(g.workingDir ?? '').trim(),
     coverPath: String(g.coverPath ?? '').trim(),
+    ...(Number.isInteger(Number(g.steamAppId)) && Number(g.steamAppId) > 0 ? { steamAppId: Number(g.steamAppId) } : {}),
     tags,
     profiles,
     defaultProfileId,

@@ -1,0 +1,42 @@
+[package]
+name = "dh_tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dh_core.workspace = true
+dh_network.workspace = true
+# without "clipboard" egui keeps its own: Ctrl+V and the copy buttons never reach Windows
+eframe = { workspace = true, features = ["clipboard"] }
+serde.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+regex.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+sha3.workspace = true
+md-5.workspace = true
+hmac.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+chrono.workspace = true
+rayon.workspace = true
+darkhub_cleaner.workspace = true
+winreg.workspace = true
+windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_RemoteDesktop"] }
+zeroize = "1"
+scrypt = { version = "0.11", default-features = false }
+aes-gcm = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+des = "0.8"
+pbkdf2 = "0.12"
+ripemd = "0.1"
+url = "2"
+fancy-regex = "0.22.0"
+similar = "3.3.0"
+
+[dev-dependencies]
+egui_kittest.workspace = true
+egui_extras.workspace = true

@@ -1,0 +1,266 @@
+; Installer of the Rust edition. Made by package.ps1: makensis /DVERSION=x.y.z /DSTAGE=folder /DOUT=file installer.nsi
+; It is also the update of the Electron edition, whose updater runs it with "--updated --force-run": only the progress shows.
+Unicode true
+!include MUI2.nsh
+!include x64.nsh
+!include FileFunc.nsh
+!include LogicLib.nsh
+Name "DarkHub"
+OutFile "${OUT}"
+RequestExecutionLevel admin
+SetCompressor /SOLID lzma
+; Fixed folder, with no page to change it: the uninstaller removes it whole, and only administrators may write to it.
+; The same one as the Electron edition, so pinned icons and shortcuts keep working.
+InstallDir "$PROGRAMFILES64\DarkHub"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DarkHubNative"
+; the Electron edition: electron-builder makes this identifier from com.darkhub.app
+!define OLD "3eea02c0-2d23-57c5-afc2-9067f1c4c03c"
+!define OLDKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${OLD}"
+!define OLDTASK "DarkHub Suite Autostart"
+!define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+!define MUI_ICON "..\build\icon.ico"
+!define MUI_UNICON "..\build\icon.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "installer-side.bmp"
+; through Explorer: the program opens as the user, not as administrator like this installer
+!define MUI_FINISHPAGE_RUN "$WINDIR\explorer.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS '$\"$INSTDIR\DarkHub.exe$\"'
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
+!insertmacro MUI_PAGE_LICENSE "..\LICENSE"
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
+!insertmacro MUI_PAGE_FINISH
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(KEEPS)"
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "PortugueseBR"
+!insertmacro MUI_LANGUAGE "English"
+LangString SWAP ${LANG_PORTUGUESEBR} "Trocando a versão anterior. Suas configurações e senhas ficam."
+LangString SWAP ${LANG_ENGLISH} "Replacing the previous version. Your settings and passwords stay."
+LangString BUSY ${LANG_PORTUGUESEBR} "Não foi possível trocar os arquivos do DarkHub. Feche o DarkHub e os navegadores e tente de novo."
+LangString BUSY ${LANG_ENGLISH} "The files of DarkHub could not be replaced. Close DarkHub and the browsers and try again."
+
+LangString WORKING ${LANG_PORTUGUESEBR} "O DarkHub está no meio de um trabalho, como uma cópia, um download ou uma instalação. Espere terminar e clique em Repetir. Nada foi alterado."
+LangString WORKING ${LANG_ENGLISH} "DarkHub is in the middle of some work, such as a copy, a download or an installation. Wait for it to end and click Retry. Nothing was changed."
+LangString KEEPS ${LANG_PORTUGUESEBR} "O DarkHub sai deste PC. Suas senhas, configurações e registros para desfazer ficam em %APPDATA%\DarkHub Native: apague essa pasta depois, se não quiser mais nada."
+LangString KEEPS ${LANG_ENGLISH} "DarkHub leaves this PC. Your passwords, settings and undo records stay in %APPDATA%\DarkHub Native: delete that folder afterwards if you want nothing kept."
+
+Var OldDir
+Var OldExe
+Var OldUninstaller
+Var Updating
+
+!macro Has FLAG OUT
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "${FLAG}" $R1
+  StrCpy ${OUT} 1
+  ${If} ${Errors}
+    StrCpy ${OUT} 0
+  ${EndIf}
+  ClearErrors
+!macroend
+
+; The program holds this object while it does something that closing would cut (core/src/proc.rs). One that may not be
+; opened (error 5) exists too.
+!macro WaitWork
+  ${Do}
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\DarkHubNative.Busy") p.R8 ?e'
+    Pop $R9
+    ${If} $R8 P<> 0
+      System::Call 'kernel32::CloseHandle(p R8)'
+    ${ElseIf} $R9 != 5
+      ${ExitDo}
+    ${EndIf}
+    ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(WORKING)" /SD IDCANCEL IDCANCEL`
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${Loop}
+!macroend
+
+Function .onInit
+  !insertmacro WaitWork
+  !insertmacro Has "--updated" $Updating
+  ${If} $Updating == 1
+    SetAutoClose true
+  ${EndIf}
+FunctionEnd
+
+Function SkipOnUpdate
+  ${If} $Updating == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Only what runs from this folder. It is asked to close and gets SECONDS to leave by itself: the program gives back the
+; temporary settings of low latency on the way out.
+!macro Close DIR SECONDS
+  System::Call 'kernel32::OpenEventW(i 2, i 0, w "Local\DarkHubNative.Quit") p.R8'
+  ${If} $R8 P<> 0
+    System::Call 'kernel32::SetEvent(p R8)'
+    System::Call 'kernel32::CloseHandle(p R8)'
+  ${EndIf}
+  ; sysnative: this installer is 32-bit, and the 32-bit PowerShell cannot see where a 64-bit program runs from
+  nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "$$d='${DIR}\'; function Get-Ours { Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') } }; for ($$i=0; $$i -lt ${SECONDS} -and (Get-Ours | Where-Object Name -eq 'DarkHub'); $$i++) { Start-Sleep 1 }; Get-Ours | Stop-Process -Force"`
+  Pop $0
+  Sleep 500
+!macroend
+
+Section
+  SetRegView 64
+  SetShellVarContext all
+  ; everything is on the disk before anything that works is touched
+  RMDir /r "$INSTDIR.new"
+  SetOutPath "$INSTDIR.new"
+  ClearErrors
+  File /r "${STAGE}\*"
+  WriteUninstaller "$INSTDIR.new\Uninstall.exe"
+  ${If} ${Errors}
+    SetOutPath "$TEMP"
+    RMDir /r "$INSTDIR.new"
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  SetOutPath "$TEMP"
+  ; the commands below only go to the details list
+  SetDetailsPrint textonly
+  DetailPrint "$(SWAP)"
+  SetDetailsPrint listonly
+
+  ; unpacking took a while
+  !insertmacro WaitWork
+
+  ; the Electron edition: its uninstaller keeps the user's data, which this edition reads on its first start
+  ReadRegStr $OldUninstaller HKLM "${OLDKEY}" "UninstallString"
+  ReadRegStr $OldDir HKLM "Software\${OLD}" "InstallLocation"
+  StrCpy $OldExe "$OldDir\Uninstall DarkHub.exe"
+  ${If} $OldUninstaller != ""
+  ${AndIf} $OldDir != ""
+  ${AndIf} ${FileExists} "$OldExe"
+    DetailPrint "DarkHub (Electron): $OldDir"
+    !insertmacro Close "$OldDir" 20
+    ; started from a copy, or it could not delete its own folder; --updated keeps the low latency layer
+    nsExec::Exec '$WINDIR\sysnative\schtasks.exe /Query /TN "${OLDTASK}"'
+    Pop $3
+    InitPluginsDir
+    CopyFiles /SILENT "$OldExe" "$PLUGINSDIR\old.exe"
+    ExecWait '"$PLUGINSDIR\old.exe" /S /KEEP_APP_DATA /allusers --updated _?=$OldDir' $1
+    DetailPrint "DarkHub (Electron): $1"
+    ; its start with Windows was a task (asked about before the program went away)
+    ${If} $3 == 0
+      nsExec::Exec '$WINDIR\sysnative\schtasks.exe /Delete /TN "${OLDTASK}" /F'
+      Pop $0
+      WriteRegStr HKCU "${RUN}" "DarkHub Native" '"$INSTDIR\DarkHub.exe" --tray'
+    ${EndIf}
+  ${EndIf}
+
+  ; the first builds of this edition had their own folder
+  ${If} ${FileExists} "$PROGRAMFILES64\DarkHub Native\DarkHub.exe"
+    !insertmacro Close "$PROGRAMFILES64\DarkHub Native" 5
+    RMDir /r "$PROGRAMFILES64\DarkHub Native"
+    Delete "$SMPROGRAMS\DarkHub (Rust).lnk"
+    ReadRegStr $0 HKCU "${RUN}" "DarkHub Native"
+    ${If} $0 != ""
+      WriteRegStr HKCU "${RUN}" "DarkHub Native" '"$INSTDIR\DarkHub.exe" --tray'
+    ${EndIf}
+  ${EndIf}
+
+  ; the version in use only steps aside, whole, and comes back if the new one cannot take its place
+  StrCpy $2 0
+  ${Do}
+    !insertmacro Close "$INSTDIR" 10
+    ${If} ${FileExists} "$INSTDIR\*.*"
+      ${If} ${FileExists} "$INSTDIR.old\*.*"
+        !insertmacro Close "$INSTDIR.old" 0
+        RMDir /r "$INSTDIR.old"
+      ${EndIf}
+      ClearErrors
+      Rename "$INSTDIR" "$INSTDIR.old"
+    ${Else}
+      ClearErrors
+    ${EndIf}
+    ${IfNot} ${Errors}
+      Rename "$INSTDIR.new" "$INSTDIR"
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      Rename "$INSTDIR.old" "$INSTDIR"
+    ${EndIf}
+    IntOp $2 $2 + 1
+    ${If} $2 >= 5
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDRETRY +4
+      RMDir /r "$INSTDIR.new"
+      SetErrorLevel 2
+      Abort
+      StrCpy $2 0
+    ${EndIf}
+    Sleep 1000
+  ${Loop}
+  RMDir /r "$INSTDIR.old"
+
+  CreateShortcut "$SMPROGRAMS\DarkHub.lnk" "$INSTDIR\DarkHub.exe"
+  ReadRegStr $0 HKLM "${KEY}" "DisplayVersion"
+  ; on an update a desktop icon the user deleted does not come back
+  ${If} $0 == ""
+  ${OrIf} $OldUninstaller != ""
+    CreateShortcut "$DESKTOP\DarkHub.lnk" "$INSTDIR\DarkHub.exe"
+  ${EndIf}
+  WriteRegStr HKLM "${KEY}" "DisplayName" "DarkHub Suite"
+  WriteRegStr HKLM "${KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${KEY}" "Publisher" "Pokeralho"
+  WriteRegStr HKLM "${KEY}" "DisplayIcon" "$INSTDIR\DarkHub.exe"
+  WriteRegStr HKLM "${KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKLM "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  ; darkhub:// links; per user because the Electron edition registered it there, where it would win
+  WriteRegStr HKCU "Software\Classes\darkhub" "" "URL:darkhub"
+  WriteRegStr HKCU "Software\Classes\darkhub" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\darkhub\shell\open\command" "" '"$INSTDIR\DarkHub.exe" "%1"'
+  ; the old uninstaller can stop half way (somebody opened the program): its folder is gone, so its entry goes too
+  ${If} $OldDir != ""
+  ${AndIfNot} ${FileExists} "$OldExe"
+    DeleteRegKey HKLM "${OLDKEY}"
+    DeleteRegKey HKLM "Software\${OLD}"
+  ${EndIf}
+  ; same path, new icon: without this the taskbar keeps showing the old one
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+SectionEnd
+
+Function .onInstSuccess
+  !insertmacro Has "--force-run" $0
+  ${If} $0 == 1
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\DarkHub.exe"'
+  ${EndIf}
+FunctionEnd
+; the program closed itself for the update: the version that stayed opens again
+Function .onInstFailed
+  !insertmacro Has "--force-run" $0
+  ${If} $0 == 1
+  ${AndIf} ${FileExists} "$INSTDIR\DarkHub.exe"
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\DarkHub.exe"'
+  ${EndIf}
+FunctionEnd
+
+Section Uninstall
+  SetRegView 64
+  SetShellVarContext all
+  !insertmacro WaitWork
+  !insertmacro Close "$INSTDIR" 10
+  ; low latency may have been on: its temporary settings go back first. The browsers also stop calling the vault
+  nsExec::Exec /TIMEOUT=150000 '"$INSTDIR\DarkHub.exe" --give-back'
+  Pop $0
+  Delete "$SMPROGRAMS\DarkHub.lnk"
+  Delete "$DESKTOP\DarkHub.lnk"
+  DeleteRegKey HKLM "${KEY}"
+  DeleteRegValue HKCU "${RUN}" "DarkHub Native"
+  nsExec::Exec '$WINDIR\sysnative\schtasks.exe /Delete /TN "DarkHub Autostart" /F'
+  Pop $0
+  ReadRegStr $0 HKCU "Software\Classes\darkhub\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\DarkHub.exe" "%1"'
+    DeleteRegKey HKCU "Software\Classes\darkhub"
+  ${EndIf}
+  DeleteRegValue HKLM "SOFTWARE\Khronos\Vulkan\ImplicitLayers" "$PROGRAMFILES64\DarkHubVkLayer\VkLayer_KORTHOS_LowLatency.json"
+  RMDir /r "$PROGRAMFILES64\DarkHubVkLayer"
+  ; settings, vault and undo records in %APPDATA% stay
+  RMDir /r "$INSTDIR"
+SectionEnd

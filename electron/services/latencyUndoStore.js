@@ -22,7 +22,7 @@ const ECN_VALUES = new Set(['enabled', 'disabled'])
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
 
 /**
- * Global TCP values read before Ultra changed them (Get-NetTCPSetting Internet): only the words / range netsh accepts,
+ * Global TCP values read before Ultra changed them (netsh int tcp show global): only the words / range netsh accepts,
  * since they end up on an elevated netsh command line. Null when nothing usable.
  */
 export function normalizeTcpPrev(p) {
@@ -34,7 +34,34 @@ export function normalizeTcpPrev(p) {
   if (ECN_VALUES.has(ecn)) out.ecn = ecn
   const syn = Number(p.maxSyn)
   if (Number.isInteger(syn) && syn >= 2 && syn <= 8) out.maxSyn = syn
+  for (const k of ['rss', 'fastopen']) {
+    const v = String(p[k] ?? '').toLowerCase()
+    if (RSC_VALUES.has(v)) out[k] = v
+  }
   return Object.keys(out).length ? out : null
+}
+
+/**
+ * Reads `netsh int tcp show global`, the same source `netsh int tcp set global` writes. Get-NetTCPSetting is not
+ * usable for this: it reports the template ("Allowed") even when the global value is "disabled". Labels are
+ * localized, so rows are found by position around the "RFC 1323" one, which every language keeps; the two numeric
+ * neighbours (initial RTO, SYN retries) confirm the layout. Null when the output is not the expected table.
+ */
+export function parseNetshTcpGlobal(stdout) {
+  const rows = String(stdout ?? '').split(/\r?\n/)
+    .map((l) => /^(.*\S)\s*:\s*(\S+)\s*$/.exec(l))
+    .filter(Boolean)
+    .map((m) => ({ label: m[1], value: m[2].toLowerCase() }))
+  const ts = rows.findIndex((r) => /1323/.test(r.label))
+  if (ts < 4 || !/^\d+$/.test(rows[ts + 1]?.value ?? '') || !/^\d+$/.test(rows[ts + 4]?.value ?? '')) return null
+  return {
+    rss: rows[ts - 4].value,
+    ecn: rows[ts - 1].value,
+    timestamps: rows[ts].value,
+    rsc: rows[ts + 2].value,
+    maxSyn: Number(rows[ts + 4].value),
+    fastopen: rows[ts + 5]?.value ?? null
+  }
 }
 const applied = (v) => isObj(v) && !v.error
 const shortStr = (v, max = 512) => (typeof v === 'string' && v.length <= max ? v : null)
@@ -49,13 +76,15 @@ const dword = (v) => (v === undefined || v === null || v === '' ? null : Number.
 export function persistableUndo(undo, { exePath = '' } = {}) {
   const u = isObj(undo) ? undo : {}
   const out = {}
+  // the exe a per-game value belongs to: a revert that failed is kept while Ultra moves on to another game
+  const withExe = (o, src) => (shortStr(src.exePath, 1024) ? { ...o, exePath: src.exePath } : o)
   if (applied(u.powerPlan)) {
     const m = String(u.powerPlan.prev ?? '').match(GUID_RE)
     if (m) out.powerPlan = { prev: m[0] }
   }
   if (applied(u.fullscreen) && 'prev' in u.fullscreen) {
     const prev = u.fullscreen.prev == null ? '' : shortStr(String(u.fullscreen.prev))
-    if (prev != null) out.fullscreen = { prev }
+    if (prev != null) out.fullscreen = withExe({ prev }, u.fullscreen)
   }
   if (applied(u.mouseAccel) && isObj(u.mouseAccel.prev)) {
     const p = u.mouseAccel.prev
@@ -70,7 +99,7 @@ export function persistableUndo(undo, { exePath = '' } = {}) {
   }
   if (applied(u.gpuPref) && 'prev' in u.gpuPref) {
     const prev = u.gpuPref.prev == null ? '' : shortStr(String(u.gpuPref.prev))
-    if (prev != null) out.gpuPref = { prev }
+    if (prev != null) out.gpuPref = withExe({ prev }, u.gpuPref)
   }
   if (applied(u.qos) && QOS_NAME_RE.test(String(u.qos.policyName ?? ''))) out.qos = { policyName: u.qos.policyName }
   if (applied(u.nagle) && NAGLE_KEY_RE.test(String(u.nagle.key ?? ''))) {

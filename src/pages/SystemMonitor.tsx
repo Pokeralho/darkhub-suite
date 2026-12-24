@@ -4,7 +4,7 @@ import {
   Cpu, Server, HardDrive, Network, Monitor, Zap,
   RefreshCw, AlertTriangle, PlaySquare, ShieldCheck,
   CheckCircle2, LayoutTemplate, Wifi, FileDigit, CpuIcon, Activity, List, Thermometer, Copy, Clock,
-  Loader2, Filter, Gauge as GaugeIcon, Layers
+  Loader2, Filter, History as HistoryIcon, Gauge as GaugeIcon, Layers
 } from '../components/icons';
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useDeepHardware } from '../hooks/useDeepHardware';
@@ -12,10 +12,11 @@ import { HelpTip } from '../components/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
 import AdvancedSensorsPanel from '../components/monitor/AdvancedSensorsPanel';
 import LhmSensorTree from '../components/monitor/LhmSensorTree';
+import SensorHistoryPanel, { formatReading } from '../components/monitor/SensorHistoryPanel';
 import PowerPanel from '../components/monitor/PowerPanel';
 import { Sparkline } from '../components/library/Sparkline';
 import { useSensorHistory } from '../hooks/useSensorHistory';
-import { pickPrimaryGpu } from '../../electron/hal/models/gpuMatch.js';
+import { pairGpus, pickPrimaryGpu, primaryGpuIndex } from '../../electron/hal/models/gpuMatch.js';
 import { visibleInterval } from '../utils/visibleInterval';
 
 const formatBytes = (bytes: number | null | undefined) => {
@@ -57,7 +58,7 @@ const toneFor = (v: any, warn?: number, crit?: number) => {
 // Load bar for per-core readings: glacier, amber/red only past thresholds.
 const loadBar = (v: number) => (v > 90 ? 'bg-red-400' : v > 80 ? 'bg-amber-400' : 'bg-blue-400');
 
-const Gauge = React.memo(({ label, value, unit, history, max = 100, warn, crit }: any) => {
+const Gauge = React.memo(({ label, value, unit, history, max = 100, warn, crit, loading, note }: any) => {
   const { t } = useI18n();
 
   const stats = useMemo(() => {
@@ -80,11 +81,11 @@ const Gauge = React.memo(({ label, value, unit, history, max = 100, warn, crit }
       <div className="flex justify-between items-baseline gap-3">
         <span className="text-[12px] text-zinc-500 truncate">{label}</span>
         <span className={`font-mono text-[22px] leading-none tabular-nums whitespace-nowrap ${toneFor(value, warn, crit)}`}>
-          {value != null ? value : <Skel className="h-5 w-14" />}
-          <span className="text-[12px] text-zinc-500 ml-0.5">{unit}</span>
+          {value != null ? <>{value}<span className="text-[12px] text-zinc-500 ml-0.5">{unit}</span></> : loading ? <Skel className="h-5 w-14" /> : <span className="text-zinc-600">--</span>}
         </span>
       </div>
       <div className="h-10 mt-3">
+        {value == null && !loading && note ? <p className="text-[11.5px] leading-snug text-zinc-500">{note}</p> : null}
         <Sparkline data={history} min={0} max={max} color="var(--color-blue-400)" strokeWidth={1.25} />
       </div>
       <dl className="mt-2.5 grid grid-cols-3 text-[11px] font-mono">
@@ -115,7 +116,7 @@ const SectionBlock = ({ title, children, icon: Icon }: { title: string; children
   </section>
 );
 
-type TabType = 'overview' | 'cpu' | 'ram' | 'gpu' | 'mobo' | 'storage' | 'network' | 'temps' | 'sensors' | 'procs' | 'monitors' | 'os' | 'latency';
+type TabType = 'overview' | 'cpu' | 'ram' | 'gpu' | 'mobo' | 'storage' | 'network' | 'temps' | 'sensors' | 'history' | 'procs' | 'monitors' | 'os' | 'latency';
 
 const toFixedSafe = (v: any, d: number = 1) => {
   if (v == null || typeof v !== 'number' || isNaN(v)) return undefined;
@@ -143,7 +144,7 @@ const isVirtualNet = (n: any) => {
 };
 
 const SystemMonitor = () => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [activeTab, setActiveTab] = useState<TabType>('overview');
 
   const metrics = useSystemMetrics();
@@ -236,6 +237,10 @@ const SystemMonitor = () => {
   const diskActHistory = useSensorHistory(metrics?.diskIo?.values?.activity?.value, 60, metrics);
   const tempHistory = useSensorHistory(metrics?.temps?.values?.main?.value, 60, metrics);
   const dpcHistory = useSensorHistory(metrics?.latency?.values?.dpcsQueued?.value, 60, metrics);
+  // time the CPU spends in driver callbacks: what delays games and audio, unlike the number of calls per second
+  const lat = metrics?.latency?.values;
+  const kernelPct: number | null = lat?.percentDpc?.value != null && lat?.percentInt?.value != null ? lat.percentDpc.value + lat.percentInt.value : null;
+  const kernelHistory = useSensorHistory(kernelPct, 60, metrics);
 
   const handleBenchmark = async () => {
     if (window.darkhub) {
@@ -258,28 +263,42 @@ const SystemMonitor = () => {
     }
   };
 
-  const generateReport = () => {
-    let report = "--- DARKHUB HARDWARE INSPECTOR REPORT ---\n";
-    report += `Date: ${new Date().toLocaleString()}\n\n`;
-    report += "[CPU]\n";
-    const cpuInfo = categories.cpu?.data;
-    report += `Model: ${cpuInfo?.manufacturer || ''} ${cpuInfo?.brand || ''}\n`;
-    report += `Load: ${metrics?.cpu?.values?.currentLoad?.value ?? '--'}%\n\n`;
-    report += "[RAM]\n";
-    report += `Total: ${formatBytes(metrics?.ram?.values?.total?.value)}\n`;
-    report += `Used: ${metrics?.ram?.values?.percent?.value ?? '--'}%\n\n`;
-    navigator.clipboard.writeText(report);
-    showToast(t('monitor.reportCopied', 'Relatório copiado para a área de transferência!'), 'success');
+  const generateReport = async () => {
+    // the static data is loaded per tab: ask for what the report needs, it is cached afterwards
+    const deep = async (key: string) => {
+      if (categories[key]?.data) return categories[key].data;
+      try { return ((await window.darkhub?.system?.getDeepCategory?.(key)) as any)?.data ?? null; } catch { return null; }
+    };
+    const [cpu, ram, gpus, mobo, disks, os] = await Promise.all(['cpu', 'ram', 'gpu', 'mobo', 'storage', 'os'].map(deep));
+    const m = metrics;
+    const fmt = (v: any, unit: string) => formatReading(v, unit, lang);
+    const list = (x: any) => (Array.isArray(x) ? x : []);
+    const lines = [
+      `DarkHub Suite ${__APP_VERSION__} - ${new Date().toLocaleString(lang)}`, '',
+      `[${t('monitor.tab.os', 'Sistema Operacional')}]`, `${os?.distro ?? '--'} ${os?.windowsDetails?.DisplayVersion ?? ''} (build ${os?.windowsDetails?.CurrentBuildNumber ?? os?.build ?? '--'})`, '',
+      `[${t('monitor.tab.mobo', 'Placa-Mãe & BIOS')}]`, `${mobo?.manufacturer ?? ''} ${mobo?.model ?? '--'}, BIOS ${mobo?.biosVersion ?? '--'}`, '',
+      '[CPU]', `${cpu?.manufacturer ?? ''} ${cpu?.brand ?? '--'}`.trim(),
+      `${fmt(m?.cpu?.values?.currentLoad?.value, '%')}, ${fmt(m?.temps?.values?.main?.value, '°C')}, ${fmt(m?.temps?.values?.cpuPowerW, 'W')}`, '',
+      '[RAM]', `${formatBytes(m?.ram?.values?.used?.value)} / ${formatBytes(m?.ram?.values?.total?.value)} (${fmt(m?.ram?.values?.percent?.value, '%')})`,
+      ...list(ram).map((d: any) => `${d.bank || 'DIMM'}: ${formatBytes(d.size)} ${d.type ?? ''} ${d.clockSpeed ? `${d.clockSpeed} MT/s` : ''} ${d.manufacturer ?? ''} ${d.partNum ?? ''}`.trim()), '',
+      '[GPU]', ...list(m?.gpu?.values?.gpus).map((g: any) => `${g.name}: ${fmt(g.utilization?.value, '%')}, ${fmt(g.temperature?.value, '°C')}, ${fmt(g.clockCore?.value, 'MHz')}, ${fmt(g.powerDraw?.value, 'W')}, VRAM ${g.vramUsed?.value ?? '--'} / ${g.vramTotal?.value ?? '--'} MB`),
+      ...list(gpus).map((g: any) => `Driver ${g.model ?? ''}: ${g.driverVersion ?? '--'}`), '',
+      `[${t('monitor.tab.storage', 'Armazenamento')}]`, ...list(disks).map((d: any) => `${d.name || d.device}: ${formatBytes(d.size)} ${d.type ?? ''} ${d.interfaceType ?? ''}, SMART ${d.smartStatus ?? '--'}`)
+    ];
+    const temps = list(m?.temps?.values?.probes).filter((p: any) => p.temperature?.value != null);
+    if (temps.length) lines.push('', `[${t('monitor.tab.temps', 'Temperaturas')}]`, ...temps.map((p: any) => `${p.name}: ${fmt(p.temperature.value, '°C')}`));
+    try {
+      await navigator.clipboard.writeText(lines.join('\r\n'));
+      showToast(t('monitor.reportCopied', 'Relatório copiado para a área de transferência!'), 'success');
+    } catch {
+      showToast(t('monitor.reportFailed', 'Não foi possível copiar o relatório.'), 'error');
+    }
   };
 
   const isCurrentTabLoading = Boolean(loadingMap[activeTab]);
 
-  const handleTabRefresh = () => {
-    const deepTabs = ['cpu', 'ram', 'gpu', 'mobo', 'storage', 'network', 'monitors', 'os'];
-    if (deepTabs.includes(activeTab)) {
-      refreshCategory(activeTab);
-    }
-  };
+  // the other tabs are live: there is nothing to refresh in them
+  const canRefresh = ['cpu', 'ram', 'gpu', 'mobo', 'storage', 'network', 'monitors', 'os'].includes(activeTab);
 
   const renderTabs = () => {
     const tabs = [
@@ -291,6 +310,7 @@ const SystemMonitor = () => {
       { id: 'network', icon: Network, label: t('monitor.tab.network', 'Rede') },
       { id: 'temps', icon: Thermometer, label: t('monitor.tab.temps', 'Temperaturas') },
       { id: 'sensors', icon: GaugeIcon, label: t('monitor.tab.sensors', 'Todos os sensores') },
+      { id: 'history', icon: HistoryIcon, label: t('monitor.tab.history', 'Histórico e alertas') },
       { id: 'latency', icon: Clock, label: t('monitor.tab.latency', 'Latência DPC/ISR') },
       { id: 'procs', icon: List, label: t('monitor.tab.procs', 'Processos') },
       { id: 'monitors', icon: LayoutTemplate, label: t('monitor.tab.displays', 'Monitores') },
@@ -326,11 +346,13 @@ const SystemMonitor = () => {
           </button>
 
           <div className="flex flex-col gap-2">
-            <button onClick={handleTabRefresh} disabled={isCurrentTabLoading} className="dh-btn w-full">
-              <RefreshCw size={13} className={isCurrentTabLoading ? 'animate-spin' : ''} />
-              <span className="truncate">{t('monitor.refreshSensors', 'Atualizar')}</span>
-            </button>
-            <button onClick={generateReport} className="dh-btn w-full">
+            {canRefresh && (
+              <button onClick={() => refreshCategory(activeTab)} disabled={isCurrentTabLoading} className="dh-btn w-full">
+                <RefreshCw size={13} className={isCurrentTabLoading ? 'animate-spin' : ''} />
+                <span className="truncate">{t('monitor.refreshSensors', 'Atualizar')}</span>
+              </button>
+            )}
+            <button onClick={() => void generateReport()} className="dh-btn w-full">
               <Copy size={13} />
               <span className="truncate">{t('monitor.copyReport', 'Copiar Relatório')}</span>
             </button>
@@ -391,12 +413,12 @@ const SystemMonitor = () => {
                 {t('monitor.overview.realtime', 'Painel de Sensores (Tempo Real)')}
               </h2>
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-px rounded-xl border border-zinc-800/80 bg-zinc-800/70 overflow-hidden">
-                <Gauge label={t('monitor.gauge.cpuLoad', 'Carga da CPU')} value={toFixedSafe(metrics?.cpu?.values?.currentLoad?.value, 1)} unit="%" history={cpuLoadHistory} warn={85} crit={95} />
-                <Gauge label={t('monitor.gauge.ramUsage', 'Uso de RAM')} value={toFixedSafe(metrics?.ram?.values?.percent?.value, 1)} unit="%" history={ramUseHistory} warn={80} crit={90} />
-                <Gauge label={t('monitor.gauge.gpuUtil', 'Uso da GPU')} value={toFixedSafe(mainGpu?.utilization?.value, 1)} unit="%" history={gpuUtilHistory} />
-                <Gauge label={t('monitor.gauge.diskAct', 'Atividade do Disco')} value={toFixedSafe(metrics?.diskIo?.values?.activity?.value, 1)} unit="%" history={diskActHistory} warn={95} />
-                <Gauge label={t('monitor.gauge.cpuTemp', 'Temp. da CPU')} value={toFixedSafe(metrics?.temps?.values?.main?.value, 0)} unit="°C" history={tempHistory} warn={80} crit={90} />
-                <Gauge label="DPC/s" value={toFixedSafe(metrics?.latency?.values?.dpcsQueued?.value, 0)} unit="" history={dpcHistory} max={25000} warn={5000} crit={15000} />
+                <Gauge loading={!metrics?.cpu?.timestamp} label={t('monitor.gauge.cpuLoad', 'Carga da CPU')} value={toFixedSafe(metrics?.cpu?.values?.currentLoad?.value, 1)} unit="%" history={cpuLoadHistory} warn={85} crit={95} />
+                <Gauge loading={!metrics?.ram?.timestamp} label={t('monitor.gauge.ramUsage', 'Uso de RAM')} value={toFixedSafe(metrics?.ram?.values?.percent?.value, 1)} unit="%" history={ramUseHistory} warn={80} crit={90} />
+                <Gauge loading={!metrics?.gpu?.timestamp} label={t('monitor.gauge.gpuUtil', 'Uso da GPU')} value={toFixedSafe(mainGpu?.utilization?.value, 1)} unit="%" history={gpuUtilHistory} />
+                <Gauge loading={!metrics?.diskIo?.timestamp} label={t('monitor.gauge.diskAct', 'Atividade do Disco')} value={toFixedSafe(metrics?.diskIo?.values?.activity?.value, 1)} unit="%" history={diskActHistory} warn={95} />
+                <Gauge loading={!metrics?.temps?.timestamp} label={t('monitor.gauge.cpuTemp', 'Temp. da CPU')} value={toFixedSafe(metrics?.temps?.values?.main?.value, 0)} unit="°C" history={tempHistory} warn={80} crit={90} note={t('monitor.gauge.cpuTempNote', 'Precisa dos sensores avançados e do DarkHub como administrador.')} />
+                <Gauge loading={!metrics?.latency?.timestamp} label={t('monitor.gauge.kernel', 'Tempo em drivers (DPC/ISR)')} value={toFixedSafe(kernelPct, 2)} unit="%" history={kernelHistory} max={Math.max(5, ...kernelHistory)} warn={3} crit={8} />
               </div>
             </section>
 
@@ -479,6 +501,9 @@ const SystemMonitor = () => {
 
         const d = categories.cpu?.data || {};
         const r = metrics?.cpu?.values || {};
+        const tv = metrics?.temps?.values || {};
+        const clocks: { name: string; mhz: number }[] = tv.cpuClocks || [];
+        const coreTemps: { name: string; temp: number }[] = tv.cpuCores || [];
 
         return (
           <div className="space-y-4 animate-in">
@@ -502,6 +527,22 @@ const SystemMonitor = () => {
                   <div key={i} className="space-y-2" aria-hidden="true"><Skel className="h-2.5 w-full" /><Skel className="h-[3px] w-full" /></div>
                 ))}
               </div>
+            </SectionBlock>
+
+            <SectionBlock title={t('monitor.hw.cpu.live', 'Leituras ao vivo')} icon={Activity}>
+              <PropertyRow label={t('monitor.gauge.cpuLoad', 'Carga da CPU')} value={formatReading(r.currentLoad?.value, '%', lang)} />
+              <PropertyRow label={t('monitor.gauge.cpuTemp', 'Temp. da CPU')} value={formatReading(tv.main?.value, '°C', lang)} />
+              <PropertyRow label={t('monitor.hw.cpu.clockNow', 'Clock atual (núcleo mais rápido)')} value={formatReading(clocks.length ? Math.max(...clocks.map((c) => c.mhz)) : null, 'MHz', lang)} />
+              <PropertyRow label={t('monitor.hw.cpu.powerNow', 'Consumo')} value={formatReading(tv.cpuPowerW, 'W', lang)} />
+              {clocks.length > 0 || coreTemps.length > 0 ? (
+                <div className="px-4 py-3 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-x-5 gap-y-2 text-[11.5px]">
+                  {[...new Set([...clocks.map((c) => c.name), ...coreTemps.map((c) => c.name)])].map((name) => {
+                    const c = clocks.find((x) => x.name === name);
+                    const d = coreTemps.find((x) => x.name === name);
+                    return <div key={name} className="min-w-0"><span className="block text-zinc-500 truncate">{name}</span><span className="font-mono text-zinc-200 tabular-nums">{[c && formatReading(c.mhz, 'MHz', lang), d && formatReading(d.temp, '°C', lang)].filter(Boolean).join(' · ')}</span></div>;
+                  })}
+                </div>
+              ) : <p className="dh-help px-4 py-3">{t('monitor.hw.cpu.needsAdvanced', 'Temperatura, clock e consumo vêm dos sensores avançados, com o driver PawnIO e o DarkHub aberto como administrador. Veja a aba Temperaturas.')}</p>}
             </SectionBlock>
 
             <SectionBlock title={t('monitor.hw.cpu.topology', 'Topologia e Clocks')} icon={CpuIcon}>
@@ -559,34 +600,37 @@ const SystemMonitor = () => {
 
         const staticList = categories.gpu?.data || [];
         const realtimeList = metrics?.gpu?.values?.gpus || [];
+        // same pairing as the collectors: a 4060 never shows the readings of a 4060 Ti, two equal cards get one each
+        const live = pairGpus(staticList.map((g: any) => `${g.vendor || ''} ${g.model || ''}`), realtimeList.map((g: any) => g.name));
 
         return (
            <div className="space-y-4 animate-in">
             {staticList.map((g: any, idx: number) => {
-              const gname = `${g.vendor || ''} ${g.model || ''}`;
-              const norm = (x: string) => String(x || '').toLowerCase().replace(/\(r\)|\(tm\)|graphics|corporation|nvidia|amd|ati|intel|radeon|geforce|[^a-z0-9]/g, '');
-              const rt = realtimeList.find((r: any) => { const a = norm(r.name), b = norm(gname); return a && b && (a === b || a.includes(b) || b.includes(a)); }) || {};
+              const rt = realtimeList[live[idx]] || {};
               const utilVal = rt.utilization?.value;
-              const tempVal = rt.temperature?.value;
-              const vramUsedVal = rt.vramUsed?.value;
-
               return (
                 <div key={idx} className="space-y-4">
-                  <SectionBlock title={t('monitor.hw.gpu.adapterTitle', 'Adaptador Gráfico {n}: {name}').replace('{n}', String(idx+1)).replace('{name}', `${g.vendor || ''} ${g.model || ''}`)} icon={Monitor}>
-                    <PropertyRow label={t('monitor.hw.gpu.usage', 'Uso de GPU')} value={utilVal != null ? `${utilVal}%` : '--'} />
+                  <SectionBlock title={t('monitor.hw.gpu.adapterTitle', 'Adaptador Gráfico {n}: {name}').replace('{n}', String(idx+1)).replace('{name}', String(g.model || g.vendor || ''))} icon={Monitor}>
+                    <PropertyRow label={t('monitor.hw.gpu.usage', 'Uso de GPU')} value={formatReading(utilVal, '%', lang)} />
                     <div className="px-4 pb-3 border-b border-zinc-800/80">
                       <div className="w-full bg-zinc-800 rounded-full h-[3px] overflow-hidden">
                         <div className="bg-blue-400 h-full transition-all" style={{ width: `${utilVal || 0}%` }}></div>
                       </div>
                     </div>
-                    <PropertyRow label={t('monitor.hw.gpu.temp', 'Temperatura da GPU')} value={tempVal != null ? `${tempVal}°C` : '--'} status={rt.temperature?.status} />
-                    <PropertyRow label={t('monitor.hw.gpu.vramUsed', 'VRAM Usada')} value={vramUsedVal != null ? `${vramUsedVal} MB` : '--'} status={rt.vramUsed?.status} />
+                    <PropertyRow label={t('monitor.hw.gpu.temp', 'Temperatura da GPU')} value={formatReading(rt.temperature?.value, '°C', lang)} />
+                    {rt.hotspot?.value != null && <PropertyRow label={t('monitor.adv.hotspot', 'GPU hot spot')} value={formatReading(rt.hotspot.value, '°C', lang)} />}
+                    {rt.memoryTemp?.value != null && <PropertyRow label={t('monitor.adv.vram', 'GPU memory')} value={formatReading(rt.memoryTemp.value, '°C', lang)} />}
+                    <PropertyRow label={t('monitor.hw.gpu.clockCore', 'Clock do núcleo')} value={formatReading(rt.clockCore?.value, 'MHz', lang)} />
+                    <PropertyRow label={t('monitor.hw.gpu.clockMemory', 'Clock da memória')} value={formatReading(rt.clockMemory?.value, 'MHz', lang)} />
+                    <PropertyRow label={t('monitor.hw.gpu.power', 'Consumo')} value={formatReading(rt.powerDraw?.value, 'W', lang)} />
+                    <PropertyRow label={t('monitor.hw.gpu.fan', 'Ventoinha')} value={[formatReading(rt.fanSpeed?.value, '%', lang), rt.fanRpm?.value != null ? formatReading(Math.round(rt.fanRpm.value), 'RPM', lang) : ''].filter(Boolean).join(' · ')} />
+                    <PropertyRow label={t('monitor.hw.gpu.vramUsed', 'VRAM Usada')} value={rt.vramUsed?.value != null ? `${Math.round(rt.vramUsed.value)} MB` : '--'} />
                     <PropertyRow label={t('monitor.hw.gpu.vramTotal', 'VRAM Total (Dedicada)')} value={rt.vramTotal?.value != null ? `${rt.vramTotal.value} MB` : g.vram ? `${g.vram} MB` : '--'} />
                   </SectionBlock>
 
                   <SectionBlock title={t('monitor.hw.gpu.archDriver', 'Arquitetura & Detalhes do Driver')} icon={ShieldCheck}>
                     <PropertyRow label={t('monitor.hw.gpu.driverVersion', 'Versão do Driver')} value={g.driverVersion || '--'} />
-                    <PropertyRow label={t('monitor.hw.gpu.driverDate', 'Data do Driver')} value={g.driverDate || '--'} />
+                    <PropertyRow label={t('monitor.hw.gpu.driverDate', 'Data do Driver')} value={/^\d{2}-\d{2}-\d{4}$/.test(g.driverDate || '') ? new Date(Number(g.driverDate.slice(6)), Number(g.driverDate.slice(0, 2)) - 1, Number(g.driverDate.slice(3, 5))).toLocaleDateString(lang) : g.driverDate || '--'} />
                     <PropertyRow label={t('monitor.hw.gpu.videoProcessor', 'Processador de Vídeo')} value={g.videoProcessor || '--'} />
                     <PropertyRow label={t('monitor.hw.gpu.archId', 'ID de Arquitetura (WMI)')} value={g.architecture || '--'} />
                     <PropertyRow label={t('monitor.hw.gpu.bus', 'Interface de Barramento')} value={g.bus || '--'} />
@@ -631,11 +675,13 @@ const SystemMonitor = () => {
           if (status === 'Hot') {
             return { text: 'text-amber-300', bar: 'bg-amber-400', label: t('monitor.temps.warm', 'Quente'), labelTone: 'text-amber-300' };
           }
-          return { text: 'text-zinc-50', bar: 'bg-blue-400', label: t('monitor.temps.optimal', 'Ótimo'), labelTone: 'text-zinc-500' };
+          return { text: 'text-zinc-50', bar: 'bg-blue-400', label: t('monitor.temps.optimal', 'Normal'), labelTone: 'text-zinc-500' };
         };
 
         const primaryGpu = mainGpu;
-        const gpuTempObj = probes.find((p: any) => p.category === 'gpu')?.temperature;
+        // GPU probes are listed in the same order as the GPUs
+        const gpuProbe = probes.filter((p: any) => p.category === 'gpu')[Math.max(0, primaryGpuIndex(metrics?.gpu?.values?.gpus))];
+        const gpuTempObj = gpuProbe?.temperature;
         const gpuStyle = getTempStyle(gpuTempObj);
 
         return (
@@ -648,7 +694,9 @@ const SystemMonitor = () => {
                     {t('monitor.temps.unavailableTitle', 'Temperatura da CPU indisponível')}
                   </p>
                   <p className="dh-help mt-1 max-w-[75ch]">
-                    {t('monitor.temps.unavailableDesc2', 'O Windows não expõe a temperatura do processador nesta placa-mãe. Ative os sensores avançados abaixo e instale o driver PawnIO para ler o sensor de cada núcleo.')}
+                    {metrics?.temps?.values?.lhm && !metrics.temps.values.lhm.admin
+                      ? t('monitor.temps.unavailableAdmin', 'Os sensores avançados estão ligados, mas só leem o processador com o DarkHub aberto como administrador. Feche o DarkHub e abra com "Executar como administrador".')
+                      : t('monitor.temps.unavailableDesc2', 'O Windows não expõe a temperatura do processador nesta placa-mãe. Ative os sensores avançados abaixo e instale o driver PawnIO para ler o sensor de cada núcleo.')}
                   </p>
                 </div>
               </div>
@@ -666,7 +714,7 @@ const SystemMonitor = () => {
                     {!cpuTempUnavailable ? <>{mainTemp.value.toFixed(1)}<span className="text-[14px] text-zinc-500">°C</span></> : '--'}
                   </span>
                   <div className="text-[11px] text-zinc-500 mt-1.5">
-                    {t('monitor.temps.source', 'Fonte')} <span className="font-mono text-zinc-400">{formatSource(mainTemp?.source)}</span>
+                    {mainTemp?.value != null ? <>{t('monitor.temps.source', 'Fonte')} <span className="font-mono text-zinc-400">{formatSource(mainTemp.source)}</span></> : t('monitor.hw.temps.unavailable', 'Indisponível')}
                   </div>
                 </dd>
               </div>
@@ -698,7 +746,7 @@ const SystemMonitor = () => {
               </div>
             </dl>
 
-            <AdvancedSensorsPanel values={metrics?.temps?.values} gpuProbe={probes.find((p: any) => p.category === 'gpu')} />
+            <AdvancedSensorsPanel values={metrics?.temps?.values} gpuProbe={gpuProbe} />
 
             {/* Probe list categorized */}
             {probes.length === 0 ? (
@@ -1001,6 +1049,9 @@ const SystemMonitor = () => {
         );
       }
 
+      case 'history':
+        return <SensorHistoryPanel />;
+
       case 'latency': {
         const r = metrics?.latency?.values || {};
         const drivers = r.drivers || [];
@@ -1015,24 +1066,24 @@ const SystemMonitor = () => {
         let statusText = t('monitor.hw.lat.reading', 'Lendo sensores...');
         let statusColor = 'text-zinc-400 border-zinc-800/80';
         let statusBg = 'bg-zinc-900/40';
-        let statusDesc = t('monitor.hw.lat.readingDesc', 'O WMI Daemon está iniciando a telemetria do kernel.');
+        let statusDesc = t('monitor.hw.lat.readingDesc', 'Aguardando a primeira leitura.');
 
-        if (dpcVal != null) {
-          if (dpcVal < 5000) {
-            statusText = t('monitor.hw.lat.excellent', 'Excelente (Latência Ultra-baixa)');
+        if (kernelPct != null) {
+          if (kernelPct < 3) {
+            statusText = t('monitor.hw.lat.excellent', 'Normal');
             statusColor = 'text-emerald-300 border-emerald-500/25';
             statusBg = 'bg-emerald-500/[0.04]';
-            statusDesc = t('monitor.hw.lat.excellentDesc', 'O sistema operacional está processando as chamadas DPC do kernel de forma extremamente rápida. Configuração ideal para jogos competitivos sem micro-engasgos (stuttering) e produção de áudio em tempo real.');
-          } else if (dpcVal < 15000) {
-            statusText = t('monitor.hw.lat.moderate', 'Moderado (Atividade Normal)');
+            statusDesc = t('monitor.hw.lat.excellentDesc', 'Os drivers ocupam pouco tempo do processador. Não há sinal de drivers atrasando jogos ou áudio neste momento.');
+          } else if (kernelPct < 8) {
+            statusText = t('monitor.hw.lat.moderate', 'Acima do normal');
             statusColor = 'text-amber-300 border-amber-500/25';
             statusBg = 'bg-amber-500/[0.04]';
-            statusDesc = t('monitor.hw.lat.moderateDesc', 'Há uma carga de trabalho típica do Windows no kernel. Isso é perfeitamente seguro e esperado para tarefas diárias. Para jogadores de eSports de altíssimo nível, pode introduzir pequenas latências de frametime.');
+            statusDesc = t('monitor.hw.lat.moderateDesc', 'Os drivers estão ocupando mais tempo do que o comum. É esperado durante downloads rápidos, cópias grandes ou jogos pesados. Se continuar assim com o PC parado, algum driver merece atenção.');
           } else {
-            statusText = t('monitor.hw.lat.high', 'Alto Jitter (Sobrecarga de Interrupção)');
+            statusText = t('monitor.hw.lat.high', 'Alto');
             statusColor = 'text-red-300 border-red-500/25';
             statusBg = 'bg-red-500/[0.04]';
-            statusDesc = t('monitor.hw.lat.highDesc', 'Indicador de gargalo de latência! Uma taxa elevada de DPCs/s pode induzir micro-travamentos repentinos nos jogos ou estalos no som (audio crackling). Considere verificar e atualizar os drivers de placa gráfica, adaptadores de rede ou desativar periféricos USB não utilizados.');
+            statusDesc = t('monitor.hw.lat.highDesc', 'Os drivers estão tomando tempo demais do processador, o que pode causar travadinhas em jogos e estalos no som. Atualize os drivers de rede, vídeo e áudio e teste sem os aparelhos USB que não usa.');
           }
         }
 
@@ -1042,33 +1093,33 @@ const SystemMonitor = () => {
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-2 min-w-0">
                   <Clock size={15} className="shrink-0" />
-                  <h2 className="dh-section-title">{t('monitor.hw.lat.kernelStatus', 'Status de Resposta do Kernel')}</h2>
+                  <h2 className="dh-section-title">{t('monitor.hw.lat.kernelStatus', 'Tempo do processador em drivers (DPC + ISR)')}</h2>
                 </div>
                 <span className="font-mono text-[18px] leading-none text-zinc-50 tabular-nums shrink-0">
-                  {dpcVal != null ? <>{dpcVal.toLocaleString()}<span className="text-[12px] text-zinc-500"> DPC/s</span></> : <Skel className="h-4 w-20" />}
+                  {kernelPct != null ? <>{kernelPct.toLocaleString(lang, { maximumFractionDigits: 2 })}<span className="text-[12px] text-zinc-500">%</span></> : metrics?.latency?.timestamp ? '--' : <Skel className="h-4 w-20" />}
                 </span>
               </div>
-              <p className="text-[12.5px] font-medium mt-2">{statusText}</p>
-              <p className="dh-help mt-1 max-w-[75ch]">{statusDesc}</p>
+              <p className="text-[12.5px] font-medium mt-2">{kernelPct == null && metrics?.latency?.timestamp ? t('monitor.hw.temps.unavailable', 'Indisponível') : statusText}</p>
+              <p className="dh-help mt-1 max-w-[75ch]">{kernelPct == null && metrics?.latency?.timestamp ? t('monitor.hw.lat.noCounter', 'O Windows não devolveu os contadores de DPC e ISR neste PC.') : statusDesc}</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <SectionBlock title={t('monitor.hw.lat.dpcTelemetry', 'Telemetria de DPC')} icon={Activity}>
-                <PropertyRow label={t('monitor.hw.lat.dpcQueued', 'DPCs Enfileirados')} value={dpcVal != null ? `${dpcVal.toLocaleString()} /s` : '--'} />
-                <PropertyRow label={t('monitor.hw.lat.dpcTime', 'Tempo Gasto com DPC')} value={r.percentDpc?.value != null ? `${r.percentDpc.value}%` : '--'} />
+              <SectionBlock title={t('monitor.hw.lat.dpcTelemetry', 'DPC')} icon={Activity}>
+                <PropertyRow label={t('monitor.hw.lat.dpcQueued', 'DPCs por segundo')} value={dpcVal != null ? `${dpcVal.toLocaleString()} /s` : '--'} />
+                <PropertyRow label={t('monitor.hw.lat.dpcTime', 'Tempo em DPC')} value={r.percentDpc?.value != null ? `${r.percentDpc.value}%` : '--'} />
                 {dpcHistory.length > 1 && (
                   <div className="px-4 pt-3 pb-3 border-t border-zinc-800/80">
-                    <p className="text-[11px] text-zinc-500 mb-2">{t('monitor.hw.lat.history', 'Histórico de DPCs/s (Últimos 60s)')}</p>
+                    <p className="text-[11px] text-zinc-500 mb-2">{t('monitor.hw.lat.history', 'DPCs por segundo nos últimos 60 s')}</p>
                     <div className="h-14 flex items-end">
-                      <Sparkline data={dpcHistory} min={0} max={25000} color="var(--color-blue-400)" strokeWidth={1.25} />
+                      <Sparkline data={dpcHistory} min={0} max={Math.max(1000, ...dpcHistory)} color="var(--color-blue-400)" strokeWidth={1.25} />
                     </div>
                   </div>
                 )}
               </SectionBlock>
 
-              <SectionBlock title={t('monitor.hw.lat.isrTelemetry', 'Telemetria de Interrupções (ISR)')} icon={Cpu}>
+              <SectionBlock title={t('monitor.hw.lat.isrTelemetry', 'Interrupções (ISR)')} icon={Cpu}>
                 <PropertyRow label={t('monitor.hw.lat.hwInterrupts', 'Interrupções de Hardware')} value={intVal != null ? `${intVal.toLocaleString()} /s` : '--'} />
-                <PropertyRow label={t('monitor.hw.lat.isrTime', 'Tempo Gasto com ISR')} value={r.percentInt?.value != null ? `${r.percentInt.value}%` : '--'} />
+                <PropertyRow label={t('monitor.hw.lat.isrTime', 'Tempo em ISR')} value={r.percentInt?.value != null ? `${r.percentInt.value}%` : '--'} />
               </SectionBlock>
             </div>
 
@@ -1146,14 +1197,14 @@ const SystemMonitor = () => {
           <span className="inline-flex items-center gap-2">
             {t('monitor.title', 'Monitor de Sistema')}
             <HelpTip
-              title={t('monitor.helpTitle', 'Sobre o Hardware Inspector')}
-              description={t('monitor.helpDesc', 'Plataforma avançada de diagnóstico de hardware modular com coletas de WMI, nvidia-smi e polling de kernel nativo.')}
+              title={t('monitor.helpTitle', 'Monitor de Sistema')}
+              description={t('monitor.helpDesc', 'Uso, temperaturas, clocks e consumo vêm dos contadores do Windows, do driver da placa de vídeo e dos sensores avançados (LibreHardwareMonitor). O que o hardware não informa aparece como "--", nunca como zero.')}
               sections={[]}
               buttonLabel={t('monitor.hw.gotIt', 'Entendi')}
             />
           </span>
         }
-        subtitle={t('monitor.subtitle', 'Varredura profunda do sistema ao Ring-0.')}
+        subtitle={t('monitor.subtitle', 'Sensores, peças e processos deste PC em tempo real.')}
         actions={(
           <button type="button" className="dh-btn dh-btn-sm" onClick={() => void window.darkhub?.overlay?.show({})} title={t('monitor.overlayHelp', 'Mostra estes sensores por cima do jogo (Ctrl+Shift+F9)')}>
             <Layers size={14} />{t('monitor.overlay', 'Mostrar no jogo')}

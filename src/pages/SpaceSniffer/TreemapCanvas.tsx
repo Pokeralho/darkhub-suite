@@ -2,17 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DiskMapNode } from '../../global';
 import { Cell, HEADER, formatBytes, hitTest, layoutTree } from './treemap';
 
-/** Frost ink for folders (lighter with depth); files keep a muted hue per class so types read at a glance. */
-const INK = (l: number) => `oklch(${l.toFixed(3)} 0.012 255)`;
+/** Eclipse ink for folders (lighter with depth); files keep a muted hue per class so types read at a glance. */
+const INK = (l: number) => `oklch(${l.toFixed(3)} 0.005 80)`;
 export const CLASS_COLOR: Record<string, string> = {
   video: 'oklch(0.44 0.07 330)', audio: 'oklch(0.44 0.07 300)', image: 'oklch(0.46 0.06 200)', archive: 'oklch(0.47 0.07 70)',
   program: 'oklch(0.44 0.07 25)', code: 'oklch(0.46 0.06 150)', document: 'oklch(0.46 0.06 240)', data: 'oklch(0.42 0.04 110)',
-  other: 'oklch(0.40 0.012 255)'
+  other: 'oklch(0.40 0.005 80)'
 };
 export const TAG_COLOR: Record<string, string> = { red: 'oklch(0.66 0.19 25)', yellow: 'oklch(0.84 0.15 90)', green: 'oklch(0.74 0.16 150)', blue: 'oklch(0.72 0.12 235)' };
 const FREE = 'oklch(0.30 0.035 160)';
-const UNKNOWN = 'oklch(0.24 0.012 255)';
-const REST = 'oklch(0.27 0.012 255)';
+const UNKNOWN = 'oklch(0.24 0.005 80)';
+const REST = 'oklch(0.27 0.005 80)';
 
 function fill(node: DiskMapNode, depth: number) {
   if (node.kind === 'dir') return INK(Math.min(0.215 + depth * 0.032, 0.40));
@@ -79,7 +79,7 @@ export default function TreemapCanvas({ tree, minPx, selectedId, labelFor, onSel
     const ctx = base.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = 'oklch(0.158 0.010 255)';
+    ctx.fillStyle = 'oklch(0.158 0.004 80)';
     ctx.fillRect(0, 0, size.w, size.h);
     ctx.textBaseline = 'middle';
     for (const c of cells) {
@@ -101,13 +101,13 @@ export default function TreemapCanvas({ tree, minPx, selectedId, labelFor, onSel
         ctx.restore();
       }
       if (c.open) { ctx.fillStyle = 'oklch(0 0 0 / 0.28)'; ctx.fillRect(x, y, w, HEADER); }
-      ctx.strokeStyle = 'oklch(0.158 0.010 255)';
+      ctx.strokeStyle = 'oklch(0.158 0.004 80)';
       ctx.lineWidth = 1;
       ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
       const faded = dimOf?.(node) ?? false;
       if (faded) {
         // children are drawn after their parent, so a matching child of a faded folder still shows in full colour
-        ctx.fillStyle = 'oklch(0.158 0.010 255 / 0.72)';
+        ctx.fillStyle = 'oklch(0.158 0.004 80 / 0.72)';
         ctx.fillRect(x, y, w, c.open ? HEADER : h);
         if (c.open) { ctx.fillRect(x, y + HEADER, 2, h - HEADER); ctx.fillRect(x + w - 2, y + HEADER, 2, h - HEADER); ctx.fillRect(x, y + h - 2, w, 2); }
       }
@@ -115,26 +115,26 @@ export default function TreemapCanvas({ tree, minPx, selectedId, labelFor, onSel
       if (w > 34 && h > 14 && !(faded && !c.open)) {
         const label = labelFor(node);
         const sizeText = formatBytes(node.size);
-        ctx.font = '500 11px Geist Variable, Geist, system-ui, sans-serif';
+        ctx.font = '500 11px Red Hat Text Variable, Segoe UI, system-ui, sans-serif';
         const tagGap = node.tag ? 12 : 0;
         if (c.open || h < 32) {
           const room = w - 10 - tagGap;
-          ctx.font = '400 10.5px Geist Mono Variable, Geist Mono, ui-monospace, monospace';
+          ctx.font = '400 10.5px Red Hat Mono Variable, Cascadia Mono, ui-monospace, monospace';
           const sw = ctx.measureText(sizeText).width;
           const showSize = room - sw > 40;
-          ctx.font = '500 11px Geist Variable, Geist, system-ui, sans-serif';
-          ctx.fillStyle = 'oklch(0.945 0.006 255)';
+          ctx.font = '500 11px Red Hat Text Variable, Segoe UI, system-ui, sans-serif';
+          ctx.fillStyle = 'oklch(0.945 0.002 80)';
           ctx.fillText(fitText(ctx, label, showSize ? room - sw - 8 : room), x + 5, y + 8.5);
           if (showSize) {
-            ctx.font = '400 10.5px Geist Mono Variable, Geist Mono, ui-monospace, monospace';
-            ctx.fillStyle = 'oklch(0.67 0.014 255)';
+            ctx.font = '400 10.5px Red Hat Mono Variable, Cascadia Mono, ui-monospace, monospace';
+            ctx.fillStyle = 'oklch(0.67 0.005 80)';
             ctx.fillText(sizeText, x + w - 5 - tagGap - sw, y + 8.5);
           }
         } else {
-          ctx.fillStyle = 'oklch(0.945 0.006 255)';
+          ctx.fillStyle = 'oklch(0.945 0.002 80)';
           ctx.fillText(fitText(ctx, label, w - 10 - tagGap), x + 5, y + 10);
-          ctx.font = '400 10.5px Geist Mono Variable, Geist Mono, ui-monospace, monospace';
-          ctx.fillStyle = 'oklch(0.79 0.011 255 / 0.85)';
+          ctx.font = '400 10.5px Red Hat Mono Variable, Cascadia Mono, ui-monospace, monospace';
+          ctx.fillStyle = 'oklch(0.79 0.004 80 / 0.85)';
           ctx.fillText(fitText(ctx, sizeText, w - 10), x + 5, y + 24);
         }
         if (node.tag) {
@@ -161,11 +161,11 @@ export default function TreemapCanvas({ tree, minPx, selectedId, labelFor, onSel
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const sel = selectedId ? cells.find((c) => c.node.id === selectedId) : null;
     if (sel) {
-      ctx.strokeStyle = 'oklch(0.81 0.085 228)'; ctx.lineWidth = 2;
+      ctx.strokeStyle = 'oklch(0.90 0.034 88)'; ctx.lineWidth = 2;
       ctx.strokeRect(sel.x + 1, sel.y + 1, Math.max(0, sel.w - 2), Math.max(0, sel.h - 2));
     }
     if (hover && hover.cell !== sel) {
-      ctx.strokeStyle = 'oklch(0.975 0.004 255 / 0.85)'; ctx.lineWidth = 1;
+      ctx.strokeStyle = 'oklch(0.975 0.002 80 / 0.45)'; ctx.lineWidth = 1;
       ctx.strokeRect(hover.cell.x + 0.5, hover.cell.y + 0.5, Math.max(0, hover.cell.w - 1), Math.max(0, hover.cell.h - 1));
     }
   }, [cells, size, hover, selectedId, labelFor, fillOf, dimOf, lockedOf]); // same inputs as the static layer, so a recolour shows at once

@@ -2,15 +2,15 @@ import type { ITheme } from '@xterm/xterm';
 
 export interface TerminalTheme { id: string; name: string; theme: ITheme }
 
-const base = { cursorAccent: '#0a0b0d', selectionBackground: '#3b82f655' };
+const base = { cursorAccent: '#0a0b0d', selectionBackground: '#efe5d040' };
 
 export const TERMINAL_THEMES: TerminalTheme[] = [
   {
     id: 'darkhub-midnight', name: 'DarkHub Midnight',
-    theme: { ...base, background: '#0a0b0d', foreground: '#d4d8de', cursor: '#9cc4ff', black: '#1b1e23', red: '#f47174', green: '#7fd6a4', yellow: '#e8c872', blue: '#7aa7ff', magenta: '#c49cff', cyan: '#78d3e6', white: '#d4d8de', brightBlack: '#5b616b', brightRed: '#ff8e90', brightGreen: '#9ae6bc', brightYellow: '#f4d98d', brightBlue: '#9cc4ff', brightMagenta: '#d7b8ff', brightCyan: '#9be4f2', brightWhite: '#f4f6f8' }
+    theme: { ...base, background: '#0b0a09', foreground: '#dad6cf', cursor: '#efe5d0', black: '#1b1e23', red: '#f47174', green: '#7fd6a4', yellow: '#e8c872', blue: '#7aa7ff', magenta: '#c49cff', cyan: '#78d3e6', white: '#d4d8de', brightBlack: '#5b616b', brightRed: '#ff8e90', brightGreen: '#9ae6bc', brightYellow: '#f4d98d', brightBlue: '#9cc4ff', brightMagenta: '#d7b8ff', brightCyan: '#9be4f2', brightWhite: '#f4f6f8' }
   },
   {
-    id: 'frost-light', name: 'Frost Light',
+    id: 'frost-light', name: 'DarkHub Light',
     theme: { background: '#f5f7fa', foreground: '#1f2933', cursor: '#2563eb', cursorAccent: '#f5f7fa', selectionBackground: '#2563eb33', black: '#1f2933', red: '#c2302c', green: '#22863a', yellow: '#a46a00', blue: '#2563eb', magenta: '#8250df', cyan: '#0b7f8c', white: '#d0d7de', brightBlack: '#57606a', brightRed: '#e5534b', brightGreen: '#2da44e', brightYellow: '#bf8700', brightBlue: '#3b82f6', brightMagenta: '#a371f7', brightCyan: '#1b9aaa', brightWhite: '#ffffff' }
   },
   {

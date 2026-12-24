@@ -1,13 +1,13 @@
 import * as Icons from './index';
 
-// Dev-only review sheet for the Frost icon set (route #dev-icons, never linked in production).
+// Dev-only review sheet for the Eclipse icon set (route #dev-icons, never linked in production).
 export default function IconSheet() {
   const entries = Object.entries(Icons).filter(([, v]) => typeof v === 'function') as [string, React.ComponentType<Icons.IconProps>][];
   const unique = entries.filter(([name, C], i) => entries.findIndex(([, D]) => D === C) === i || name === 'DarkHubMark');
   return (
     <div className="dh-page space-y-6">
       <header>
-        <h1 className="text-lg font-semibold text-zinc-100">Frost icons</h1>
+        <h1 className="text-lg font-semibold text-zinc-100">Eclipse icons</h1>
         <p className="text-xs text-zinc-500">{unique.length} glifos únicos · {entries.length} nomes exportados</p>
       </header>
       {[24, 16].map((size) => (

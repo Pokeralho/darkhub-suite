@@ -707,7 +707,7 @@ if ($null -eq $v) { Write-Output 'DHHAGS|default' } else { Write-Output ('DHHAGS
 
   async revertHags() {
     if (process.platform !== 'win32') return { ok: false, error: 'Only Windows' };
-    const res = await DeepTweaksEngine.revertTweaks(['group:hags']);
+    const res = await DeepTweaksEngine.revertTweaks(['group:hags'], undefined, { exact: true });
     if (!res.ok) return { ok: false, error: res.error || 'Falha ao reverter HAGS' };
     return { ok: true, verified: true, requiresReboot: true, msg: 'HAGS restaurado ao valor anterior (ou ao padrão do driver). Reinicie o computador.' };
   }

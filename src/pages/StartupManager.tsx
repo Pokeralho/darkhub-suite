@@ -12,12 +12,12 @@ function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: 
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
       className={`relative w-9 h-5 shrink-0 rounded-full border transition-colors duration-150 ease-out ${on ? 'bg-blue-500 border-blue-400' : 'bg-zinc-800 border-zinc-700'} disabled:opacity-50`}>
-      <span className={`absolute top-[2px] ${on ? 'left-[18px]' : 'left-[2px]'} w-3.5 h-3.5 rounded-full bg-zinc-50 transition-all duration-150 ease-out`} />
+      <span className={`absolute top-[2px] ${on ? 'left-[18px] bg-zinc-950' : 'left-[2px] bg-zinc-50'} w-3.5 h-3.5 rounded-full transition-all duration-150 ease-out`} />
     </button>
   );
 }
 
-const secs = (ms: number | null | undefined) => (ms == null ? '—' : `${(ms / 1000).toFixed(1)} s`);
+const secs = (ms: number | null | undefined) => (ms == null ? '--' : `${(ms / 1000).toFixed(1)} s`);
 
 export default function StartupManager() {
   const { t } = useI18n();

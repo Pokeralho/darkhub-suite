@@ -1,6 +1,6 @@
 {
   "name": "darkhub-suite",
-  "version": "0.9.7",
+  "version": "0.10.0",
   "description": "High-performance modular Windows utility suite for gamers and power users.",
   "author": "DarkHub Team",
   "license": "MIT",
@@ -51,15 +51,15 @@
     "electron-updater": "^6.8.3",
     "exifr": "^7.1.3",
     "exiftool-vendored": "^39.4.0",
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "ffmpeg-static": "^5.2.0",
     "heic-decode": "2.1.0",
-    "js-yaml": "^4.1.1",
-    "marked": "18.2.0",
+    "js-yaml": "5.6.1",
+    "marked": "18.4.4",
     "pdf-parse": "^2.4.5",
     "qrcode": "1.5.4",
     "sharp": "^0.35.5",
-    "ssh2": "^1.16.0",
+    "ssh2": "2.0.0",
     "systeminformation": "^5.27.7",
     "tesseract.js": "^7.0.0",
     "yaml": "^2.9.1"
@@ -72,34 +72,37 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/theme-one-dark": "^6.1.2",
     "@codemirror/view": "^6.38.6",
-    "@fontsource-variable/geist": "^5.3.0",
-    "@fontsource-variable/geist-mono": "^5.3.0",
+    "@fontsource-variable/red-hat-display": "^5.3.1",
+    "@fontsource-variable/red-hat-mono": "^5.3.1",
+    "@fontsource-variable/red-hat-text": "^5.3.1",
+    "@noble/hashes": "1.8.0",
     "@tailwindcss/vite": "^4.2.4",
     "@testing-library/react": "^16.3.2",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
-    "@xterm/addon-fit": "^0.10.0",
-    "@xterm/addon-search": "^0.15.0",
-    "@xterm/addon-web-links": "^0.11.0",
-    "@xterm/xterm": "^5.5.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "^0.16.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.1",
-    "concurrently": "^9.2.1",
+    "concurrently": "^10.1.0",
     "crypto-js": "^4.2.0",
     "electron": "^45.4.1",
     "electron-builder": "^26.8.1",
-    "jsdom": "^29.1.1",
+    "jsdom": "^31.3.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "tailwindcss": "^4.2.4",
     "typescript": "^6.0.3",
     "vite": "^8.0.10",
     "vitest": "^5.1.1",
-    "wait-on": "^8.0.2"
+    "wait-on": "^9.5.1"
   },
   "build": {
     "appId": "com.darkhub.app",
     "productName": "DarkHub",
+    "npmRebuild": false,
     "electronFuses": {
       "runAsNode": true,
       "enableCookieEncryption": true,
@@ -170,6 +173,15 @@
       {
         "from": "vendor/imagetools",
         "to": "imagetools"
+      },
+      {
+        "from": "vendor/libreoffice/program",
+        "to": "imagetools",
+        "filter": [
+          "msvcp140.dll",
+          "vcruntime140.dll",
+          "vcruntime140_1.dll"
+        ]
       }
     ],
     "win": {
@@ -217,5 +229,10 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/Pokeralho/darkhub-suite.git"
+  },
+  "overrides": {
+    "tar": "^8.0.2",
+    "cross-spawn": "^7.1.2",
+    "semver@^7": "^7.8.6"
   }
 }

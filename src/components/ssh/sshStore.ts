@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { SshSerialOptions, SshSessionStatusEvent, SshTransferProgress, SshTunnelRuntime, SshWatchEvent } from '../../global';
+import type { SshSerialOptions, SshSessionStatusEvent, SshTextFile, SshTransferProgress, SshTunnelRuntime, SshWatchEvent } from '../../global';
 
 // Module-level state for DarkHub SSH: terminal tabs and their panes outlive the page component, so switching to
 // another DarkHub screen and back keeps every session and its scrollback (replayed into a fresh xterm).
@@ -172,6 +172,16 @@ export function setEditorDirty(id: string, dirty: boolean) {
   if (state.tabs.some((t) => t.id === id && t.kind === 'editor' && t.dirty !== dirty)) set((s) => ({ tabs: s.tabs.map((t) => (t.id === id && t.kind === 'editor' ? { ...t, dirty } : t)) }));
 }
 
+// Unsaved text of editor tabs whose component is not mounted (the user went to another DarkHub screen). Memory only.
+export interface EditorDraft { content: string; saved: string; meta: SshTextFile; eol: 'lf' | 'crlf'; readOnly: boolean }
+const editorDrafts = new Map<string, EditorDraft>();
+export const getEditorDraft = (id: string) => editorDrafts.get(id);
+export const dropEditorDraft = (id: string) => { editorDrafts.delete(id); };
+export function keepEditorDraft(id: string, draft: EditorDraft) {
+  // a closed tab is gone for good: its editor unmounts after closeTab and must not leave text behind
+  if (state.tabs.some((t) => t.id === id)) editorDrafts.set(id, draft);
+}
+
 /** Tabs that would be lost by closing this one (editors of an SFTP tab ride on its connection). */
 export function dependentsOf(id: string) {
   const tab = state.tabs.find((t) => t.id === id);
@@ -183,6 +193,7 @@ export function closeTab(id: string) {
   if (tab?.kind === 'terminal') for (const p of tab.panes) { void window.darkhub?.ssh?.disconnect(p.sessionId); replay.delete(p.sessionId); oneOffPasswords.delete(p.sessionId); }
   if (tab?.kind === 'sftp') void window.darkhub?.ssh?.sftpClose(tab.id);
   const drop = new Set([id, ...dependentsOf(id).map((t) => t.id)]);
+  drop.forEach(dropEditorDraft);
   set((s) => {
     const tabs = s.tabs.filter((t) => !drop.has(t.id));
     return { tabs, active: s.active === id ? tabs[tabs.length - 1]?.id ?? 'vault' : s.active };

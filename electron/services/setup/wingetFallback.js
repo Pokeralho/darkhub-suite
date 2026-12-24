@@ -8,13 +8,18 @@ export const WINGET = {
   HASH_MISMATCH: -1978335215, // 0x8A150011
   ALREADY_INSTALLED: -1978335189, // 0x8A15002B: installed, no newer version
   NO_APPLICABLE_INSTALLER: -1978335216, // 0x8A150010
-  PACKAGE_NOT_FOUND: -1978335212 // 0x8A150014
+  PACKAGE_NOT_FOUND: -1978335212, // 0x8A150014
+  REBOOT_TO_FINISH: -1978334967, // 0x8A150109: installed, restart to finish
+  REBOOT_TO_INSTALL: -1978334966, // 0x8A15010A: nothing installed, restart and try again
+  REBOOT_INITIATED: -1978334965 // 0x8A15010B: installed, the installer is restarting the PC
 }
 
-/** Reads `winget install` output + exit code -> 'ok' | 'installed' | 'hash' | 'store' | 'notFound' | 'failed'. */
+/** Reads `winget install` output + exit code -> 'ok' | 'reboot' | 'rebootFirst' | 'installed' | 'hash' | 'store' | 'notFound' | 'failed'. */
 export function wingetOutcome(code, text = '') {
   const t = String(text)
   if (code === 0) return 'ok'
+  if (code === WINGET.REBOOT_TO_FINISH || code === WINGET.REBOOT_INITIATED) return 'reboot'
+  if (code === WINGET.REBOOT_TO_INSTALL) return 'rebootFirst'
   if (code === WINGET.ALREADY_INSTALLED || /No available upgrade found|No newer package versions|already installed/i.test(t)) return 'installed'
   if (code === WINGET.HASH_MISMATCH || /Installer hash does not match/i.test(t)) return 'hash'
   if (/msstore|Microsoft Store/i.test(t) && /(not available|failed|0x8a15003b|0x80d03805|sign in)/i.test(t)) return 'store'

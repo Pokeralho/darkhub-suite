@@ -1,7 +1,6 @@
 /* ==========================================================================
-   DarkHub "Frost" icon set: drawn for DarkHub, no third-party icon font or CDN.
-   Grammar: 24px grid, 1.6 stroke, miter joins, round caps. Containers are chamfered tiles (45deg cuts, like
-   facets of the snow crystal in the brand mark); the settings cog is a six-spoke crystal.
+   DarkHub "Eclipse" icon set: drawn for DarkHub, no third-party icon font or CDN.
+   Grammar: 24px grid, 1.6 stroke, round caps and joins, containers are soft tiles (round like the brand mark).
    Export names mirror the previous icon library so screens only change their import path.
    ========================================================================== */
 import React from 'react';
@@ -14,11 +13,11 @@ export interface IconProps extends Omit<React.SVGProps<SVGSVGElement>, 'ref'> {
 
 type Node = string | ['c', number, number, number] | ['dot', string];
 
-/** Chamfered rectangle: the "ice tile" used as every icon container. */
+/** Rounded rectangle used as every icon container. */
 const cut = (x: number, y: number, w: number, h: number, c = 2) =>
-  `M${x + c} ${y}H${x + w - c}L${x + w} ${y + c}V${y + h - c}L${x + w - c} ${y + h}H${x + c}L${x} ${y + h - c}V${y + c}Z`;
-const TILE = cut(3, 3, 18, 18, 4.5);
-const FILE = 'M14 3H6.5L5 4.5v15L6.5 21h11l1.5-1.5V8Z M14 3v5h5';
+  `M${x + c} ${y}H${x + w - c}a${c} ${c} 0 0 1 ${c} ${c}V${y + h - c}a${c} ${c} 0 0 1 ${-c} ${c}H${x + c}a${c} ${c} 0 0 1 ${-c} ${-c}V${y + c}a${c} ${c} 0 0 1 ${c} ${-c}Z`;
+const TILE = cut(3, 3, 18, 18, 5);
+const FILE = 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z M14 3v3.5A1.5 1.5 0 0 0 15.5 8H19';
 const CLOUD = 'M7.5 18H6a4 4 0 0 1-.4-7.98 6.5 6.5 0 0 1 12.6-1.3A4.6 4.6 0 0 1 17.5 18';
 
 function Base({ size = 24, strokeWidth = 1.6, title, children, className, ...rest }: IconProps & { children: React.ReactNode }) {
@@ -33,8 +32,7 @@ function Base({ size = 24, strokeWidth = 1.6, title, children, className, ...res
       stroke="currentColor"
       strokeWidth={strokeWidth}
       strokeLinecap="round"
-      strokeLinejoin="miter"
-      strokeMiterlimit={8}
+      strokeLinejoin="round"
       aria-hidden={labelled ? undefined : true}
       role={labelled ? 'img' : undefined}
       focusable="false"
@@ -128,7 +126,7 @@ export const Lock = icon('Lock', [cut(4.5, 10.5, 15, 10, 2), 'M8 10.5v-3a4 4 0 0
 export const Unlock = icon('Unlock', [cut(4.5, 10.5, 15, 10, 2), 'M8 10.5v-3a4 4 0 0 1 7.6-1.7', 'M12 14.5V17']);
 export const Key = icon('Key', [['c', 7.5, 15.5, 4], 'M10.4 12.6L20 3', 'M16.5 6.5l3 3', 'M14 9l2 2']);
 export const KeyRound = Key;
-export const Settings = icon('Settings', [['c', 12, 12, 2.4], 'M12 3v5M12 16v5M4.2 7.5l4.3 2.5M15.5 14l4.3 2.5M4.2 16.5l4.3-2.5M15.5 10l4.3-2.5', 'M10.3 4.2L12 5.8l1.7-1.6M10.3 19.8l1.7-1.6 1.7 1.6']);
+export const Settings = icon('Settings', [['c', 12, 12, 3], ['c', 12, 12, 6.6], 'M12 2.6v2.8M12 18.6v2.8M2.6 12h2.8M18.6 12h2.8M5.35 5.35l2 2M16.65 16.65l2 2M5.35 18.65l2-2M16.65 7.35l2-2']);
 export const Sliders = icon('Sliders', ['M4 7h9M17 7h3M4 17h3M11 17h9', 'M15 4.5v5M9 14.5v5']);
 export const SlidersHorizontal = Sliders;
 export const Settings2 = Sliders;
@@ -214,5 +212,15 @@ export const Users = icon('Users', [['c', 9, 8, 3.5], 'M2.5 20a6.5 6.5 0 0 1 13 
 export const Sparkles = icon('Sparkles', ['M12 3.5l1.8 6.7 6.7 1.8-6.7 1.8-1.8 6.7-1.8-6.7L3.5 12l6.7-1.8Z', 'M19 3v3.5M17.25 4.75h3.5']);
 export const LifeBuoy = icon('LifeBuoy', [['c', 12, 12, 9], ['c', 12, 12, 4], 'M5.6 5.6l3.6 3.6M14.8 14.8l3.6 3.6M18.4 5.6l-3.6 3.6M9.2 14.8l-3.6 3.6']);
 
-/** The brand mark as an inline glyph: a six-arm snow crystal. */
-export const DarkHubMark = icon('DarkHubMark', ['M12 12L12.00 2.50 M12.00 5.80L13.81 3.79 M12.00 5.80L10.19 3.79 M12 12L3.77 7.25 M6.63 8.90L5.80 6.33 M6.63 8.90L3.99 9.46 M12 12L3.77 16.75 M6.63 15.10L3.99 14.54 M6.63 15.10L5.80 17.67 M12 12L12.00 21.50 M12.00 18.20L10.19 20.21 M12.00 18.20L13.81 20.21 M12 12L20.23 16.75 M17.37 15.10L18.20 17.67 M17.37 15.10L20.01 14.54 M12 12L20.23 7.25 M17.37 8.90L20.01 9.46 M17.37 8.90L18.20 6.33']);
+/** The brand mark: a ring of light around a dark body, with one bead of light on its thinnest point. Same geometry as scripts/brand-icons.mjs. */
+export const DarkHubMark = ({ strokeWidth: _unused, ...props }: IconProps) => {
+  const id = React.useId();
+  return (
+    <Base {...props} stroke="none" fill="currentColor">
+      <mask id={id}><rect width="24" height="24" fill="#fff" /><circle cx="5.9" cy="18.1" r="4.25" fill="#000" /></mask>
+      <path d="M2.5 12a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0-19 0ZM3.35 12.95a7.7 7.7 0 1 0 15.4 0a7.7 7.7 0 1 0-15.4 0Z" fillRule="evenodd" mask={`url(#${id})`} />
+      <circle cx="5.9" cy="18.1" r="3.1" />
+    </Base>
+  );
+};
+DarkHubMark.displayName = 'DarkHubMark';

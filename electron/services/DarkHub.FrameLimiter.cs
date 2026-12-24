@@ -23,7 +23,7 @@ public struct PacerConfigV2
     [FieldOffset(8)] public uint size;           // 64
     [FieldOffset(12)] public uint enabled;       // 1 = limiter on
     [FieldOffset(16)] public uint target_fps;
-    [FieldOffset(20)] public uint pacing_mode;   // 2 = uncapped
+    [FieldOffset(20)] public uint pacing_mode;   // 0 = steady, 1 = low latency (wait after Present), 2 = uncapped
     [FieldOffset(24)] public long heartbeat_qpc; // QPC of the last beat; 0 = controller gone
     [FieldOffset(32)] public ulong adapter_luid; // LowPart | HighPart << 32; 0 = any adapter
     [FieldOffset(40)] public uint controller_pid;
@@ -156,24 +156,36 @@ class DarkHubFrameLimiter
     static long adapterLuid = 0; // 0 = any adapter (Interlocked)
     static volatile string injectStatus = "";
 
+    // Whole names. Matching pieces of a name would also refuse games ("system" is in System Shock, "code" in Codename...).
     static readonly HashSet<string> Blacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-        "explorer","darkhub","electron","svchost","system","idle","steamwebhelper",
-        "cmd","powershell","pwsh","conhost","taskmgr","chrome","firefox","msedge",
+        "explorer","electron","svchost","system","idle","registry",
+        "cmd","powershell","pwsh","conhost","openconsole","windowsterminal","taskmgr","chrome","firefox","msedge","brave","opera",
         "discord","spotify","code","devenv","dwm","csrss","lsass","services",
-        "wininit","winlogon","smss","fontdrvhost","searchhost","runtimebroker",
-        "applicationframehost","shellexperiencehost","startmenuexperiencehost",
-        "textinputhost","ctfmon","securityhealthsystray","gamebar",
-        "gamebarpresencewriter","gamebarftserver","widgets","msedgewebview2",
-        "crashhandler","millennium","steam","epicwebhelper","csc","vbcscompiler",
-        "audiodg","sihost","dllhost","taskhostw","wmiprvse","spoolsv","registry",
-        "antimalware","windowsterminal","microsoftedgeupdate","onedrive","teams",
-        "slack","telegram","whatsapp","zoom","vlc","notepad","everything",
-        "powertoys","cursor","windsurf","copilot","cortana","calculator","paint",
-        "snippingtool","git","node","python","java","framelimiter","mpcoresvc",
-        "mchose","razer","synapse","logitech","ghub","corsair","icue","steelseries",
-        "armoury","asus","aura","vanguard","easyanticheat","battleye","anticheat",
-        "nvidia","nvcontainer","nvcplui","radeoncommander","cnext","cncmd"
+        "wininit","winlogon","smss","fontdrvhost","searchhost","searchapp","runtimebroker",
+        "applicationframehost","systemsettings","shellexperiencehost","startmenuexperiencehost",
+        "textinputhost","ctfmon","securityhealthsystray","gamebar","widgets","csc","vbcscompiler",
+        "audiodg","sihost","dllhost","taskhostw","wmiprvse","spoolsv","onedrive","teams","ms-teams",
+        "slack","telegram","whatsapp","zoom","vlc","notepad","everything","cursor","windsurf","copilot","cortana",
+        "calculator","calculatorapp","mspaint","snippingtool","git","node","python","obs64","obs32",
+        "steam","steamservice","epicgameslauncher","galaxyclient","upc","uplay","ubisoftconnect","eadesktop","eabackgroundservice","origin",
+        "battle.net","agent","riotclientservices","riotclientux","leagueclient","leagueclientux","playnite.desktopapp","playnite.fullscreenapp",
+        "wallpaper32","wallpaper64","wallpaperservice32","vrserver","vrmonitor","vrcompositor","vrdashboard","soundpad",
+        "mpcoresvc","mchose","nvcplui","cnext","cncmd","radeonsoftware","framelimiter","vgtray","vgc"
     };
+    // Families of names that always begin or contain the same way.
+    static readonly string[] BlacklistStart = { "darkhub", "gamebar", "microsoftedge", "nvidia", "nvcontainer", "asus", "armoury", "razer", "logi", "lghub", "corsair", "icue", "steelseries", "powertoys", "millennium", "beservice", "antimalware" };
+    static readonly string[] BlacklistInside = { "webhelper", "webview", "crashhandler", "crashreport", "crashpad", "easyanticheat", "battleye", "anticheat" };
+
+    // Valve's own anti-cheat (VAC) leaves no file of its own beside the game: known by the folder Steam installs in.
+    static readonly HashSet<string> VacFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "counter-strike global offensive", "counter-strike 2", "dota 2 beta", "team fortress 2", "left 4 dead 2", "left 4 dead",
+        "counter-strike source", "half-life", "half-life 2 deathmatch"
+    };
+
+    // What the app sends: the game the user chose ("" = automatic) and the programs of the library.
+    static volatile string chosenGame = "";
+    static volatile string[] library = new string[0];
+    static readonly ManualResetEvent configured = new ManualResetEvent(false);
 
     // Games running under kernel/user-mode anti-cheat are never injected (fail closed). Matched
     // against the target's loaded modules (prefix) and the folders anti-cheats ship next to the game.
@@ -184,10 +196,32 @@ class DarkHubFrameLimiter
     };
     static readonly string[] AntiCheatDirs = { "EasyAntiCheat", "EasyAntiCheat_EOS", "BattlEye", "XIGNCODE", "GameGuard", "EQU8", "PunkBuster", "AntiCheatExpert" };
 
-    static bool IsBlacklisted(string processName)
+    internal static bool IsBlacklisted(string processName)
     {
         string name = (processName ?? "").ToLowerInvariant();
-        foreach (string b in Blacklist) if (name.Contains(b)) return true;
+        if (Blacklist.Contains(name)) return true;
+        foreach (string b in BlacklistStart) if (name.StartsWith(b, StringComparison.Ordinal)) return true;
+        foreach (string b in BlacklistInside) if (name.Contains(b)) return true;
+        return false;
+    }
+
+    static readonly string[] GameFolders = {
+        "\\steamapps\\common\\", "\\games\\", "\\game\\", "\\epic games\\", "\\gog games\\", "\\xboxgames\\", "\\riot games\\", "\\ea games\\", "-win64-shipping"
+    };
+
+    /// <summary>In a folder where stores install games, or in the user's library. Nothing else is entered.</summary>
+    internal static bool IsGame(string path, string[] known)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        string lp = path.ToLowerInvariant();
+        foreach (string g in GameFolders) if (lp.Contains(g)) return true;
+        foreach (string k in known) if (string.Equals(k, path, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    internal static bool IsVac(string path)
+    {
+        foreach (string p in (path ?? "").Split('\\')) if (VacFolders.Contains(p)) return true;
         return false;
     }
 
@@ -224,6 +258,21 @@ class DarkHubFrameLimiter
     static int DetectActiveGame(out string gameName)
     {
         gameName = "Nenhum Jogo Detectado";
+        string only = chosenGame;
+        string[] known = library;
+
+        if (only != "")
+        {
+            // the user's choice: this program and no other
+            try
+            {
+                foreach (Process p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(only)))
+                    using (p)
+                        if (string.Equals(GetProcessPath(p.Id), only, StringComparison.OrdinalIgnoreCase)) { gameName = p.ProcessName + ".exe"; return p.Id; }
+            }
+            catch { }
+            return 0;
+        }
 
         try
         {
@@ -234,23 +283,14 @@ class DarkHubFrameLimiter
                 GetWindowThreadProcessId(fg, out pid);
                 if (pid > 4)
                 {
-                    try
+                    using (Process p = Process.GetProcessById((int)pid))
                     {
-                        using (Process p = Process.GetProcessById((int)pid))
+                        if (!IsBlacklisted(p.ProcessName) && IsGame(GetProcessPath((int)pid), known))
                         {
-                            if (!IsBlacklisted(p.ProcessName))
-                            {
-                                string path = GetProcessPath((int)pid);
-                                string lp = path.ToLower();
-                                if (lp.Contains("steam") || lp.Contains("game") || lp.Contains("epic") || lp.Contains("gog") || p.Threads.Count >= 8)
-                                {
-                                    gameName = p.ProcessName + ".exe";
-                                    return (int)pid;
-                                }
-                            }
+                            gameName = p.ProcessName + ".exe";
+                            return (int)pid;
                         }
                     }
-                    catch { }
                 }
             }
         }
@@ -260,44 +300,25 @@ class DarkHubFrameLimiter
         {
             Process[] procs = Process.GetProcesses();
             Process best = null;
-            long maxMemory = 0;
-
+            long maxMemory = 80L * 1024 * 1024;
             try
             {
-            foreach (Process p in procs)
-            {
-                try
+                foreach (Process p in procs)
                 {
-                    if (p.Id <= 4) continue;
-                    if (IsBlacklisted(p.ProcessName)) continue;
-
-                    string path = GetProcessPath(p.Id);
-                    if (string.IsNullOrEmpty(path)) continue;
-                    string lp = path.ToLower();
-
-                    bool isGamePath = lp.Contains("steamapps") || lp.Contains("\\games\\") ||
-                                     lp.Contains("epic games") || lp.Contains("gog galaxy") ||
-                                     lp.Contains("-win64-shipping") || lp.Contains("\\game\\") ||
-                                     lp.Contains("riot games") || lp.Contains("ubisoft") ||
-                                     lp.Contains("ea games") || lp.Contains("battle.net");
-
-                    if (isGamePath && p.Threads.Count >= 8 && p.WorkingSet64 > 80 * 1024 * 1024)
+                    try
                     {
-                        if (p.WorkingSet64 > maxMemory)
-                        {
-                            maxMemory = p.WorkingSet64;
-                            best = p;
-                        }
+                        if (p.Id <= 4 || IsBlacklisted(p.ProcessName) || p.WorkingSet64 <= maxMemory) continue;
+                        if (!IsGame(GetProcessPath(p.Id), known) || p.Threads.Count < 8) continue;
+                        maxMemory = p.WorkingSet64;
+                        best = p;
                     }
+                    catch { }
                 }
-                catch { }
-            }
-
-            if (best != null)
-            {
-                gameName = best.ProcessName + ".exe";
-                return best.Id;
-            }
+                if (best != null)
+                {
+                    gameName = best.ProcessName + ".exe";
+                    return best.Id;
+                }
             }
             finally
             {
@@ -357,6 +378,7 @@ class DarkHubFrameLimiter
         return null;
     }
 
+    /// <summary>null when Windows does not hand the list over: unknown is never the same as clean.</summary>
     static List<string> ModuleNames(IntPtr h)
     {
         var names = new List<string>();
@@ -364,7 +386,7 @@ class DarkHubFrameLimiter
         {
             IntPtr[] mods = new IntPtr[2048];
             uint needed;
-            if (!EnumProcessModulesEx(h, mods, (uint)(mods.Length * IntPtr.Size), out needed, 3 /* LIST_MODULES_ALL */)) return names;
+            if (!EnumProcessModulesEx(h, mods, (uint)(mods.Length * IntPtr.Size), out needed, 3 /* LIST_MODULES_ALL */)) return null;
             int n = Math.Min(mods.Length, (int)(needed / IntPtr.Size));
             StringBuilder sb = new StringBuilder(260);
             for (int i = 0; i < n; i++)
@@ -373,13 +395,14 @@ class DarkHubFrameLimiter
                 if (GetModuleBaseName(h, mods[i], sb, 260) > 0) names.Add(sb.ToString());
             }
         }
-        catch { }
-        return names;
+        catch { return null; }
+        return names.Count == 0 ? null : names;
     }
 
-    static string AntiCheatFound(IntPtr h, string exePath)
+    static string AntiCheatFound(List<string> modules, string exePath)
     {
-        foreach (string m in ModuleNames(h))
+        if (IsVac(exePath)) return "VAC game";
+        foreach (string m in modules)
         {
             string lm = m.ToLowerInvariant();
             foreach (string ac in AntiCheatModules) if (lm.StartsWith(ac)) return "module " + m;
@@ -411,7 +434,7 @@ class DarkHubFrameLimiter
     static bool ModuleLoaded(IntPtr h, string dllPath)
     {
         string want = Path.GetFileName(dllPath);
-        foreach (string m in ModuleNames(h)) if (string.Equals(m, want, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (string m in ModuleNames(h) ?? new List<string>()) if (string.Equals(m, want, StringComparison.OrdinalIgnoreCase)) return true;
         return false;
     }
 
@@ -461,7 +484,10 @@ class DarkHubFrameLimiter
             }
             catch (EntryPointNotFoundException) { /* Windows 7: no protected games */ }
 
-            string ac = AntiCheatFound(h, path);
+            List<string> modules = ModuleNames(h);
+            // also while a game is still starting: tried again
+            if (modules == null) return InjectResult.Fail("modules_unreadable", "module list unavailable");
+            string ac = AntiCheatFound(modules, path);
             if (ac != null) return InjectResult.Refuse("anticheat", ac);
 
             string why;
@@ -671,7 +697,7 @@ class DarkHubFrameLimiter
                 cfgView.Write(OFF_VERSION, CFG_VERSION);
                 cfgView.Write(OFF_SIZE, (uint)CFG_SIZE);
                 cfgView.Write(OFF_TARGET, (uint)ClampFps(targetFps));
-                cfgView.Write(OFF_MODE, pacingMode == "uncapped" ? 2u : 0u);
+                cfgView.Write(OFF_MODE, pacingMode == "uncapped" ? 2u : pacingMode == "reflex" ? 1u : 0u);
                 cfgView.Write(OFF_LUID, (ulong)Interlocked.Read(ref adapterLuid));
                 cfgView.Write(OFF_PID, (uint)Process.GetCurrentProcess().Id);
                 cfgView.Write(OFF_ENABLED, 1u);
@@ -886,7 +912,8 @@ class DarkHubFrameLimiter
         try
         {
             string line;
-            while ((line = Console.ReadLine()) != null)
+            var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)); // paths can be non-ASCII
+            while ((line = stdin.ReadLine()) != null)
             {
                 line = line.Trim();
                 if (line == "STOP" || line == "EXIT") { running = false; ResetCap(); return; }
@@ -922,7 +949,12 @@ class DarkHubFrameLimiter
                         if (TryParseLuid(JsonStr(line, "adapterLuid"), out luid)) Interlocked.Exchange(ref adapterLuid, luid);
                     }
 
+                    // paths come with "/", so nothing in them needs escaping
+                    if (line.IndexOf("\"game\":") >= 0) chosenGame = (JsonStr(line, "game") ?? "").Replace('/', '\\');
+                    if (line.IndexOf("\"library\":") >= 0) library = (JsonStr(line, "library") ?? "").Replace('/', '\\').Split(new char[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
+
                     PublishConfig();
+                    configured.Set();
                 }
                 catch { }
             }
@@ -932,6 +964,7 @@ class DarkHubFrameLimiter
         {
             // EOF (Electron closed the pipe / died) or a broken stdin: stop and drop the cap.
             running = false;
+            configured.Set();
             ResetCap();
         }
     }
@@ -998,11 +1031,15 @@ class DarkHubFrameLimiter
         heartbeatThread.IsBackground = true;
         heartbeatThread.Start();
 
+        // the app says which game may be entered in its first line: nothing is touched before it
+        if (Array.IndexOf(args, "--wait-config") >= 0) configured.WaitOne();
+
         string activeGameName = "Nenhum Jogo Detectado";
         int currentGamePid = 0;
         DateTime lastScanTime = DateTime.MinValue;
         string injectedKey = null;
-        var refused = new Dictionary<string, string>();
+        var refused = new HashSet<string>();
+        var said = new Dictionary<string, string>(); // last result of each game
         var attempts = new Dictionary<string, int>();
 
         try
@@ -1025,7 +1062,7 @@ class DarkHubFrameLimiter
                     currentGamePid = target.Pid;
                     string key = target.Key;
 
-                    if (injectedKey != key && !refused.ContainsKey(key))
+                    if (injectedKey != key && !refused.Contains(key))
                     {
                         int n;
                         attempts.TryGetValue(key, out n);
@@ -1036,21 +1073,25 @@ class DarkHubFrameLimiter
                             if (r.Ok)
                             {
                                 injectedKey = key;
-                                injectStatus = "ok:" + r.Arch;
+                                said[key] = "ok:" + r.Arch;
                                 Thread.Sleep(150);
                                 PublishConfig();
                             }
                             else
                             {
-                                if (r.Permanent) refused[key] = r.Code;
-                                injectStatus = (r.Permanent ? "refused:" : "failed:") + r.Code;
+                                if (r.Permanent) refused.Add(key);
+                                said[key] = (r.Permanent ? "refused:" : "failed:") + r.Code;
                                 Console.Error.WriteLine("inject " + target.Name + " (" + target.Pid + "): " + r.Code + " " + r.Message);
                             }
                         }
                     }
+                    // always the result of the game in question, never of the one before
+                    string last;
+                    injectStatus = said.TryGetValue(key, out last) ? last : "";
                 }
                 else
                 {
+                    injectStatus = "";
                     activeGameName = "Nenhum Jogo Detectado";
                     currentGamePid = 0;
                 }

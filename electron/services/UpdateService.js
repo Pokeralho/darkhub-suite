@@ -320,7 +320,8 @@ class UpdateService {
     Logger.info('UpdateService', 'Download complete. SHA-256 verified.');
     this._downloadedFilePath = destFile;
     this._downloadedSha256 = String(info.sha256).toLowerCase();
-    this._installArgs = ['/S'];
+    // silent, and --force-run: the NSIS template reopens a silently installed app only with that flag
+    this._installArgs = ['/S', '--updated', '--force-run'];
     this._setState('downloaded');
     this._emit({ type: 'downloaded', stage: 'downloaded', version: info.version });
     return { ok: true };
@@ -347,7 +348,7 @@ class UpdateService {
         Logger.info('UpdateService', `Launching downloaded installer: ${file}`);
         // quit only once the installer process really started: a failed spawn (AV block, missing file) keeps the app open
         await new Promise((resolve, reject) => {
-          const child = spawn(file, this._installArgs || ['/S'], { detached: true, stdio: 'ignore' });
+          const child = spawn(file, this._installArgs || ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' });
           child.once('error', reject);
           child.once('spawn', () => { child.unref(); resolve(); });
         });

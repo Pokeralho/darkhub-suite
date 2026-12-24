@@ -69,7 +69,7 @@ export const HelpTip: React.FC<HelpTipProps> = ({
               <X size={16} />
             </button>
 
-            <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-50 mb-2 pr-8">{title}</h3>
+            <h3 className="text-[15px] font-semibold tracking-[-0.002em] text-zinc-50 mb-2 pr-8">{title}</h3>
 
             <p className="text-[13px] leading-relaxed text-zinc-300 mb-4 max-w-[65ch]">{description}</p>
 

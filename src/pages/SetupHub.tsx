@@ -354,11 +354,19 @@ const SetupHub = ({ onNavigate }: { onNavigate?: (page: string) => void } = {}) 
 
         try {
           const res = await window.darkhub.setup.installWinget(selectedApps);
-          if (res?.ok) {
-            setInstallLogs(prev => [...prev, t('setuphub.log.done', 'Instalação concluída com sucesso!')]);
-          } else {
-            setInstallLogs(prev => [...prev, `[ERRO] ${res?.error || t('setuphub.log.failed', 'Falha na instalação')}`]);
+          const failed = res?.failed ?? [];
+          const lines: string[] = [];
+          if (res?.error) lines.push(`[ERRO] ${res.error}`);
+          else if (res?.ok) lines.push(t('setuphub.log.done', 'Instalação concluída com sucesso!'));
+          else if (!failed.length) lines.push(`[ERRO] ${t('setuphub.log.failed', 'Falha na instalação')}`);
+          if (failed.length && !res?.error) {
+            lines.push(`[ERRO] ${t('setuphub.log.partial', '{ok} de {total} apps prontos. Não instalados: {list}')
+              .replace('{ok}', String(selectedApps.length - failed.length))
+              .replace('{total}', String(selectedApps.length))
+              .replace('{list}', failed.join(', '))}`);
           }
+          if (res?.reboot?.length) lines.push(t('setuphub.log.reboot', 'Reinicie o PC para concluir: {list}').replace('{list}', res.reboot.join(', ')));
+          setInstallLogs(prev => [...prev, ...lines]);
         } finally {
           // Always drop the progress listener, also when installWinget throws.
           try { cleanup?.(); } catch { /* ignore */ }
@@ -582,7 +590,7 @@ const SetupHub = ({ onNavigate }: { onNavigate?: (page: string) => void } = {}) 
                   <span className="font-sans text-[12px] text-zinc-600 text-center my-auto">{t('setuphub.readyToInstall', 'Ready to install.')}</span>
                 ) : (
                   installLogs.map((log, i) => (
-                    <span key={i} className={`whitespace-pre-wrap ${/^\[(ERRO|EXCEÇÃO)\]/.test(log) ? 'text-red-400' : ''}`}>{log}</span>
+                    <span key={i} className={`whitespace-pre-wrap ${/^\[(ERRO|EXCEÇÃO)\]|^\[AppStore\] FALHA/.test(log) ? 'text-red-400' : ''}`}>{log}</span>
                   ))
                 )}
               </div>
@@ -618,7 +626,7 @@ const SetupHub = ({ onNavigate }: { onNavigate?: (page: string) => void } = {}) 
                   <p className="dh-tag truncate">
                     {[hardware.cpu?.name, hardware.gpus?.[0]?.name].filter(Boolean).join(' + ')}
                   </p>
-                  <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-zinc-50">
+                  <h2 className="text-[16px] font-semibold tracking-[-0.002em] text-zinc-50">
                     Smart Driver Hub e diagnóstico pós-formatação
                   </h2>
                   <p className="text-[12.5px] leading-relaxed text-zinc-400 max-w-[70ch]">
@@ -698,7 +706,7 @@ const SetupHub = ({ onNavigate }: { onNavigate?: (page: string) => void } = {}) 
                     title="Controlador de rede / Wi-Fi"
                     icon={Network}
                     name={n.model}
-                    manufacturer={n.type}
+                    manufacturer={joinParts(n.type === 'wireless' ? 'Wi-Fi' : n.type === 'wired' ? 'Ethernet' : n.type, n.speedMbps ? (n.speedMbps >= 1000 ? `${n.speedMbps / 1000} Gbps` : `${n.speedMbps} Mbps`) : t('setuphub.net.noLink', 'sem conexão'))}
                     driverLinks={[
                       { label: 'Drivers Intel Wi-Fi & LAN', url: 'https://www.intel.com.br/content/www/br/pt/download/19351/windows-10-and-windows-11-wi-fi-drivers-for-intel-wireless-adapters.html' },
                       { label: 'Drivers Realtek PCIe GbE LAN', url: 'https://www.realtek.com/Download/List?cate_id=584' }

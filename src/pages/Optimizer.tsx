@@ -785,8 +785,14 @@ export default function Optimizer({ onNavigate }: { onNavigate?: (page: string) 
   // --- Profiles (from the backend; never include VBS, services, Defender, BitLocker in safe/recommended/gaming) ---
   const handleApplyProfile = async (profile: any) => {
     const ids: string[] = (profile.tweakIds || []).filter((id: string) => operations.some((o) => o.id === id));
-    const items = allTweaksList.filter((i) => ids.includes(i.id));
-    if (items.length === 0) return;
+    const all = allTweaksList.filter((i) => ids.includes(i.id));
+    if (all.length === 0) return;
+    // already active: applying again would only replace the way back with the values it already has
+    const items = all.filter((i) => opStatus[i.id] !== true);
+    if (items.length === 0) {
+      addLog('ok', t('optimizer.audit.profile.allActive', 'Todos os itens deste perfil já estão ativos.'));
+      return;
+    }
     const ok = await confirmItems(items, `${profile.description || ''}`);
     if (!ok) return;
     await withBusy(async () => {
@@ -806,7 +812,8 @@ export default function Optimizer({ onNavigate }: { onNavigate?: (page: string) 
   );
 
   const handleSafeOptimization = async () => {
-    const names = deepTweaks.filter((d) => recommendedDeepIds.includes(d.id)).map((d) => t(`optimizer.audit.tweak.${d.id}.title`, d.title || d.id));
+    const pendingIds = recommendedDeepIds.filter((id) => !tweakStatus[id]);
+    const names = deepTweaks.filter((d) => pendingIds.includes(d.id)).map((d) => t(`optimizer.audit.tweak.${d.id}.title`, d.title || d.id));
     const ok = await askConfirm({
       title: t('optimizer.audit.safe.title', 'Otimização Segura'),
       body: t('optimizer.audit.safe.body', 'Executa, em sequência: liberar RAM (temporário), limpar temporários, limpar cache de DNS e aplicar apenas ajustes de baixo risco e reversíveis. NÃO desativa telemetria, Defender, VBS, serviços nem BitLocker.'),
@@ -818,8 +825,8 @@ export default function Optimizer({ onNavigate }: { onNavigate?: (page: string) 
       addLog('info', t('optimizer.audit.safe.start', 'Otimização Segura iniciada (passos em sequência).'));
       const steps = await runOps(['optimizer:optimizeRAM', 'optimizer:cleanTemp', 'optimizer:flushDns']);
       let failed = steps.filter((s) => !s.ok).length;
-      if (recommendedDeepIds.length) {
-        const res = await api().deepTweaksApply({ tweakIds: recommendedDeepIds });
+      if (pendingIds.length) {
+        const res = await api().deepTweaksApply({ tweakIds: pendingIds });
         if (!reportResult(res, t('optimizer.audit.tweaks.applied', 'Ajustes aplicados e verificados.'), t('optimizer.audit.tweaks.applyFail', 'Falha ao aplicar ajustes'))) failed += 1;
       }
       if (failed === 0) addLog('ok', t('optimizer.audit.safe.done', 'Otimização Segura concluída sem falhas.'));

@@ -385,7 +385,7 @@ pub fn carve(target: &Target, out_dir: &str, opts: &CarveOpts, prog: &mut Progre
         while pos < end && !cancelled() {
             let n = ((end - pos) as usize).min(CHUNK + OVERLAP);
             let mut buf = vec![0u8; n];
-            let got = tolerant_read(d.as_mut(), pos, &mut buf, &mut stats);
+            let got = tolerant_read(d.as_mut(), pos, &mut buf, &mut stats)?;
             buf.truncate(got);
             if tx.send((pos, buf)).is_err() {
                 break;
@@ -450,7 +450,14 @@ pub fn carve(target: &Target, out_dir: &str, opts: &CarveOpts, prog: &mut Progre
                 let skip = (off + done - a) as usize;
                 let n = ((len - done) as usize + skip).min(MB as usize).div_ceil(ss as usize) * ss as usize;
                 let mut b = vec![0u8; n];
-                let got = tolerant_read(src.dev, a, &mut b, &mut stats);
+                let got = match tolerant_read(src.dev, a, &mut b, &mut stats) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        drop(f);
+                        let _ = fs::remove_file(&path); // cut in half
+                        return Err(e);
+                    }
+                };
                 let take = ((got.saturating_sub(skip)) as u64).min(len - done) as usize;
                 if take == 0 {
                     break;
@@ -459,9 +466,13 @@ pub fn carve(target: &Target, out_dir: &str, opts: &CarveOpts, prog: &mut Progre
                 done += take as u64;
             }
             drop(f);
+            if stop {
+                let _ = fs::remove_file(&path); // cut in half
+                break;
+            }
             total_bytes += done;
             *by_type.entry(ext.clone()).or_default() += 1;
-            let item = json!({ "type": ext, "offset": off, "lba": lba, "size": done, "path": path.to_string_lossy(), "damaged": stats.bad_count > 0 });
+            let item = json!({ "type": ext, "offset": off, "lba": lba, "size": done, "path": path.to_string_lossy(), "damaged": stats.bad_count > 0 || done < len });
             prog.event(json!({ "event": "found", "file": item }));
             if files.len() < 5000 {
                 files.push(item);

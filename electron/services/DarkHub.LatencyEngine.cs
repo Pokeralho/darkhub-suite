@@ -50,6 +50,9 @@ public class DarkHubLatencyEngine
     public static extern bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint GetPriorityClass(IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool SetProcessPriorityBoost(IntPtr hProcess, bool bDisablePriorityBoost);
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -455,6 +458,20 @@ public class DarkHubLatencyEngine
         };
     }
 
+    private static string PriorityName(uint cls)
+    {
+        switch (cls)
+        {
+            case IDLE_PRIORITY_CLASS: return "idle";
+            case BELOW_NORMAL_PRIORITY_CLASS: return "below_normal";
+            case NORMAL_PRIORITY_CLASS: return "normal";
+            case ABOVE_NORMAL_PRIORITY_CLASS: return "above_normal";
+            case HIGH_PRIORITY_CLASS: return "high";
+            case REALTIME_PRIORITY_CLASS: return "realtime";
+            default: return "";
+        }
+    }
+
     private static string HandleBoostProcess(int pid, string prio, bool pCoresOnly)
     {
         if (pid <= 4) return FormatResponse(false, "invalid_pid", null);
@@ -472,7 +489,10 @@ public class DarkHubLatencyEngine
             if (prio.Equals("realtime", StringComparison.OrdinalIgnoreCase)) prioClass = REALTIME_PRIORITY_CLASS;
             else if (prio.Equals("above_normal", StringComparison.OrdinalIgnoreCase)) prioClass = ABOVE_NORMAL_PRIORITY_CLASS;
             else if (prio.Equals("normal", StringComparison.OrdinalIgnoreCase)) prioClass = NORMAL_PRIORITY_CLASS;
+            else if (prio.Equals("below_normal", StringComparison.OrdinalIgnoreCase)) prioClass = BELOW_NORMAL_PRIORITY_CLASS;
+            else if (prio.Equals("idle", StringComparison.OrdinalIgnoreCase)) prioClass = IDLE_PRIORITY_CLASS;
 
+            string prevPriority = PriorityName(GetPriorityClass(hProcess));
             bool prioOk = SetPriorityClass(hProcess, prioClass);
 
             SetProcessPriorityBoost(hProcess, false);
@@ -497,6 +517,7 @@ public class DarkHubLatencyEngine
                 { "pid", pid },
                 { "priority_ok", prioOk },
                 { "priority_class", prio },
+                { "prev_priority", prevPriority },
                 { "affinity_ok", affinityOk },
                 { "affinity_mask", appliedMask > 0 ? "0x" + appliedMask.ToString("X") : "default" }
             });

@@ -1,0 +1,682 @@
+{
+"appx.remove.clipchamp": [
+"Remover Clipchamp - editor de vídeo. Uma cópia fica guardada para restaurar.",
+"Remove Clipchamp.Clipchamp. A copy is kept so it can be restored."
+],
+"appx.remove.bingnews": [
+"Remover Microsoft Notícias (Bing). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.BingNews. A copy is kept so it can be restored."
+],
+"appx.remove.bingsearch": [
+"Remover Pesquisa Bing (busca web no menu Iniciar). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.BingSearch. A copy is kept so it can be restored."
+],
+"appx.remove.bingweather": [
+"Remover Clima (Bing). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.BingWeather. A copy is kept so it can be restored."
+],
+"appx.remove.microsoftofficehub": [
+"Remover Office Hub (365). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.MicrosoftOfficeHub. A copy is kept so it can be restored."
+],
+"appx.remove.microsoftsolitairecollection": [
+"Remover Solitaire Collection. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.MicrosoftSolitaireCollection. A copy is kept so it can be restored."
+],
+"appx.remove.outlookforwindows": [
+"Remover novo Outlook para Windows. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.OutlookForWindows. A copy is kept so it can be restored."
+],
+"appx.remove.powerautomatedesktop": [
+"Remover Power Automate Desktop. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.PowerAutomateDesktop. A copy is kept so it can be restored."
+],
+"appx.remove.todos": [
+"Remover Microsoft To Do. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.Todos. A copy is kept so it can be restored."
+],
+"appx.remove.devhome": [
+"Remover Dev Home. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.Windows.DevHome. A copy is kept so it can be restored."
+],
+"appx.remove.windowsalarms": [
+"Remover Alarmes e Relógio. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.WindowsAlarms. A copy is kept so it can be restored."
+],
+"appx.remove.windowsfeedbackhub": [
+"Remover Hub de Comentários. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.WindowsFeedbackHub. A copy is kept so it can be restored."
+],
+"appx.remove.windowssoundrecorder": [
+"Remover Gravador de Som. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.WindowsSoundRecorder. A copy is kept so it can be restored."
+],
+"appx.remove.yourphone": [
+"Remover Vincular ao Telefone (Your Phone). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.YourPhone. A copy is kept so it can be restored."
+],
+"appx.remove.zunemusic": [
+"Remover Windows Media Player / Groove (Zune Music). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.ZuneMusic. A copy is kept so it can be restored."
+],
+"appx.remove.quickassist": [
+"Remover Assistência Rápida (Quick Assist). Uma cópia fica guardada para restaurar.",
+"Remove MicrosoftCorporationII.QuickAssist. A copy is kept so it can be restored."
+],
+"appx.remove.msteams": [
+"Remover Microsoft Teams (pessoal). Uma cópia fica guardada para restaurar.",
+"Remove MSTeams. A copy is kept so it can be restored."
+],
+"appx.remove.gethelp": [
+"Remover Obter Ajuda. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.GetHelp. A copy is kept so it can be restored."
+],
+"appx.remove.crossdevice": [
+"Remover Cross Device (continuidade entre dispositivos). Uma cópia fica guardada para restaurar.",
+"Remove MicrosoftWindows.CrossDevice. A copy is kept so it can be restored."
+],
+"appx.remove.webexperience": [
+"Remover Widgets (Web Experience). Uma cópia fica guardada para restaurar.",
+"Remove MicrosoftWindows.Client.WebExperience. A copy is kept so it can be restored."
+],
+"appx.remove.microsoftstickynotes": [
+"Remover Notas Autoadesivas (Sticky Notes). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.MicrosoftStickyNotes. A copy is kept so it can be restored."
+],
+"appx.remove.photos": [
+"Remover Fotos da Microsoft. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.Windows.Photos. A copy is kept so it can be restored."
+],
+"appx.remove.windowscamera": [
+"Remover Câmera. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.WindowsCamera. A copy is kept so it can be restored."
+],
+"appx.remove.gamingapp": [
+"Remover Aplicativo Xbox (Gaming App). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.GamingApp. A copy is kept so it can be restored."
+],
+"appx.remove.xboxgamingoverlay": [
+"Remover Xbox Game Bar (overlay). Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.XboxGamingOverlay. A copy is kept so it can be restored."
+],
+"appx.remove.xboxspeechtotextoverlay": [
+"Remover Xbox - sobreposição de voz para texto. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.XboxSpeechToTextOverlay. A copy is kept so it can be restored."
+],
+"onedrive.preventSetup.defaultUser": [
+"Impedir a instalação automática do OneDrive no primeiro logon (remove a entrada Run dos novos usuários). O binário não é apagado.",
+"Stop OneDrive from installing itself at the first sign-in of new users. The program is not deleted."
+],
+"privacy.telemetry.required": [
+"Definir dados de diagnóstico no mínimo que o Windows 11 Pro honra (Obrigatório/Required = 1). Em Pro o valor 0 não é totalmente respeitado.",
+"Set diagnostic data to the lowest level Windows 11 Pro honours (Required)."
+],
+"privacy.advertisingId.off": [
+"Desativar o ID de publicidade por aplicativo.",
+"Turn off the per-app advertising ID."
+],
+"privacy.tailoredExperiences.off": [
+"Desativar experiências personalizadas com dados de diagnóstico (novos usuários).",
+"Turn off tailored experiences based on diagnostic data (new users)."
+],
+"privacy.feedback.never": [
+"Definir a frequência de comentários do Windows como Nunca.",
+"Never ask for Windows feedback."
+],
+"privacy.activityHistory.off": [
+"Não publicar nem enviar o histórico de atividades para a Microsoft (política de máquina).",
+"Do not publish or send the activity history to Microsoft (machine policy)."
+],
+"privacy.consumerFeatures.off": [
+"Desativar recursos de consumidor (instalações silenciosas e sugestões promovidas).",
+"Turn off consumer features (silent installs and promoted suggestions)."
+],
+"privacy.contentSuggestions.off": [
+"Desativar sugestões de conteúdo e conteúdo em nuvem direcionado (novos usuários).",
+"Turn off content suggestions and targeted cloud content (new users)."
+],
+"privacy.startRecommendations.off": [
+"Desativar recomendações e dicas no menu Iniciar (política suportada 24H2+).",
+"Turn off recommendations and tips in the Start menu (24H2 or later)."
+],
+"privacy.startWebSearch.off": [
+"Desativar busca na web/Bing no menu Iniciar.",
+"Turn off web and Bing search in the Start menu."
+],
+"privacy.copilot.off": [
+"Desativar o Windows Copilot por política (máquina e novos usuários).",
+"Turn off Windows Copilot by policy."
+],
+"privacy.recall.off": [
+"Desativar a análise de dados de IA/Recall por política, caso a política exista nesta compilação.",
+"Turn off AI data analysis (Recall) by policy, when this Windows has it."
+],
+"privacy.inputPersonalization.off": [
+"Desativar personalização de digitação e escrita a tinta (novos usuários).",
+"Turn off typing and inking personalisation (new users)."
+],
+"privacy.widgets.off": [
+"Desativar Widgets por política de máquina.",
+"Turn off Widgets by machine policy."
+],
+"gaming.gameMode.on": [
+"Ativar o Modo de Jogo (Game Mode) do Windows (novos usuários).",
+"Turn on Windows Game Mode (new users)."
+],
+"gaming.gameDvr.off": [
+"Desativar GameDVR / gravação em segundo plano (política de máquina + preferência do usuário).",
+"Turn off Game DVR and background recording (policy and user preference)."
+],
+"gaming.gameDvr.userOff": [
+"Desativar GameDVR_Enabled e captura em segundo plano no perfil do usuário (novos usuários).",
+"Turn off Game DVR and background capture in the user profile (new users)."
+],
+"gaming.mouseAccel.off": [
+"Desativar a aceleração do mouse (precisão aprimorada do ponteiro) para mira consistente (novos usuários).",
+"Turn off mouse acceleration (enhance pointer precision) for consistent aim (new users)."
+],
+"power.ultimate.active": [
+"Ativar o plano de energia Desempenho Máximo (Ultimate Performance); se indisponível, usar Alto Desempenho como alternativa.",
+"Use the Ultimate Performance power plan, or High Performance when it is not available."
+],
+"svc.diagtrack.disabled": [
+"Definir o serviço Experiências do Usuário Conectado e Telemetria (DiagTrack) como Desativado.",
+"Disable the Connected User Experiences and Telemetry service (DiagTrack)."
+],
+"svc.dmwappush.disabled": [
+"Definir o serviço de roteamento de mensagens push WAP (dmwappushservice) como Desativado.",
+"Disable the WAP push message routing service (dmwappushservice)."
+],
+"task.ceip.appraiser.disabled": [
+"Desativar a tarefa agendada Avaliador de Compatibilidade (CEIP).",
+"Disable the Compatibility Appraiser scheduled task (CEIP)."
+],
+"task.ceip.programdata.disabled": [
+"Desativar a tarefa agendada Atualizador de ProgramData (telemetria de compatibilidade).",
+"Disable the ProgramData Updater scheduled task (compatibility telemetry)."
+],
+"task.ceip.consolidator.disabled": [
+"Desativar a tarefa agendada CEIP - Consolidator.",
+"Disable the CEIP Consolidator scheduled task."
+],
+"task.ceip.usbceip.disabled": [
+"Desativar a tarefa agendada CEIP - USB.",
+"Disable the USB CEIP scheduled task."
+],
+"task.feedback.dmclient.disabled": [
+"Desativar a tarefa agendada Feedback Siuf DmClient.",
+"Disable the feedback task Siuf DmClient."
+],
+"task.feedback.dmclientonscenario.disabled": [
+"Desativar a tarefa agendada Feedback Siuf DmClientOnScenarioDownload.",
+"Disable the feedback task Siuf DmClientOnScenarioDownload."
+],
+"task.maps.toast.disabled": [
+"Desativar a tarefa agendada Mapas - notificação.",
+"Disable the Maps notification scheduled task."
+],
+"task.maps.update.disabled": [
+"Desativar a tarefa agendada Mapas - atualização.",
+"Disable the Maps update scheduled task."
+],
+"ui.widgets.taskbar.off": [
+"Ocultar o botão Widgets da barra de tarefas por política.",
+"Hide the Widgets button on the taskbar by policy."
+],
+"ui.theme.dark": [
+"Ativar tema escuro para aplicativos e sistema (novos usuários).",
+"Dark theme for apps and Windows (new users)."
+],
+"ui.taskbar.left": [
+"Alinhar a barra de tarefas à esquerda (TaskbarAl=0).",
+"Align the taskbar to the left."
+],
+"ui.taskbar.searchHidden": [
+"Ocultar a caixa de Pesquisa da barra de tarefas (SearchboxTaskbarMode=0).",
+"Hide the Search box on the taskbar."
+],
+"ui.taskbar.taskviewHidden": [
+"Ocultar o botão Visão de Tarefas (ShowTaskViewButton=0).",
+"Hide the Task View button."
+],
+"ui.taskbar.copilotHidden": [
+"Ocultar o botão Copilot/Chat da barra de tarefas.",
+"Hide the Copilot/Chat button on the taskbar."
+],
+"ui.explorer.thisPc": [
+"Abrir o Explorer em Este Computador em vez de Início (LaunchTo=1).",
+"Open File Explorer in This PC instead of Home."
+],
+"ui.explorer.showExt": [
+"Mostrar extensões de arquivos (HideFileExt=0).",
+"Show file extensions."
+],
+"ui.accent.blue": [
+"Definir a cor de destaque como #3b82f6 (azul DarkOS).",
+"Set the accent colour to #3b82f6 (DarkOS blue)."
+],
+"ui.start.pins": [
+"Definir fixados mínimos do menu Iniciar (DarkHub Suite, Zen, Terminal, Configurações, Explorer) via política ConfigureStartPins (suportada no 24H2 com KB5062660).",
+"Keep only a few pins in the Start menu (DarkHub Suite, Zen, Terminal, Settings, Explorer) by policy."
+],
+"net.deliveryOptimization.noPeer": [
+"Desativar o download P2P do Delivery Optimization (DODownloadMode=0). O Windows Update permanece ligado.",
+"Turn off peer-to-peer downloads in Delivery Optimization. Windows Update stays on."
+],
+"perf.backgroundApps.off": [
+"Desativar aplicativos em segundo plano (UWP) por política de máquina.",
+"Turn off background apps (UWP) by machine policy."
+],
+"perf.powerThrottling.off": [
+"Desativar a limitação de energia (Power Throttling) para processos em segundo plano.",
+"Turn off Power Throttling of background processes."
+],
+"ui.notifications.quieter": [
+"Reduzir notificações: desativar dicas, sugestões e a experiência de boas-vindas (novos usuários).",
+"Fewer notifications: no tips, suggestions or welcome experience (new users)."
+],
+"sec.hvci.off": [
+"AVISO DE SEGURANÇA: desativar a Integridade de Memória (HVCI). Reduz a proteção do kernel. Alguns anticheats (ex.: Riot Vanguard, FACEIT) podem exigir ou verificar HVCI/VBS/TPM/Secure Boot - podem parar de funcionar.",
+"SECURITY WARNING: turn off Memory Integrity (HVCI). Reduces kernel protection. Some anti-cheats (such as Riot Vanguard and FACEIT) may require HVCI, VBS, TPM or Secure Boot and stop working."
+],
+"sec.vbs.off": [
+"AVISO DE SEGURANÇA: desativar a Segurança Baseada em Virtualização (VBS). Reduz proteções do sistema e pode quebrar anticheats que verificam VBS.",
+"SECURITY WARNING: turn off Virtualization-Based Security (VBS). Reduces system protection and may break anti-cheats that check for it."
+],
+"perf.visualEffects.performance": [
+"Ajustar os efeitos visuais para melhor desempenho (novos usuários).",
+"Adjust visual effects for best performance (new users)."
+],
+"assoc.zen.default": [
+"Definir o Zen como navegador padrão para NOVOS usuários via DISM /Import-DefaultAppAssociations (método suportado). Não altera usuários existentes.",
+"Make Zen the default browser for NEW users, by the supported DISM method. Existing users do not change."
+],
+"ui.taskbar.endtask": [
+"Habilitar a opção Finalizar tarefa no menu de contexto da barra de tarefas (TaskbarEndTask=1).",
+"Show End task in the taskbar right-click menu."
+],
+"ui.explorer.showHidden": [
+"Mostrar arquivos, pastas e unidades ocultos (Hidden=1). Não expõe arquivos protegidos do sistema operacional.",
+"Show hidden files, folders and drives. Protected system files stay hidden."
+],
+"svc.wmpnetworksvc.disabled": [
+"Definir Compartilhamento de Rede do Windows Media Player (WMPNetworkSvc) como Desativado.",
+"Disable Windows Media Player Network Sharing (WMPNetworkSvc)."
+],
+"svc.lltdsvc.disabled": [
+"Definir Mapeador de Descoberta de Topologia de Camada de Link (lltdsvc) como Desativado.",
+"Disable the Link-Layer Topology Discovery Mapper (lltdsvc)."
+],
+"svc.cscservice.disabled": [
+"Definir Arquivos Offline (CscService) como Desativado (recurso corporativo não usado em jogos).",
+"Disable Offline Files (CscService), a corporate feature games do not use."
+],
+"svc.fhsvc.disabled": [
+"Definir Serviço de Histórico de Arquivos (fhsvc) como Desativado.",
+"Disable the File History service (fhsvc)."
+],
+"svc.cdpsvc.manual": [
+"Definir Plataforma de Dispositivos Conectados (CDPSvc) como Manual. YourPhone/CrossDevice já removidos.",
+"Set Connected Devices Platform (CDPSvc) to Manual."
+],
+"task.ceip.kernelceip.disabled": [
+"Desativar a tarefa agendada KernelCeipTask (CEIP de kernel).",
+"Disable the KernelCeipTask scheduled task (kernel CEIP)."
+],
+"task.wer.queuereporting.disabled": [
+"Desativar a tarefa agendada QueueReporting (relatório de erros do Windows).",
+"Disable the QueueReporting scheduled task (Windows error reports)."
+],
+"task.diskdiag.collector.disabled": [
+"Desativar a tarefa agendada de coleta de diagnóstico de disco (telemetria).",
+"Disable the disk diagnostics collection task (telemetry)."
+],
+"sec.defender.realtimeOff": [
+"DarkOS: desligar a proteção em tempo real do Windows Defender por política suportada (DisableAntiSpyware + Real-Time Protection). REDUZ A SEGURANÇA. Com Tamper Protection ligado (padrão no Win11), o Windows pode ignorar/reverter até o usuário desligar o Tamper Protection na Segurança do Windows. Reversível pelo DarkHub (DarkOS Center). Firewall, SmartScreen, UAC e Windows Update permanecem ligados.",
+"Turn off Windows Defender real-time protection by policy. REDUCES SECURITY. While Tamper Protection is on, Windows may ignore or undo it until you turn that off in Windows Security. Firewall, SmartScreen, UAC and Windows Update stay on."
+],
+"svc.wbiosrvc.manual": [
+"Serviço de Biometria (WbioSrvc) como Manual (Hello Face removido da imagem).",
+"Set the Biometric service (WbioSrvc) to Manual."
+],
+"svc.stisvc.manual": [
+"Aquisição de Imagens do Windows (WIA) como Manual.",
+"Set Windows Image Acquisition (WIA) to Manual."
+],
+"svc.dosvc.manual": [
+"Otimização de Entrega (DoSvc) como Manual (iniciado sob demanda pelo Windows Update).",
+"Set Delivery Optimization (DoSvc) to Manual (Windows Update starts it on demand)."
+],
+"task.autochk.proxy.disabled": [
+"Tarefa Autochk\\Proxy (coleta SQM) desativada.",
+"Autochk\\Proxy task (SQM collection) disabled."
+],
+"task.pi.sqm.disabled": [
+"Tarefa PI\\Sqm-Tasks (telemetria) desativada.",
+"PI\\Sqm-Tasks task (telemetry) disabled."
+],
+"task.powerefficiency.analyze.disabled": [
+"Tarefa de diagnóstico de eficiência de energia desativada.",
+"Energy efficiency diagnostics task disabled."
+],
+"task.familysafety.monitor.disabled": [
+"Tarefa FamilySafetyMonitor desativada.",
+"FamilySafetyMonitor task disabled."
+],
+"task.familysafety.refresh.disabled": [
+"Tarefa FamilySafetyRefreshTask desativada.",
+"FamilySafetyRefreshTask task disabled."
+],
+"task.appexperience.startupapp.disabled": [
+"Tarefa Application Experience\\StartupAppTask desativada.",
+"Application Experience\\StartupAppTask task disabled."
+],
+"task.appexperience.pcapatchdb.disabled": [
+"Tarefa Application Experience\\PcaPatchDbTask desativada.",
+"Application Experience\\PcaPatchDbTask task disabled."
+],
+"task.appexperience.marebackup.disabled": [
+"Tarefa Application Experience\\MareBackup desativada.",
+"Application Experience\\MareBackup task disabled."
+],
+"task.deviceinfo.device.disabled": [
+"Tarefa Device Information\\Device (telemetria de dispositivo) desativada.",
+"Device Information\\Device task (device telemetry) disabled."
+],
+"task.speech.modeldownload.disabled": [
+"Tarefa de download de modelos de fala desativada.",
+"Speech model download task disabled."
+],
+"task.printing.eduprintprov.disabled": [
+"Tarefa Printing\\EduPrintProv desativada.",
+"Printing\\EduPrintProv task disabled."
+],
+"task.diskfootprint.diagnostics.disabled": [
+"Tarefa DiskFootprint\\Diagnostics desativada.",
+"DiskFootprint\\Diagnostics task disabled."
+],
+"perf.mmcss.gaming": [
+"MMCSS: SystemResponsiveness=10, sem limitação de rede (NetworkThrottlingIndex) e tarefa Games com prioridade de GPU/CPU alta.",
+"MMCSS: 10% reserved for background work, no network throttling, and high GPU/CPU priority for games."
+],
+"perf.prioritySeparation.foreground": [
+"Win32PrioritySeparation=38 (0x26): prioriza o programa em primeiro plano com quantum curto e variável (padrão gamer).",
+"Give priority to the program in front, with short, variable time slices (Win32PrioritySeparation=38)."
+],
+"perf.gpuScheduling.on": [
+"Agendamento de GPU acelerado por hardware (HAGS) ligado quando a GPU/driver suportam; ignorado nas demais.",
+"Hardware-accelerated GPU scheduling (HAGS) on when the card and driver support it."
+],
+"power.hibernate.off": [
+"Hibernação desligada (HibernateEnabled=0; o hiberfil.sys é removido na imagem com powercfg /h off).",
+"Hibernation off."
+],
+"power.fastStartup.off": [
+"Inicialização rápida (Fast Startup) desligada: boot sempre limpo, evita drivers presos entre sessões.",
+"Fast Startup off: every boot is clean, so drivers do not stay stuck between sessions."
+],
+"edge.background.off": [
+"Microsoft Edge sem Startup Boost e sem modo em segundo plano (política).",
+"Microsoft Edge without Startup Boost or background mode (policy)."
+],
+"ui.searchHighlights.off": [
+"Destaques de pesquisa (conteúdo dinâmico na caixa de pesquisa) desligados por política.",
+"Search highlights off by policy."
+],
+"privacy.wer.disabled": [
+"Relatório de Erros do Windows desativado (sem envio de dumps).",
+"Windows Error Reporting off (no dumps are sent)."
+],
+"privacy.location.off": [
+"Acesso à localização negado por padrão para apps (ConsentStore\\location=Deny).",
+"Apps have no access to location by default."
+],
+"ui.accessibilityShortcuts.off": [
+"Atalhos de Teclas de Aderência/Alternância/Filtro desligados (Shift x5 etc. não interrompem jogos).",
+"Sticky, Toggle and Filter Keys shortcuts off (pressing Shift 5 times does not interrupt games)."
+],
+"perf.startupDelay.off": [
+"Sem atraso artificial dos programas de inicialização (StartupDelayInMSec=0).",
+"No artificial delay for startup programs."
+],
+"gaming.fse.off": [
+"Otimizações de tela inteira desligadas no GameConfigStore (modo exclusivo real para jogos).",
+"Fullscreen optimisations off (real exclusive mode for games)."
+],
+"ui.explorer.noRecent": [
+"Explorador sem itens recentes/frequentes no Acesso rápido.",
+"File Explorer without recent and frequent items."
+],
+"ui.transparency.on": [
+"Efeitos de transparência ligados (visual premium do tema DarkOS; custo de GPU desprezível).",
+"Transparency effects on (the GPU cost is negligible)."
+],
+"perf.svchost.grouped": [
+"Agrupar serviços em processos svchost compartilhados (SvcHostSplitThresholdInKB=máximo). Maior redução de processos; padrão do ReviOS/AtlasOS. Reverter volta ao padrão do Windows.",
+"Group services in shared svchost processes, for far fewer processes. Undoing returns to the Windows default."
+],
+"perf.backgroundApps.policyOff": [
+"Apps da Store não rodam em segundo plano (política LetAppsRunInBackground=2).",
+"Store apps do not run in the background (policy)."
+],
+"svc.lean.wsearch": [
+"Indexação da Pesquisa do Windows desativada (SearchIndexer). A busca do Iniciar continua achando apps e configurações.",
+"Windows Search indexing off. The Start menu still finds apps and settings."
+],
+"svc.lean.spooler": [
+"Spooler de impressão desativado. Reative pelo DarkHub se for usar impressora.",
+"Print spooler off. Turn it back on here if you use a printer."
+],
+"svc.lean.printnotify": [
+"Extensões e notificações de impressora desativadas.",
+"Printer extensions and notifications off."
+],
+"svc.lean.user.printworkflowusersvc": [
+"Serviço por usuário de fluxo de impressão desativado.",
+"Per-user print workflow service off."
+],
+"svc.lean.xblauthmanager": [
+"Xbox Live Auth Manager desativado.",
+"Xbox Live Auth Manager off."
+],
+"svc.lean.xblgamesave": [
+"Xbox Live Game Save desativado.",
+"Xbox Live Game Save off."
+],
+"svc.lean.xboxnetapisvc": [
+"Xbox Live Networking desativado.",
+"Xbox Live Networking off."
+],
+"svc.lean.xboxgipsvc": [
+"Xbox Accessory Management desativado (controles Xbox continuam funcionando pelo driver padrão).",
+"Xbox Accessory Management off (Xbox controllers keep working with the standard driver)."
+],
+"appx.remove.xboxidentity": [
+"Remover Xbox Identity Provider. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.XboxIdentityProvider. A copy is kept so it can be restored."
+],
+"appx.remove.xboxtcui": [
+"Remover Xbox TCUI. Uma cópia fica guardada para restaurar.",
+"Remove Microsoft.Xbox.TCUI. A copy is kept so it can be restored."
+],
+"svc.lean.sysmain": [
+"SysMain (Superfetch) desativado em todos os perfis (SSD).",
+"SysMain (Superfetch) off."
+],
+"svc.lean.dps": [
+"Serviço de Política de Diagnóstico desativado.",
+"Diagnostic Policy Service off."
+],
+"svc.lean.wdiservicehost": [
+"Host do Serviço de Diagnóstico desativado.",
+"Diagnostic Service Host off."
+],
+"svc.lean.wdisystemhost": [
+"Host do Sistema de Diagnóstico desativado.",
+"Diagnostic System Host off."
+],
+"svc.lean.pcasvc": [
+"Assistente de Compatibilidade de Programas desativado.",
+"Program Compatibility Assistant off."
+],
+"svc.lean.inventorysvc": [
+"Serviço de Inventário e Avaliação de Compatibilidade desativado.",
+"Inventory and Compatibility Appraisal service off."
+],
+"svc.lean.trkwks": [
+"Cliente de Rastreamento de Link Distribuído desativado.",
+"Distributed Link Tracking Client off."
+],
+"svc.lean.wersvc": [
+"Relatório de Erros do Windows desativado.",
+"Windows Error Reporting service off."
+],
+"svc.lean.lfsvc": [
+"Serviço de Geolocalização desativado.",
+"Geolocation service off."
+],
+"svc.lean.phonesvc": [
+"Serviço de Telefonia desativado.",
+"Phone service off."
+],
+"svc.lean.semgrsvc": [
+"Gerenciador de Pagamentos e NFC desativado.",
+"Payments and NFC Manager off."
+],
+"svc.lean.wpcmonsvc": [
+"Controle dos Pais desativado.",
+"Parental Controls off."
+],
+"svc.lean.walletservice": [
+"Carteira desativada.",
+"Wallet service off."
+],
+"svc.lean.iphlpsvc": [
+"Auxiliar IP (tunelamento IPv6 de transição) desativado.",
+"IP Helper (IPv6 transition tunnelling) off."
+],
+"svc.lean.ssdpsrv": [
+"Descoberta SSDP desativada.",
+"SSDP Discovery off."
+],
+"svc.lean.upnphost": [
+"Host de Dispositivo UPnP desativado.",
+"UPnP Device Host off."
+],
+"svc.lean.fdrespub": [
+"Publicação de Recurso de Descoberta de Função como Manual.",
+"Function Discovery Resource Publication set to Manual."
+],
+"svc.lean.fdphost": [
+"Host de Provedor da Descoberta de Função como Manual.",
+"Function Discovery Provider Host set to Manual."
+],
+"svc.lean.wsaifabricsvc": [
+"Serviço de IA do Windows (WSAIFabricSvc) desativado.",
+"Windows AI service (WSAIFabricSvc) off."
+],
+"svc.lean.dusmsvc": [
+"Uso de Dados desativado.",
+"Data Usage service off."
+],
+"svc.lean.mapsbroker": [
+"Gerenciador de Mapas Baixados desativado.",
+"Downloaded Maps Manager off."
+],
+"svc.lean.retaildemo": [
+"Serviço de Demonstração de Varejo desativado.",
+"Retail Demo service off."
+],
+"svc.lean.wisvc": [
+"Windows Insider desativado.",
+"Windows Insider service off."
+],
+"svc.lean.edgeupdate": [
+"Atualizador do Microsoft Edge desativado (Edge removido).",
+"Microsoft Edge updater off (Edge is removed)."
+],
+"svc.lean.edgeupdatem": [
+"Atualizador do Microsoft Edge (m) desativado (Edge removido).",
+"Microsoft Edge updater (m) off (Edge is removed)."
+],
+"svc.lean.microsoftedgeelevationservice": [
+"Serviço de Elevação do Edge desativado (Edge removido).",
+"Edge Elevation Service off (Edge is removed)."
+],
+"svc.lean.user.onesyncsvc": [
+"Sincronização de e-mail/contatos/calendário por usuário desativada.",
+"Per-user mail, contacts and calendar sync off."
+],
+"svc.lean.user.pimindexmaintenancesvc": [
+"Indexação de contatos por usuário desativada.",
+"Per-user contacts indexing off."
+],
+"svc.lean.user.unistoresvc": [
+"Armazenamento de dados de usuário (Contatos/Calendário) desativado.",
+"User data storage (Contacts/Calendar) off."
+],
+"svc.lean.user.userdatasvc": [
+"Acesso a dados de usuário (Contatos/Calendário) desativado.",
+"User data access (Contacts/Calendar) off."
+],
+"svc.lean.user.messagingservice": [
+"Serviço de mensagens (SMS) por usuário desativado.",
+"Per-user messaging (SMS) service off."
+],
+"svc.lean.user.cdpusersvc": [
+"Serviço por usuário CDPUserSvc como Manual (sob demanda) - não desativar: usado pelo shell.",
+"Per-user CDPUserSvc set to Manual: the Windows shell uses it, so it is not turned off."
+],
+"svc.lean.user.bcastdvruserservice": [
+"Gravação de jogos (GameDVR) por usuário desativada.",
+"Per-user game recording (Game DVR) off."
+],
+"svc.lean.user.captureservice": [
+"Captura de tela por OneCore desativada (Ferramenta de Captura continua funcionando).",
+"OneCore screen capture off (Snipping Tool keeps working)."
+],
+"svc.lean.user.devicesflowusersvc": [
+"Fluxo de dispositivos (Swift Pair) por usuário desativado.",
+"Per-user device flow (Swift Pair) off."
+],
+"edge.noDesktopShortcut": [
+"Edge não recria atalho na área de trabalho e não é reinstalado por atualização (políticas EdgeUpdate).",
+"Edge does not recreate its desktop shortcut and updates do not reinstall it (policies)."
+],
+"ui.oobe.noPrivacyExperience": [
+"Primeira configuração sem a tela de privacidade (política DisablePrivacyExperience); as escolhas de privacidade já vêm definidas pelo DarkOS.",
+"First setup without the privacy screen; DarkOS already sets the privacy choices."
+],
+"ui.firstLogonAnimation.off": [
+"Sem a animação de primeiro logon (Olá / Estamos preparando tudo).",
+"No first sign-in animation."
+],
+"input.dataQueueSize.20": [
+"Fila de dados de mouse e teclado em 20 (padrão 100): menos buffer entre o driver e o jogo.",
+"Mouse and keyboard data queue set to 20 (default 100): less buffer between the driver and the game."
+],
+"gaming.dxgi.flipModel": [
+"DirectX: modelo de apresentação flip para jogos em janela/sem borda e otimização de VRR (SwapEffectUpgradeEnable/VRROptimizeEnable).",
+"DirectX: flip model for windowed and borderless games, with VRR optimisation."
+],
+"net.tcpTimestamps.off": [
+"TCP: timestamps RFC 1323 desligados, window scaling mantido (Tcp1323Opts=1).",
+"TCP timestamps (RFC 1323) off, window scaling kept."
+],
+"privacy.cloudOptimizedContent.off": [
+"Sem atalhos/sugestões da nuvem na barra de tarefas e no Iniciar (ex.: Outlook fixado no 1o login).",
+"No cloud shortcuts or suggestions on the taskbar and Start menu."
+],
+"privacy.webSearch.policy": [
+"Busca do Windows só local (DisableWebSearch); apps e arquivos continuam pesquisáveis.",
+"Windows search stays local; apps and files can still be found."
+],
+"privacy.searchSuggestions.user": [
+"Sem sugestões/Bing na caixa de busca (política de usuário + BingSearchEnabled=0).",
+"No Bing or suggestions in the search box (user policy)."
+],
+"privacy.crossDeviceResume.off": [
+"Retomar no PC (CrossDeviceResume.exe) desligado.",
+"Resume on PC (CrossDeviceResume.exe) off."
+]
+}

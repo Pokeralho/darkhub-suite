@@ -8,12 +8,16 @@ interface EmbeddedSitePageProps {
   subtitle: string;
   url: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
-  /** Legacy per-site accent classes; ignored by the Frost design (one accent), kept for callers. */
+  /** Legacy per-site accent classes; ignored by the Eclipse design (one accent), kept for callers. */
   accent?: string;
 }
 
-const USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+/** Plain Chrome user agent of the Chromium that is really running (no Electron / app tokens, which some sites block). */
+export function chromeUserAgent(own = typeof navigator === 'undefined' ? '' : navigator.userAgent): string {
+  const major = own.match(/Chrome\/(\d+)/)?.[1];
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)${major ? ` Chrome/${major}.0.0.0` : ''} Safari/537.36`;
+}
+const USER_AGENT = chromeUserAgent();
 
 /** Shared shell for the DarkHub web services embedded through <webview> (LuluFlix, Juuzou). */
 const EmbeddedSitePage: React.FC<EmbeddedSitePageProps> = ({ title, subtitle, url, icon: Icon }) => {
