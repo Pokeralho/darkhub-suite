@@ -178,7 +178,7 @@ const FileConverter = () => {
       if (category === 'archive') {
         if (targetFormat === 'extract') {
           const res = await window.darkhub.files.archiveOperation({ action: 'extract', inputFiles, extractDir: outputDir });
-          setResults([{ inputFile: inputFiles[0], outputFile: outputDir, ok: Boolean(res?.ok), error: res?.error }]);
+          setResults(res?.results ?? [{ inputFile: inputFiles[0], outputFile: outputDir, ok: Boolean(res?.ok), error: res?.error }]);
         } else {
           const archiveOut = `${outputDir}\\DarkHub_Archive_${Date.now()}.${targetFormat === 'tar.gz' ? 'tar.gz' : 'zip'}`;
           const res = await window.darkhub.files.archiveOperation({ action: 'compress', inputFiles, outputArchive: archiveOut });

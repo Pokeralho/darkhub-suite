@@ -131,6 +131,7 @@ const dict: Record<string, string> = {
   "secx.proc.empty": "No scan in this session.",
   "secx.proc.clean": "No process with warning indicators",
   "secx.proc.cleanDesc": "All running executables are signed and have normal entropy.",
+  "secx.proc.scanFailed": "The scan did not finish, so there is no result. Try again.",
   "secx.proc.risk": "Risk",
   "secx.proc.process": "Process",
   "secx.proc.memory": "Memory",

@@ -1,4 +1,5 @@
 import si from 'systeminformation';
+import path from 'node:path';
 import cp from 'node:child_process';
 import Logger from './LoggerService.js';
 import { runPowerShell as runPowerShellShared } from './PowerShellRunner.js';
@@ -184,7 +185,7 @@ class DeepHardwareService {
       // Only spawn nvidia-smi when an NVIDIA adapter is actually present.
       if (gpus.some((g) => /nvidia/i.test(String(g.vendor)))) try {
         const smiRes = await new Promise((res) => {
-          cp.exec('nvidia-smi -q -x', { windowsHide: true, timeout: 3000 }, (err, stdout) => {
+          cp.execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe'), ['-q', '-x'], { windowsHide: true, timeout: 3000 }, (err, stdout) => {
             res({ err, stdout });
           });
         });

@@ -865,7 +865,7 @@ export default function AutoClicker() {
             <div className="px-4 py-3">
               <dt className="text-[11.5px] text-zinc-500">{t('autoclicker.hotkeyTitle', 'Atalho Global')}</dt>
               <dd className="mt-1.5 flex items-baseline gap-2">
-                <kbd className="font-mono text-[20px] leading-none text-zinc-50">{hotkey || '—'}</kbd>
+                <kbd className="font-mono text-[20px] leading-none text-zinc-50">{hotkey || '--'}</kbd>
                 <span className="text-[12px] text-zinc-500">{t('autoclicker.hotkeyToggle', '(Liga / Desliga)')}</span>
               </dd>
               <dd className="mt-1.5 text-[11px] text-zinc-600">{t('autoclicker.hotkeyDesc', 'Funciona dentro de qualquer jogo ou app')}</dd>
@@ -1124,7 +1124,7 @@ export default function AutoClicker() {
                   ? `Ciclo ${macro.loop}/${macroContinuous ? '∞' : macro.totalLoops}`
                   : 'Aguardando'}
               </dd>
-              <dd className="mt-1.5 text-[11px] text-zinc-600">Atalho rápido: {playHotkey || '—'} · Emergência: Pause</dd>
+              <dd className="mt-1.5 text-[11px] text-zinc-600">Atalho rápido: {playHotkey || '--'} · Emergência: Pause</dd>
             </div>
           </dl>
 

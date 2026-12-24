@@ -18,7 +18,7 @@ class VisualsEngine {
 
   async revertVisualEffects() {
     if (process.platform !== 'win32') return { ok: false, error: 'Only Windows supported' };
-    const res = await DeepTweaksEngine.revertTweaks([GROUP_ID]);
+    const res = await DeepTweaksEngine.revertTweaks([GROUP_ID], undefined, { exact: true });
     if (!res.ok) return { ok: false, error: res.error };
     return { ok: true, msg: 'Efeitos visuais restaurados para os valores que você tinha antes (ou padrão do Windows se não havia snapshot).' };
   }

@@ -201,7 +201,7 @@ SmartScreen parar de avisar.
 ## Arquitetura
 
 ```
-Renderer   React 19 + TypeScript + Vite + Tailwind 4, design system Frost, pt-BR / en-US
+Renderer   React 19 + TypeScript + Vite + Tailwind 4, design system Eclipse, pt-BR / en-US
    |  contextBridge (electron/preload.js)
 Main       Electron 41 (ESM): handlers IPC -> serviços (engines do otimizador, HAL, downloads, segurança)
    |  processos filhos, JSON por stdin/stdout
@@ -272,6 +272,9 @@ O DarkHub Suite faz parte do [DarkHub](https://darkhub.ink/), um conjunto de ser
 | [Susuya](https://darkhub.ink/susuya/) | Compartilhe arquivos de até 600MB, apagados automaticamente depois de 1 hora |
 | [LuLuFlix](https://darkhub.ink/luluflix/) | Servidor de streaming Jellyfin com filmes, séries e animes |
 | [Kakugan](https://kakugan.darkhub.ink/) | Farm de horas e cartas da Steam 24/7 no ArchiSteamFarm (pago) |
+| [Anteiku](https://anteiku.darkhub.ink/) | Hospedagem 24/7 para bots do Discord, cada um no próprio container (pago) |
+| [RizeTune](https://github.com/Pokeralho/RizeTune) | Player de música sem anúncios: no PC, no celular ou no seu servidor |
+| [Kalkan-RS](https://github.com/Pokeralho/kalkan-rs) | Painel leve para o display do water cooler Kalkan Aura LCD 240 |
 
 
 ## Licença

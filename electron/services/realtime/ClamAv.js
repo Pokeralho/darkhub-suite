@@ -136,7 +136,9 @@ export class ClamAv {
     try { await this.#secure() } catch (e) { return { ok: false, error: String(e?.message ?? e) } }
     fs.writeFileSync(this.conf, freshclamConf(this.db))
     const r = await run(freshclam, [`--config-file=${this.conf}`, `--datadir=${this.db}`], { timeoutMs: 30 * 60000 })
-    return r.code === 0 || this.hasDatabase() ? { ok: true } : { ok: false, error: (r.stderr || r.stdout).trim().slice(-300) }
+    if (r.code === 0) return { ok: true } // freshclam: 0 = updated or already up to date
+    // stale: the signatures from the last good update are still there and still used
+    return { ok: false, error: (r.stderr || r.stdout).trim().slice(-300) || `freshclam exit ${r.code}`, stale: this.hasDatabase() }
   }
 
   /** Scans files in one run. Resolves {detections:[{file, signature}]} or {error}. */

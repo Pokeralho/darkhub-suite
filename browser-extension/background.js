@@ -236,7 +236,9 @@ async function fetchCredentials(url, topUrl, entryId) {
 async function badge(tabId, text) {
   try {
     await api.action.setBadgeText({ tabId, text })
-    if (text) await api.action.setBadgeBackgroundColor({ tabId, color: '#2563eb' })
+    if (!text) return
+    await api.action.setBadgeBackgroundColor({ tabId, color: '#efe5d0' })
+    await api.action.setBadgeTextColor?.({ tabId, color: '#0c0b0a' })
   } catch {}
 }
 

@@ -58,7 +58,7 @@
       lctx.moveTo(v, 0); lctx.lineTo(v, lcv.height); lctx.moveTo(0, v); lctx.lineTo(lcv.width, v)
     }
     lctx.stroke()
-    lctx.strokeStyle = '#8fd3f4'
+    lctx.strokeStyle = '#efe5d0'
     lctx.lineWidth = Math.max(1, ratio)
     lctx.strokeRect(half * cell + 0.5, half * cell + 0.5, cell - 1, cell - 1)
     linfo.textContent = 'x ' + px + '  y ' + py + (box && start ? '   ' + Math.round(box.w * ratio) + ' × ' + Math.round(box.h * ratio) : '')

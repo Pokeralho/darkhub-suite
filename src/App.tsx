@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import Layout from './layouts/MainLayout';
-import { I18nProvider } from './i18n/I18nProvider';
+import { I18nProvider, useI18n } from './i18n/I18nProvider';
+import { startActivityLog } from './hooks/useRecentActivity';
 import UpdaterOverlay from './components/UpdaterOverlay';
 import HubApproval from './components/hub/HubApproval';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -61,9 +62,11 @@ const DarkOSCenter = lazy(() => import('./pages/DarkOSCenter'));
 const DriverCenter = lazy(() => import('./pages/DriverCenter'));
 const PowerShellTools = lazy(withNamespace('psTools', () => import('./pages/PowerShellTools')));
 
-const PageLoading = () => (
+const PageLoading = () => {
+  const { t } = useI18n();
+  return (
   // Skeleton shaped like a page header + content (no spinner): the layout does not jump when the chunk lands.
-  <div role="status" aria-live="polite" aria-label="Carregando" className="space-y-6 animate-pulse motion-reduce:animate-none">
+  <div role="status" aria-live="polite" aria-label={t('common.loading', 'Carregando...')} className="space-y-6 animate-pulse motion-reduce:animate-none">
     <div className="space-y-2">
       <div className="h-5 w-48 rounded bg-zinc-900" />
       <div className="h-3 w-80 max-w-full rounded bg-zinc-900/70" />
@@ -74,7 +77,8 @@ const PageLoading = () => (
     </div>
     <div className="h-40 rounded-lg bg-zinc-900/50" />
   </div>
-);
+  );
+};
 
 const App = () => {
   const [currentPage, setCurrentPage] = useState(pageFromHash);
@@ -82,6 +86,9 @@ const App = () => {
   useEffect(() => {
     if (window.location.hash.replace(/^#/, '') !== currentPage) window.history.replaceState(null, '', `#${currentPage}`);
   }, [currentPage]);
+
+  // games opened and closed are recorded on every screen, not only while the Dashboard is open
+  useEffect(() => startActivityLog(), []);
 
   // screenshot shutter sound, wherever the user is (the window may be in the tray)
   useEffect(() => window.darkhub?.share?.onEvent?.((m: any) => { if (m?.type === 'screenshot' && m.sound) void import('./lib/shutterSound').then((x) => x.playShutter()); }), []);

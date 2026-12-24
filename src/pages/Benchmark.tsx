@@ -7,7 +7,7 @@ import type { BenchRun } from '../global';
 type CompareResult = Awaited<ReturnType<NonNullable<typeof window.darkhub>['bench']['compare']>>;
 
 const METRIC_ORDER = ['cpuSingle', 'cpuMulti', 'memBandwidth', 'memLatency', 'timerJitterAvg', 'timerJitterP99', 'diskSeqWrite', 'disk4kSyncWrite'];
-const fmt = (v: number | null | undefined) => (v == null ? '—' : v >= 1000 ? Math.round(v).toLocaleString() : v >= 100 ? v.toFixed(0) : v.toFixed(1));
+const fmt = (v: number | null | undefined) => (v == null ? '--' : v >= 1000 ? Math.round(v).toLocaleString() : v >= 100 ? v.toFixed(0) : v.toFixed(1));
 
 export default function Benchmark() {
   const { t } = useI18n();
@@ -123,12 +123,12 @@ export default function Benchmark() {
             <h2 className="dh-section-title">{t('bench.compare', 'Comparar')}</h2>
             <label className="flex items-center gap-2 text-[12.5px] text-zinc-400">{t('bench.before', 'Antes')}
               <select className="dh-input max-w-xs" value={before} onChange={(e) => setBefore(e.target.value)}>
-                <option value="">—</option>{runs.map((r) => <option key={r.id} value={r.id}>{runLabel(r)}</option>)}
+                <option value="">--</option>{runs.map((r) => <option key={r.id} value={r.id}>{runLabel(r)}</option>)}
               </select>
             </label>
             <label className="flex items-center gap-2 text-[12.5px] text-zinc-400">{t('bench.after', 'Depois')}
               <select className="dh-input max-w-xs" value={after} onChange={(e) => setAfter(e.target.value)}>
-                <option value="">—</option>{runs.map((r) => <option key={r.id} value={r.id}>{runLabel(r)}</option>)}
+                <option value="">--</option>{runs.map((r) => <option key={r.id} value={r.id}>{runLabel(r)}</option>)}
               </select>
             </label>
           </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Check, ChevronRight, Copy, Download, Eye, EyeOff, KeyRound, Lock, Plus, RefreshCw, Search, ShieldCheck, Trash2, Unlock, Upload } from '../components/icons'
+import { AlertTriangle, Check, ChevronRight, Copy, Download, Edit3, Eye, EyeOff, KeyRound, Lock, Plus, RefreshCw, Search, ShieldCheck, Trash2, Unlock, Upload } from '../components/icons'
 import PageHeader from '../components/ui/PageHeader'
 import { useI18n } from '../i18n/I18nProvider'
 import { HelpTip } from '../components/HelpTip'
@@ -128,6 +128,9 @@ export default function PasswordManager() {
   const [password, setPassword] = useState('')
   const [notes, setNotes] = useState('')
 
+  // null = the form adds a new credential
+  const [editingId, setEditingId] = useState<string | null>(null)
+
   const [visibleId, setVisibleId] = useState<string | null>(null)
   const [visiblePassword, setVisiblePassword] = useState<string>('')
 
@@ -161,10 +164,42 @@ export default function PasswordManager() {
       if (res?.ok) setEntries(res.entries ?? [])
     } catch {
       // vault auto-locked in the main process: resync the UI state
-      setEntries([])
-      await refreshStatus()
+      await showAsLocked()
     }
   }
+
+  const resetForm = () => {
+    setEditingId(null)
+    setSite('')
+    setUsername('')
+    setPassword('')
+    setNotes('')
+    setGenResult('')
+  }
+
+  const showAsLocked = async () => {
+    setEntries([])
+    setVisibleId(null)
+    setVisiblePassword('')
+    resetForm()
+    await refreshStatus()
+  }
+
+  const fail = (err: any) => {
+    const message = err?.message ?? String(err)
+    if (/Vault is locked/i.test(message)) {
+      setError(t('passwords.autoLocked'))
+      void showAsLocked()
+      return
+    }
+    setError(message)
+  }
+
+  // The vault can be locked from outside this screen (idle timer, browser extension, import).
+  useEffect(() => window.darkhub?.vault?.onLocked?.((info) => {
+    if (info?.reason === 'idle') setError(t('passwords.autoLocked'))
+    void showAsLocked()
+  }), [t])
 
   // Never keep a revealed password on screen indefinitely.
   useEffect(() => {
@@ -177,7 +212,13 @@ export default function PasswordManager() {
   }, [visibleId])
 
   useEffect(() => {
-    refreshStatus()
+    void (async () => {
+      // versions before 0.10 kept the auto-lock choice only here: hand it to the main process once
+      const old = localStorage.getItem('darkhub.vault.autoLockMin')
+      const s = await window.darkhub?.vault?.status?.().catch(() => null)
+      if (s?.autoLockSaved === false && old !== null) await window.darkhub.vault.setAutoLockMinutes(Number(old)).catch(() => {})
+      await refreshStatus()
+    })()
   }, [])
 
   useEffect(() => {
@@ -212,7 +253,7 @@ export default function PasswordManager() {
       await refreshStatus()
       await refreshEntries()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -232,7 +273,7 @@ export default function PasswordManager() {
       await refreshStatus()
       await refreshEntries()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -252,7 +293,7 @@ export default function PasswordManager() {
       await refreshStatus()
       await refreshEntries()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -283,7 +324,7 @@ export default function PasswordManager() {
       if (Array.isArray(res.recoveryWords)) setRecoveryWordsShown(res.recoveryWords)
       await refreshStatus()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -295,43 +336,54 @@ export default function PasswordManager() {
     setBusy(true)
     try {
       await window.darkhub.vault.lock()
-      setEntries([])
-      setVisibleId(null)
-      setVisiblePassword('')
-      await refreshStatus()
+      await showAsLocked()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
   }
 
-  const handleAdd = async () => {
+  const startEdit = (entry: VaultEntry) => {
+    setError(null)
+    setEditingId(entry.id)
+    setSite(entry.site)
+    setUsername(entry.username)
+    setPassword('')
+    setNotes(entry.notes ?? '')
+    document.getElementById('vault-site')?.focus()
+  }
+
+  const handleSave = async () => {
     setError(null)
     if (!window.darkhub?.vault) return
-    if (!site.trim() || !username.trim() || !password) return
+    if (!site.trim() || !username.trim() || (!password && !editingId)) return
     setBusy(true)
     try {
-      const res = await window.darkhub.vault.add({ site, username, password, notes })
+      const res = editingId
+        ? await window.darkhub.vault.update({ id: editingId, site, username, notes, ...(password ? { password } : {}) })
+        : await window.darkhub.vault.add({ site, username, password, notes })
       if (!res?.ok) {
         setError(res?.error ?? t('passwords.errSave'))
         return
       }
-      setSite('')
-      setUsername('')
-      setPassword('')
-      setNotes('')
+      if (visibleId === editingId) {
+        setVisibleId(null)
+        setVisiblePassword('')
+      }
+      resetForm()
       await refreshEntries()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
   }
 
-  const handleRemove = async (id: string) => {
+  const handleRemove = async ({ id, site: name, username: user }: VaultEntry) => {
     setError(null)
     if (!window.darkhub?.vault) return
+    if (!confirm(t('passwords.confirmDelete').replace('{site}', () => name).replace('{user}', () => user))) return
     setBusy(true)
     try {
       const res = await window.darkhub.vault.remove({ id })
@@ -343,9 +395,10 @@ export default function PasswordManager() {
         setVisibleId(null)
         setVisiblePassword('')
       }
+      if (editingId === id) resetForm()
       await refreshEntries()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -369,7 +422,7 @@ export default function PasswordManager() {
       setVisibleId(id)
       setVisiblePassword(res.password ?? '')
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -383,7 +436,7 @@ export default function PasswordManager() {
       const res = await window.darkhub.vault.copyPassword({ id })
       if (!res?.ok) setError(res?.error ?? t('passwords.errCopy'))
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -400,7 +453,7 @@ export default function PasswordManager() {
       const res = await window.darkhub.vault.export({ targetPath })
       if (!res?.ok) setError(res?.error ?? t('passwords.errExport'))
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -421,7 +474,7 @@ export default function PasswordManager() {
       if (!res?.ok) setError(res?.error ?? t('passwords.errImport'))
       await refreshStatus()
     } catch (err: any) {
-      setError(err?.message ?? String(err))
+      fail(err)
     } finally {
       setBusy(false)
     }
@@ -542,7 +595,7 @@ export default function PasswordManager() {
       {showInit ? (
         <section className="mx-auto max-w-sm pt-8 pb-12">
           <ShieldCheck size={20} className="text-zinc-400" />
-          <h2 className="mt-5 flex items-center gap-1.5 text-[17px] font-semibold tracking-[-0.015em] text-zinc-50">
+          <h2 className="mt-5 flex items-center gap-1.5 text-[17px] font-semibold tracking-[-0.006em] text-zinc-50">
             {t('passwords.initTitle')}
             <HelpTip
               title="Criar cofre"
@@ -593,7 +646,7 @@ export default function PasswordManager() {
       {showLocked ? (
         <section className="mx-auto max-w-sm pt-8 pb-12">
           <Lock size={20} className="text-zinc-400" />
-          <h2 className="mt-5 flex items-center gap-1.5 text-[17px] font-semibold tracking-[-0.015em] text-zinc-50">
+          <h2 className="mt-5 flex items-center gap-1.5 text-[17px] font-semibold tracking-[-0.006em] text-zinc-50">
             {t('passwords.unlockTitle')}
             <HelpTip
               title="Desbloquear cofre"
@@ -740,10 +793,14 @@ export default function PasswordManager() {
                     const revealed = visibleId === entry.id
                     return (
                       <tr key={entry.id} className="group hover:bg-zinc-900/50 transition-colors">
-                        <td className="py-2.5 pr-4 font-medium text-zinc-100 max-w-[200px] truncate" title={entry.site}>{entry.site}</td>
+                        <td className="py-2.5 pr-4 font-medium text-zinc-100 max-w-[200px] truncate" title={entry.site}>
+                          {entry.site}
+                          {entry.notes && !revealed ? <span className="block text-[11px] font-normal text-zinc-500">{t('passwords.hasNotes')}</span> : null}
+                        </td>
                         <td className="py-2.5 pr-4 text-zinc-400 max-w-[200px] truncate" title={entry.username}>{entry.username}</td>
                         <td className={`py-2.5 pr-4 font-mono text-[12.5px] ${revealed ? 'text-zinc-50 select-all break-all' : 'text-zinc-600 tracking-[0.15em]'}`}>
                           {revealed ? visiblePassword : '••••••••••••'}
+                          {revealed && entry.notes ? <span className="mt-1 block font-sans text-[12px] text-zinc-400 whitespace-pre-wrap">{entry.notes}</span> : null}
                         </td>
                         <td className="py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-0.5">
@@ -766,7 +823,16 @@ export default function PasswordManager() {
                               <Copy size={16} />
                             </button>
                             <button
-                              onClick={() => handleRemove(entry.id)}
+                              onClick={() => startEdit(entry)}
+                              disabled={busy}
+                              className={iconBtn}
+                              title={t('passwords.edit')}
+                              aria-label={t('passwords.edit')}
+                            >
+                              <Edit3 size={16} />
+                            </button>
+                            <button
+                              onClick={() => handleRemove(entry)}
                               disabled={busy}
                               className={`${iconBtn} hover:!text-red-300 hover:!bg-red-500/10`}
                               title={t('passwords.delete')}
@@ -799,7 +865,7 @@ export default function PasswordManager() {
 
           <aside className="dh-card p-5 space-y-5 lg:sticky lg:top-4">
             <div className="flex items-center gap-1.5">
-              <h2 className="dh-section-title">{t('passwords.addTitle')}</h2>
+              <h2 className="dh-section-title">{editingId ? t('passwords.editTitle') : t('passwords.addTitle')}</h2>
               <HelpTip
                 title="Nova credencial"
                 description="Salva site, usuário, senha e notas no cofre criptografado."
@@ -844,7 +910,7 @@ export default function PasswordManager() {
                   spellCheck={false}
                   className="dh-input w-full font-mono"
                 />
-                {password ? <StrengthMeter value={password} /> : null}
+                {password ? <StrengthMeter value={password} /> : editingId ? <p className="dh-help mt-1">{t('passwords.keepPassword')}</p> : null}
               </div>
               <div>
                 <label htmlFor="vault-notes" className="dh-label block mb-1.5">{t('passwords.notes')}</label>
@@ -887,13 +953,16 @@ export default function PasswordManager() {
             </details>
 
             <button
-              onClick={handleAdd}
-              disabled={busy || !site.trim() || !username.trim() || !password}
+              onClick={handleSave}
+              disabled={busy || !site.trim() || !username.trim() || (!password && !editingId)}
               className="dh-btn dh-btn-primary w-full"
             >
-              <Plus size={14} />
-              <span>{t('passwords.save')}</span>
+              {editingId ? <Check size={14} /> : <Plus size={14} />}
+              <span>{editingId ? t('passwords.saveChanges') : t('passwords.save')}</span>
             </button>
+            {editingId ? (
+              <button onClick={resetForm} disabled={busy} className="dh-btn dh-btn-ghost w-full !mt-2">{t('passwords.cancelEdit')}</button>
+            ) : null}
           </aside>
         </div>
       ) : null}

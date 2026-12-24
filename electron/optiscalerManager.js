@@ -510,7 +510,11 @@ async function buildAnalysis(app, payload = {}) {
     : SUPPORTED_LOADERS.find((x) => x.toLowerCase() === preferredLoader) || autoLoader.loader
   const upscaler = normalizeChoice(payload?.upscaler ?? game?.optiscaler?.upscaler, ['auto', 'fsr22', 'fsr31', 'fsr4', 'fsr4_rdna3', 'fsr4_rdna2', 'xess', 'dlss'], 'auto')
   const inputApi = normalizeChoice(payload?.inputApi ?? game?.optiscaler?.inputApi, ['auto', 'dlss', 'xess', 'fsr'], 'auto')
-  const resolvedInputApi = inputApi === 'auto' ? chooseInputApi(detected) : inputApi
+  const manifest = await readJsonIfExists(path.join(targetDir, MANIFEST_FILE))
+  const previous = manifest?.optiscaler ?? {}
+  // Once installed, OptiScaler's own FSR/XeSS DLLs sit in the game folder and look like the game's: what was detected
+  // before the install is the reliable answer.
+  const resolvedInputApi = inputApi !== 'auto' ? inputApi : normalizeChoice(previous.inputApi, ['auto', 'dlss', 'xess', 'fsr'], chooseInputApi(detected))
   const isFsr4Mode = upscaler === 'fsr4' || upscaler === 'fsr4_rdna3' || upscaler === 'fsr4_rdna2'
   const hasNativeAgility = (await exists(path.join(targetDir, 'D3D12'))) ||
                            (await exists(path.join(targetDir, 'D3D12Core.dll')))
@@ -521,7 +525,6 @@ async function buildAnalysis(app, payload = {}) {
   } else if (includeAgilitySdk) {
     notes.push('D3D12_Optiscaler sera instalado para o modo Agility SDK.')
   }
-  const manifest = await readJsonIfExists(path.join(targetDir, MANIFEST_FILE))
   const selectedLoaderConflict = installed.conflicts.find((x) => x.file.toLowerCase() === requestedLoader.toLowerCase()) || null
   const legacyConflicts = []
 
@@ -564,9 +567,9 @@ async function buildAnalysis(app, payload = {}) {
   }
   if (selectedLoaderConflict) notes.push(`${requestedLoader} ja existe e nao parece ser OptiScaler. A aplicacao fara backup antes de sobrescrever.`)
 
-  const frameGen = normalizeChoice(payload?.frameGen ?? game?.optiscaler?.frameGen, ['off', 'fsrfg', 'xefg'], 'off')
+  const frameGen = normalizeChoice(payload?.frameGen ?? game?.optiscaler?.frameGen ?? previous.frameGen, ['off', 'fsrfg', 'xefg'], 'off')
   // the game's own frame generation is the best FG source; without one, OptiScaler derives it from the upscaler
-  const fgInput = detected.hasDlssFg ? 'dlssg' : detected.hasFsrFg ? 'fsrfg' : 'upscaler'
+  const fgInput = detected.hasDlssFg ? 'dlssg' : normalizeChoice(previous.fgInput, ['dlssg', 'fsrfg', 'upscaler'], detected.hasFsrFg ? 'fsrfg' : 'upscaler')
   if (frameGen !== 'off' && fgInput === 'upscaler') notes.push('Frame generation a partir do upscaler: o jogo nao tem FG proprio, entao o HUD pode piscar em alguns jogos (Hudfix no menu do OptiScaler, tecla Insert).')
   if (frameGen === 'xefg' && gpu.vendor !== 'intel') notes.push('XeFG precisa do fakenvapi em GPUs NVIDIA/AMD; o FSR FG e a opcao mais compativel.')
   const iniPatch = buildIniPatch({ upscaler, inputApi: resolvedInputApi, gpu, includeAgilitySdk, frameGen, fgInput })
@@ -891,7 +894,6 @@ async function applyOptiScaler(app, getLibraryStore, payload = {}) {
     }, null, 2), 'utf8')
 
     const gameId = analysis.game.id
-    const applyOnLaunch = Boolean(payload?.applyOnLaunch)
     // Files are fully installed at this point: a library-store failure must not
     // trigger the rollback below.
     if (gameId && getLibraryStore) try {
@@ -912,11 +914,13 @@ async function applyOptiScaler(app, getLibraryStore, payload = {}) {
         optiscaler: {
           ...(game.optiscaler ?? {}),
           enabled: true,
-          applyOnLaunch,
+          // the OptiScaler page does not send this: keep what the user chose in the library
+          applyOnLaunch: Boolean(payload?.applyOnLaunch ?? game.optiscaler?.applyOnLaunch),
           targetDir,
           loader: analysis.choices.loader,
           upscaler: analysis.choices.upscaler,
           inputApi: analysis.choices.resolvedInputApi,
+          frameGen: analysis.frameGen.mode,
           includeAgilitySdk: analysis.choices.includeAgilitySdk,
           sourceVersion: analysis.source.version,
           lastInstalledAt: Date.now()

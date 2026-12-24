@@ -67,6 +67,8 @@ describe('installUpdate', () => {
       expect(await p).toEqual({ ok: true });
       await vi.advanceTimersByTimeAsync(600);
       expect(quit).toHaveBeenCalledTimes(1);
+      // /S alone installs in silence and leaves the app closed
+      expect((spawnMock.mock.calls[0] as unknown[])[1]).toEqual(['/S', '--updated', '--force-run']);
     } finally { vi.useRealTimers(); }
   });
 

@@ -1,6 +1,7 @@
 import cp from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import Logger from '../../services/LoggerService.js';
+import { silenceWatchdog } from './silenceWatchdog.js';
 import { encodePowerShellScript } from '../../services/PowerShellRunner.js';
 
 class SlowSensorDaemon extends EventEmitter {
@@ -153,7 +154,10 @@ class SlowSensorDaemon extends EventEmitter {
     // decode as a stream: a multibyte UTF-8 char split across chunks must not become U+FFFD
     this.process.stdout.setEncoding?.('utf8');
     this.process.stderr.setEncoding?.('utf8');
+    // it reports the drives every 30 s; Windows can take minutes on a disk that is waking up
+    const alive = silenceWatchdog(this.process, 300000, () => Logger.warn('SlowSensorDaemon', 'sem leituras há 5 min: reiniciando'));
     this.process.stdout.on('data', (data) => {
+      alive();
       this.buffer += data.toString('utf8');
       const chunks = this.buffer.split('\n');
       this.buffer = chunks.pop();

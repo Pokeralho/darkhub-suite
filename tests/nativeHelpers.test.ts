@@ -45,6 +45,12 @@ function inject(mode: string) {
   return { dll, r: JSON.parse(out.trim()) }
 }
 
+describe.skipIf(!canRun)('FrameLimiter target rules', () => {
+  it('enters games and library entries only, never system programs, launchers or VAC games', () => {
+    expect(execFileSync(path.join(dir, 'FrameLimiterHarness.exe'), ['--rules'], { encoding: 'utf8', windowsHide: true }).trim()).toBe('bad: 0')
+  })
+})
+
 describe.skipIf(!canRun)('FrameLimiter x86 helper (fake helper)', () => {
   it('success: parses the helper JSON and passes pid / creation time / dll', () => {
     const { r } = inject('ok')

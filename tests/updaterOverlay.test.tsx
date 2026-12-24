@@ -57,6 +57,19 @@ describe('UpdaterOverlay', () => {
     expect(off).not.toHaveBeenCalled()
   })
 
+  it('shows why the installer did not open instead of doing nothing', async () => {
+    const { api, emit } = mockUpdater()
+    api.install.mockResolvedValue({ ok: false, error: 'installer hash mismatch' })
+    renderIt()
+    await act(async () => { await vi.advanceTimersByTimeAsync(UPDATER_INIT_DELAY_MS + 10) })
+    emit({ type: 'available', info: { version: '9.9.9' } })
+    emit({ type: 'downloaded', info: { version: '9.9.9' } })
+    const buttons = screen.getAllByRole('button')
+    await act(async () => { buttons[buttons.length - 1].click() })
+    expect(api.install).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(/installer hash mismatch/)).toBeTruthy()
+  })
+
   it('is a translated modal dialog that Escape closes', async () => {
     const { emit } = mockUpdater()
     renderIt()

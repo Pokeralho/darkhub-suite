@@ -137,7 +137,11 @@ export default function UpdaterOverlay() {
   const handleApplyInstall = async () => {
     try {
       if (window.darkhub?.updater) {
-        await window.darkhub.updater.install();
+        const res = await window.darkhub.updater.install();
+        if (res && res.ok === false) {
+          setErrorMsg(res.error || t('updater.err.install', 'Não foi possível abrir o instalador.'));
+          setStage('error');
+        }
       }
     } catch (e: any) {
       setErrorMsg(e.message);
@@ -187,7 +191,7 @@ export default function UpdaterOverlay() {
               <DarkHubMark size={20} className="text-zinc-100 shrink-0 mt-0.5" />
             )}
             <div className="min-w-0">
-              <h2 id="dh-updater-title" className="text-[15px] font-semibold text-zinc-50 tracking-[-0.01em]">
+              <h2 id="dh-updater-title" className="text-[15px] font-semibold text-zinc-50 tracking-[-0.002em]">
                 {stage === 'downloaded'
                   ? t('updater.title.ready', 'Atualização pronta para instalar')
                   : stage === 'verifying'

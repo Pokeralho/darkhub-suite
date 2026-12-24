@@ -2,7 +2,7 @@
 //! as data only: no command in it is ever run, registry keys (RegKey) are ignored, and every FileKey is
 //! expanded and checked by `safety::Env::check_rule` before it becomes a cleanable rule.
 //! The built-in targets are written in the same format, so one code path handles both.
-use crate::safety::{is_protected_pattern, norm, Env};
+use crate::safety::{is_personal_rule, is_protected_pattern, norm, Env};
 use crate::util::{has_wild, wild_match};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ FileKey1=%WinDir%\SoftwareDistribution\Download|*.*|RECURSE
 [Despejos de memória]
 DhId=crash-dumps
 Section=Windows
+Warning=Eles ajudam a descobrir a causa de travamentos e telas azuis: apague só se não estiver investigando um problema.
 FileKey1=%WinDir%\Minidump|*.dmp
 FileKey2=%LocalAppData%\CrashDumps|*.dmp
 FileKey3=%WinDir%\LiveKernelReports|*.dmp|RECURSE
@@ -132,9 +133,14 @@ impl Target {
         })
     }
 
+    /// It aims at cookies, history or sessions. A broad rule may still find some: the scan counts those.
+    pub fn personal(&self) -> bool {
+        self.source == "winapp2" && self.rules.iter().any(|r| is_personal_rule(&r.dir, &r.patterns))
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
-            "id": self.id, "name": self.name, "category": self.category, "source": self.source, "warning": self.warning,
+            "id": self.id, "name": self.name, "category": self.category, "source": self.source, "warning": self.warning, "personal": self.personal(),
             "rules": self.rules.iter().map(|r| json!({
                 "dir": r.dir.to_string_lossy(), "patterns": r.patterns, "recurse": r.recurse, "remove_self": r.remove_self,
             })).collect::<Vec<_>>(),

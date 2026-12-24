@@ -13,6 +13,14 @@ pub trait BlockDevice: Send {
     /// Writes at `off`. Both must be sector-aligned.
     fn write_at(&mut self, off: u64, buf: &[u8]) -> io::Result<()>;
     fn flush(&mut self) -> io::Result<()>;
+    /// Model, serial and size of a physical disk: its number may pass to another one when disks come and go.
+    fn identity(&self) -> Option<String> {
+        None
+    }
+    /// After a read error: false when the whole device went away.
+    fn alive(&mut self) -> bool {
+        true
+    }
     fn total_sectors(&self) -> u64 {
         self.size() / self.sector_size() as u64
     }
@@ -34,10 +42,11 @@ impl FileDevice {
         Ok(Self { file, size, sector })
     }
 
-    /// Creates (or truncates) an image file of `size` bytes for writing.
+    /// Creates an image file of `size` bytes for writing, or reuses one whose whole content will be replaced.
+    /// An older image is only touched once the new size is known to fit.
     pub fn create(path: &str, size: u64, sector: u32) -> io::Result<Self> {
         refuse_raw_device(path)?;
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         regular_file_len(&file)?;
         file.set_len(size)?;
         Ok(Self { file, size, sector })
@@ -172,6 +181,9 @@ impl BlockDevice for FileDevice {
     fn flush(&mut self) -> io::Result<()> {
         self.file.sync_all()
     }
+    fn alive(&mut self) -> bool {
+        self.file.metadata().is_ok()
+    }
 }
 
 /// Reads `count` sectors starting at `lba`.
@@ -235,9 +247,13 @@ impl Target {
     }
 }
 
+fn image_sector(path: &str) -> u32 {
+    FileDevice::open(path, false, 512).and_then(|mut d| crate::parts::image_sector(&mut d)).unwrap_or(512) // opening it again reports the error
+}
+
 pub fn open_target(t: &Target, write: bool, sector_override: Option<u32>) -> io::Result<Box<dyn BlockDevice>> {
     match t {
-        Target::Image(p) => Ok(Box::new(FileDevice::open(p, write, sector_override.unwrap_or(512))?)),
+        Target::Image(p) => Ok(Box::new(FileDevice::open(p, write, sector_override.unwrap_or_else(|| image_sector(p)))?)),
         #[cfg(windows)]
         Target::Disk(n) => Ok(Box::new(crate::win::PhysicalDisk::open(*n, write)?)),
         #[cfg(not(windows))]

@@ -14,7 +14,7 @@ function Row({ label, value, unit, est, title }: { label: string; value: string 
   return (
     <li className="flex justify-between gap-3" title={title}>
       <span className="text-zinc-400">{label}{est ? <span className="text-amber-300/80">*</span> : null}</span>
-      <span className="font-mono text-zinc-200 text-right">{value ?? <span className="text-zinc-600">—</span>}{value != null && unit ? <span className="text-zinc-500"> {unit}</span> : null}</span>
+      <span className="font-mono text-zinc-200 text-right">{value ?? <span className="text-zinc-600">--</span>}{value != null && unit ? <span className="text-zinc-500"> {unit}</span> : null}</span>
     </li>
   );
 }
@@ -35,7 +35,7 @@ const isLowRail = (v: number | null | undefined) => v != null && v >= 6 && v < R
 /** GPU input power per connector (NVAPI power monitor): measured, so no *. Not sensed: a dash and why. */
 export function RailRows({ gpu }: { gpu: OverlayHw['gpu'] | null | undefined }) {
   const { t } = useI18n();
-  const dash = <span className="text-zinc-600">—</span>;
+  const dash = <span className="text-zinc-600">--</span>;
   const val = (x: number | null | undefined, d: number, unit: string, cls = '') => (x == null || !Number.isFinite(x) ? dash : <span className={cls}>{x.toFixed(d)}<span className="text-zinc-500"> {unit}</span></span>);
   const rails = gpu?.railsState === 'ok' && gpu.rails?.length ? gpu.rails : null;
   if (!rails) {
@@ -151,8 +151,8 @@ export default function PowerPanel({ cpuLoad }: { cpuLoad?: number | null }) {
   const cpuVal = (v: number | null | undefined, d = 0) => (needs && v == null ? needs : f(v, d));
   const sys = d.system;
   const cal = d.calibration;
-  const money = (x: number | null | undefined) => (x == null ? '—' : `R$ ${x.toFixed(2)}`);
-  const kwh = (x: number | null | undefined) => (x == null ? '—' : x.toFixed(1));
+  const money = (x: number | null | undefined) => (x == null ? '--' : `R$ ${x.toFixed(2)}`);
+  const kwh = (x: number | null | undefined) => (x == null ? '--' : x.toFixed(1));
   const limiters = nv?.throttle ? nv.throttle.filter((k) => k !== 'idle' && k !== 'appClocks') : null;
   const scen: [string, string, OverlayCost | null][] = [
     ['GPU', 'gpu', d.cost.gpu], ['CPU+GPU', 'cpuGpu', d.cost.cpuGpu], [t('pwr.withExtra', 'CPU+GPU+adicionais'), 'withExtra', d.cost.withExtra], [t('pwr.wall', 'Tomada (AC)'), 'wall', d.cost.wall]
@@ -163,7 +163,7 @@ export default function PowerPanel({ cpuLoad }: { cpuLoad?: number | null }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 max-w-[75ch]">
           <h2 className="dh-section-title">{t('pwr.title', 'Consumo, eficiência e custo')}</h2>
-          <p className="mt-1 dh-help">{t('pwr.help', 'Leituras diretas da GPU, CPU e RAM, e estimativas de fonte e custo. O que tem * é estimado ou derivado; o que a placa ou o driver não expõe aparece como — (nunca zero).')}</p>
+          <p className="mt-1 dh-help">{t('pwr.help', 'Leituras diretas da GPU, CPU e RAM, e estimativas de fonte e custo. O que tem * é estimado ou derivado; o que a placa ou o driver não expõe aparece como "--" (nunca zero).')}</p>
         </div>
         <button type="button" className="dh-btn dh-btn-ghost dh-btn-sm shrink-0" onClick={() => void api()?.resetEnergy().then((x) => x?.ok && setP(x))} title={t('pwr.resetHelp', 'Zera a energia acumulada (kJ) e a média da sessão')}>
           <RefreshCw size={13} />{t('pwr.reset', 'Zerar energia')}
@@ -196,7 +196,7 @@ export default function PowerPanel({ cpuLoad }: { cpuLoad?: number | null }) {
           <Row label={t('pwr.pcieTx', 'PCIe enviando')} value={f(g?.pcieTxBps != null ? g.pcieTxBps / 1048576 : null)} unit="MB/s" />
           <Row label={t('pwr.bus', 'Carga do barramento')} value={f(g?.busLoad)} unit="%" />
           <Row label={t('pwr.videoEngine', 'Motor de vídeo')} value={f(g?.videoEngineLoad)} unit="%" />
-          <Row label={t('pwr.encDec', 'Codificador / decodificador')} value={nv?.encoderPct != null || nv?.decoderPct != null ? `${f(nv?.encoderPct) ?? '—'}% / ${f(nv?.decoderPct) ?? '—'}%` : null} />
+          <Row label={t('pwr.encDec', 'Codificador / decodificador')} value={nv?.encoderPct != null || nv?.decoderPct != null ? `${f(nv?.encoderPct) ?? '--'}% / ${f(nv?.decoderPct) ?? '--'}%` : null} />
           <Row label={t('pwr.limiters', 'Limitadores de clock')} value={limiters ? (limiters.length ? limiters.map((k) => t(`pwr.throttle.${k}`, k)).join(' · ') : t('pwr.none', 'nenhum')) : null} />
           <RailRows gpu={g} />
           <Row label={t('pwr.asic', 'Qualidade ASIC / speedo')} value={null} title={unavailable} />

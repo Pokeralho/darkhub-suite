@@ -120,7 +120,10 @@ const NetworkTools = () => {
     setDiagLog(`>>> ${label}\n`);
     try {
       const res = await fn();
-      setDiagLog(`>>> ${label}\n\n${res?.output || 'Sem saída.'}\n`);
+      const lost = Array.isArray(res?.lost) && res.lost.length
+        ? `\n${t('net.renewLost', 'Sem endereço IP depois da renovação: {list}. Confira o cabo ou o roteador e tente de novo.').replace('{list}', res.lost.join(', '))}\n`
+        : '';
+      setDiagLog(`>>> ${label}\n\n${res?.output || 'Sem saída.'}\n${lost}`);
     } catch (e: any) {
       setDiagLog(`>>> ${label}\n\nErro: ${e.message}\n`);
     } finally {
@@ -305,7 +308,7 @@ const NetworkTools = () => {
                     {label}
                     {running ? <Loader2 size={12} className="animate-spin text-blue-300" /> : null}
                   </p>
-                  <p className={`mt-2 font-mono text-[32px] leading-none tracking-[-0.02em] ${reached && !running ? 'text-zinc-50' : 'text-zinc-600'}`}>
+                  <p className={`mt-2 font-mono text-[32px] leading-none tracking-[-0.012em] ${reached && !running ? 'text-zinc-50' : 'text-zinc-600'}`}>
                     {reached && !running ? val : running ? <span className="inline-block h-7 w-16 rounded bg-zinc-900 animate-pulse align-middle" /> : '0'}
                     <span className="ml-1.5 text-[13px] text-zinc-500">{unit}</span>
                   </p>

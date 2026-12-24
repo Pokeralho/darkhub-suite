@@ -355,7 +355,12 @@ const dict: Record<string, string> = {
   "ssh.tun.remoteBind": "Endereço no servidor",
   "ssh.tun.remoteHelp": "Uma porta do servidor leva a um serviço deste PC ou da sua rede.",
   "ssh.tun.starting": "conectando...",
-  "ssh.tun.target": "Destino (visto pelo servidor)"
+  "ssh.tun.target": "Destino (visto pelo servidor)",
+  "ssh.group.deleteNamed": "Excluir o grupo {n}",
+  "ssh.host.viewList": "Ver em lista",
+  "ssh.host.viewGrid": "Ver em grade",
+  "ssh.tab.list": "Abas abertas",
+  "ssh.tab.close": "Fechar {n}"
 };
 
 export default dict;

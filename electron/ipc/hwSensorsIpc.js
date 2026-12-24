@@ -1,6 +1,9 @@
 import HwSensorsDaemon, { isPawnIoInstalled, forgetPawnIoCheck } from '../hal/collectors/HwSensorsDaemon.js'
 import { installPawnIo } from '../services/hwsensors/pawnio.js'
 import SensorBus from '../hal/collectors/SensorBus.js'
+import lhmState from '../hal/collectors/lhmState.js'
+import HardwareService from '../services/HardwareService.js'
+import { SensorRecorder } from '../services/sensors/SensorRecorder.js'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -30,7 +33,7 @@ export async function bootAdvancedSensors({ app, logger } = {}) {
 }
 
 /** `hwsensors:*`: advanced sensors (LibreHardwareMonitorLib + PawnIO driver). */
-export function registerHwSensorsIPC({ app, ipcMain, logger } = {}) {
+export function registerHwSensorsIPC({ app, ipcMain, dialog, shell, Notification, getWindow, logger } = {}) {
   if (app?.whenReady) app.whenReady().then(() => {
     const t = setTimeout(() => { bootAdvancedSensors({ app, logger }).catch((e) => logger?.warn?.('HwSensors', `boot: ${e?.message ?? e}`)) }, 4000)
     t.unref?.()
@@ -42,6 +45,37 @@ export function registerHwSensorsIPC({ app, ipcMain, logger } = {}) {
     }
   })
   const elevated = async (script, ms) => (await import('../services/optimizer/ElevationHelper.js')).default.runMarked(script, ms)
+
+  // ---- history, alerts and recording
+  let recorder = null
+  const rec = () => (recorder ||= new SensorRecorder({
+    hardware: HardwareService,
+    settingsFile: path.join(app.getPath('userData'), 'sensor-alerts.json'),
+    notify: (title, body) => { if (Notification?.isSupported?.()) new Notification({ title, body }).show() },
+    logger
+  }))
+  app?.whenReady?.().then(() => rec()).catch((e) => logger?.warn?.('Sensors', `recorder: ${e?.message ?? e}`))
+  app?.on?.('before-quit', () => { recorder?.stopRecording().catch(() => {}) })
+
+  handle('sensors:history', (p) => ({ ok: true, ...rec().history.series({ minutes: [5, 15, 60].includes(p.minutes) ? p.minutes : 5 }) }))
+  handle('sensors:status', () => rec().status())
+  handle('sensors:setAlerts', (p) => rec().setAlerts(p.alerts, p.lang))
+  handle('sensors:resetMinMax', () => { lhmState.resetMinMax(); return { ok: true } })
+  handle('sensors:record', async (p) => {
+    if (p.on !== true) return rec().stopRecording()
+    const d = new Date()
+    const pad = (x) => String(x).padStart(2, '0')
+    const name = `DarkHub-sensores-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`
+    const res = await dialog.showSaveDialog(getWindow?.() ?? undefined, { defaultPath: path.join(app.getPath('documents'), name), filters: [{ name: 'CSV', extensions: ['csv'] }] })
+    if (res.canceled || !res.filePath) return { ...rec().status(), canceled: true }
+    return rec().startRecording(res.filePath, p.lang)
+  })
+  handle('sensors:showRecording', () => {
+    const file = rec().status().lastFile
+    if (!file || !fs.existsSync(file)) return { ok: false }
+    shell.showItemInFolder(file)
+    return { ok: true }
+  })
 
   handle('hwsensors:status', () => HwSensorsDaemon.status())
   // Turning advanced sensors on also installs the PawnIO driver when it is missing (one action for the user).

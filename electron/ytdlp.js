@@ -1,5 +1,6 @@
 import fsRaw from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { spawn, execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
@@ -37,42 +38,75 @@ async function fetchExpectedChecksum(assetName, tmpPath, downloadToFile) {
   }
 }
 
+const CHECK_EVERY_MS = 12 * 60 * 60 * 1000
+const inFlight = new Map()
+
+const sha256File = (file) => new Promise((resolve, reject) => {
+  const h = createHash('sha256')
+  fsRaw.createReadStream(file).on('error', reject).on('data', (d) => h.update(d)).on('end', () => resolve(h.digest('hex')))
+})
+const readStamp = async (file) => { try { return JSON.parse(await fs.readFile(file, 'utf8')) } catch { return {} } }
+
 /**
- * Installs yt-dlp from the official GitHub release. Fails closed: the binary is only put in
- * place after its SHA-256 matches the published SHA2-256SUMS (host allow-list, timeout,
- * size cap and length check come from SecureDownload.downloadToFile).
+ * Installs yt-dlp from the official GitHub release and keeps it current: YouTube changes every few weeks and an old
+ * yt-dlp simply stops working, but the app used to download it once and never again. Twice a day the published
+ * SHA2-256SUMS is compared with the installed file. Fails closed: a binary is only put in place after its SHA-256
+ * matches (host allow-list, timeout, size cap and length check come from SecureDownload.downloadToFile). When the
+ * check itself fails (offline, GitHub down) the installed copy keeps being used.
  */
-export async function ensureYtDlp(toolsDir, platform, { downloadToFile = null } = {}) {
+export function ensureYtDlp(toolsDir, platform, opts = {}) {
+  const key = path.join(toolsDir, platformAssetName(platform))
+  if (!inFlight.has(key)) inFlight.set(key, installOrUpdate(toolsDir, platform, opts).finally(() => inFlight.delete(key)))
+  return inFlight.get(key)
+}
+
+async function installOrUpdate(toolsDir, platform, { downloadToFile = null, force = false, now = Date.now } = {}) {
   const asset = platformAssetName(platform)
   const dest = path.join(toolsDir, asset)
+  const stampFile = `${dest}.json`
+  let installed = false
   try {
     const st = await fs.stat(dest)
-    if (st.isFile() && st.size >= MIN_YTDLP_BYTES) return dest
-    await fs.unlink(dest).catch(() => {})
+    installed = st.isFile() && st.size >= MIN_YTDLP_BYTES
+    if (!installed) await fs.unlink(dest).catch(() => {})
   } catch {}
+  const stamp = installed ? await readStamp(stampFile) : {}
+  if (installed && !force && now() - (stamp.checkedAt || 0) < CHECK_EVERY_MS) return dest
 
   const download = downloadToFile ?? (await import('./services/SecureDownload.js')).downloadToFile
   await fs.mkdir(toolsDir, { recursive: true })
   const tmpDest = `${dest}.download`
-  const expected = await fetchExpectedChecksum(asset, `${dest}.sums`, download)
-  if (!expected) {
-    throw new Error('yt-dlp integrity check unavailable (no published SHA-256 for this file). Download aborted for safety.')
-  }
+  const saveStamp = (extra = {}) => fs.writeFile(stampFile, JSON.stringify({ ...stamp, checkedAt: now(), ...extra })).catch(() => {})
   try {
-    // downloadToFile removes the partial file itself on any failure (timeout, size, hash).
-    await download(`${YTDLP_RELEASE_BASE}/${asset}`, tmpDest, { expectedSha256: expected, timeoutMs: 60000, maxBytes: 200 * 1024 * 1024 })
+    const expected = await fetchExpectedChecksum(asset, `${dest}.sums`, download)
+    if (!expected) {
+      throw new Error('yt-dlp integrity check unavailable (no published SHA-256 for this file). Download aborted for safety.')
+    }
+    if (installed && (await sha256File(dest)) === expected) { await saveStamp(); return dest }
+    try {
+      // downloadToFile removes the partial file itself on any failure (timeout, size, hash).
+      await download(`${YTDLP_RELEASE_BASE}/${asset}`, tmpDest, { expectedSha256: expected, timeoutMs: 180000, maxBytes: 200 * 1024 * 1024 })
+      // Windows refuses to replace an exe that is running (a download in progress): updated on the next use
+      await fs.rename(tmpDest, dest)
+    } catch (err) {
+      await fs.unlink(tmpDest).catch(() => {})
+      throw new Error(`yt-dlp download failed: ${err?.message ?? err}`)
+    }
+    if (platform !== 'win32') await fs.chmod(dest, 0o755)
+    await saveStamp({ updatedAt: now() })
+    return dest
   } catch (err) {
-    await fs.unlink(tmpDest).catch(() => {})
-    throw new Error(`yt-dlp download failed: ${err?.message ?? err}`)
+    if (!installed || force) throw err
+    return dest
   }
+}
 
-  await fs.rename(tmpDest, dest)
-
-  if (platform !== 'win32') {
-    await fs.chmod(dest, 0o755)
-  }
-
-  return dest
+/** Version of the installed engine; `force` checks for a newer one right now. */
+export async function ytDlpStatus(toolsDir, platform, { force = false } = {}) {
+  const exe = await ensureYtDlp(toolsDir, platform, { force })
+  const { checkedAt = null } = await readStamp(`${exe}.json`)
+  const { code, stdout } = await runYtDlp(exe, ['--ignore-config', '--version'], { timeoutMs: 30000 })
+  return { version: code === 0 ? stdout.trim() : null, checkedAt }
 }
 
 /**
@@ -164,99 +198,55 @@ export function cancelActiveYtDlp() {
   return true
 }
 
-export function runYtDlp(ytdlpPath, args, { timeoutMs = 0, onProgress = null, track = false, spawnImpl = spawn } = {}) {
+/**
+ * Runs yt-dlp. `timeoutMs` limits the whole run, `silenceMs` only the time without any output; `onLine` receives each
+ * complete stdout line; `track` marks the download that Cancel stops.
+ */
+export function runYtDlp(ytdlpPath, args, { timeoutMs = 0, silenceMs = 0, onLine = null, track = false, spawnImpl = spawn } = {}) {
   return new Promise((resolve, reject) => {
-    const finalArgs = onProgress && !args.includes('--newline') ? ['--newline', ...args] : args
-    const child = spawnImpl(ytdlpPath, finalArgs, { windowsHide: true })
+    // ELECTRON_RUN_AS_NODE: yt-dlp starts Electron as its JavaScript runtime (see youtubeIpc.js)
+    const child = spawnImpl(ytdlpPath, args, { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
     if (track) activeYtDlpChild = child
     let stdout = ''
     let stderr = ''
+    let pending = ''
+    let total = null
+    let silence = null
 
-    const timer =
-      typeof timeoutMs === 'number' && timeoutMs > 0
-        ? setTimeout(() => {
-            if (activeYtDlpChild === child) activeYtDlpChild = null
-            killTree(child)
-            reject(new Error(`yt-dlp timed out after ${timeoutMs}ms`))
-          }, timeoutMs)
-        : null
-
-    let currentItem = 1
-    let totalItems = 1
+    const settle = () => {
+      if (activeYtDlpChild === child) activeYtDlpChild = null
+      clearTimeout(total)
+      clearTimeout(silence)
+    }
+    const giveUp = (message) => { settle(); killTree(child); reject(new Error(message)) }
+    if (timeoutMs > 0) total = setTimeout(() => giveUp(`yt-dlp timed out after ${timeoutMs}ms`), timeoutMs)
+    const alive = () => {
+      if (!(silenceMs > 0)) return
+      clearTimeout(silence)
+      silence = setTimeout(() => giveUp(`yt-dlp timed out: no output for ${silenceMs}ms`), silenceMs)
+    }
+    alive()
 
     // stream decoding: a multibyte UTF-8 char (accented titles) split across chunks must not become U+FFFD
     child.stdout?.setEncoding?.('utf8')
     child.stderr?.setEncoding?.('utf8')
     child.stdout?.on('data', (chunk) => {
-      const text = chunk.toString()
-      stdout += text
-      if (onProgress) {
-        const lines = text.split(/\r?\n/)
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed) continue
-
-          const itemMatch = trimmed.match(/\[download\]\s+Downloading\s+(?:item|video)\s+(\d+)\s+of\s+(\d+)/i)
-          if (itemMatch) {
-            currentItem = parseInt(itemMatch[1], 10) || currentItem
-            totalItems = parseInt(itemMatch[2], 10) || totalItems
-            onProgress({
-              percent: ((currentItem - 1) / totalItems) * 100,
-              currentItem,
-              totalItems,
-              totalSize: '',
-              speed: '',
-              eta: '',
-              line: `Baixando item ${currentItem} de ${totalItems}...`
-            })
-            continue
-          }
-
-          const match = trimmed.match(/\[download\]\s+([\d.]+)%\s+of\s+~?([\d.]+\w+)(?:\s+at\s+([\d.]+\w+\/s))?(?:\s+ETA\s+([\d:]+))?/i)
-          if (match) {
-            const rawPercent = parseFloat(match[1]) || 0
-            const calculatedPercent = totalItems > 1
-              ? Math.min(100, (((currentItem - 1) + (rawPercent / 100)) / totalItems) * 100)
-              : rawPercent
-
-            onProgress({
-              percent: calculatedPercent,
-              rawPercent,
-              currentItem,
-              totalItems,
-              totalSize: match[2] || '',
-              speed: match[3] || '',
-              eta: match[4] || '',
-              line: trimmed
-            })
-          } else if (trimmed.includes('[ExtractAudio]') || trimmed.includes('[Merger]') || trimmed.includes('[ffmpeg]') || trimmed.includes('[ThumbnailsConvertor]')) {
-            onProgress({
-              percent: totalItems > 1 ? Math.min(99, ((currentItem - 0.1) / totalItems) * 100) : 98,
-              currentItem,
-              totalItems,
-              totalSize: '',
-              speed: '',
-              eta: '',
-              line: 'Embutindo metadados, capa e mesclando via FFmpeg...'
-            })
-          }
-        }
-      }
+      alive()
+      if (!onLine) { stdout += chunk.toString(); return }
+      // a chunk can end in the middle of a line: only complete lines are parsed
+      const lines = (pending + chunk.toString()).split(/\r?\n/)
+      pending = lines.pop()
+      lines.forEach((l) => onLine(l))
     })
     child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString()
+      alive()
+      stderr = (stderr + chunk.toString()).slice(-200000)
     })
-    child.on('error', (err) => {
-      if (activeYtDlpChild === child) activeYtDlpChild = null
-      if (timer) clearTimeout(timer)
-      reject(err)
-    })
+    child.on('error', (err) => { settle(); reject(err) })
     child.on('close', (code) => {
-      if (activeYtDlpChild === child) activeYtDlpChild = null
-      if (timer) clearTimeout(timer)
+      settle()
+      if (onLine && pending) onLine(pending)
       resolve({ code, stdout, stderr, canceled: Boolean(child.dhCanceled) })
     })
   })
 }
-
-

@@ -8,7 +8,7 @@ import type { OverlayStatus, OverlaySettings } from '../global';
 import { visibleInterval } from '../utils/visibleInterval';
 
 const METRICS = ['fps', 'low1', 'frametime', 'graph', 'latency', 'cpu', 'cpuTemp', 'cpuPower', 'gpu', 'gpuTemp', 'vram', 'gpuClock', 'ram'];
-const n = (v: number | null | undefined, d = 0) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(d));
+const n = (v: number | null | undefined, d = 0) => (v == null || !Number.isFinite(v) ? '--' : v.toFixed(d));
 
 export default function GameOverlay({ onNavigate }: { onNavigate?: (page: string) => void } = {}) {
   const { t } = useI18n();
@@ -88,7 +88,7 @@ export default function GameOverlay({ onNavigate }: { onNavigate?: (page: string
           </button>
         </div>
         <p className="text-[12.5px] text-zinc-400">
-          {t('ovl.hotkeyHint', 'Atalho para mostrar/esconder durante o jogo: {k}').replace('{k}', s?.hotkey || '—')}
+          {t('ovl.hotkeyHint', 'Atalho para mostrar/esconder durante o jogo: {k}').replace('{k}', s?.hotkey || '--')}
           {!st?.presentMonInstalled && ` · ${t('ovl.firstUse', 'Na primeira vez o PresentMon (1 MB, assinado pela Intel) é baixado.')}`}
         </p>
         {st?.visible && (
@@ -97,8 +97,8 @@ export default function GameOverlay({ onNavigate }: { onNavigate?: (page: string
               [t('ovl.capturing', 'Capturando'), st.target ? `${st.target.name || st.target.pid}` : t('ovl.waiting', 'aguardando um jogo')],
               ['FPS', n(stats?.fps)],
               ['1% low', n(stats?.low1)],
-              [t('ovl.m.frametime', 'Tempo de quadro'), stats?.frameTimeMs != null ? `${n(stats.frameTimeMs, 1)} ms` : '—'],
-              [t('ovl.mode', 'Modo de apresentação'), stats?.presentMode || '—']
+              [t('ovl.m.frametime', 'Tempo de quadro'), stats?.frameTimeMs != null ? `${n(stats.frameTimeMs, 1)} ms` : '--'],
+              [t('ovl.mode', 'Modo de apresentação'), stats?.presentMode || '--']
             ].map(([k, v]) => (
               <div key={k} className="min-w-0"><p className="text-[11.5px] text-zinc-500">{k}</p><p className="font-mono text-[14px] text-zinc-100 truncate" title={String(v)}>{v}</p></div>
             ))}

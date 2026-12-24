@@ -84,4 +84,15 @@ describe('File Converter page', () => {
     await waitFor(() => expect(api.convertDocuments).toHaveBeenCalled())
     expect(api.convertDocuments.mock.calls[0][0].outputFormat).toBe('pdf')
   })
+
+  it('archive: extracting several files shows one result per archive', async () => {
+    const api = mockApi(['C:\\z\\a.zip', 'C:\\z\\b.zip'])
+    api.archiveOperation.mockResolvedValue({ ok: false, results: [{ inputFile: 'C:\\z\\a.zip', outputFile: 'C:\\z\\a', ok: true }, { inputFile: 'C:\\z\\b.zip', outputFile: 'C:\\z\\b', ok: false, error: 'broken archive' }] })
+    render(<I18nProvider><FileConverter /></I18nProvider>)
+    await pick()
+    fireEvent.click(await screen.findByText('Extrair (descompactar)'))
+    fireEvent.click(screen.getByRole('button', { name: /Converter agora/ }))
+    await waitFor(() => expect(api.archiveOperation).toHaveBeenCalledWith(expect.objectContaining({ action: 'extract', inputFiles: ['C:\\z\\a.zip', 'C:\\z\\b.zip'] })))
+    expect(await screen.findByText(/broken archive/)).toBeTruthy()
+  })
 })

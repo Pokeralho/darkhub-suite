@@ -1,0 +1,38 @@
+[package]
+name = "dh_media"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dh_core.workspace = true
+dh_network.workspace = true
+eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+regex.workspace = true
+sha2.workspace = true
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+image = { workspace = true, features = ["tiff", "gif", "bmp", "ico"] }
+windows = { workspace = true, features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_UI_HiDpi"] }
+ammonia = "4"
+csv = "1"
+encoding_rs = "0.8"
+fast_image_resize = { version = "6", features = ["image"] }
+flate2 = "1"
+jpeg-encoder = "0.7"
+jxl-oxide = { version = "0.12", features = ["image"] }
+moxcms = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+resvg = "0.50"
+serde_yaml_ng = "0.10"
+webview2-com = "0.39"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zune-jpegxl = "0.5"
+zune-core = "0.5"
+
+[dev-dependencies]
+egui_kittest.workspace = true

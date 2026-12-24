@@ -26,7 +26,8 @@ const dict: Record<string, string> = {
   "updater.later": "Remind me later",
   "updater.downloadNow": "Download and update now",
   "updater.restartApply": "Restart and apply the update",
-  "updater.retry": "Try again"
+  "updater.retry": "Try again",
+  "updater.err.install": "Could not open the installer."
 };
 
 export default dict;

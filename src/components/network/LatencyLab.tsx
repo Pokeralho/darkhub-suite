@@ -31,7 +31,7 @@ function stats(samples: Sample[]) {
   };
 }
 
-const fmt = (v: number | null | undefined, unit = 'ms') => (v === null || v === undefined ? '—' : `${v}${unit ? ` ${unit}` : ''}`);
+const fmt = (v: number | null | undefined, unit = 'ms') => (v === null || v === undefined ? '--' : `${v}${unit ? ` ${unit}` : ''}`);
 
 function Metric({ label, value, tone }: { label: string; value: string; tone?: 'good' | 'warn' | 'bad' }) {
   const color = tone === 'bad' ? 'text-red-400' : tone === 'warn' ? 'text-amber-300' : 'text-zinc-50';
@@ -262,7 +262,7 @@ export function RouteMtuPanel() {
                   <td className="py-1.5 font-mono text-zinc-200">{h.ip ?? <span className="text-zinc-500">{t('netx.noReply', 'sem resposta')}</span>}</td>
                   <td className="py-1.5 font-mono text-zinc-400">{h.rtts.map((r) => (r === null ? '*' : r < 1 ? '<1' : r)).join(' / ')}</td>
                   <td className="py-1.5">
-                    {h.best === null ? <span className="text-zinc-600">—</span> : (
+                    {h.best === null ? <span className="text-zinc-600">--</span> : (
                       <span className="flex items-center gap-2">
                         <span className="h-1.5 rounded-full bg-blue-400/80" style={{ width: `${Math.max(3, (h.best / maxBest) * 100)}%` }} />
                         <span className="font-mono text-zinc-300 shrink-0">{h.best < 1 ? '<1' : h.best} ms</span>
@@ -394,7 +394,7 @@ export function DnsBenchPanel() {
         <span className="dh-tag">{t('netx.admin', 'Pede administrador')}</span>
       </div>
       <p className="dh-help">
-        {t('netx.dnsCurrent', 'DNS atual')}{current?.adapter ? ` (${current.adapter})` : ''}: <span className="font-mono text-zinc-300">{current?.servers?.join(', ') || '—'}</span>
+        {t('netx.dnsCurrent', 'DNS atual')}{current?.adapter ? ` (${current.adapter})` : ''}: <span className="font-mono text-zinc-300">{current?.servers?.join(', ') || '--'}</span>
         {current ? ` · ${current.isStatic ? t('netx.dnsStatic', 'manual') : t('netx.dnsAuto', 'automático (DHCP)')}` : ''}
       </p>
       <p className="dh-help">{t('netx.dnsHelp', 'Mede o tempo real de resposta (consulta UDP válida, mediana de 3 após aquecer). DNS mais rápido acelera o início das conexões; não muda o ping dentro do jogo.')}</p>
@@ -466,8 +466,8 @@ export function LatencyTweaksPanel() {
   const restore = (id: NetLatencyTweakId) => act(`restore:${id}`, () => net()?.restoreLatencyTweak?.({ id }) as any);
 
   const adapters = state?.adapters ?? [];
-  const propText = (k: string) => adapters.map((a) => `${a.name}: ${a.props?.[k] ? (a.props[k].display || a.props[k].value) : t('netx.na', 'não suportado')}`).join(' · ') || '—';
-  const powerText = adapters.map((a) => `${a.name}: ${a.power === 'Enabled' ? t('netx.on', 'ligado') : a.power === 'Disabled' ? t('netx.off', 'desligado') : t('netx.na', 'não suportado')}`).join(' · ') || '—';
+  const propText = (k: string) => adapters.map((a) => `${a.name}: ${a.props?.[k] ? (a.props[k].display || a.props[k].value) : t('netx.na', 'não suportado')}`).join(' · ') || '--';
+  const powerText = adapters.map((a) => `${a.name}: ${a.power === 'Enabled' ? t('netx.on', 'ligado') : a.power === 'Disabled' ? t('netx.off', 'desligado') : t('netx.na', 'não suportado')}`).join(' · ') || '--';
 
   const defs: TweakDef[] = [
     { id: 'interruptModeration', title: t('netx.tw.im', 'Desligar moderação de interrupções do adaptador'), desc: t('netx.tw.imDesc', 'A placa deixa de agrupar pacotes antes de avisar a CPU: cada pacote chega até ~0,1 a 0,5 ms antes, ao custo de mais interrupções (mais CPU em downloads grandes). Só muda adaptadores que expõem *InterruptModeration.'), current: propText('*InterruptModeration') },
@@ -496,7 +496,7 @@ export function LatencyTweaksPanel() {
     </li>
   );
 
-  const ecnDef: TweakDef = { id: 'ecn', title: t('netx.tw.ecn', 'ECN (notificação explícita de congestionamento)'), desc: t('netx.tw.ecnDesc', 'Com ECN o roteador avisa congestionamento marcando pacotes em vez de descartá-los: ajuda quando o roteador tem SQM (fq_codel/CAKE). Alguns roteadores antigos ou servidores de jogo tratam mal pacotes marcados; nesse caso, desligue.'), current: state?.tcp?.ecn || '—' };
+  const ecnDef: TweakDef = { id: 'ecn', title: t('netx.tw.ecn', 'ECN (notificação explícita de congestionamento)'), desc: t('netx.tw.ecnDesc', 'Com ECN o roteador avisa congestionamento marcando pacotes em vez de descartá-los: ajuda quando o roteador tem SQM (fq_codel/CAKE). Alguns roteadores antigos ou servidores de jogo tratam mal pacotes marcados; nesse caso, desligue.'), current: state?.tcp?.ecn || '--' };
   const qosDef: TweakDef = { id: 'qos', title: t('netx.tw.qos', 'Prioridade QoS (DSCP 46) para um jogo'), desc: t('netx.tw.qosDesc', 'Cria uma política do Windows que marca o tráfego do executável com DSCP 46 (Expedited Forwarding). Só tem efeito se o roteador/rede respeitar DSCP (roteadores com QoS/SQM configurado); a maioria dos provedores ignora a marcação.'), current: (state?.qos ?? []).map((q) => `${q.app} → DSCP ${q.dscp}`).join(' · ') || t('netx.none', 'nenhuma') };
 
   return (
@@ -535,17 +535,17 @@ export function LatencyTweaksPanel() {
             {adapters.map((a) => (
               <tr key={a.name}>
                 <td className="py-1.5 text-zinc-300 w-56">{a.name}<span className="block text-[11px] text-zinc-500 truncate">{a.description}</span></td>
-                <td className="py-1.5 font-mono text-zinc-400">{a.linkSpeed} · MTU {a.mtu ?? '—'} · EEE {a.props?.['*EEE']?.display || t('netx.na', 'não suportado')} · Nagle {a.tcpNoDelay === 1 && a.tcpAckFrequency === 1 ? t('netx.off', 'desligado') : t('netx.default', 'padrão')}</td>
+                <td className="py-1.5 font-mono text-zinc-400">{a.linkSpeed} · MTU {a.mtu ?? '--'} · EEE {a.props?.['*EEE']?.display || t('netx.na', 'não suportado')} · Nagle {a.tcpNoDelay === 1 && a.tcpAckFrequency === 1 ? t('netx.off', 'desligado') : t('netx.default', 'padrão')}</td>
               </tr>
             ))}
-            <tr><td className="py-1.5 text-zinc-300">TCP (InternetCustom)</td><td className="py-1.5 font-mono text-zinc-400">ECN {state?.tcp?.ecn || '—'} · Autotuning {state?.tcp?.autotuning || '—'} · Timestamps {state?.tcp?.timestamps || '—'}</td></tr>
-            <tr><td className="py-1.5 text-zinc-300">Offload</td><td className="py-1.5 font-mono text-zinc-400">RSS {state?.offload?.rss || '—'} · RSC {state?.offload?.rsc || '—'}</td></tr>
-            <tr><td className="py-1.5 text-zinc-300">MMCSS</td><td className="py-1.5 font-mono text-zinc-400">NetworkThrottlingIndex {state?.mmcss?.networkThrottlingIndex ?? t('netx.default', 'padrão')} · SystemResponsiveness {state?.mmcss?.systemResponsiveness ?? '—'}</td></tr>
+            <tr><td className="py-1.5 text-zinc-300">TCP (InternetCustom)</td><td className="py-1.5 font-mono text-zinc-400">ECN {state?.tcp?.ecn || '--'} · Autotuning {state?.tcp?.autotuning || '--'} · Timestamps {state?.tcp?.timestamps || '--'}</td></tr>
+            <tr><td className="py-1.5 text-zinc-300">Offload</td><td className="py-1.5 font-mono text-zinc-400">RSS {state?.offload?.rss || '--'} · RSC {state?.offload?.rsc || '--'}</td></tr>
+            <tr><td className="py-1.5 text-zinc-300">MMCSS</td><td className="py-1.5 font-mono text-zinc-400">NetworkThrottlingIndex {state?.mmcss?.networkThrottlingIndex ?? t('netx.default', 'padrão')} · SystemResponsiveness {state?.mmcss?.systemResponsiveness ?? '--'}</td></tr>
           </tbody>
         </table>
         <p className="dh-help flex items-start gap-1.5">
           <AlertTriangle size={13} className="mt-0.5 shrink-0 text-zinc-500" />
-          {t('netx.elsewhere', 'Nagle (TcpAckFrequency/TCPNoDelay por adaptador), Energy-Efficient Ethernet, RSS/RSC, timestamps/autotuning e NetworkThrottlingIndex/SystemResponsiveness já existem, com restauração, no Otimizador do Sistema (itens "Rede: TCP NoDelay/AckFrequency por adaptador, EEE off, QoS", "Pilha TCP: RSC desligado, RSS ligado, timestamps off" e "Prioridade Multimídia para Jogos (MMCSS)"). Limpar DNS e redefinir Winsock ficam na aba Diagnósticos.')}
+          {t('netx.elsewhere', 'Nagle (TcpAckFrequency/TCPNoDelay por adaptador), Energy-Efficient Ethernet, RSS/RSC e NetworkThrottlingIndex/SystemResponsiveness já existem, com restauração, no Otimizador do Sistema (itens "Rede: TCP NoDelay/AckFrequency por adaptador, EEE off, QoS", "Pilha TCP: RSC desligado, RSS ligado" e "Prioridade Multimídia para Jogos (MMCSS)"). Limpar DNS e redefinir Winsock ficam na aba Diagnósticos.')}
         </p>
       </section>
     </div>

@@ -1,11 +1,12 @@
 //! Everything here runs in throwaway folders and, for the registry, under HKCU\Software\DarkHubCleanerTest-*.
-use crate::files::{self, Opts};
+use crate::files::{self, Opts, Watch};
 use crate::safety::Env;
 use crate::util::wild_match;
 use crate::winapp2::{self, parse};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
 
 static N: AtomicU32 = AtomicU32::new(0);
 
@@ -19,6 +20,19 @@ fn tmp(tag: &str) -> PathBuf {
 fn put(p: &Path, bytes: usize) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, vec![7u8; bytes]).unwrap();
+}
+
+fn opts(apply: bool, shred: u32) -> Opts<'static> {
+    Opts { apply, shred, sample: 10, at: SystemTime::now(), watch: Box::leak(Box::default()) }
+}
+
+/// Created and changed `hours` ago.
+#[cfg(windows)]
+fn age(p: &Path, hours: u64) {
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    let t = SystemTime::now() - Duration::from_secs(hours * 3600);
+    // 0x02000000: folders too
+    fs::OpenOptions::new().write(true).custom_flags(0x0200_0000).open(p).unwrap().set_times(fs::FileTimes::new().set_created(t).set_modified(t)).unwrap();
 }
 
 fn no_reg(_: &str) -> bool {
@@ -105,11 +119,11 @@ FileKey1=%LocalAppData%\Foo\Cache|*.*
     assert!(!targets.iter().any(|t| t.id == "w2:Registry Detect"));
 
     // dry-run counts but deletes nothing; the excluded file is kept on apply
-    let r = files::run(&env, &[foo], &Opts { apply: false, shred: 0, sample: 10 });
+    let r = files::run(&env, &[foo], &opts(false, 0));
     assert_eq!(r["total"]["files"], 3);
     assert_eq!(r["total"]["bytes"], 60);
     assert!(local.join("Foo\\Cache\\a.tmp").exists());
-    let r = files::run(&env, &[foo], &Opts { apply: true, shred: 0, sample: 10 });
+    let r = files::run(&env, &[foo], &opts(true, 0));
     assert_eq!(r["total"]["files"], 3);
     assert!(!local.join("Foo\\Cache\\a.tmp").exists());
     assert!(!local.join("Foo\\Profiles\\p1\\cache2\\b.bin").exists());
@@ -128,7 +142,7 @@ fn protected_files_survive_and_shred_unlinks() {
     let ini = "[App]\nFileKey1=%LocalAppData%\\App\\Cache|*.*|RECURSE\n";
     let (targets, _) = winapp2::load_all(&env, Some(ini), &no_reg);
     let t = targets.iter().find(|t| t.id == "w2:App").unwrap();
-    let r = files::run(&env, &[t], &Opts { apply: true, shred: 3, sample: 10 });
+    let r = files::run(&env, &[t], &opts(true, 3));
     assert_eq!(r["total"]["files"], 1);
     assert_eq!(r["total"]["protected"], 2);
     assert!(!cache.join("x.bin").exists());
@@ -234,6 +248,7 @@ mod reg {
         assert_eq!(command_target("\"C:\\A B\\app.exe\" --min"), Some(PathBuf::from("C:\\A B\\app.exe")));
         assert_eq!(command_target("C:\\Tools\\x.exe -s"), Some(PathBuf::from("C:\\Tools\\x.exe")));
         assert_eq!(command_target("rundll32.exe \"C:\\x\\a.dll\",Start"), Some(PathBuf::from("C:\\x\\a.dll")));
+        assert_eq!(command_target("C:\\Apps\\my.community\\app.exe -s"), Some(PathBuf::from("C:\\Apps\\my.community\\app.exe")));
         assert_eq!(command_target("app.exe"), None, "relative paths are not judged");
         assert_eq!(command_target("something weird"), None);
     }
@@ -351,11 +366,11 @@ fn rules_aimed_at_passwords_are_refused() {
 #[test]
 fn recycle_bin_is_never_touched_in_test_mode() {
     let argv: Vec<String> = ["recycle-bin", "--apply", "--test-root", "C:\nope"].iter().map(|s| s.to_string()).collect();
-    let r = crate::run(&crate::Args::parse(&argv));
+    let r = crate::run(&crate::Args::parse(&argv), &Watch::default());
     assert!(matches!(r, Err(ref f) if f.code == "bad_args"));
     let base = tmp("rbt");
     let argv: Vec<String> = vec!["targets".into(), "--test-root".into(), base.to_string_lossy().into()];
-    let v = crate::run(&crate::Args::parse(&argv)).unwrap();
+    let v = crate::run(&crate::Args::parse(&argv), &Watch::default()).unwrap();
     assert!(!v["targets"].as_array().unwrap().iter().any(|t| t["id"] == "dh:recycle-bin"));
     let _ = fs::remove_dir_all(&base);
 }
@@ -394,19 +409,20 @@ fn literal_segments_through_junctions_are_refused() {
         rejected: vec![],
         ignored_registry: 0,
     };
-    let r = files::run(&env, &[&forged], &Opts { apply: true, shred: 0, sample: 10 });
+    let r = files::run(&env, &[&forged], &opts(true, 0));
     assert_eq!(r["targets"][0]["refused"].as_array().unwrap().len(), 1);
     assert!(outside.join("Cache\\precious.bin").exists());
 
     // The temp root itself may be a junction (RAM disk): still cleaned.
     let ram = base.join("RamDisk");
     put(&ram.join("junk.tmp"), 7);
+    age(&ram.join("junk.tmp"), 30);
     junction(&local.join("Temp"), &ram);
     let ini = "[Temp]\nFileKey1=%Temp%|*.*\n";
     let (targets, _) = winapp2::load_all(&env, Some(ini), &no_reg);
     let t = targets.iter().find(|t| t.id == "w2:Temp").unwrap();
     assert_eq!(t.rules.len(), 1, "{:?}", t.rejected);
-    let r = files::run(&env, &[t], &Opts { apply: true, shred: 0, sample: 10 });
+    let r = files::run(&env, &[t], &opts(true, 0));
     assert_eq!(r["total"]["files"], 1);
     assert!(!ram.join("junk.tmp").exists());
     let _ = fs::remove_dir_all(&base);
@@ -441,4 +457,60 @@ fn recycle_orphans_found_and_removed_without_following_junctions() {
     assert!(outside.join("keep.bin").exists(), "the junction target is untouched");
     let _ = fs::remove_dir_all(&bin);
     let _ = fs::remove_dir_all(&outside);
+}
+
+#[cfg(windows)]
+#[test]
+fn new_files_stay() {
+    let base = tmp("age");
+    let env = Env::rooted(&base);
+    let local = base.join("Users\\me\\AppData\\Local");
+    let temp = local.join("Temp");
+    for (f, hours) in [("old.tmp", 30), ("setup\\new.tmp", 2), ("gone\\a.tmp", 30)] {
+        put(&temp.join(f), 10);
+        age(&temp.join(f), hours);
+    }
+    age(&temp.join("gone"), 30);
+    // unpacked now, with the old date of change of the package
+    put(&temp.join("unpacked.dll"), 10);
+    fs::OpenOptions::new().write(true).open(temp.join("unpacked.dll")).unwrap().set_modified(SystemTime::now() - Duration::from_secs(90 * 86400)).unwrap();
+    put(&local.join("App\\Cache\\seen.bin"), 10);
+    let ini = "[T]\nFileKey1=%Temp%|*.*|RECURSE\n[C]\nFileKey1=%LocalAppData%\\App\\Cache|*.*|RECURSE\n";
+    let (targets, _) = winapp2::load_all(&env, Some(ini), &no_reg);
+    let own: Vec<_> = targets.iter().filter(|t| t.source == "winapp2").collect();
+    let plan = opts(false, 0);
+    let r = files::run(&env, &own, &plan);
+    assert_eq!((r["total"]["files"].as_u64(), r["total"]["recent"].as_u64()), (Some(3), Some(2)), "{r}");
+    // a cache file written after the analysis was not in it
+    std::thread::sleep(Duration::from_millis(30));
+    put(&local.join("App\\Cache\\later.bin"), 10);
+    let r = files::run(&env, &own, &Opts { apply: true, at: plan.at, ..opts(true, 0) });
+    assert_eq!((r["total"]["files"].as_u64(), r["total"]["recent"].as_u64()), (Some(3), Some(3)), "{r}");
+    assert!(temp.join("setup\\new.tmp").exists() && temp.join("unpacked.dll").exists() && local.join("App\\Cache\\later.bin").exists());
+    assert!(!temp.join("old.tmp").exists() && !temp.join("gone").exists() && !local.join("App\\Cache\\seen.bin").exists());
+    // a stopped run deletes nothing more and says so
+    let o = opts(true, 0);
+    o.watch.cancel.store(true, Ordering::Relaxed);
+    let r = files::run(&env, &own, &o);
+    assert!(r["cancelled"] == true && r["total"]["files"] == 0 && local.join("App\\Cache\\later.bin").exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cookies_history_and_sessions_are_pointed_out() {
+    let base = tmp("pers");
+    let env = Env::rooted(&base);
+    let user = base.join("Users\\me\\AppData\\Local\\Br\\User Data\\Default");
+    put(&user.join("Network\\Cookies"), 10);
+    put(&user.join("Sessions\\Tabs_1"), 10);
+    put(&user.join("Cache\\x"), 10);
+    let k = "%LocalAppData%\\Br\\User Data\\Default";
+    let ini = format!("[Named]\nFileKey1={k}\\Network|Cookies*\n[Folder]\nFileKey1={k}\\Sessions|*.*\n[Broad]\nFileKey1={k}|*.*|RECURSE\n[Cache]\nFileKey1={k}\\Cache|*.*|RECURSE\n");
+    let (targets, _) = winapp2::load_all(&env, Some(&ini), &no_reg);
+    for (id, by_rule, found) in [("w2:Named", true, 1), ("w2:Folder", true, 1), ("w2:Broad", false, 2), ("w2:Cache", false, 0)] {
+        let t = targets.iter().find(|t| t.id == id).unwrap();
+        let r = files::run(&env, &[t], &opts(false, 0));
+        assert_eq!((t.personal(), r["targets"][0]["personal"].as_u64()), (by_rule, Some(found)), "{id}");
+    }
+    let _ = fs::remove_dir_all(&base);
 }

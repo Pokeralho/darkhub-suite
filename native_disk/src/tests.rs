@@ -5,7 +5,7 @@ use crate::device::{read_sectors, BlockDevice, FileDevice, Target};
 use crate::parts;
 use crate::repair;
 use crate::util::Progress;
-use crate::guard_write;
+use crate::{guard_write, refuse_efi};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -277,6 +277,36 @@ fn guard_refuses_system_disk_and_unconfirmed_writes() {
 }
 
 #[test]
+fn copies_are_refused_on_disks_with_an_efi_partition() {
+    let p = tmp("efi.raw");
+    let verdict = |img: &[u8]| {
+        fs::write(&p, img).unwrap();
+        refuse_efi(&mut open(&p, false, 512), 5).err().map(|e| e.code.to_string())
+    };
+    let data = build_gpt(&p, 512, 8192, 2048, 6143);
+    assert_eq!(verdict(&data), None);
+    assert_eq!(verdict(&vec![0u8; 8192 * 512]), None);
+    // the type changes in one copy only, so its CRC is wrong as well: still refused
+    const ESP: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+    for lba in [2, 8191 - 32] {
+        let mut d = data.clone();
+        d[lba * 512..lba * 512 + 16].copy_from_slice(&ESP);
+        assert_eq!(verdict(&d).as_deref(), Some("efi_disk"), "{lba}");
+    }
+    let mut d = data.clone();
+    d[512..1024].fill(0);
+    d[8191 * 512..].fill(0);
+    assert_eq!(verdict(&d).as_deref(), Some("efi_unknown"));
+    let mbr = |ptype| {
+        let mut d = vec![0u8; 8192 * 512];
+        d[..512].copy_from_slice(&parts::build_mbr(&[], &[parts::MbrEntry { slot: 1, boot: false, ptype, lba_start: 2048, sectors: 4096 }]));
+        d
+    };
+    assert_eq!(verdict(&mbr(0x07)), None);
+    assert_eq!(verdict(&mbr(0xEF)).as_deref(), Some("efi_disk"));
+}
+
+#[test]
 fn target_parse_normalises_win32_device_prefixes() {
     for s in [r"\\?\PhysicalDrive0", r"\\.\PHYSICALDRIVE0", r"//./physicaldrive0", r"\??\PhysicalDrive0", r"\\?\GLOBALROOT\Device\Harddisk0\Partition0", " disk:0 "] {
         assert_eq!(Target::parse(s), Target::Disk(0), "{s}");
@@ -474,4 +504,142 @@ fn disks_of_path_resolves_local_and_refuses_unknown() {
     assert_eq!(crate::win::disks_of_path(child.to_str().unwrap()), d);
     // A network path that cannot be resolved is undeterminable (callers refuse).
     assert_eq!(crate::win::disks_of_path(r"\\dh-no-such-host\share\out"), None);
+}
+
+/// Sector `bad` cannot be read; from `gone` on, nothing answers any more.
+struct Faulty {
+    data: Vec<u8>,
+    bad: u64,
+    gone: u64,
+}
+impl BlockDevice for Faulty {
+    fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
+    fn sector_size(&self) -> u32 {
+        512
+    }
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let (a, b) = (off / 512, (off + buf.len() as u64).div_ceil(512));
+        if b > self.gone {
+            return Err(std::io::Error::from_raw_os_error(1117)); // the same code a bad sector gives
+        }
+        if (a..b).contains(&self.bad) {
+            return Err(std::io::Error::from_raw_os_error(23));
+        }
+        let n = buf.len().min(self.data.len() - off as usize);
+        buf[..n].copy_from_slice(&self.data[off as usize..off as usize + n]);
+        Ok(n)
+    }
+    fn write_at(&mut self, _: u64, _: &[u8]) -> std::io::Result<()> {
+        unreachable!()
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn identity(&self) -> Option<String> {
+        Some("M|S|1".into())
+    }
+    fn alive(&mut self) -> bool {
+        self.gone > self.size() / 512
+    }
+}
+
+#[test]
+fn a_bad_sector_is_zeroed_and_a_missing_disk_stops_the_copy() {
+    let p = tmp("f.raw");
+    let data = build_gpt(&p, 512, 8192, 2048, 6143);
+    let len = data.len() as u64;
+    let copy = |bad, gone| {
+        let mut src = Faulty { data: data.clone(), bad, gone };
+        let mut dst = FileDevice::create(tmp("o.img").to_str().unwrap(), len, 512).unwrap();
+        copy::copy_region(&mut src, Region { offset: 0, len }, &mut dst, 0, 1 << 20, &mut Progress::silent())
+    };
+    assert_eq!(copy(3000, u64::MAX).unwrap().stats.bad_sectors, [3000]);
+    assert_eq!(copy(u64::MAX, 5000).err().unwrap().code, "device_gone");
+
+    // the first sector of the disk or of a partition does not hide the rest
+    for bad in [0, 2048] {
+        let v = parts::inspect(&mut Faulty { data: data.clone(), bad, gone: u64::MAX }).unwrap();
+        assert_eq!((v["scheme"].as_str(), v["unreadable"].as_u64() > Some(0)), (Some("gpt"), true), "{bad}");
+        assert!(!v["problems"].as_array().unwrap().is_empty());
+    }
+    let mut d = Faulty { data, bad: 1, gone: u64::MAX };
+    assert!(refuse_efi(&mut d, 5).is_err(), "an unreadable table is not a yes");
+    assert!(crate::check_id(Some("M|S|1"), &d).is_ok() && crate::check_id(None, &d).is_ok());
+    assert_eq!(crate::check_id(Some("M|S|2"), &d).unwrap_err().code, "disk_changed");
+    assert_eq!(guard_write(&Target::Disk(2), Some(2), &[]).unwrap_err().code, "system_unknown");
+}
+
+fn cmd(args: &[&str]) -> serde_json::Value {
+    crate::execute(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), std::sync::Arc::new(|_| {})).1
+}
+
+#[test]
+fn an_mbr_copy_does_not_bring_back_the_old_gpt() {
+    let (s, t) = (tmp("mbr.raw"), tmp("old.raw"));
+    let mut img = vec![0u8; 4096 * 512];
+    img[..512].copy_from_slice(&parts::build_mbr(&[], &[parts::MbrEntry { slot: 1, boot: true, ptype: 7, lba_start: 2048, sectors: 1024 }]));
+    fs::write(&s, &img).unwrap();
+    let mut old = build_gpt(&t, 512, 8192, 2048, 6143);
+    // even before the copy cleans it, the table in use is the MBR
+    old[..1024].copy_from_slice(&img[..1024]);
+    fs::write(&t, &old).unwrap();
+    let v = cmd(&["inspect", t.to_str().unwrap()]);
+    assert_eq!((v["scheme"].as_str(), v["problems"].as_array().unwrap().len()), (Some("mbr"), 0));
+    assert_eq!(cmd(&["restore-gpt", t.to_str().unwrap(), "--dry-run"])["code"], "mbr_in_use");
+    let r = cmd(&["clone", "--source", s.to_str().unwrap(), "--target", t.to_str().unwrap(), "--verify"]);
+    assert_eq!((r["ok"].as_bool(), r["verified"].as_bool()), (Some(true), Some(true)), "{r}");
+    assert_eq!(cmd(&["inspect", t.to_str().unwrap()])["gpt"]["backup"]["present"], false);
+}
+
+#[test]
+fn an_image_of_a_4k_disk_is_read_as_such() {
+    let p = tmp("4k.img");
+    let mut img = build_gpt(&p, 4096, 2048, 256, 1900);
+    let v = cmd(&["inspect", p.to_str().unwrap()]);
+    assert_eq!((v["sector_size"].as_u64(), v["scheme"].as_str()), (Some(4096), Some("gpt")));
+    // the first copy of the table lost, a partition on its own, and an ordinary disk
+    img[..6 * 4096].fill(0);
+    fs::write(&p, &img).unwrap();
+    assert_eq!(cmd(&["inspect", p.to_str().unwrap()])["sector_size"], 4096);
+    fs::write(&p, [ntfs_vbr(4096, 0, 8), vec![0; 7 * 4096]].concat()).unwrap();
+    assert_eq!(cmd(&["inspect", p.to_str().unwrap()])["sector_size"], 4096);
+    build_gpt(&p, 512, 8192, 2048, 6143);
+    assert_eq!(cmd(&["inspect", p.to_str().unwrap()])["sector_size"], 512);
+}
+
+#[test]
+fn only_the_reviewed_plan_is_written() {
+    let p = tmp("plan.raw");
+    let t = p.to_str().unwrap();
+    let mut img = build_gpt(&p, 512, 8192, 2048, 6143);
+    assert_eq!(cmd(&["rebuild-mbr", t, "--dry-run"])["code"], "gpt_valid");
+    img[512..1024].fill(0);
+    fs::write(&p, &img).unwrap();
+    let plan = cmd(&["restore-gpt", t, "--dry-run"]);
+    let digest = plan["plan"]["digest"].as_str().unwrap().to_string();
+    let bk = tmp("b.dhbk");
+    let write = || cmd(&["restore-gpt", t, "--backup", bk.to_str().unwrap(), "--plan-digest", &digest]);
+    let mut other = img.clone();
+    other[600] = 1; // a sector of the plan changed after the review
+    fs::write(&p, &other).unwrap();
+    assert_eq!(write()["code"], "plan_changed");
+    assert_eq!((fs::read(&p).unwrap(), bk.exists()), (other, false));
+    fs::write(&p, &img).unwrap();
+    assert_eq!(write()["ok"], true);
+
+    // the volumes of a finished scan stand for a new one
+    fs::write(&p, vec![0u8; 8192 * 512]).unwrap();
+    let v = r#"[{"fs":"NTFS","start_lba":2048,"sectors":4096}]"#;
+    let r = cmd(&["rebuild-mbr", t, "--dry-run", "--volumes", v]);
+    assert_eq!(r["plan"]["writes"][0]["lba"], 0, "{r}");
+}
+
+#[test]
+fn a_new_image_that_does_not_fit_keeps_the_old_one() {
+    let p = tmp("keep.img");
+    fs::write(&p, b"old image").unwrap();
+    assert!(FileDevice::create(p.to_str().unwrap(), 1 << 60, 512).is_err());
+    assert_eq!(fs::read(&p).unwrap(), b"old image");
 }

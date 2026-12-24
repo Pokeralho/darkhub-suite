@@ -643,7 +643,7 @@ export default function DiskMap() {
                     <button onClick={() => { setHighlight(on ? null : c); setListLimit(LIST_PAGE); }} aria-pressed={on}
                       title={catHint(c) || undefined}
                       className={`w-full flex items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] transition-colors ${on ? 'bg-zinc-800 ring-1 ring-zinc-600' : 'hover:bg-zinc-800/60'} ${highlight && !on ? 'opacity-55' : ''}`}>
-                      {c === 'system' ? <Lock size={11} className="shrink-0" style={{ color: 'oklch(0.62 0.02 255)' }} />
+                      {c === 'system' ? <Lock size={11} className="shrink-0" style={{ color: 'oklch(0.62 0.008 80)' }} />
                         : <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: CATEGORY_COLOR[c] }} />}
                       <span className={`min-w-0 flex-1 truncate ${c === 'junk' ? 'text-amber-200' : 'text-zinc-200'}`}>{catLabel(c)}</span>
                       <span className="font-mono text-[11px] text-zinc-500">{pct < 0.1 ? '<0.1' : pct.toFixed(pct < 10 ? 1 : 0)}%</span>
@@ -683,8 +683,8 @@ export default function DiskMap() {
                     const cat = catIndex.get(c.id);
                     const isSel = selected?.id === c.id;
                     const pct = viewSize > 0 ? Math.min(100, (c.size / viewSize) * 100) : 0;
-                    const swatch = c.kind === 'free' ? 'oklch(0.30 0.035 160)' : c.kind === 'unknown' ? 'oklch(0.24 0.012 255)'
-                      : colorMode === 'category' && cat ? CATEGORY_COLOR[cat] : c.kind === 'file' ? CLASS_COLOR[c.cls || 'other'] : 'oklch(0.45 0.012 255)';
+                    const swatch = c.kind === 'free' ? 'oklch(0.30 0.035 160)' : c.kind === 'unknown' ? 'oklch(0.24 0.005 80)'
+                      : colorMode === 'category' && cat ? CATEGORY_COLOR[cat] : c.kind === 'file' ? CLASS_COLOR[c.cls || 'other'] : 'oklch(0.45 0.005 80)';
                     return (
                       <li key={c.id} id={`dm-item-${c.id}`} role="option" aria-selected={isSel} className="group flex items-center gap-1">
                         <button onClick={() => (c.kind === 'dir' || c.kind === 'file' ? setSelected(c) : undefined)} onDoubleClick={() => zoomInto(c)}

@@ -7,7 +7,7 @@ import {
   Download, Fingerprint, Network, Code, ChevronLeft, ChevronRight,
   Cpu, Crosshair, Activity, Flame, Sparkles, Minus, Square, X, LifeBuoy, Gauge, UploadCloud,
   MonitorCog, Terminal, DarkHubMark, Archive, Layers, Rocket, Usb, History,
-  Wrench, Shield, Globe, Music, List, Clock, FolderOpen, HardDrive, Eraser
+  Search, ChevronDown, Wrench, Shield, Globe, Music, List, Clock, FolderOpen, HardDrive, Eraser
 } from '../components/icons';
 import { extPageId, textIn, useExtensions } from '../lib/extensions';
 import { useI18n } from '../i18n/I18nProvider';
@@ -32,6 +32,20 @@ interface NavSection {
   }[];
 }
 
+// Words people type when they do not know the tool's name, in both languages (plain, lower case).
+const NAV_WORDS: Record<string, string> = {
+  dashboard: 'resumo status saude health summary', presets: 'extensoes plugins tema extensions', realtime: 'protecao antivirus virus prioridade regras protection rules', darkos: 'recuperacao recovery mods',
+  darkpacer: 'limitar fps cap limiter frame pacing', optiscaler: 'upscaling fsr xess dlss', dlss5: 'dlss nvidia upscaling frame generation', 'pge-portable': 'lossless scaling',
+  optimizer: 'otimizar tweaks ajustes privacidade telemetria debloat registro registry privacy services', 'ultra-latency': 'latencia timer input lag baixa latency', 'dll-injector': 'injetar dll',
+  benchmark: 'comparar fps teste compare test', gpubench: 'placa de video teste graphics card stress', overlay: 'fps na tela contador osd counter', savebackup: 'salvar jogos progresso saves',
+  monitor: 'sensores temperatura cpu gpu ram ventoinha hardware processos sensors temperature fan', driver: 'placa de video nvidia amd intel atualizar update', networktools: 'internet ping dns wifi velocidade speed ip',
+  ssh: 'servidor terminal remoto sftp server remote', setuphub: 'instalar programas apps winget formatar install', maintenance: 'agendar limpeza automatica schedule', usb: 'pendrive portas flash drive', startup: 'inicializacao iniciar boot',
+  spacesniffer: 'espaco em disco pastas grandes space folders', 'disk-rescue': 'particao recuperar arquivos formatar partition recover', cleaner: 'limpar lixo temporarios cache clean junk', library: 'jogos biblioteca games steam',
+  security: 'virus malware scan verificar', passwords: 'senhas cofre vault', decryption: 'cifra hash base64 cipher', converter: 'converter imagem video audio pdf convert', downloads: 'baixar arquivos torrent files',
+  youtube: 'baixar video musica mp3 playlist youtube music', ocr: 'texto da imagem text', metadata: 'exif foto metadados photo', texteditor: 'codigo bloco de notas code notes', summarizer: 'resumir texto summary',
+  autoclicker: 'clique macro mouse click', devtools: 'json regex cor programador color', powershell: 'terminal script comandos commands', kakugan: 'anime', share: 'enviar compartilhar print captura upload screenshot', luluflix: 'filmes series movies', juuzou: 'baixar download'
+};
+
 const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurrentPage }) => {
   const { t, lang } = useI18n();
   const [collapsed, setCollapsed] = React.useState<boolean>(() => {
@@ -54,6 +68,10 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
     if (mainRef.current) mainRef.current.scrollTop = 0;
   }, [currentPage]);
 
+  // opened from another screen: the menu shows where you are
+  React.useEffect(() => {
+    document.querySelector('nav [aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [currentPage]);
   React.useEffect(() => {
     // Cheap check (file existence in main process); no PowerShell is spawned.
     window.darkhub?.darkos?.isDarkOS?.().then((r) => setIsDarkOS(Boolean(r?.isDarkOS))).catch(() => {});
@@ -155,9 +173,38 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
     ...(extItems.length ? [{ id: 'extensions', category: t('nav.cat.extensions', 'Extensões'), items: extItems }] : [])
   ];
 
+  // ---- find a tool / fold sections ----
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  const [query, setQuery] = React.useState('');
+  const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const terms = plain(query).split(/\s+/).filter(Boolean);
+  const [closed, setClosed] = React.useState<string[]>(() => {
+    try { const v = JSON.parse(globalThis.localStorage?.getItem('darkhub.navClosed') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  });
+  const toggleSection = (id: string) => setClosed((cur) => {
+    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+    try { globalThis.localStorage?.setItem('darkhub.navClosed', JSON.stringify(next)); } catch {}
+    return next;
+  });
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      setCollapsed(false);
+      // the field only exists with the menu expanded
+      requestAnimationFrame(() => searchRef.current?.select());
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // ---- user order (drag and drop) ----
   const [savedLayout, setSavedLayout] = React.useState<NavLayout | null>(() => loadNavLayout());
   const sections = applyNavLayout(navSections, savedLayout);
+  const shownSections = terms.length
+    ? sections.map((s) => ({ ...s, items: s.items.filter((i) => { const hay = plain(`${i.label} ${s.category} ${i.id} ${NAV_WORDS[i.id] ?? ''}`); return terms.every((x) => hay.includes(x)); }) })).filter((s) => s.items.length)
+    : sections;
   const [drag, setDrag] = React.useState<{ kind: 'item' | 'section'; id: string } | null>(null);
   const [drop, setDrop] = React.useState<{ kind: 'item'; section: string; index: number } | { kind: 'section'; index: number } | null>(null);
   const commitLayout = (next: NavLayout) => {
@@ -199,6 +246,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
   };
   // Alt+Up / Alt+Down move the focused entry (keyboard alternative to dragging)
   const moveByKey = (itemId: string, delta: number) => {
+    if (terms.length) return;
     const flat = sections.flatMap((s) => s.items.map((i, idx) => ({ section: s.id, idx, id: i.id })));
     const pos = flat.findIndex((x) => x.id === itemId);
     const target = flat[pos + delta];
@@ -210,6 +258,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
       const si = sections.findIndex((s) => s.id === cur.section) + (delta > 0 ? 1 : -1);
       const sec = sections[si];
       if (!sec) return;
+      if (closed.includes(sec.id)) toggleSection(sec.id);
       commitLayout(moveItem(current, itemId, sec.id, delta > 0 ? 0 : sec.items.length));
     }
     requestAnimationFrame(() => navRef.current?.querySelector<HTMLButtonElement>(`button[data-nav-id="${itemId}"]`)?.focus());
@@ -235,8 +284,11 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
       }
       return;
     }
+    setQuery('');
     setCurrentPage(id);
   };
+
+  const navStops = () => Array.from(navRef.current?.querySelectorAll<HTMLButtonElement>('button[data-nav-item]:not(:disabled), button[aria-expanded]:not(:disabled)') ?? []).filter((b) => !b.closest('[hidden]'));
 
   // Up/Down/Home/End move focus between sidebar entries (Tab still works as usual).
   const handleNavKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
@@ -247,7 +299,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
       moveByKey(focusedId, e.key === 'ArrowUp' ? -1 : 1);
       return;
     }
-    const items = Array.from(navRef.current?.querySelectorAll<HTMLButtonElement>('button[data-nav-item]:not(:disabled)') ?? []);
+    // section titles are in the sequence too; items of a folded section are not
+    const items = navStops();
     if (!items.length) return;
     const idx = items.indexOf(document.activeElement as HTMLButtonElement);
     let next = 0;
@@ -262,26 +315,26 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
 
   const navButton = (active: boolean) =>
     `group relative w-full min-w-0 flex items-center ${collapsed ? 'justify-center' : 'justify-between'} h-8 px-2.5 rounded-md text-[12.5px] ${focusRing} ${
-      active ? 'bg-zinc-900 text-zinc-50' : 'text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100'
+      active ? 'bg-zinc-850 text-zinc-50 font-medium' : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100'
     }`;
 
-  // Active item marker: a 2px glacial rail instead of a boxed highlight.
+  // Active item marker: a point of light, like the bead in the brand mark.
   const rail = (active: boolean) => (
     <span
       aria-hidden="true"
-      className={`absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-blue-400 transition-[opacity,transform] duration-200 ${
-        active ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
+      className={`absolute -left-[3px] top-1/2 -mt-[3px] w-1.5 h-1.5 rounded-full bg-blue-300 transition-[opacity,transform] duration-200 ${
+        active ? 'opacity-100 scale-100' : 'opacity-0 scale-50'
       }`}
     />
   );
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[oklch(0.138_0.010_255)] text-zinc-100 antialiased select-none">
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[oklch(0.128_0.003_80)] text-zinc-100 antialiased select-none">
       {/* Title bar */}
-      <div className="h-9 flex items-center justify-between pl-3.5 select-none drag-region shrink-0 border-b border-zinc-900">
+      <div className="h-10 flex items-center justify-between pl-4 select-none drag-region shrink-0">
         <div className="flex items-center gap-2.5 no-drag">
-          <DarkHubMark size={15} strokeWidth={1.7} className="text-blue-300" />
-          <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-zinc-100">
+          <DarkHubMark size={18} className="text-blue-300" />
+          <span className="font-display text-[14px] font-semibold tracking-[-0.006em] text-zinc-50">
             DarkHub <span className="font-normal text-zinc-500">Suite</span>
           </span>
           <span className="text-[10.5px] text-zinc-600 font-mono">{APP_VERSION_LABEL}</span>
@@ -318,30 +371,50 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
       </div>
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        <aside className={`${collapsed ? 'w-[60px]' : 'w-[232px]'} flex min-h-0 flex-col overflow-hidden transition-[width] duration-200 shrink-0 border-r border-zinc-900`}>
+        <aside className={`${collapsed ? 'w-[60px]' : 'w-[232px]'} flex min-h-0 flex-col overflow-hidden transition-[width] duration-200 shrink-0`}>
+          {!collapsed ? (
+            <label className="relative mx-2.5 mt-1 mb-1 shrink-0">
+              <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+              <input ref={searchRef} type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('nav.search', 'Buscar ferramenta')} aria-label={t('nav.search', 'Buscar ferramenta')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') { setQuery(''); e.currentTarget.blur(); }
+                  if (e.key === 'ArrowDown') { e.preventDefault(); navStops()[0]?.focus(); }
+                  // a tool whose own name matches wins over one found by a related word
+                  const found = shownSections.flatMap((s) => s.items);
+                  const first = found.find((i) => terms.every((x) => plain(i.label).includes(x))) ?? found[0];
+                  if (e.key === 'Enter' && terms.length && first) { void handleMenuClick(first.id); setQuery(''); e.currentTarget.blur(); }
+                }}
+                className="dh-input w-full pl-8 pr-14" />
+              {!query ? <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[10.5px] text-zinc-500 pointer-events-none">Ctrl K</kbd> : null}
+            </label>
+          ) : null}
           <nav
             ref={navRef}
             aria-label={t('nav.main', 'Navegação principal')}
             onKeyDown={handleNavKeyDown}
             onDrop={onDropNav}
             onDragOver={(e) => { if (drag) e.preventDefault(); }}
-            className="px-2.5 pt-3 pb-2 flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4"
+            className="px-2.5 pt-2 pb-2 flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-3"
           >
-            {sections.map((sec, idx) => (
+            {terms.length && !shownSections.length ? <p className="px-2.5 pt-2 text-[12px] text-zinc-500">{t('nav.searchEmpty', 'Nenhuma ferramenta com esse nome.')}</p> : null}
+            {shownSections.map((sec, idx) => {
+              const open = terms.length > 0 || collapsed || !closed.includes(sec.id);
+              return (
               <React.Fragment key={sec.id}>
               {drop?.kind === 'section' && drop.index === idx ? dropLine : null}
               <div role="group" aria-label={sec.category} onDragOver={(e) => overSection(e, idx, sec)}
                 className={drag?.kind === 'section' && drag.id === sec.id ? 'opacity-40' : undefined}>
                 {!collapsed ? (
-                  <p draggable onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-darkhub-nav', sec.id); setDrag({ kind: 'section', id: sec.id }); }} onDragEnd={endDrag}
+                  <button type="button" aria-expanded={open} onClick={() => toggleSection(sec.id)} disabled={terms.length > 0} draggable={!terms.length} onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-darkhub-nav', sec.id); window.setTimeout(() => setDrag({ kind: 'section', id: sec.id }), 0); }} onDragEnd={endDrag}
                     title={t('nav.dragHint', 'Arraste títulos e itens para reorganizar o menu (ou Alt + ↑/↓ no item)')}
-                    className="text-[11px] font-medium text-zinc-500 px-2.5 pb-1.5 cursor-grab active:cursor-grabbing hover:text-zinc-300">
-                    {sec.category}
-                  </p>
+                    className={`w-full flex items-center justify-between gap-2 rounded-md text-left text-[11.5px] font-medium text-zinc-500 px-2.5 py-1 active:!scale-100 enabled:hover:text-zinc-300 ${focusRing}`}>
+                    <span className="truncate">{sec.category}</span>
+                    {terms.length ? null : <span className="flex items-center gap-1.5 shrink-0">{open ? null : <span className="font-mono text-[10.5px]">{sec.items.length}</span>}<ChevronDown size={12} className={`transition-transform duration-150 ${open ? '' : '-rotate-90'}`} /></span>}
+                  </button>
                 ) : (
                   idx > 0 && <div className="h-px bg-zinc-900 mx-2 mb-2" aria-hidden="true" />
                 )}
-                <div className="space-y-px">
+                <div className="space-y-px" hidden={!open && drag?.kind !== 'item'}>
                   {sec.items.map((item, itemIdx) => {
                     const Icon = item.icon;
                     const isActive = currentPage === item.id;
@@ -352,8 +425,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
                       <button
                         data-nav-item
                         data-nav-id={item.id}
-                        draggable
-                        onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-darkhub-nav', item.id); setDrag({ kind: 'item', id: item.id }); }}
+                        draggable={!terms.length}
+                        onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-darkhub-nav', item.id); /* unfolding sections inside dragstart would cancel the drag */ window.setTimeout(() => setDrag({ kind: 'item', id: item.id }), 0); }}
                         onDragEnd={endDrag}
                         onDragOver={(e) => overItem(e, sec.id, itemIdx)}
                         onClick={() => handleMenuClick(item.id)}
@@ -391,7 +464,8 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
                 </div>
               </div>
               </React.Fragment>
-            ))}
+              );
+            })}
             {drop?.kind === 'section' && drop.index === sections.length ? dropLine : null}
 
             {!collapsed && savedLayout ? (
@@ -410,7 +484,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
             ) : null}
           </nav>
 
-          <div className={`px-2.5 py-2 border-t border-zinc-900 shrink-0 flex ${collapsed ? 'flex-col' : 'items-center'} gap-1`}>
+          <div className={`px-2.5 py-2 shrink-0 flex ${collapsed ? 'flex-col' : 'items-center'} gap-1`}>
             <button
               onClick={() => setCurrentPage('settings')}
               title={collapsed ? t('nav.settings', 'Configurações') : undefined}
@@ -436,12 +510,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children, currentPage, setCurre
           </div>
         </aside>
 
-        <main ref={mainRef} className="relative flex-1 min-w-0 overflow-y-auto bg-zinc-950 p-4 md:p-5 lg:p-6">
-          {/* Frost light: one faint cold glow from the top edge, painted once (no animation, no repaint on scroll) */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-x-0 top-9 h-64 bg-[radial-gradient(60%_100%_at_50%_0%,oklch(0.70_0.10_230/0.07),transparent)]"
-          />
+        <main ref={mainRef} className="relative flex-1 min-w-0 overflow-y-auto rounded-tl-xl border-t border-l border-zinc-850 bg-zinc-950 p-4 md:p-5 lg:p-7">
           <div className="relative">{children}</div>
         </main>
       </div>

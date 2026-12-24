@@ -205,7 +205,7 @@ export default function MetaDataEditor() {
           {!f.writable && <Lock size={10} className="text-zinc-500" aria-label={t('metax.readOnly', 'somente leitura')} />}
         </label>
         {!f.writable ? (
-          <div className="font-mono text-[12px] text-zinc-300 break-all min-h-[20px]">{f.value || '—'}</div>
+          <div className="font-mono text-[12px] text-zinc-300 break-all min-h-[20px]">{f.value || '--'}</div>
         ) : f.kind === 'multiline' ? (
           <textarea value={value} onChange={(e) => set(e.target.value)} rows={2} className={`${cls} h-auto py-2 resize-y`} />
         ) : (
@@ -353,7 +353,7 @@ export default function MetaDataEditor() {
                   <div key={c.field} className="flex items-start gap-2 text-[11.5px]">
                     {c.ok ? <CheckCircle2 size={12} className="text-emerald-400 shrink-0 mt-0.5" /> : <XCircle size={12} className="text-red-400 shrink-0 mt-0.5" />}
                     <span className="text-zinc-300">{c.field === 'gps' ? 'GPS' : c.field === 'cover' ? t('metax.cover', 'Capa') : fieldLabel(c.field)}</span>
-                    <span className="font-mono text-zinc-500 break-all">{c.expected ? c.actual || '—' : c.ok ? t('metax.removed', 'removido') : c.actual}</span>
+                    <span className="font-mono text-zinc-500 break-all">{c.expected ? c.actual || '--' : c.ok ? t('metax.removed', 'removido') : c.actual}</span>
                   </div>
                 ))}
               </div>

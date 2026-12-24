@@ -27,7 +27,7 @@ html, body {
   height: 28px;
   border-radius: 999px;
   background: rgba(37, 99, 235, 0.92);
-  border: 2px solid #93c5fd;
+  border: 2px solid #efe5d0;
   box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.22), 0 4px 12px rgba(0, 0, 0, 0.55);
   display: flex;
   align-items: center;

@@ -123,7 +123,7 @@ pub struct PacerConfigV2 {
     pub size: u32,           // 8   = 64
     pub enabled: u32,        // 12  1 = limiter on
     pub target_fps: u32,     // 16
-    pub pacing_mode: u32,    // 20  2 = uncapped
+    pub pacing_mode: u32,    // 20  0 = steady, 1 = low latency, 2 = uncapped
     pub heartbeat_qpc: i64,  // 24  controller's QueryPerformanceCounter at its last beat (0 = gone)
     pub adapter_luid: u64,   // 32  LowPart | HighPart << 32 of the adapter to pace; 0 = any
     pub controller_pid: u32, // 40  informational
@@ -274,6 +274,8 @@ static mut PRESENT1_ORIG_ADDR: usize = 0;
 
 static mut QPC_FREQ: i64 = 0;
 static mut LAST_PRESENT_QPC: i64 = 0;
+/// Low latency mode: when the last present handed control back to the game. 0 = none yet.
+static mut LAST_RELEASE_QPC: i64 = 0;
 static mut TELEMETRY_PTR: *mut PacerTelemetryV2 = ptr::null_mut();
 static mut CONFIG_PTR: *mut PacerConfigV2 = ptr::null_mut();
 
@@ -472,36 +474,42 @@ pub struct Directive {
     pub target_fps: u32,
     /// Adapter filter; 0 = any adapter.
     pub adapter_luid: u64,
+    /// Low latency: show the frame as soon as it is ready and wait after Present instead of before it.
+    pub wait_after: bool,
 }
 
 /// Pure decision from a config snapshot. `now_qpc` / `freq` are this process' QPC (system-wide
 /// clock, so directly comparable with the controller's heartbeat).
 pub fn evaluate_config(cfg: &PacerConfigV2, now_qpc: i64, freq: i64) -> Directive {
-    let off = Directive { target_fps: 0, adapter_luid: 0 };
+    let off = Directive { target_fps: 0, adapter_luid: 0, wait_after: false };
     if cfg.magic != CFG_MAGIC || cfg.version != CFG_VERSION || cfg.size != CFG_SIZE || freq <= 0 {
         return off;
     }
     let luid = cfg.adapter_luid;
     let hb = cfg.heartbeat_qpc;
     if hb <= 0 {
-        return Directive { target_fps: 0, adapter_luid: luid };
+        return Directive { target_fps: 0, adapter_luid: luid, wait_after: false };
     }
     let age_ms = (now_qpc - hb) as f64 * 1000.0 / freq as f64;
     // A heartbeat from the future (> 0.5 s) is as untrustworthy as a stale one.
     if age_ms > HEARTBEAT_STALE_MS || age_ms < -500.0 {
-        return Directive { target_fps: 0, adapter_luid: luid };
+        return Directive { target_fps: 0, adapter_luid: luid, wait_after: false };
     }
     if cfg.enabled != 1 || cfg.pacing_mode == 2 {
-        return Directive { target_fps: 0, adapter_luid: luid };
+        return Directive { target_fps: 0, adapter_luid: luid, wait_after: false };
     }
-    Directive { target_fps: cfg.target_fps.min(MAX_TARGET_FPS), adapter_luid: luid }
+    Directive {
+        target_fps: cfg.target_fps.min(MAX_TARGET_FPS),
+        adapter_luid: luid,
+        wait_after: cfg.pacing_mode == 1,
+    }
 }
 
 /// Reads the shared block field by field (the 64-bit fields atomically, so a 32-bit game never
 /// sees a torn heartbeat) and evaluates it.
 unsafe fn current_directive() -> Directive {
     if CONFIG_PTR.is_null() {
-        return Directive { target_fps: 0, adapter_luid: 0 };
+        return Directive { target_fps: 0, adapter_luid: 0, wait_after: false };
     }
     let p = CONFIG_PTR;
     let snap = PacerConfigV2 {
@@ -626,6 +634,7 @@ unsafe fn is_main_swapchain(sc: usize, kind: u8, now_ms: f64, filter: u64) -> bo
         MAIN_SC = sc;
         SC_WINDOW_START_MS = now_ms;
         LAST_PRESENT_QPC = 0;
+        LAST_RELEASE_QPC = 0;
     }
 
     // Re-elect the busiest eligible swap chain every 2 seconds.
@@ -646,6 +655,7 @@ unsafe fn is_main_swapchain(sc: usize, kind: u8, now_ms: f64, filter: u64) -> bo
         if best != 0 && best != MAIN_SC {
             MAIN_SC = best;
             LAST_PRESENT_QPC = 0;
+            LAST_RELEASE_QPC = 0;
         }
         SC_WINDOW_START_MS = now_ms;
     }
@@ -662,19 +672,25 @@ unsafe fn main_is_eligible(filter: u64) -> bool {
     false
 }
 
-// Shared pacing + measurement for Present, Present1 and SwapBuffers.
-unsafe fn perform_pacing(sc: usize, kind: u8) {
+// Shared pacing + measurement for Present, Present1 and SwapBuffers, called right before the original.
+// Returns the frame time (ms) hold_after_present() must enforce once the original returned, 0 = none.
+unsafe fn perform_pacing(sc: usize, kind: u8) -> f64 {
     if BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        return; // another thread is already measuring; never block the game
+        return 0.0; // another thread is already measuring; never block the game
     }
 
     let directive = current_directive();
     let now = get_qpc_ms();
     if !is_main_swapchain(sc, kind, now, directive.adapter_luid) {
         BUSY.store(false, Ordering::Release);
-        return;
+        return 0.0;
     }
     let target_fps = directive.target_fps;
+    let target_ms = if target_fps > 0 { 1000.0 / target_fps as f64 } else { 0.0 };
+    let wait_after = directive.wait_after && target_fps > 0;
+    if !wait_after {
+        LAST_RELEASE_QPC = 0;
+    }
 
     let last_ms = if LAST_PRESENT_QPC > 0 && QPC_FREQ > 0 {
         (LAST_PRESENT_QPC as f64 / QPC_FREQ as f64) * 1000.0
@@ -682,9 +698,8 @@ unsafe fn perform_pacing(sc: usize, kind: u8) {
         0.0
     };
 
-    // Frame limiter: hold the present until the target frame time has elapsed.
-    if target_fps > 0 && last_ms > 0.0 {
-        let target_ms = 1000.0 / target_fps as f64;
+    // Steady mode: hold the present until the target frame time has elapsed.
+    if target_fps > 0 && !wait_after && last_ms > 0.0 {
         if now - last_ms < target_ms {
             precision_wait(target_ms, last_ms);
         }
@@ -724,6 +739,34 @@ unsafe fn perform_pacing(sc: usize, kind: u8) {
     }
 
     BUSY.store(false, Ordering::Release);
+    if wait_after { target_ms } else { 0.0 }
+}
+
+/// Low latency mode: the finished frame is already on its way to the screen, so the remaining time is spent here,
+/// before the game starts the next one. The game then reads input after the wait instead of before it.
+unsafe fn hold_after_present(target_ms: f64) {
+    if target_ms <= 0.0 || BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return;
+    }
+    if LAST_RELEASE_QPC > 0 && QPC_FREQ > 0 {
+        let last_ms = (LAST_RELEASE_QPC as f64 / QPC_FREQ as f64) * 1000.0;
+        if get_qpc_ms() - last_ms < target_ms {
+            precision_wait(target_ms, last_ms);
+        }
+    }
+    let mut now = 0i64;
+    QueryPerformanceCounter(&mut now);
+    LAST_RELEASE_QPC = now;
+    BUSY.store(false, Ordering::Release);
+}
+
+/// Runs one present with the pacing around it. `skip` = nested or not a real present.
+#[inline]
+unsafe fn paced<R>(sc: usize, kind: u8, skip: bool, original: impl FnOnce() -> R) -> R {
+    let hold_ms = if skip { 0.0 } else { perform_pacing(sc, kind) };
+    let r = original();
+    hold_after_present(hold_ms);
+    r
 }
 
 /// Calls currently executing inside one of our hooks. DLL_PROCESS_DETACH removes the hooks and then waits
@@ -781,10 +824,9 @@ fn leave_present(owned: bool) {
 unsafe extern "system" fn hooked_present(p_swap_chain: *mut c_void, sync_interval: u32, flags: u32) -> HRESULT {
     let _call = CallGuard::enter();
     let (owned, nested) = enter_present();
-    if !nested {
-        perform_pacing(p_swap_chain as usize, KIND_DXGI);
-    }
-    let r = if let Some(orig) = ORIGINAL_PRESENT { orig(p_swap_chain, sync_interval, flags) } else { 0 };
+    let r = paced(p_swap_chain as usize, KIND_DXGI, nested, || {
+        if let Some(orig) = ORIGINAL_PRESENT { orig(p_swap_chain, sync_interval, flags) } else { 0 }
+    });
     leave_present(owned);
     r
 }
@@ -798,14 +840,13 @@ unsafe extern "system" fn hooked_present1(
 ) -> HRESULT {
     let _call = CallGuard::enter();
     let (owned, nested) = enter_present();
-    if !nested {
-        perform_pacing(p_swap_chain as usize, KIND_DXGI);
-    }
-    let r = if let Some(orig) = ORIGINAL_PRESENT1 {
-        orig(p_swap_chain, sync_interval, present_flags, p_present_parameters)
-    } else {
-        0
-    };
+    let r = paced(p_swap_chain as usize, KIND_DXGI, nested, || {
+        if let Some(orig) = ORIGINAL_PRESENT1 {
+            orig(p_swap_chain, sync_interval, present_flags, p_present_parameters)
+        } else {
+            0
+        }
+    });
     leave_present(owned);
     r
 }
@@ -836,16 +877,15 @@ static mut SELF_BASE: usize = 0;
 unsafe fn gl_present(which: usize, hdc: *mut c_void) -> BOOL {
     let _call = CallGuard::enter();
     let (owned, nested) = enter_present();
-    if !nested && !hdc.is_null() {
-        perform_pacing(hdc as usize, KIND_GL);
-    }
-    let target = GL_TARGETS[which];
-    let r = if target != 0 {
-        let f: FnSwapBuffers = std::mem::transmute(target);
-        f(hdc)
-    } else {
-        0
-    };
+    let r = paced(hdc as usize, KIND_GL, nested || hdc.is_null(), || {
+        let target = GL_TARGETS[which];
+        if target != 0 {
+            let f: FnSwapBuffers = std::mem::transmute(target);
+            f(hdc)
+        } else {
+            0
+        }
+    });
     leave_present(owned);
     r
 }
@@ -1338,6 +1378,9 @@ pub extern "system" fn DllMain(
 mod tests {
     use super::*;
 
+    /// The hook keeps its state in statics, so tests that touch them must not overlap.
+    static STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     unsafe fn reset() {
         HIST_HEAD = 0;
         HIST_LEN = 0;
@@ -1345,6 +1388,7 @@ mod tests {
 
     #[test]
     fn stats_come_only_from_real_samples() {
+        let _state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             reset();
             assert_eq!(compute_stats().samples, 0, "no samples must mean no stats");
@@ -1364,6 +1408,7 @@ mod tests {
 
     #[test]
     fn low01_unavailable_with_few_samples() {
+        let _state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             reset();
             for _ in 0..200 { push_sample(16.0); }
@@ -1452,6 +1497,54 @@ mod tests {
         bad.magic = 0;
         assert_eq!(evaluate_config(&bad, now, F).target_fps, 0);
         assert_eq!(evaluate_config(&cfg(1, 5000, 0, now, 0), now, F).target_fps, MAX_TARGET_FPS);
+    }
+
+    /// Runs `frames` presents of a game that renders for 5 ms, capped at 25 FPS (40 ms). Returns the average time
+    /// from "frame ready" to the original present, and from the original present to control back in the game.
+    #[cfg(windows)]
+    unsafe fn run_paced(mode: u32, frames: u32) -> (f64, f64, f64) {
+        QueryPerformanceFrequency(&mut QPC_FREQ);
+        let mut block = cfg(1, 25, mode, 1, 0);
+        CONFIG_PTR = &mut block;
+        LAST_PRESENT_QPC = 0;
+        LAST_RELEASE_QPC = 0;
+        let (mut before, mut after, mut total) = (0.0, 0.0, 0.0);
+        let mut prev_return = 0.0;
+        for i in 0..frames + 2 {
+            QueryPerformanceCounter(&mut block.heartbeat_qpc);
+            let render_end = get_qpc_ms() + 5.0;
+            while get_qpc_ms() < render_end { std::hint::spin_loop(); }
+            let ready = get_qpc_ms();
+            let shown = paced(0x1234, KIND_GL, false, || get_qpc_ms());
+            let back = get_qpc_ms();
+            if i >= 2 {
+                before += shown - ready;
+                after += back - shown;
+                total += back - prev_return;
+            }
+            prev_return = back;
+        }
+        CONFIG_PTR = ptr::null_mut();
+        let n = frames as f64;
+        (before / n, after / n, total / n)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn low_latency_waits_after_the_present_and_steady_before_it() {
+        let _state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let (before, after, frame) = run_paced(0, 8);
+            assert!(before > 25.0 && after < 10.0, "steady: before {before} after {after}");
+            assert!((38.0..60.0).contains(&frame), "steady frame {frame}");
+
+            let (before, after, frame) = run_paced(1, 8);
+            assert!(before < 10.0 && after > 25.0, "low latency: before {before} after {after}");
+            assert!((38.0..60.0).contains(&frame), "low latency frame {frame}");
+
+            let (before, after, _) = run_paced(2, 8);
+            assert!(before < 10.0 && after < 10.0, "uncapped: before {before} after {after}");
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ and when the package is removed it only undoes the tweaks the package turned on 
 
 Tweaks marked **official only** touch security and are refused in community packages.
 
-92 tweaks.
+93 tweaks.
 
 ## Interface and Explorer
 
@@ -570,6 +570,16 @@ Desliga a gravação em segundo plano da Game Bar. Ganho pequeno (mais perceptí
 |---|---|---|
 | `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR` | `AppCaptureEnabled` | REG_DWORD = 0 |
 | `HKCU\System\GameConfigStore` | `GameDVR_Enabled` | REG_DWORD = 0 |
+
+### `darkhub:tweak:globalTimer`
+
+**Timer global (Windows 11)** · risk: low · needs restart
+
+Desde o Windows 10 2004, a resolução do timer pedida por um programa vale só para ele. Este ajuste devolve o comportamento antigo: o pedido de qualquer programa vale para o sistema todo, e o timer de 0,5 ms do modo Ultra passa a alcançar o jogo. Exige reiniciar, aumenta o consumo em repouso e não garante mais FPS.
+
+| Key | Value name | Writes |
+|---|---|---|
+| `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel` | `GlobalTimerResolutionRequests` | REG_DWORD = 1 |
 
 ### `darkhub:tweak:mmcssGames`
 
@@ -1156,9 +1166,9 @@ bcdedit /set disabledynamictick yes. Mantém os ticks do timer constantes; pode 
 
 ### `darkhub:op:networkExtreme`
 
-**Pilha TCP: RSC desligado, RSS ligado, timestamps off** · risk: medium · reversible · any package
+**Pilha TCP: RSC desligado, RSS ligado** · risk: medium · reversible · any package
 
-Desliga o Receive Segment Coalescing (menos latência por pacote, um pouco mais de CPU), garante RSS ligado, timestamps TCP desligados e autotuning normal. Não aumenta a velocidade da internet; efeito pequeno no ping.
+Desliga o Receive Segment Coalescing (menos latência por pacote, um pouco mais de CPU) e garante RSS ligado. Não aumenta a velocidade da internet; efeito pequeno no ping, e só em conexões TCP.
 
 ### `darkhub:op:advancedNetwork`
 

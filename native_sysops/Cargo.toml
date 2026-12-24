@@ -6,6 +6,10 @@ edition = "2021"
 # DarkHub.SysOps.exe: the Optimizer's system operations (registry first; services and power plans later) as one
 # JSON request on stdin -> one JSON response on stdout. Replaces the PowerShell scripts the engines used to build.
 
+[lib]
+name = "sysops_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "DarkHub_SysOps"
 path = "src/main.rs"

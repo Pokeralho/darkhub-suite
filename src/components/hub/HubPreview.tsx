@@ -78,7 +78,7 @@ export default function HubPreview({ view, tier, footer }: { view: HubInspect; t
             {view.rows!.map((r, i) => (
               <tr key={`${r.index}-${i}`} className="border-b border-zinc-800/60 last:border-b-0 align-top">
                 <td className="px-4 py-2 min-w-0"><span className="text-zinc-500">{r.group}</span><span className="block text-zinc-100 break-all">{r.title}</span>{r.note ? <span className="block text-zinc-500">{r.note}</span> : null}</td>
-                <td className="px-2 py-2 font-mono text-zinc-400 break-all">{r.kind === 'op' && r.current == null ? '—' : r.current == null ? t('hub.absent', '(não existe)') : r.kind === 'tweak' || r.kind === 'op' ? (r.current === 'on' ? t('hub.on', 'ligado') : t('hub.off', 'desligado')) : r.current}</td>
+                <td className="px-2 py-2 font-mono text-zinc-400 break-all">{r.kind === 'op' && r.current == null ? '--' : r.current == null ? t('hub.absent', '(não existe)') : r.kind === 'tweak' || r.kind === 'op' ? (r.current === 'on' ? t('hub.on', 'ligado') : t('hub.off', 'desligado')) : r.current}</td>
                 <td className="px-2 py-2 font-mono text-zinc-200 break-all">{r.kind === 'tweak' || (r.kind === 'op' && !r.target) ? t('hub.on', 'ligado') : r.target}</td>
                 <td className="px-4 py-2 whitespace-nowrap">{r.missing ? <span className="text-zinc-500">{t('hub.missing', 'não existe neste Windows, será pulada')}</span> : r.done ? <span className="text-emerald-300">{t('hub.already', 'já está assim')}</span> : <span className="text-blue-300">{t('hub.willChange', 'vai mudar')}</span>}</td>
               </tr>

@@ -61,7 +61,7 @@ function emptyData() {
 }
 
 export const DEFAULT_TERMINAL_SETTINGS = {
-  fontSize: 13, fontFamily: 'Geist Mono Variable', lineHeight: 1.15, cursorStyle: 'block', cursorBlink: true, scrollback: 10000,
+  fontSize: 13, fontFamily: 'Red Hat Mono Variable', lineHeight: 1.15, cursorStyle: 'block', cursorBlink: true, scrollback: 10000,
   copyOnSelect: false, rightClickPaste: true, bell: false, confirmClose: true, defaultThemeId: 'darkhub-midnight', logByDefault: false,
   // 'classic': keys go to the server as in PuTTY/Linux (Ctrl+C = interrupt). 'simple': Notepad/VS Code habits
   // (Ctrl+C copies when text is selected, Ctrl+V pastes, Ctrl+A selects all, right-click menu).
@@ -77,7 +77,8 @@ export function normalizeTerminalSettings(input = {}, base = DEFAULT_TERMINAL_SE
   const b = (v, d) => (typeof v === 'boolean' ? v : d)
   return {
     fontSize: Math.round(n(input.fontSize, 8, 32, base.fontSize)),
-    fontFamily: typeof input.fontFamily === 'string' && /^[A-Za-z0-9 ,"'_-]{1,80}$/.test(input.fontFamily) ? input.fontFamily : base.fontFamily,
+    // 'Geist Mono Variable' was the bundled default until 0.9: it means "the app font"
+    fontFamily: typeof input.fontFamily === 'string' && input.fontFamily !== 'Geist Mono Variable' && /^[A-Za-z0-9 ,"'_-]{1,80}$/.test(input.fontFamily) ? input.fontFamily : base.fontFamily,
     lineHeight: n(input.lineHeight, 1, 2, base.lineHeight),
     cursorStyle: ['block', 'bar', 'underline'].includes(input.cursorStyle) ? input.cursorStyle : base.cursorStyle,
     cursorBlink: b(input.cursorBlink, base.cursorBlink),

@@ -95,11 +95,11 @@ export async function run(listeners) {
     ['security:scanUrl', [{ url: 'http://paypa1-secure-login.example.com/verify' }], (r) => (r ? null : 'empty')],
     ['network:ping', ['1.1.1.1'], (r) => (r && r.ok !== false ? null : 'ping failed')],
     ['network:portScan', [{ host: '127.0.0.1', ports: [5173, 9] }], (r) => (/5173/.test(JSON.stringify(r)) ? null : 'dev port 5173 not reported')],
-    ['youtube:getVideoInfo', [{ url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' }], (r) => (r?.title ? null : 'no title')],
+    ['youtube:getVideoInfo', [{ url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' }], (r) => (r?.info?.title ? null : `lookup failed (${r?.code}: ${r?.detail})`)],
     ['library:discover', [], (r) => (Array.isArray(r?.discovered) ? (console.log('[selftest]   discovered:', r.discovered.map((g) => `${g.name} -> ${path.basename(g.exePath)}`).join(' | ')), null) : 'no discovered list')],
     ['optiscaler:analyze', [{ exePath: 'C:\\Windows\\notepad.exe' }], (r) => (r && r.ok !== false ? null : 'analysis failed')],
     ...(Array.isArray(steam) && steam[0] ? [['dlss5:scanGame', [{ path: steam[0].installDir }], (r) => (r && r.ok !== false ? null : 'scan failed')]] : []),
-    ['security:scanProcesses', [], (r) => (r ? null : 'empty')],
+    ['security:scanProcesses', [], (r) => (r?.ok && Array.isArray(r.processes) ? null : r?.error || 'empty')],
     // Cleaner Core: simulations only (no apply), on this machine.
     ['cleaner:scan', [{ ids: ['dh:user-temp'] }], (r) => (r?.ok && r.dry_run === true && r.targets?.length === 1 ? (console.log(`[selftest]   cleaner: ${r.total.files} files, ${r.total.bytes} bytes (simulação)`), null) : `scan failed (${r?.error})`)],
     ['cleaner:clean', [{ ids: ['dh:user-temp'] }], (r) => (r?.ok && r.dry_run === true ? null : `clean without apply must be a simulation (${r?.error})`)],

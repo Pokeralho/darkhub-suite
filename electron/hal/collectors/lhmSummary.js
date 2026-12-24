@@ -24,7 +24,7 @@ export function summarizeLhm(payload) {
   const hwList = Array.isArray(payload?.hw) ? payload.hw : [];
   const admin = payload?.admin !== false;
   const ring0 = Boolean(payload?.pawnio) && admin;
-  const out = { pawnio: Boolean(payload?.pawnio), admin, ring0, cpu: null, cpuCores: [], gpus: [], disks: [], fans: [], voltages: [], tree: buildTree(hwList, ring0) };
+  const out = { pawnio: Boolean(payload?.pawnio), admin, ring0, cpu: null, cpuCores: [], cpuClocks: [], gpus: [], disks: [], fans: [], voltages: [], tree: buildTree(hwList, ring0) };
   for (const hw of hwList) {
     const s = Array.isArray(hw.s) ? hw.s : [];
     const kind = String(hw.kind || '');
@@ -34,12 +34,18 @@ export function summarizeLhm(payload) {
       const main = find(temps, 'Temperature', /^(Core \(Tctl\/Tdie\)|CPU Package|Core \(Tctl\)|Package)$/);
       const power = find(s, 'Power', /^(Package|CPU Package)$/);
       if (main && main[2] > 0 && main[2] < 125) out.cpu = { name: hw.name, temp: main[2], power: power && power[2] > 0 ? power[2] : null };
-      out.cpuCores = temps.filter(([, n, v]) => /^(CPU Core #\d+|Core #\d+|CCD\d+ \(Tdie\)|CCD #\d+)$/.test(n) && v > 0 && v < 125).map(([, n, v]) => ({ name: n, temp: v }));
+      out.cpuCores = temps.filter(([, n, v]) => /^((CPU |[PE]-)?Core #\d+|CCD\d+ \(Tdie\)|CCD #\d+)$/.test(n) && v > 0 && v < 125).map(([, n, v]) => ({ name: n, temp: v }));
+      // "(Effective)" clocks count sleep time, so an idle core reads a few MHz: the plain clock is the one people know
+      out.cpuClocks = s.filter(([t, n, v]) => t === 'Clock' && /^(CPU |[PE]-)?Core #\d+$/.test(n) && v > 0).map(([, n, v]) => ({ name: n, mhz: Math.round(v) }));
     } else if (/^Gpu/.test(kind)) {
       const g = (re) => { const x = find(s, 'Temperature', re); return x && x[2] > 0 && x[2] < 125 ? x[2] : null; };
       const power = find(s, 'Power', /^(GPU Package|GPU Power|GPU Core)$/);
       const fan = find(s, 'Fan', /GPU Fan/);
-      out.gpus.push({ name: hw.name, temp: g(/^GPU Core$/), hotspot: g(/Hot ?Spot/), memory: g(/^GPU Memory( Junction)?$/), power: power && power[2] > 0 ? power[2] : null, fanRpm: fan ? fan[2] : null });
+      const val = (type, re, min = 0.001) => { const x = find(s, type, re); return x && Number.isFinite(x[2]) && x[2] >= min ? x[2] : null; };
+      out.gpus.push({ name: hw.name, temp: g(/^GPU Core$/), hotspot: g(/Hot ?Spot/), memory: g(/^GPU Memory( Junction)?$/), power: power && power[2] > 0 ? power[2] : null, fanRpm: fan ? fan[2] : null,
+        fanPct: val('Control', /^GPU Fan/, 0), load: val('Load', /^GPU Core$/, 0), clockCore: val('Clock', /^GPU Core$/), clockMemory: val('Clock', /^GPU Memory$/),
+        vramUsed: val('SmallData', /^GPU Memory Used$/) ?? val('SmallData', /^D3D Dedicated Memory Used$/), vramTotal: val('SmallData', /^GPU Memory Total$/)
+      });
     } else if (kind === 'Storage') {
       const t = find(s, 'Temperature', /./);
       if (t && t[2] > 0 && t[2] < 100) out.disks.push({ name: hw.name, temp: t[2] });

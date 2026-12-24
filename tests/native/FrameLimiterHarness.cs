@@ -9,6 +9,7 @@ public static class FrameLimiterHarness
 {
     public static int Main(string[] args)
     {
+        if (args[0] == "--rules") return Rules();
         var flags = BindingFlags.NonPublic | BindingFlags.Static;
         MethodInfo m = typeof(DarkHubFrameLimiter).GetMethod("InjectViaX86Helper", flags);
         if (m == null) { Console.WriteLine("{\"error\":\"InjectViaX86Helper not found\"}"); return 1; }
@@ -19,6 +20,22 @@ public static class FrameLimiterHarness
         Console.WriteLine("{\"ok\":" + (r.Ok ? "true" : "false") + ",\"permanent\":" + (r.Permanent ? "true" : "false") +
             ",\"code\":\"" + Esc(r.Code) + "\",\"message\":\"" + Esc(r.Message) + "\",\"arch\":\"" + Esc(r.Arch) + "\",\"ms\":" + sw.ElapsedMilliseconds + "}");
         return 0;
+    }
+
+    /// Which programs the limiter may enter. Prints what came out wrong.
+    static int Rules()
+    {
+        int bad = 0;
+        foreach (string n in new[] { "javaw", "SystemShock", "CodeVein-Win64-Shipping", "SteamWorldDig", "Digital", "auralux" })
+            if (DarkHubFrameLimiter.IsBlacklisted(n)) { bad++; Console.WriteLine("refused: " + n); }
+        foreach (string n in new[] { "explorer", "Steam", "steamwebhelper", "DarkHub.HwSensors", "UnityCrashHandler64", "wallpaper64", "EasyAntiCheat_EOS", "EpicGamesLauncher" })
+            if (!DarkHubFrameLimiter.IsBlacklisted(n)) { bad++; Console.WriteLine("accepted: " + n); }
+        string[] known = { @"D:\Meus\Ação\jogo.exe" };
+        if (!DarkHubFrameLimiter.IsGame(@"D:\meus\ação\JOGO.exe", known) || !DarkHubFrameLimiter.IsGame(@"E:\SteamLibrary\steamapps\common\X\x.exe", known)
+            || DarkHubFrameLimiter.IsGame(@"C:\Program Files\Editor\editor.exe", known) || DarkHubFrameLimiter.IsGame("", known)) { bad++; Console.WriteLine("IsGame"); }
+        if (!DarkHubFrameLimiter.IsVac(@"C:\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe") || DarkHubFrameLimiter.IsVac(@"C:\Games\Portal 2\portal2.exe")) { bad++; Console.WriteLine("IsVac"); }
+        Console.WriteLine("bad: " + bad);
+        return bad;
     }
 
     static string Esc(string s) { return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\""); }

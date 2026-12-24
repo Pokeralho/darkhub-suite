@@ -6,6 +6,9 @@ import { wingetOutcome, parseWingetShow, silentInstall, signerMatches, isFetchab
 describe('post-install hub: when winget fails', () => {
   it('tells the reasons apart', () => {
     expect(wingetOutcome(0, '')).toBe('ok')
+    expect(wingetOutcome(-1978334967, '')).toBe('reboot') // 0x8A150109
+    expect(wingetOutcome(-1978334965, '')).toBe('reboot') // 0x8A15010B
+    expect(wingetOutcome(-1978334966, '')).toBe('rebootFirst') // 0x8A15010A: nothing was installed
     expect(wingetOutcome(WINGET.HASH_MISMATCH, '')).toBe('hash')
     expect(wingetOutcome(17, 'Downloading ...\nInstaller hash does not match.')).toBe('hash')
     expect(wingetOutcome(WINGET.ALREADY_INSTALLED, '')).toBe('installed')

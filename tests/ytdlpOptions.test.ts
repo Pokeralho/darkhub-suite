@@ -29,10 +29,19 @@ describe('ytdlpOptions', () => {
     ])
   })
 
+  it('picks what each container can hold, up to the chosen resolution', () => {
+    const sort = (o: object) => { const { args } = buildExtraArgs(o); return args[args.indexOf('-S') + 1] }
+    expect(sort({ maxRes: 1080 })).toBe('res:1080,acodec:m4a') // Opus inside MP4 is silent on many players
+    expect(sort({ container: 'mkv', maxRes: 2160 })).toBe('res:2160')
+    expect(sort({ container: 'webm', codec: 'h264', maxRes: 720 })).toBe('ext:webm:webm,res:720')
+    expect(sort({ codec: 'h264' })).toBe('vcodec:h264,res,acodec:m4a')
+  })
+
   it('skips video-only options for audio and rejects bad input', () => {
     expect(buildExtraArgs({ codec: 'h264', subtitles: true }, true).args).toEqual([])
-    expect(buildExtraArgs({ trimStart: '30' }).args).toEqual(['--download-sections', '*30-inf', '--force-keyframes-at-cuts'])
+    expect(buildExtraArgs({ trimStart: '30' }, true).args).toEqual(['--download-sections', '*30-inf', '--force-keyframes-at-cuts'])
     expect(() => buildExtraArgs({ trimStart: '2:00', trimEnd: '1:00' })).toThrow()
+    expect(() => buildExtraArgs({ trimStart: '1m30' })).toThrow() // used to download the whole video in silence
     expect(() => buildExtraArgs({ playlistItems: '1;calc' })).toThrow()
     expect(() => buildExtraArgs({ rateLimit: '5 MB' })).toThrow()
   })

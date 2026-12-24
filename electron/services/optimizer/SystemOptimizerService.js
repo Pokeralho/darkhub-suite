@@ -476,22 +476,22 @@ class SystemOptimizerService {
       requiresReboot: true,
       isReversible: true,
       estimatedTimeMs: 2500,
-      statusExtra: 'sys:applied:optimizer:timerTuning', // marker written only after a verified apply
+      statusExtra: 'sys:applied:optimizer:timerTuning', // marker written only after a verified apply; reading the BCD needs admin rights
       execute: async () => adaptResult(await SystemEngine.applyTimerTuning(), { resources: ['BCD'] }),
       revert: async () => adaptResult(await SystemEngine.revertTimerTuning(), { resources: ['BCD'] })
     });
 
     this._op({
       id: 'optimizer:networkExtreme',
-      name: 'Pilha TCP: RSC desligado, RSS ligado, timestamps off',
-      description: 'Desliga o Receive Segment Coalescing (menos latência por pacote, um pouco mais de CPU), garante RSS ligado, timestamps TCP desligados e autotuning normal. Não aumenta a velocidade da internet; efeito pequeno no ping.',
-      technicalDescription: 'Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled; Set-NetTCPSetting -SettingName InternetCustom -Timestamps Disabled -AutoTuningLevelLocal Normal; conferido por leitura e restaurável.',
+      name: 'Pilha TCP: RSC desligado, RSS ligado',
+      description: 'Desliga o Receive Segment Coalescing (menos latência por pacote, um pouco mais de CPU) e garante RSS ligado. Não aumenta a velocidade da internet; efeito pequeno no ping, e só em conexões TCP.',
+      technicalDescription: 'Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled -ReceiveSideScaling Enabled; conferido por leitura e restaurável.',
       category: 'network',
       risk: 'moderate',
       requiresAdmin: true,
       isReversible: true,
       estimatedTimeMs: 2500,
-      statusExtra: 'sys:applied:optimizer:networkExtreme',
+      statusFn: () => SystemEngine.networkExtremeStatus(),
       execute: async () => adaptResult(await SystemEngine.applyExtremeNetworkMod(), { resources: ['TCP global settings'] }),
       revert: async () => adaptResult(await SystemEngine.revertExtremeNetworkMod(), { resources: ['TCP global settings'] })
     });
@@ -521,7 +521,7 @@ class SystemOptimizerService {
       requiresAdmin: true,
       isReversible: true,
       estimatedTimeMs: 2000,
-      statusExtra: 'sys:applied:optimizer:cpuUnpark',
+      statusFn: async (ctx) => SystemEngine.cpuUnparkStatus(await ctx.activeScheme()),
       execute: async () => adaptResult(await SystemEngine.applyCpuUnpark(), { resources: ['Powercfg (processador)'] }),
       revert: async () => adaptResult(await SystemEngine.revertCpuUnpark(), { resources: ['Powercfg (processador)'] })
     });
@@ -603,7 +603,6 @@ class SystemOptimizerService {
       'optimizer:disableHibernation',
       'optimizer:preventAutoBitLocker',
       'optimizer:deepCleanOneDrive',
-      'optimizer:removeCapabilities',
       'optimizer:disableServices',
       'optimizer:disableCoreIsolation'
     ];

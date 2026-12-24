@@ -28,18 +28,19 @@ describe('CPU core parking revert', () => {
     return engine
   }
 
-  it('restores a hidden default by dropping the value it wrote', async () => {
+  it('restores a hidden setting to the plan default through powercfg (only SYSTEM can edit its registry key)', async () => {
     const engine = await engineWith({ scheme: '381b4222-f694-41f0-9685-ff5bb260df2e', CPMINCORES: '-', CPMAXCORES: '-' })
     const r = await engine.revertCpuUnpark()
     expect(r.ok).toBe(true)
-    expect(script).toMatch(/Remove-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\381b4222-f694-41f0-9685-ff5bb260df2e\\54533251-82be-4824-96c1-47b60b740d00\\0cc5b647-c1df-4637-891a-dec35c318583' -Name ACSettingIndex/)
+    expect(script).toContain("DhSetAc '381b4222-f694-41f0-9685-ff5bb260df2e' 'CPMINCORES' (DhDefault")
+    expect(script).not.toMatch(/Remove-ItemProperty/)
     expect(script).toMatch(/powercfg\.exe \/setactive 381b4222/)
   })
 
   it('still writes numeric snapshots back', async () => {
     const engine = await engineWith({ scheme: '381b4222-f694-41f0-9685-ff5bb260df2e', CPMINCORES: '5', CPMAXCORES: '100' })
     await engine.revertCpuUnpark()
-    expect(script).toMatch(/SUB_PROCESSOR CPMINCORES 5 /)
+    expect(script).toMatch(/'CPMINCORES' 5\b/)
     expect(script).not.toMatch(/Remove-ItemProperty/)
   })
 })

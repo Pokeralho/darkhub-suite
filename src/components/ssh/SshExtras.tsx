@@ -107,7 +107,7 @@ export function TerminalSettingsDrawer({ settings, onClose, onSaved }: { setting
       </div>
       <Field label={t('ssh.set.font', 'Fonte')} help={t('ssh.set.fontHelp', 'Qualquer fonte monoespaçada instalada no Windows, ex.: Cascadia Code, JetBrains Mono, Consolas.')}>
         <input className="dh-input w-full" value={s.fontFamily} onChange={(e) => set({ fontFamily: e.target.value })} list="dh-mono-fonts" />
-        <datalist id="dh-mono-fonts">{['Geist Mono Variable', 'Cascadia Code', 'Cascadia Mono', 'Consolas', 'JetBrains Mono', 'Fira Code', 'Courier New', 'Lucida Console'].map((f) => <option key={f} value={f} />)}</datalist>
+        <datalist id="dh-mono-fonts">{['Red Hat Mono Variable', 'Cascadia Code', 'Cascadia Mono', 'Consolas', 'JetBrains Mono', 'Fira Code', 'Courier New', 'Lucida Console'].map((f) => <option key={f} value={f} />)}</datalist>
       </Field>
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('ssh.set.cursor', 'Cursor')}>

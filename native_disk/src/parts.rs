@@ -1,5 +1,6 @@
 //! Partition tables (MBR, GPT) and volume boot record detection.
 use crate::device::{read_bytes, read_sectors, BlockDevice};
+use crate::util::is_gone;
 use serde_json::{json, Value};
 use std::io;
 
@@ -363,12 +364,80 @@ pub struct Part {
     pub boot: bool,
 }
 
+/// A table of partitions that is not the protective one of GPT: Windows then ignores any GPT on the disk.
+pub fn plain_mbr(lba0: &[u8]) -> bool {
+    let m = parse_mbr(lba0);
+    !m.entries.is_empty() && m.entries.iter().all(|e| e.ptype != 0xEE) && detect_vbr(lba0, 0, 512).is_none()
+}
+
+/// Sector size of the disk an image came from: from its GPT, or from the boot sectors it holds.
+/// shortcut: 512 when nothing says otherwise (only ext4 on a 4096 disk with MBR), a side file would tell.
+pub fn image_sector(dev: &mut dyn BlockDevice) -> io::Result<u32> {
+    let size = dev.size();
+    for (ss, off) in [(512, 512), (4096, 4096), (512, size.saturating_sub(512)), (4096, size.saturating_sub(4096))] {
+        if read_bytes(dev, off, 8)? == b"EFI PART" {
+            return Ok(ss);
+        }
+    }
+    let lba0 = read_bytes(dev, 0, 512)?;
+    let starts = parse_mbr(&lba0).entries.iter().map(|e| e.lba_start as u64 * 4096).collect::<Vec<_>>();
+    for off in std::iter::once(0).chain(starts) {
+        let s = if off < size { read_bytes(dev, off, 512)? } else { continue };
+        if let Some(v) = detect_vbr(&s, 0, 512) {
+            if (if v.fs == "exFAT" { 1 << s[108] } else { u16le(&s, 11) as u32 }) == 4096 {
+                return Ok(4096);
+            }
+        }
+    }
+    Ok(512)
+}
+
+/// Unreadable sectors read as zeros and are counted: one bad sector must not hide the whole disk.
+struct Holes<'a> {
+    dev: &'a mut dyn BlockDevice,
+    bad: u64,
+}
+impl BlockDevice for Holes<'_> {
+    fn size(&self) -> u64 {
+        self.dev.size()
+    }
+    fn sector_size(&self) -> u32 {
+        self.dev.sector_size()
+    }
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> io::Result<usize> {
+        if let Ok(n) = self.dev.read_at(off, buf) {
+            return Ok(n);
+        }
+        let ss = self.dev.sector_size() as usize;
+        let mut done = 0;
+        for s in buf.chunks_mut(ss) {
+            match self.dev.read_at(off + done as u64, s) {
+                Ok(n) if n < s.len() => return Ok(done + n),
+                Ok(_) => {}
+                Err(e) if is_gone(&e) || !self.dev.alive() => return Err(e),
+                Err(_) => {
+                    s.fill(0);
+                    self.bad += 1;
+                }
+            }
+            done += s.len();
+        }
+        Ok(done)
+    }
+    fn write_at(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn partitions(dev: &mut dyn BlockDevice) -> io::Result<(String, Vec<Part>)> {
     let lba0 = read_sectors(dev, 0, 1)?;
     let mbr = parse_mbr(&lba0);
     let st = read_gpt_state(dev)?;
     let gpt = [st.primary.as_ref(), st.backup.as_ref()].into_iter().flatten().find(|c| c.valid()).cloned();
-    if let Some(g) = gpt {
+    if let Some(g) = gpt.filter(|_| !plain_mbr(&lba0)) {
         let parts = parse_gpt_entries(&g)
             .into_iter()
             .map(|e| Part {
@@ -403,6 +472,20 @@ pub fn partitions(dev: &mut dyn BlockDevice) -> io::Result<(String, Vec<Part>)> 
     Ok(("none".into(), Vec::new()))
 }
 
+/// Why a copy must not land on this disk: `efi_disk` when any table, damaged copies included, lists an EFI partition,
+/// `efi_unknown` when there is a GPT that cannot be read. A disk without any table passes.
+pub fn efi_block(dev: &mut dyn BlockDevice) -> io::Result<Option<&'static str>> {
+    let mbr = parse_mbr(&read_sectors(dev, 0, 1)?);
+    let st = read_gpt_state(dev)?;
+    let copies: Vec<&GptCopy> = [&st.primary, &st.backup].into_iter().flatten().collect();
+    let esp = |c: &&GptCopy| parse_gpt_entries(c).iter().any(|e| e.type_guid == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
+    if copies.iter().any(esp) || mbr.entries.iter().any(|e| e.ptype == 0xEF) {
+        return Ok(Some("efi_disk"));
+    }
+    let gpt = !copies.is_empty() || mbr.entries.iter().any(|e| e.ptype == 0xEE);
+    Ok((gpt && !copies.iter().any(|c| c.valid())).then_some("efi_unknown"))
+}
+
 fn gpt_json(c: &Option<GptCopy>, lba: u64) -> Value {
     match c {
         None => json!({ "present": false, "lba": lba }),
@@ -418,6 +501,8 @@ fn gpt_json(c: &Option<GptCopy>, lba: u64) -> Value {
 }
 
 pub fn inspect(dev: &mut dyn BlockDevice) -> io::Result<Value> {
+    let mut holes = Holes { dev, bad: 0 };
+    let dev = &mut holes;
     let ss = dev.sector_size() as u64;
     let total = dev.total_sectors();
     let lba0 = read_sectors(dev, 0, 1)?;
@@ -455,6 +540,7 @@ pub fn inspect(dev: &mut dyn BlockDevice) -> io::Result<Value> {
         problems.push("LBA 0 sem assinatura 0x55AA (MBR apagado ou corrompido)");
     }
     match (&st.primary, &st.backup) {
+        _ if scheme == "mbr" && plain_mbr(&lba0) => {} // what is left of a GPT is not in use
         (Some(p), Some(b)) if p.valid() && b.valid() => {}
         (Some(p), _) if p.valid() => problems.push("GPT secundário ausente ou corrompido"),
         (_, Some(b)) if b.valid() => problems.push("GPT primário ausente ou corrompido (dá para restaurar do secundário)"),
@@ -466,8 +552,12 @@ pub fn inspect(dev: &mut dyn BlockDevice) -> io::Result<Value> {
         problems.push("Nenhuma tabela de partições válida: use a varredura de VBR para reconstruir");
     }
 
+    if holes.bad > 0 {
+        problems.push("Há setores ilegíveis onde ficam a tabela ou o começo das partições");
+    }
+
     Ok(json!({
-        "size": dev.size(), "sector_size": ss, "total_sectors": total, "scheme": scheme,
+        "size": holes.size(), "unreadable": holes.bad, "sector_size": ss, "total_sectors": total, "scheme": scheme,
         "mbr": {
             "signature_ok": mbr.signature_ok, "disk_signature": format!("{:08X}", mbr.disk_signature),
             "boot_code_present": lba0.len() >= 440 && lba0[..440].iter().any(|&b| b != 0),

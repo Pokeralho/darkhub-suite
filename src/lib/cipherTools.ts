@@ -1,5 +1,7 @@
 // Encoders, classical ciphers, modern ciphers and hashes for the Decryption screen. Pure (no React).
 import CryptoJS from 'crypto-js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { keccak_256, keccak_512, sha3_256, sha3_512 } from '@noble/hashes/sha3.js';
 
 const utf8 = new TextEncoder();
 const fromUtf8 = (b: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(b);
@@ -68,6 +70,10 @@ const MORSE: Record<string, string> = {
   ':': '---...', ';': '-.-.-.', '=': '-...-', '+': '.-.-.', '-': '-....-', '_': '..--.-', '"': '.-..-.', '$': '...-..-', '@': '.--.-.'
 };
 const MORSE_REV = Object.fromEntries(Object.entries(MORSE).map(([k, v]) => [v, k]));
+/** International Morse has no accents: 'ação' is sent as ACAO. */
+const morseText = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toUpperCase();
+/** Characters of the text that Morse cannot represent (they are left out when encoding). */
+export const morseUnsupported = (s: string): string[] => [...new Set([...morseText(s)].filter((c) => !/\s/.test(c) && !(c in MORSE)))];
 
 const shiftLetters = (s: string, k: number) => s.replace(/[a-z]/gi, (c) => {
   const base = c <= 'Z' ? 65 : 97;
@@ -123,8 +129,8 @@ export function transform(mode: TextMode, input: string, dir: 'encode' | 'decode
     case 'url': return enc ? encodeURIComponent(input) : decodeURIComponent(input.replace(/\+/g, ' '));
     case 'html': return enc ? htmlEncode(input) : htmlDecode(input);
     case 'morse':
-      if (enc) return input.toUpperCase().split(/\s+/).map((w) => [...w].map((c) => MORSE[c] ?? '').filter(Boolean).join(' ')).join(' / ');
-      return input.trim().split(/\s*\/\s*|\s{3,}/).map((w) => w.split(/\s+/).map((c) => MORSE_REV[c] ?? '').join('')).join(' ');
+      if (enc) return morseText(input).split(/\s+/).map((w) => [...w].map((c) => MORSE[c] ?? '').filter(Boolean).join(' ')).filter(Boolean).join(' / ');
+      return input.trim().split(/\s*\/\s*|\s{3,}/).map((w) => w.split(/\s+/).map((c) => (c ? MORSE_REV[c] ?? '\uFFFD' : '')).join('')).join(' ');
     case 'rot13': return shiftLetters(input, 13);
     case 'rot47': return rot47(input);
     case 'atbash': return atbash(input);
@@ -186,17 +192,23 @@ export async function cipher(mode: CipherMode, input: string, dir: 'encrypt' | '
 
 // ---- hashes ----
 
-export const HASHES = ['MD5', 'SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512', 'SHA3-256', 'SHA3-512', 'RIPEMD-160'] as const;
+export const HASHES = ['MD5', 'SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512', 'SHA3-256', 'SHA3-512', 'Keccak-256', 'Keccak-512', 'RIPEMD-160'] as const;
 export type HashName = (typeof HASHES)[number];
 
+// crypto-js' "SHA3" is the original Keccak, not FIPS 202, and its HmacSHA3 is always 512 bits: these four come from noble.
+const SPONGES = { 'SHA3-256': sha3_256, 'SHA3-512': sha3_512, 'Keccak-256': keccak_256, 'Keccak-512': keccak_512 } as const;
+
 export function hash(name: HashName, input: string, hmacKey = ''): string {
+  if (name in SPONGES) {
+    const fn = SPONGES[name as keyof typeof SPONGES];
+    const data = utf8.encode(input);
+    return bytesToHex(hmacKey ? hmac(fn, utf8.encode(hmacKey), data) : fn(data));
+  }
   const fn = {
     MD5: [CryptoJS.MD5, CryptoJS.HmacMD5], 'SHA-1': [CryptoJS.SHA1, CryptoJS.HmacSHA1], 'SHA-224': [CryptoJS.SHA224, CryptoJS.HmacSHA224],
     'SHA-256': [CryptoJS.SHA256, CryptoJS.HmacSHA256], 'SHA-384': [CryptoJS.SHA384, CryptoJS.HmacSHA384], 'SHA-512': [CryptoJS.SHA512, CryptoJS.HmacSHA512],
-    'SHA3-256': [(m: string) => CryptoJS.SHA3(m, { outputLength: 256 }), (m: string, k: string) => CryptoJS.HmacSHA3(m, k)],
-    'SHA3-512': [(m: string) => CryptoJS.SHA3(m, { outputLength: 512 }), (m: string, k: string) => CryptoJS.HmacSHA3(m, k)],
     'RIPEMD-160': [CryptoJS.RIPEMD160, CryptoJS.HmacRIPEMD160]
-  }[name] as [(m: string) => { toString(e: unknown): string }, (m: string, k: string) => { toString(e: unknown): string }];
+  }[name as Exclude<HashName, keyof typeof SPONGES>] as [(m: string) => { toString(e: unknown): string }, (m: string, k: string) => { toString(e: unknown): string }];
   return (hmacKey ? fn[1](input, hmacKey) : fn[0](input)).toString(CryptoJS.enc.Hex);
 }
 
@@ -214,7 +226,7 @@ export function identify(input: string): string[] {
   const s = input.trim();
   if (!s) return [];
   const out: string[] = [];
-  const hexLen: Record<number, string> = { 32: 'MD5 / NTLM', 40: 'SHA-1 / RIPEMD-160', 56: 'SHA-224', 64: 'SHA-256 / SHA3-256', 96: 'SHA-384', 128: 'SHA-512 / SHA3-512' };
+  const hexLen: Record<number, string> = { 32: 'MD5 / NTLM', 40: 'SHA-1 / RIPEMD-160', 56: 'SHA-224', 64: 'SHA-256 / SHA3-256 / Keccak-256', 96: 'SHA-384', 128: 'SHA-512 / SHA3-512 / Keccak-512' };
   if (/^eyJ[\w-]+\.[\w-]+\.[\w-]*$/.test(s)) out.push('jwt');
   if (/^\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}$/.test(s)) out.push('hash:bcrypt');
   if (/^\$argon2(id|i|d)\$/.test(s)) out.push('hash:Argon2');

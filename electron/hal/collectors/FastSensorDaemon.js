@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import Logger from '../../services/LoggerService.js';
+import { silenceWatchdog } from './silenceWatchdog.js';
 import { integrityError } from '../../services/binaryIntegrity.js';
 
 // Packaged builds: Electron makes fs see inside app.asar, but a process cannot be started from there. The exe is
@@ -41,7 +42,9 @@ class FastSensorDaemon extends EventEmitter {
     child.stdout.setEncoding?.('utf8');
     child.stderr.setEncoding?.('utf8');
 
+    const alive = silenceWatchdog(child, 20000, () => Logger.warn('FastSensorDaemon', 'sem leituras há 20 s: reiniciando'));
     child.stdout.on('data', (data) => {
+      alive();
       this._failures = 0;
       this.buffer += data.toString('utf8');
       const chunks = this.buffer.split('\n');

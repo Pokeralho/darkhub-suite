@@ -1,7 +1,7 @@
 .wrap { display: grid; gap: 12px; padding: 4px 2px 16px; max-width: 860px; }
 .hero { display: grid; grid-template-columns: 180px 1fr; gap: 18px; align-items: center; }
 .swatch { height: 150px; border-radius: 10px; border: 1px solid var(--dh-border); display: grid; place-items: end start; padding: 10px;
-  background: repeating-conic-gradient(oklch(0.25 0.01 255) 0% 25%, oklch(0.2 0.01 255) 0% 50%) 50% / 16px 16px; transition: background-color 180ms var(--dh-ease); }
+  background: repeating-conic-gradient(oklch(0.25 0.004 80) 0% 25%, oklch(0.2 0.004 80) 0% 50%) 50% / 16px 16px; transition: background-color 180ms var(--dh-ease); }
 .swatch span { font: 600 14px var(--dh-mono); }
 .side { display: grid; gap: 10px; justify-items: start; }
 .big { height: 40px; padding: 0 18px; font-size: 13.5px; }

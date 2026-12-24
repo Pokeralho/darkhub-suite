@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { visibleInterval } from '../utils/visibleInterval';
 import {
   Zap, Activity, Gamepad2, Cpu, ArrowRight, Monitor, Flame, Play,
-  Network, Wrench, ChevronRight, Sparkles, Loader2, DarkHubMark, AlertTriangle, Layers
+  Network, Wrench, ChevronRight, Sparkles, Loader2, AlertTriangle, Layers, LibraryBig
 } from '../components/icons';
+import EclipseGauge from '../components/ui/EclipseGauge';
 import { useI18n } from '../i18n/I18nProvider';
 
 interface HomeProps {
@@ -106,46 +107,43 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
   ];
 
   const shortcuts = [
-    { id: 'ultra-latency', icon: Flame, title: 'Ultra Low Latency', desc: t('home.ultraLatencyDesc', 'Timer Resolution & Kernel') },
-    { id: 'monitor', icon: Monitor, title: t('home.hardwareMonitor', 'Hardware Monitor'), desc: t('home.hardwareMonitorDesc', 'Real-time Sensors & Usage') },
+    { id: 'ultra-latency', icon: Flame, title: t('nav.ultralatency', 'Ultra Low Latency'), desc: t('home.ultraLatencyDesc', 'Timer Resolution & Kernel') },
+    { id: 'library', icon: LibraryBig, title: t('nav.library', 'Library'), desc: t('home.libraryDesc', 'Seus jogos em um só lugar') },
     { id: 'networktools', icon: Network, title: t('home.networkDiagnostics', 'Network Diagnostics'), desc: t('home.networkDiagnosticsDesc', 'Ping, DNS & Cloudflare Test') },
     { id: 'overlay', icon: Layers, title: t('nav.overlay', 'In-game overlay'), desc: t('home.overlayDesc', 'FPS, 1% low, sensors · Ctrl+Shift+F9') }
   ];
 
   return (
-    <div className="w-full max-w-6xl mx-auto space-y-7">
-      {/* Header + machine readout */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+    <div className="w-full max-w-6xl mx-auto space-y-8">
+      {/* Hero: the one main action, and the brand mark working as the memory dial */}
+      <header className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-8 pt-2">
         <div className="min-w-0">
-          <h1 className="text-[22px] leading-tight font-semibold tracking-[-0.02em] text-zinc-50">{t('home.title', 'Home Dashboard')}</h1>
-          <p className="mt-1 text-[13px] text-zinc-400">{t('home.subtitle', 'Control Center, Kernel Optimization & Frame Pacing')}</p>
+          <h1 className="text-[34px] leading-[1.1] font-semibold tracking-[-0.02em] text-zinc-50">{t('home.title', 'Home Dashboard')}</h1>
+          <p className="mt-3 text-[14px] leading-relaxed text-zinc-400 max-w-[52ch]">{t('home.subtitle', 'Control Center, Kernel Optimization & Frame Pacing')}</p>
+          <div className="mt-6 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => onNavigate('optimizer')} className="dh-btn dh-btn-primary group">
+              <Zap size={15} />{t('home.openTweaks', 'Open Tweaks')}
+            </button>
+            <button type="button" onClick={() => onNavigate('monitor')} className="dh-btn"><Monitor size={15} />{t('home.hardwareMonitor', 'Hardware Monitor')}</button>
+          </div>
+          <dl className="mt-7 flex flex-wrap gap-x-8 gap-y-3 text-[12.5px]">
+            <div className="min-w-0">
+              <dt className="text-[11.5px] text-zinc-500">{t('home.processor', 'Processador')}</dt>
+              <dd className="mt-0.5 text-zinc-200" title={sysSummary?.cpu}>
+                {sysSummary ? <>{sysSummary.cpu.split(' @')[0]}{sysSummary.cores ? <span className="text-zinc-500"> · {t('home.threads', '{n} threads').replace('{n}', String(sysSummary.cores))}</span> : null}</> : <span className="inline-block h-3 w-32 rounded bg-zinc-800 align-middle" />}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11.5px] text-zinc-500">{t('home.system', 'Sistema')}</dt>
+              <dd className="mt-0.5 text-zinc-200">{sysSummary ? sysSummary.os : <span className="inline-block h-3 w-24 rounded bg-zinc-800 align-middle" />}</dd>
+            </div>
+          </dl>
         </div>
-
-        <dl className="grid grid-cols-3 rounded-lg border border-zinc-800/80 bg-zinc-900/40 divide-x divide-zinc-800/80 shrink-0 min-w-0 lg:w-[520px]">
-          <div className="px-3.5 py-2.5 min-w-0">
-            <dt className="text-[11px] text-zinc-500">CPU</dt>
-            <dd className="mt-0.5 text-[12.5px] text-zinc-100 truncate" title={sysSummary?.cpu}>
-              {sysSummary ? sysSummary.cpu.split(' @')[0] : <span className="inline-block h-3 w-28 rounded bg-zinc-800 align-middle" />}
-            </dd>
-          </div>
-          <div className="px-3.5 py-2.5 min-w-0">
-            <dt className="text-[11px] text-zinc-500">{t('home.memoryUsed', 'Memória em uso')}</dt>
-            <dd className="mt-0.5 font-mono text-[12.5px] text-zinc-100">
-              {mem ? <>{gb(mem.used)}<span className="text-zinc-500"> / {gb(mem.total)} GB</span></> : <span className="inline-block h-3 w-20 rounded bg-zinc-800 align-middle" />}
-            </dd>
-            {usedPct !== null && (
-              <div className="mt-1.5 h-[3px] rounded-full bg-zinc-800 overflow-hidden" role="meter" aria-valuenow={usedPct} aria-valuemin={0} aria-valuemax={100} aria-label={t('home.memoryUsed', 'Memória em uso')}>
-                <div className={`h-full rounded-full ${usedPct > 85 ? 'bg-amber-400' : 'bg-blue-400'}`} style={{ width: `${usedPct}%` }} />
-              </div>
-            )}
-          </div>
-          <div className="px-3.5 py-2.5 min-w-0">
-            <dt className="text-[11px] text-zinc-500">{t('home.system', 'Sistema')}</dt>
-            <dd className="mt-0.5 text-[12.5px] text-zinc-100 truncate">
-              {sysSummary ? <>{sysSummary.os}{sysSummary.cores ? <span className="text-zinc-500 font-mono"> · {sysSummary.cores}c</span> : null}</> : <span className="inline-block h-3 w-24 rounded bg-zinc-800 align-middle" />}
-            </dd>
-          </div>
-        </dl>
+        <EclipseGauge value={usedPct} label={t('home.memoryUsed', 'Memória em uso')} size={212}>
+          <span className="text-[11.5px] text-zinc-500">{t('home.memoryUsed', 'Memória em uso')}</span>
+          <span className="mt-0.5 font-display text-[34px] leading-none font-semibold tracking-[-0.03em] tabular-nums text-zinc-50">{usedPct == null ? '--' : usedPct}<span className="text-[17px] text-zinc-500">%</span></span>
+          {mem ? <span className="mt-1.5 font-mono text-[11.5px] text-zinc-400">{gb(mem.used)} / {gb(mem.total)} GB</span> : null}
+        </EclipseGauge>
       </header>
 
       {genericGpu ? (
@@ -160,64 +158,28 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
         </div>
       ) : null}
 
-      {/* Tools: one featured tile + four */}
-      <section className="grid grid-cols-1 lg:grid-cols-[1.15fr_2fr] gap-3" aria-label={t('home.tools', 'Ferramentas')}>
-        <button
-          type="button"
-          onClick={() => onNavigate('optimizer')}
-          className="group relative text-left overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60 hover:border-zinc-700 hover:bg-zinc-900 p-5 flex flex-col justify-between min-h-[236px] dh-raised"
-        >
-          <div aria-hidden="true" className="pointer-events-none absolute -right-10 -top-10 text-blue-300/[0.06] transition-transform duration-500 group-hover:rotate-[30deg]">
-            <DarkHubMark size={220} strokeWidth={0.9} />
-          </div>
-          <div className="relative">
-            <div className="flex items-center gap-2 text-blue-300">
-              <Zap size={18} />
-              <span className="text-[11px] font-mono text-zinc-500">kernel · registry</span>
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-3" aria-label={t('home.tools', 'Ferramentas')}>
+        {tools.map(({ id, icon: Icon, title, desc, action, tag }) => (
+          <button key={id} type="button" onClick={() => onNavigate(id)}
+            className="group text-left dh-card hover:border-zinc-700 hover:bg-zinc-900 p-5 flex flex-col">
+            <div className="flex items-center justify-between">
+              <Icon size={18} className="text-zinc-400 group-hover:text-blue-300 transition-colors" />
+              <span className="dh-tag">{tag}</span>
             </div>
-            <h2 className="mt-4 text-[19px] font-semibold tracking-[-0.015em] text-zinc-50">{t('nav.optimizer', 'System Optimizer')}</h2>
-            <p className="mt-2 text-[13px] leading-relaxed text-zinc-400 max-w-[42ch]">
-              {t('home.optimizerDesc', 'Registry DeepTweaks, classic Win10 context menu, taskbar End Task button and debloat.')}
-            </p>
-          </div>
-          <div className="relative mt-6 flex flex-wrap items-end justify-between gap-4">
-            <span className="dh-btn dh-btn-primary">
-              {t('home.openTweaks', 'Open Tweaks')}
-              <ArrowRight size={14} className="transition-transform duration-200 group-hover:translate-x-0.5" />
+            <h2 className="mt-3.5 text-[15.5px] font-semibold tracking-[-0.004em] text-zinc-100">{title}</h2>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-zinc-400 line-clamp-2">{desc}</p>
+            <span className="mt-auto pt-3.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-zinc-300 group-hover:text-blue-200 transition-colors">
+              {action}
+              <ChevronRight size={13} className="transition-transform duration-200 group-hover:translate-x-0.5" />
             </span>
-            <ul className="flex flex-wrap gap-x-3 gap-y-1 dh-tag" aria-label={t('home.optimizerAreas', 'Áreas')}>
-              {['privacy', 'power', 'network', 'services', 'memory', 'storage'].map((c) => <li key={c}>{c}</li>)}
-            </ul>
-          </div>
-        </button>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {tools.map(({ id, icon: Icon, title, desc, action, tag }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onNavigate(id)}
-              className="group text-left rounded-xl border border-zinc-800/80 bg-zinc-900/30 hover:border-zinc-700 hover:bg-zinc-900/70 p-4 flex flex-col"
-            >
-              <div className="flex items-center justify-between">
-                <Icon size={17} className="text-zinc-400 group-hover:text-blue-300 transition-colors" />
-                <span className="text-[10.5px] font-mono text-zinc-600">{tag}</span>
-              </div>
-              <h3 className="mt-3 text-[14px] font-semibold tracking-[-0.01em] text-zinc-100">{title}</h3>
-              <p className="mt-1 text-[12.5px] leading-relaxed text-zinc-400 line-clamp-2">{desc}</p>
-              <span className="mt-auto pt-3 inline-flex items-center gap-1 text-[12px] font-medium text-zinc-300 group-hover:text-blue-300 transition-colors">
-                {action}
-                <ChevronRight size={13} className="transition-transform duration-200 group-hover:translate-x-0.5" />
-              </span>
-            </button>
-          ))}
-        </div>
+          </button>
+        ))}
       </section>
 
       {/* Shortcuts: one strip, not five cards */}
       <section aria-labelledby="home-shortcuts">
         <h2 id="home-shortcuts" className="text-[13px] font-medium text-zinc-400 mb-2.5">{t('home.quickUtilities', 'Quick Utilities')}</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 rounded-xl border border-zinc-800/80 bg-zinc-900/30 divide-y sm:divide-y-0 lg:divide-x divide-zinc-800/80 overflow-hidden">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1fr_1.3fr] rounded-xl border border-zinc-800/80 bg-zinc-900/30 divide-y sm:divide-y-0 lg:divide-x divide-zinc-800/80 overflow-hidden">
           {shortcuts.map(({ id, icon: Icon, title, desc }) => (
             <button
               key={id}

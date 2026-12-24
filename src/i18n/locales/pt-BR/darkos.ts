@@ -350,10 +350,8 @@ const dict: Record<string, string> = {
   "driver.adapters": "Adaptadores de vídeo",
   "common.dismiss": "Dispensar",
   "youtube.retry": "Tentar novamente",
-  "youtube.cancelDownload": "Parar / Cancelar",
-  "youtube.cancelled": "Download cancelado pelo usuário.",
-  "youtube.cancelNotRunning": "Nada para parar ainda: o download ainda está sendo preparado.",
-  "youtube.failed": "Download falhou.",
+  "youtube.cancelDownload": "Cancelar",
+  "youtube.cancelled": "Download cancelado.",
   "ocr.language": "Idioma",
   "ocr.preprocess": "Filtro de contraste",
   "ocr.removeImage": "Remover imagem",
@@ -770,7 +768,9 @@ const dict: Record<string, string> = {
   "dashboard.dpcRate": "DPCs por segundo",
   "monitor.temps.gpuNoSensor": "Ative os sensores avançados",
   "darkos.tamper.step": "O Windows exige um passo manual: abra Segurança do Windows > Proteção contra vírus e ameaças > Gerenciar configurações, desligue a Proteção contra Violações e aplique de novo.",
-  "darkos.tamper.open": "Abrir Segurança do Windows"
+  "darkos.tamper.open": "Abrir Segurança do Windows",
+  "optimizer.audit.tweak.tweak:globalTimer.title": "Timer global (Windows 11)",
+  "optimizer.audit.tweak.tweak:globalTimer.desc": "Desde o Windows 10 2004, a resolução do timer pedida por um programa vale só para ele. Este ajuste devolve o comportamento antigo: o pedido de qualquer programa vale para o sistema todo, e o timer de 0,5 ms do modo Ultra passa a alcançar o jogo. Exige reiniciar, aumenta o consumo em repouso e não garante mais FPS."
 };
 
 export default dict;

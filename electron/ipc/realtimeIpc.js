@@ -119,7 +119,9 @@ export function registerRealtimeIPC({ app, ipcMain, dialog, BrowserWindow, Notif
       broadcast({ source: 'protection', at: Date.now(), level: 'action', event: 'clamav-setup' })
       const s = clamav.status()
       const r = s.installed ? { ok: true } : await clamav.install()
-      const u = r.ok && !clamav.status().database ? await clamav.update() : r
+      // a partial first download that already brought the main and daily signatures is enough to scan
+      const got = r.ok && !clamav.status().database ? await clamav.update() : r
+      const u = got.stale ? { ok: true } : got
       if (r.ok && u.ok && clamav.status().database) { store.update({ protection: { clamav: true } }); apply() }
       broadcast({ source: 'protection', at: Date.now(), level: r.ok && u.ok ? 'action' : 'error', event: 'clamav-ready', error: r.ok && u.ok ? undefined : (r.error || u.error) })
     })().catch((e) => logger?.warn?.('Realtime', `ClamAV setup: ${e?.message ?? e}`)).finally(() => { clamSetup = null })
@@ -149,7 +151,7 @@ export function registerRealtimeIPC({ app, ipcMain, dialog, BrowserWindow, Notif
   handle('realtime:scanFiles', async () => {
     const win = BrowserWindow.getFocusedWindow()
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] })
-    if (r.canceled || !r.filePaths.length) return { ok: true, queued: 0 }
+    if (r.canceled || !r.filePaths.length) return { ok: true, queued: 0, canceled: true }
     protection.scanNow(r.filePaths)
     return { ok: true, queued: r.filePaths.length }
   })

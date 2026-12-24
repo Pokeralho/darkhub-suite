@@ -1,5 +1,7 @@
 import cp from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { silenceWatchdog } from './silenceWatchdog.js';
 import Logger from '../../services/LoggerService.js';
 
 const QUERY_FIELDS = [
@@ -15,6 +17,9 @@ const QUERY_FIELDS = [
   'fan.speed'
 ].join(',');
 
+// Absolute path: DarkHub usually runs elevated, and a program of this name in a folder of the user's PATH would too.
+// The driver has installed it in System32 since 2018.
+const NVIDIA_SMI = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe');
 const FLUSH_DEBOUNCE_MS = 300;
 
 class NvidiaDaemon extends EventEmitter {
@@ -46,7 +51,7 @@ class NvidiaDaemon extends EventEmitter {
 
     let child;
     try {
-      child = cp.spawn('nvidia-smi', args, { windowsHide: true });
+      child = cp.spawn(NVIDIA_SMI, args, { windowsHide: true });
     } catch (err) {
       this.available = false;
       Logger.info('NvidiaDaemon', `nvidia-smi indisponível: ${err.message}`);
@@ -58,7 +63,9 @@ class NvidiaDaemon extends EventEmitter {
     child.stdout.setEncoding?.('utf8');
     child.stderr.setEncoding?.('utf8');
 
+    const alive = silenceWatchdog(child, 60000, () => Logger.warn('NvidiaDaemon', 'nvidia-smi sem resposta há 60 s: reiniciando'));
     child.stdout.on('data', (data) => {
+      alive();
       this.buffer += data.toString('utf8');
       const lines = this.buffer.split('\n');
       this.buffer = lines.pop();

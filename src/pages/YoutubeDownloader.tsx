@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Download,
   Search,
@@ -6,10 +6,11 @@ import {
   AlertCircle,
   Loader2,
   Cookie,
+  FolderOpen,
+  RefreshCw,
   Music,
   Video,
   Sliders,
-  ShieldCheck,
   Clock,
   Eye,
   ListMusic,
@@ -19,10 +20,12 @@ import {
 import { useI18n } from '../i18n/I18nProvider';
 import { HelpTip } from '../components/HelpTip';
 import PageHeader from '../components/ui/PageHeader';
+import type { YoutubeInfo, YoutubeProgress } from '../global';
 
 type DownloadPreset =
   | 'video-1080p'
   | 'video-4k'
+  | 'video-1440p'
   | 'video-720p'
   | 'video-480p'
   | 'audio-mp3'
@@ -32,15 +35,7 @@ type DownloadPreset =
   | 'audio-opus'
   | 'custom';
 
-interface DownloadProgressState {
-  percent: number;
-  totalSize?: string;
-  speed?: string;
-  eta?: string;
-  line: string;
-  currentItem?: number;
-  totalItems?: number;
-}
+type DownloadProgressState = Partial<Omit<YoutubeProgress, 'stage'>> & { stage: YoutubeProgress['stage'] | 'preparing'; percent: number };
 
 interface VideoExtraOptions {
   container: 'mp4' | 'mkv' | 'webm';
@@ -66,15 +61,39 @@ const DEFAULT_EXTRA: VideoExtraOptions = {
   skipDownloaded: false, writeDescription: false, writeThumbnail: false
 };
 
+// player_client ids the engine accepts; '' lets yt-dlp choose, which is what works when YouTube changes something
+const CLIENTS = ['', 'tv', 'mweb', 'web_safari', 'web_embedded'];
+const VIDEO_PRESETS: { id: DownloadPreset; height: number; label: string }[] = [
+  { id: 'video-4k', height: 2160, label: '2160p (4K)' },
+  { id: 'video-1440p', height: 1440, label: '1440p (2K)' },
+  { id: 'video-1080p', height: 1080, label: '1080p' },
+  { id: 'video-720p', height: 720, label: '720p' },
+  { id: 'video-480p', height: 480, label: '480p' }
+];
+const AUDIO_PRESETS: { id: DownloadPreset; label: string }[] = [
+  { id: 'audio-mp3', label: 'MP3 320 kbps' },
+  { id: 'audio-m4a', label: 'M4A' },
+  { id: 'audio-opus', label: 'Opus' },
+  { id: 'audio-flac', label: 'FLAC' },
+  { id: 'audio-wav', label: 'WAV' }
+];
+const COVER_FORMATS = ['audio-mp3', 'audio-m4a', 'audio-opus', 'audio-flac'];
+
 const SPONSOR_CATEGORIES = ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'preview', 'music_offtopic', 'filler'];
 
+type DownloadResult = Awaited<ReturnType<NonNullable<typeof window.darkhub>['youtube']['download']>>;
+// The download outlives the screen: leaving and coming back finds it still running, or its result.
+let running: Promise<DownloadResult> | null = null;
+let unseen: DownloadResult | null = null;
+
 const YoutubeDownloader = () => {
-  const { t } = useI18n();
+  const { t, lang: language } = useI18n();
   const [url, setUrl] = useState('');
-  const [info, setInfo] = useState<any>(null);
+  const [info, setInfo] = useState<YoutubeInfo | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
-  const [downloadStatus, setDownloadStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [downloadStatus, setDownloadStatus] = useState<{ ok: boolean; msg: string; hint?: string; detail?: string; canShow?: boolean } | null>(null);
+  const [engine, setEngine] = useState<{ version: string | null; busy: boolean } | null>(null);
   const [preset, setPreset] = useState<DownloadPreset>('video-1080p');
   const [customFormatId, setCustomFormatId] = useState<string>('');
   const [progress, setProgress] = useState<DownloadProgressState | null>(null);
@@ -93,10 +112,14 @@ const YoutubeDownloader = () => {
   const toggleSponsor = (c: string) => patchExtra({ sponsorBlock: extra.sponsorBlock.includes(c) ? extra.sponsorBlock.filter((x) => x !== c) : [...extra.sponsorBlock, c] });
   const [embedMetadata, setEmbedMetadata] = useState<boolean>(true);
 
+  // the link the card on screen came from: the box may hold another one by the time Download is clicked
+  const [infoUrl, setInfoUrl] = useState('');
+  const mounted = useRef(true);
+
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [cookiesPath, setCookiesPath] = useState<string | null>(null);
   const [cookiesFromBrowser, setCookiesFromBrowser] = useState<string>('');
-  const [client, setClient] = useState<string>('android,web');
+  const [client, setClient] = useState<string>('');
   const [sleepIntervalSec, setSleepIntervalSec] = useState<number>(0);
 
   useEffect(() => {
@@ -105,7 +128,9 @@ const YoutubeDownloader = () => {
     const savedBrowser = localStorage.getItem('darkhub.youtube.cookiesFromBrowser');
     if (savedBrowser) setCookiesFromBrowser(savedBrowser);
     const savedClient = localStorage.getItem('darkhub.youtube.client');
-    if (savedClient) setClient(savedClient);
+    // 'android,web' and the other clients YouTube no longer serves fall back to automatic
+    if (savedClient && CLIENTS.includes(savedClient)) setClient(savedClient);
+    else localStorage.removeItem('darkhub.youtube.client');
     const savedSleep = localStorage.getItem('darkhub.youtube.sleepIntervalSec');
     if (savedSleep) setSleepIntervalSec(Number(savedSleep) || 0);
 
@@ -116,6 +141,26 @@ const YoutubeDownloader = () => {
       return () => unsubscribe();
     }
   }, []);
+
+  const fail = (res: { code?: string; detail?: string; canceled?: boolean }) => {
+    const code = res?.code || 'unknown';
+    const known = t(`youtube.err.${code}`, '');
+    const hint = t(`youtube.errHint.${code}`, '');
+    setDownloadStatus({ ok: false, msg: known || t('youtube.err.unknown', 'O download não funcionou.'), hint: hint || undefined, detail: res?.detail });
+    if (['bot', 'age', 'private', 'cookies-browser', 'cookies-missing'].includes(code)) setShowAdvanced(true);
+  };
+
+  const checkEngine = async (update: boolean) => {
+    if (!window.darkhub?.youtube?.engine) return;
+    setEngine((e) => ({ version: e?.version ?? null, busy: true }));
+    const res = await window.darkhub.youtube.engine({ update }).catch((e: any) => ({ ok: false as const, code: 'network', detail: String(e?.message ?? e) }));
+    setEngine((e) => ({ version: res.ok ? res.version : e?.version ?? null, busy: false }));
+    if (!update) return;
+    if (res.ok) setDownloadStatus({ ok: true, msg: t('youtube.engineOk', 'Motor de download na versão mais recente.') });
+    else setDownloadStatus({ ok: false, msg: t('youtube.engineFail', 'Não foi possível atualizar o motor de download.'), detail: res.detail });
+  };
+
+  useEffect(() => { void checkEngine(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handlePickCookies = async () => {
     if (!window.darkhub) return;
@@ -162,7 +207,8 @@ const YoutubeDownloader = () => {
   };
 
   const handleSearch = async () => {
-    if (!url.trim() || isDownloading) return;
+    if (!url.trim() || isDownloading || isSearching) return;
+    const link = url.trim();
     setIsSearching(true);
     setInfo(null);
     setDownloadStatus(null);
@@ -170,128 +216,135 @@ const YoutubeDownloader = () => {
 
     if (window.darkhub) {
       try {
-        const videoInfo = await window.darkhub.youtube.getVideoInfo({
-          url: url.trim(),
-          cookiesPath,
-          cookiesFromBrowser,
-          client
-        });
-        setInfo(videoInfo);
-        if (videoInfo?.isPlaylist) {
-          setPreset('audio-mp3');
-        }
+        const res = await window.darkhub.youtube.getVideoInfo({ url: link, cookiesPath, cookiesFromBrowser, client });
+        if (res.ok) {
+          setInfo(res.info);
+          setInfoUrl(link);
+          // a cut or an item list belongs to the video it was typed for
+          patchExtra({ trimStart: '', trimEnd: '', playlistItems: '' });
+          setCustomFormatId('');
+          setPreset((prev) => (prev === 'custom' ? 'video-1080p' : prev));
+        } else fail(res);
       } catch (err: any) {
-        setDownloadStatus({ ok: false, msg: err?.message ?? String(err) });
+        fail({ detail: err?.message ?? String(err) });
       }
     }
     setIsSearching(false);
   };
 
-  const handleCancelDownload = async () => {
-    if (!window.darkhub?.youtube?.cancel) return;
+  // the pending download call itself resolves with { canceled: true } and updates the screen
+  const handleCancelDownload = () => { void window.darkhub?.youtube?.cancel?.(); };
+
+  const showResult = (res: DownloadResult) => {
+    if (res.ok && res.failed > 0) {
+      setDownloadStatus({
+        ok: true, canShow: true, detail: res.detail,
+        msg: t('youtube.partial', '{count} arquivo(s) salvo(s), {failed} com falha.').replace('{count}', String(res.count)).replace('{failed}', String(res.failed))
+      });
+    } else if (res.ok && res.count === 0) {
+      setDownloadStatus({ ok: true, msg: t('youtube.nothingNew', 'Nada novo para baixar: tudo aqui já tinha sido baixado.') });
+    } else if (res.ok && res.existing && res.existing === res.count) {
+      setDownloadStatus({ ok: true, canShow: true, msg: t('youtube.alreadyThere', 'Este arquivo já estava na pasta.') });
+    } else if (res.ok) {
+      setDownloadStatus({
+        ok: true, canShow: true,
+        msg: res.count > 1 ? t('youtube.savedMany', '{count} arquivos salvos.').replace('{count}', String(res.count)) : t('youtube.savedOne', 'Arquivo salvo.')
+      });
+    } else if ('canceled' in res && res.canceled) {
+      setDownloadStatus({ ok: true, msg: t('youtube.cancelled', 'Download cancelado.'), canShow: res.count > 0 });
+    } else fail(res);
+  };
+
+  /** Follows a download started here or before the screen was left. */
+  const follow = async (call: Promise<DownloadResult>) => {
+    setIsDownloading(true);
     try {
-      const res = await window.darkhub.youtube.cancel();
-      if (!res?.stopped) {
-        // Nothing was killed (e.g. yt-dlp is still being prepared): keep the download state honest.
-        setDownloadStatus({ ok: false, msg: t('youtube.cancelNotRunning', 'Nada para parar ainda: o download ainda está sendo preparado.') });
-        return;
-      }
-      setIsDownloading(false);
-      setProgress(null);
-      setDownloadStatus({ ok: false, msg: t('youtube.cancelled', 'Download cancelado pelo usuário.') });
+      const res = await call;
+      if (!mounted.current) return;
+      unseen = null;
+      showResult(res);
     } catch (err: any) {
-      console.error('Failed to cancel download:', err);
+      if (mounted.current) fail({ detail: err?.message ?? String(err) });
+    } finally {
+      if (mounted.current) { setIsDownloading(false); setProgress(null); }
     }
   };
+
+  useEffect(() => {
+    mounted.current = true;
+    if (running) { setProgress({ stage: 'preparing', percent: 0 }); void follow(running); } else if (unseen) { showResult(unseen); unseen = null; }
+    return () => { mounted.current = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleDownload = async () => {
-    if (!url || !info) return;
-    setIsDownloading(true);
+    if (!infoUrl || !info || !window.darkhub) return;
     setDownloadStatus(null);
-    setProgress({
-      percent: 0,
-      totalSize: '',
-      speed: '',
-      eta: '',
-      line: t('youtube.startingEngine', 'Iniciando engine de download...')
-    });
-
-    if (window.darkhub) {
-      try {
-        const folder = await window.darkhub.dialog.selectFolder({
-          title: t('youtube.selectFolder', 'Selecionar Pasta de Destino')
-        });
-        if (folder.canceled || !folder.folderPath) {
-          setIsDownloading(false);
-          setProgress(null);
-          return;
-        }
-
-        const res = await window.darkhub.youtube.download({
-          url: url.trim(),
-          outputDir: folder.folderPath,
-          formatId: preset === 'custom' ? customFormatId : '',
-          mode: preset === 'custom' ? 'video' : preset,
-          cookiesPath,
-          cookiesFromBrowser,
-          client,
-          sleepIntervalSec,
-          downloadEntirePlaylist: info?.isPlaylist ? downloadEntirePlaylist : undefined,
-          embedThumbnail,
-          embedMetadata,
-          extra
-        });
-
-        if (res.ok) {
-          const successMsg = info?.isPlaylist && downloadEntirePlaylist
-            ? t('youtube.successPlaylist', 'Playlist baixada e convertida com sucesso!')
-            : t('youtube.successSingle', 'Download concluído com sucesso!');
-          setDownloadStatus({ ok: true, msg: res.msg ?? successMsg });
-          setProgress({
-            percent: 100,
-            totalSize: '',
-            speed: '',
-            eta: '',
-            line: t('youtube.finished', 'Download e conversão finalizados.')
-          });
-        } else if (res?.canceled) {
-          setDownloadStatus({ ok: false, msg: t('youtube.cancelled', 'Download cancelado pelo usuário.') });
-          setProgress(null);
-        } else {
-          setDownloadStatus({ ok: false, msg: res?.error ?? res?.msg ?? t('youtube.failed', 'Download falhou.') });
-          setProgress(null);
-        }
-      } catch (err: any) {
-        setDownloadStatus({ ok: false, msg: err.message });
-        setProgress(null);
-      }
+    try {
+      const folder = await window.darkhub.dialog.selectFolder({ title: t('youtube.selectFolder', 'Selecionar pasta de destino') });
+      if (folder.canceled || !folder.folderPath) return;
+      setIsDownloading(true);
+      setProgress({ stage: 'preparing', percent: 0 });
+      const call = window.darkhub.youtube.download({
+        url: infoUrl,
+        outputDir: folder.folderPath,
+        formatId: preset === 'custom' ? customFormatId : '',
+        mode: preset === 'custom' ? 'video' : preset,
+        cookiesPath,
+        cookiesFromBrowser,
+        client,
+        sleepIntervalSec,
+        downloadEntirePlaylist: info.isPlaylist ? downloadEntirePlaylist : undefined,
+        embedThumbnail,
+        embedMetadata,
+        extra: info.isPlaylist && downloadEntirePlaylist ? extra : { ...extra, playlistItems: '' }
+      });
+      unseen = null;
+      running = call;
+      call.then((x) => { unseen = x; }, () => {}).finally(() => { if (running === call) running = null; });
+      await follow(call);
+    } catch (err: any) {
+      fail({ detail: err?.message ?? String(err) });
     }
-    setIsDownloading(false);
   };
 
-  const formatDuration = (seconds: number) => {
-    if (!seconds) return '';
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    const hrs = Math.floor(mins / 60);
-    if (hrs > 0) {
-      return `${hrs}h ${mins % 60}m ${secs}s`;
-    }
-    return `${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
+  const showLast = async () => {
+    const res = await window.darkhub?.youtube?.showLast?.();
+    if (res && !res.ok) setDownloadStatus({ ok: false, msg: t('youtube.err.file-missing', 'O arquivo não está mais na pasta.') });
   };
 
-  const videoFormats = Array.isArray(info?.formats)
-    ? info.formats.filter((f: any) => f?.vcodec && f.vcodec !== 'none')
-    : [];
+  const formatBytes = (n?: number | null) => {
+    if (!n) return '';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    return `${(n / 1024 ** i).toLocaleString(language, { maximumFractionDigits: i > 1 ? 1 : 0 })} ${units[i]}`;
+  };
 
-  const presetOptions: { id: DownloadPreset; icon: React.ReactNode; label: string; desc: string }[] = [
-    { id: 'audio-mp3', icon: <Music size={14} />, label: t('youtube.audioMp3', 'Áudio MP3 (320k)'), desc: t('youtube.audioMp3Desc', 'Alta Fidelidade com Capa') },
-    { id: 'audio-m4a', icon: <Music size={14} />, label: t('youtube.audioM4a', 'Áudio M4A / AAC'), desc: t('youtube.audioM4aDesc', 'Áudio Nativo do YT') },
-    { id: 'audio-wav', icon: <Music size={14} />, label: t('youtube.audioWav', 'Áudio WAV Lossless'), desc: t('youtube.audioWavDesc', 'Estúdio Sem Perdas') },
-    { id: 'video-1080p', icon: <Video size={14} />, label: t('youtube.video1080p', 'Vídeo 1080p MP4'), desc: t('youtube.video1080pDesc', 'Full HD Recomendado') },
-    { id: 'video-4k', icon: <Video size={14} />, label: t('youtube.video4k', 'Vídeo 4K / 2K Max'), desc: t('youtube.video4kDesc', 'Máxima Resolução') },
-    { id: 'video-720p', icon: <Video size={14} />, label: t('youtube.video720p', 'Vídeo 720p HD'), desc: t('youtube.video720pDesc', 'Rápido e Leve') }
-  ];
+  const stageLabel = (p: DownloadProgressState) => {
+    const label = {
+      preparing: t('youtube.stage.preparing', 'Preparando...'),
+      item: t('youtube.stage.item', 'Lendo o vídeo...'),
+      video: t('youtube.stage.video', 'Baixando vídeo'),
+      audio: t('youtube.stage.audio', 'Baixando áudio'),
+      file: t('youtube.stage.file', 'Baixando arquivo'),
+      processing: t('youtube.stage.processing', 'Convertendo e finalizando')
+    }[p.stage];
+    return (p.totalItems ?? 1) > 1 ? `${p.currentItem}/${p.totalItems} · ${label}` : label;
+  };
+
+  // 3:05 or 1:02:09, like the players show it (yt-dlp reports fractions of a second for some sites)
+  const formatDuration = (raw?: number | null) => {
+    const total = Math.round(Number(raw) || 0);
+    if (total <= 0) return '';
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = String(total % 60).padStart(2, '0');
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+  };
+
+  const maxHeight = info && !info.isPlaylist ? info.maxHeight : 0;
+  const videoFormats = info && !info.isPlaylist ? info.formats : [];
+  const isAudio = preset.startsWith('audio-');
+  const canEmbedCover = isAudio ? COVER_FORMATS.includes(preset) : extra.container !== 'webm';
 
   const segBtn = (active: boolean) =>
     `h-7 px-2.5 rounded-md text-xs font-medium transition-colors ${active ? 'bg-zinc-800 text-zinc-50' : 'text-zinc-400 hover:text-zinc-200'}`;
@@ -300,11 +353,11 @@ const YoutubeDownloader = () => {
     <div className="w-full space-y-6 pb-12">
       <PageHeader
         title={t('youtube.title', 'YouTube & Media Downloader')}
-        subtitle={t('youtube.subtitle', 'Baixe vídeos, canais ou playlists inteiras do YouTube em alta velocidade com tags ID3 automáticas, capas embutidas e anti-bot.')}
+        subtitle={t('youtube.subtitle', 'Baixe vídeos, áudio e playlists do YouTube e de centenas de outros sites, com capa e tags no arquivo.')}
         actions={
           <HelpTip
             title={t('youtube.helpTitle', 'Downloader de Vídeos & Playlists')}
-            description={t('youtube.helpDesc', 'Inspirado nas melhores práticas do YoutubePlaylistDownloader. Suporta download de playlists completas com organização automática em subpastas, embutimento de tags e capas em MP3/MP4.')}
+            description={t('youtube.helpDesc', 'Cole o link, busque, escolha a qualidade e baixe. O trabalho é feito no seu PC pelo yt-dlp, que o app mantém atualizado.')}
             sections={[
               { title: t('youtube.helpSection1Title', 'Playlists & Canais'), content: t('youtube.helpSection1Content', 'Ao colar o link de uma playlist, você pode baixar todas as faixas organizadas com numeração (01 - Nome, 02 - Nome).') },
               { title: t('youtube.helpSection2Title', 'Metadados Automáticos'), content: t('youtube.helpSection2Content', 'Embute nome da música, artista, álbum e capa de alta resolução diretamente nas tags do arquivo.') }
@@ -322,7 +375,7 @@ const YoutubeDownloader = () => {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') handleSearch(); }}
-            placeholder={t('youtube.placeholder', 'Cole o link do YouTube aqui (vídeo, Shorts ou playlist: https://www.youtube.com/playlist?list=...)')}
+            placeholder={t('youtube.placeholder', 'Cole o link do vídeo, Short ou playlist')}
             className="dh-input w-full pr-20 select-text"
           />
           {url && (
@@ -348,16 +401,17 @@ const YoutubeDownloader = () => {
       <section className="dh-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
-            <ShieldCheck size={16} className="text-zinc-400" />
-            <span className="text-zinc-200 font-medium">{t('youtube.antiBotActive', 'Anti-Bot Ativo')}</span>
-            <span className="text-zinc-500">{t('youtube.multiClient', 'Multi-Client (iOS/Android/Web)')}</span>
-            {cookiesPath && (
-              <span className="text-zinc-400">· {t('youtube.cookiesImported', 'Cookies Importados')}</span>
-            )}
+            <span className="text-zinc-400">{t('youtube.engine', 'Motor yt-dlp')}</span>
+            <span className="font-mono text-zinc-200">{engine?.version ?? (engine?.busy ? '...' : '--')}</span>
+            <button onClick={() => checkEngine(true)} disabled={engine?.busy || isDownloading} className="dh-btn dh-btn-ghost dh-btn-sm">
+              <RefreshCw size={14} className={engine?.busy ? 'animate-spin' : ''} />
+              <span>{engine?.busy ? t('youtube.engineChecking', 'Verificando...') : t('youtube.engineUpdate', 'Atualizar')}</span>
+            </button>
+            {(cookiesPath || cookiesFromBrowser) && <span className="dh-tag">{t('youtube.signedIn', 'Usando sua sessão')}</span>}
           </div>
           <button onClick={() => setShowAdvanced(!showAdvanced)} className="dh-btn dh-btn-ghost dh-btn-sm">
             <Sliders size={14} />
-            <span>{showAdvanced ? t('youtube.hideOptions', 'Ocultar Opções') : t('youtube.configureCookies', 'Configurar Cookies / Navegador')}</span>
+            <span>{showAdvanced ? t('youtube.hideOptions', 'Ocultar') : t('youtube.configureCookies', 'Login e conexão')}</span>
           </button>
         </div>
 
@@ -382,13 +436,13 @@ const YoutubeDownloader = () => {
 
             <div className="space-y-2">
               <h3 className="dh-label text-zinc-200">{t('youtube.browserCookiesTitle', 'Ler Cookies do Navegador')}</h3>
-              <p className="dh-help">{t('youtube.browserCookiesDesc', 'Lê cookies diretamente do perfil do navegador instalado no Windows.')}</p>
+              <p className="dh-help">{t('youtube.browserCookiesDesc', 'Usa a sessão aberta no navegador. O Firefox é o que funciona melhor: Chrome, Edge e Brave protegem os cookies contra outros programas.')}</p>
               <select
                 value={cookiesFromBrowser}
                 onChange={(e) => handleChangeBrowserCookies(e.target.value)}
                 className="dh-input w-full"
               >
-                <option value="">{t('youtube.browserDisabled', 'Desativado (Usar Anti-Bot Nativo)')}</option>
+                <option value="">{t('youtube.browserDisabled', 'Não usar')}</option>
                 <option value="chrome">Google Chrome</option>
                 <option value="edge">Microsoft Edge</option>
                 <option value="brave">Brave Browser</option>
@@ -407,11 +461,11 @@ const YoutubeDownloader = () => {
                   onChange={(e) => handleChangeClient(e.target.value)}
                   className="dh-input flex-1 min-w-0"
                 >
-                  <option value="android,web">{t('youtube.clientAuto', 'Automático (Multi-Client)')}</option>
-                  <option value="android">{t('youtube.clientAndroid', 'Android (Leve)')}</option>
-                  <option value="ios">{t('youtube.clientIos', 'iOS (Alta Compatibilidade)')}</option>
-                  <option value="mweb">{t('youtube.clientMweb', 'mweb (Mobile Web)')}</option>
-                  <option value="web">{t('youtube.clientWeb', 'Web Padrão')}</option>
+                  <option value="">{t('youtube.clientAuto', 'Automático (recomendado)')}</option>
+                  <option value="tv">TV</option>
+                  <option value="mweb">{t('youtube.clientMweb', 'Web para celular')}</option>
+                  <option value="web_safari">Web (Safari)</option>
+                  <option value="web_embedded">{t('youtube.clientEmbedded', 'Player incorporado')}</option>
                 </select>
                 <input
                   type="number"
@@ -434,8 +488,18 @@ const YoutubeDownloader = () => {
         <div role="status" className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] ${downloadStatus.ok ? 'text-emerald-300' : 'text-red-300'}`}>
           {downloadStatus.ok ? <CheckCircle size={14} className="shrink-0" /> : <AlertCircle size={14} className="shrink-0" />}
           <span className="min-w-0">{downloadStatus.msg}</span>
+          {downloadStatus.canShow && (
+            <button onClick={showLast} className="dh-btn dh-btn-sm"><FolderOpen size={14} /><span>{t('youtube.showInFolder', 'Mostrar na pasta')}</span></button>
+          )}
           {!downloadStatus.ok && !info && url.trim() && !isSearching && (
             <button onClick={handleSearch} className="dh-btn dh-btn-ghost dh-btn-sm">{t('youtube.retry', 'Tentar novamente')}</button>
+          )}
+          {downloadStatus.hint && <p className="basis-full text-zinc-300">{downloadStatus.hint}</p>}
+          {downloadStatus.detail && (
+            <details className="basis-full text-zinc-500">
+              <summary className="cursor-pointer select-none text-[11.5px]">{t('youtube.errDetail', 'Mensagem técnica')}</summary>
+              <p className="mt-1 text-[11.5px] font-mono break-words select-text">{downloadStatus.detail}</p>
+            </details>
           )}
         </div>
       )}
@@ -447,19 +511,20 @@ const YoutubeDownloader = () => {
             <div className="flex items-center gap-2 min-w-0 flex-1">
               {isDownloading && <Loader2 size={14} className="text-zinc-400 animate-spin shrink-0" />}
               <span className="text-zinc-200 truncate">
-                {progress.line || t('youtube.downloading', 'Baixando...')}
+                {stageLabel(progress)}
               </span>
             </div>
             <div className="flex items-center gap-3 shrink-0 text-[11px] text-zinc-500">
-              {progress.speed && <span className="font-mono text-zinc-300">{progress.speed}</span>}
-              {progress.eta && <span>ETA <span className="font-mono text-zinc-300">{progress.eta}</span></span>}
+              {progress.totalBytes ? <span className="font-mono">{formatBytes(progress.totalBytes)}</span> : null}
+              {progress.speedBps ? <span className="font-mono text-zinc-300">{formatBytes(progress.speedBps)}/s</span> : null}
+              {progress.etaSec ? <span>{t('youtube.remaining', 'faltam')} <span className="font-mono text-zinc-300">{formatDuration(progress.etaSec)}</span></span> : null}
               <span className="font-mono text-zinc-100 text-xs">{Math.round(progress.percent)}<span className="text-zinc-500">%</span></span>
               <button onClick={handleCancelDownload} className="dh-btn dh-btn-danger dh-btn-sm">
-                {t('youtube.cancelDownload', 'Parar / Cancelar')}
+                {t('youtube.cancelDownload', 'Cancelar')}
               </button>
             </div>
           </div>
-          <div className="h-1 w-full bg-zinc-800 rounded-full overflow-hidden">
+          <div className="h-1 w-full bg-zinc-800 rounded-full overflow-hidden" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.percent)}>
             <div
               className="h-full bg-blue-400 rounded-full transition-[width] duration-200 ease-out"
               style={{ width: `${Math.max(2, progress.percent)}%` }}
@@ -517,7 +582,7 @@ const YoutubeDownloader = () => {
                   <span className="text-xs mt-2">{t('youtube.playlistCover', 'Capa da Playlist')}</span>
                 </div>
               )}
-              {info.duration > 0 && (
+              {!info.isPlaylist && info.duration > 0 && (
                 <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-zinc-100 text-[11px] font-mono flex items-center gap-1">
                   <Clock size={11} />
                   {formatDuration(info.duration)}
@@ -530,10 +595,10 @@ const YoutubeDownloader = () => {
                 <h2 className="text-[15px] font-semibold text-zinc-100 line-clamp-2 leading-snug mb-1 select-text">{info.title}</h2>
                 <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
                   <span className="text-zinc-300">{info.author}</span>
-                  {info.viewCount > 0 && (
+                  {!info.isPlaylist && info.viewCount > 0 && (
                     <span className="flex items-center gap-1">
                       <Eye size={14} />
-                      <span className="font-mono text-zinc-300">{info.viewCount.toLocaleString()}</span> {t('youtube.views', 'visualizações')}
+                      <span className="font-mono text-zinc-300">{info.viewCount.toLocaleString(language)}</span> {t('youtube.views', 'visualizações')}
                     </span>
                   )}
                   {info.isPlaylist && (
@@ -543,41 +608,50 @@ const YoutubeDownloader = () => {
               </div>
 
               <div className="space-y-2">
-                <span className="dh-label block">{t('youtube.selectFormat', 'Selecione o Formato / Qualidade:')}</span>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup">
-                  {presetOptions.map((o) => {
-                    const active = preset === o.id;
-                    return (
+                {([
+                  { key: 'video', icon: <Video size={14} />, title: t('youtube.video', 'Vídeo'), items: VIDEO_PRESETS.map((p) => ({ ...p, disabled: maxHeight > 0 && p.height > maxHeight })) },
+                  { key: 'audio', icon: <Music size={14} />, title: t('youtube.audio', 'Só áudio'), items: AUDIO_PRESETS.map((p) => ({ ...p, disabled: false })) }
+                ]).map((group) => (
+                  <div key={group.key} className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={group.title}>
+                    <span className="flex items-center gap-1.5 w-24 shrink-0 text-[12.5px] text-zinc-400">{group.icon}{group.title}</span>
+                    {group.items.map((o) => (
                       <button
                         key={o.id}
                         role="radio"
-                        aria-checked={active}
+                        aria-checked={preset === o.id}
+                        disabled={o.disabled}
+                        title={o.disabled ? t('youtube.overMax', 'Este vídeo não tem essa resolução') : undefined}
                         onClick={() => setPreset(o.id)}
-                        className={`px-3 py-2 rounded-lg border text-left transition-colors ${
-                          active ? 'border-blue-400/70 bg-zinc-800/60 text-zinc-50' : 'border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                        className={`h-8 px-3 rounded-lg border text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                          preset === o.id ? 'border-blue-400/70 bg-zinc-800/60 text-zinc-50' : 'border-zinc-800 text-zinc-300 enabled:hover:border-zinc-700 enabled:hover:text-zinc-100'
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 text-xs font-medium">
-                          <span className={active ? 'text-blue-300' : 'text-zinc-500'}>{o.icon}</span>
-                          {o.label}
-                        </div>
-                        <span className="text-[11px] text-zinc-500 block mt-0.5">{o.desc}</span>
+                        {o.label}
                       </button>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                ))}
+                <p className="dh-help">
+                  {preset === 'audio-flac' || preset === 'audio-wav'
+                    ? t('youtube.losslessNote', 'O áudio original do site já é comprimido: FLAC e WAV evitam uma nova perda na conversão, mas não melhoram o som e ocupam bem mais espaço.')
+                    : preset === 'audio-m4a' || preset === 'audio-opus'
+                      ? t('youtube.nativeNote', 'Formato em que o site já guarda o áudio. Quando existe no vídeo, é copiado sem converter.')
+                      : preset === 'audio-mp3'
+                        ? t('youtube.mp3Note', 'Toca em qualquer aparelho.')
+                        : t('youtube.videoNote', 'Baixa a melhor qualidade até a resolução escolhida.')}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-5 text-[12.5px] text-zinc-300">
                 <label className="flex items-center gap-2 cursor-pointer select-none">
-                  <input type="checkbox" checked={embedThumbnail} onChange={(e) => setEmbedThumbnail(e.target.checked)} />
+                  <input type="checkbox" checked={embedThumbnail && canEmbedCover} disabled={!canEmbedCover} onChange={(e) => setEmbedThumbnail(e.target.checked)} />
                   <ImageIcon size={14} className="text-zinc-500" />
-                  <span>{t('youtube.embedThumbnail', 'Embutir Capa (Cover Art)')}</span>
+                  <span>{t('youtube.embedThumbnail', 'Capa no arquivo')}</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer select-none">
                   <input type="checkbox" checked={embedMetadata} onChange={(e) => setEmbedMetadata(e.target.checked)} />
                   <Tag size={14} className="text-zinc-500" />
-                  <span>{t('youtube.embedMetadata', 'Embutir Tags ID3 (Artista/Álbum)')}</span>
+                  <span>{t('youtube.embedMetadata', 'Título, autor e outras tags')}</span>
                 </label>
               </div>
 
@@ -651,7 +725,7 @@ const YoutubeDownloader = () => {
                     <span className="w-28 shrink-0 text-zinc-400">{t('ytx.rate', 'Limite de banda')}</span>
                     <input className="dh-input w-24 font-mono" placeholder={t('ytx.ratePh', 'sem limite')} value={extra.rateLimit} onChange={(e) => patchExtra({ rateLimit: e.target.value })} title={t('ytx.rateHelp', 'Ex.: 5M = 5 MB/s, 800K = 800 KB/s')} />
                   </label>
-                  {info?.isPlaylist && (
+                  {info.isPlaylist && downloadEntirePlaylist && (
                     <label className="flex items-center gap-2">
                       <span className="w-28 shrink-0 text-zinc-400">{t('ytx.items', 'Itens da playlist')}</span>
                       <input className="dh-input w-40 font-mono" placeholder="1-10,15,20-" value={extra.playlistItems} onChange={(e) => patchExtra({ playlistItems: e.target.value })} />
@@ -689,10 +763,10 @@ const YoutubeDownloader = () => {
                       }}
                       className="dh-input max-w-xs truncate font-mono text-xs"
                     >
-                      <option value="">{t('youtube.customFormatOption', 'Ou formato customizado...')}</option>
-                      {videoFormats.map((f: any) => (
+                      <option value="">{t('youtube.customFormatOption', 'Ou um formato exato')}</option>
+                      {videoFormats.map((f) => (
                         <option key={f.id} value={f.id}>
-                          {f.ext?.toUpperCase()} • {f.resolution || 'Video'} {f.fps ? `(${f.fps}fps)` : ''} {f.formatNote ? `[${f.formatNote}]` : ''} - ID:{f.id}
+                          {[f.ext?.toUpperCase(), f.resolution, f.fps ? `${Math.round(f.fps)} fps` : '', f.vcodec?.split('.')[0], formatBytes(f.filesize)].filter(Boolean).join(' · ')}
                         </option>
                       ))}
                     </select>
@@ -705,7 +779,7 @@ const YoutubeDownloader = () => {
                   className="dh-btn dh-btn-primary shrink-0"
                 >
                   {isDownloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                  <span>{isDownloading ? t('youtube.downloadingBtn', 'Baixando...') : (info.isPlaylist && downloadEntirePlaylist ? `${t('youtube.downloadPlaylistBtn', 'Baixar Playlist')} (${info.itemCount})` : t('youtube.downloadNow', 'Baixar Agora'))}</span>
+                  <span>{isDownloading ? t('youtube.downloadingBtn', 'Baixando...') : (info.isPlaylist && downloadEntirePlaylist ? t('youtube.downloadPlaylistBtn', 'Baixar playlist') : t('youtube.downloadNow', 'Baixar'))}</span>
                 </button>
               </div>
             </div>
@@ -720,7 +794,7 @@ const YoutubeDownloader = () => {
                 <span className="dh-help">{t('youtube.subfolderNotice', 'Serão organizadas em subpasta dedicada')}</span>
               </div>
               <div className="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-zinc-800/80 border-y border-zinc-800/80">
-                {info.entries.map((entry: any, idx: number) => (
+                {info.entries.map((entry, idx) => (
                   <div key={idx} className="flex items-center justify-between gap-3 py-2 pr-1 text-xs">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="font-mono text-zinc-500 text-[11px] w-5 text-right shrink-0">

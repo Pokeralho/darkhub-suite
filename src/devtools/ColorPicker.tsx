@@ -37,6 +37,7 @@ const parseCmykText = (t: string): RGBA | null => {
 
 /** Text field that stays editable while typing and reformats from the colour when not focused. */
 const ColorField = ({ label, format, parse, onValid, value }: { label: string; format: string; parse: (t: string) => RGBA | null; onValid: (c: RGBA) => void; value: RGBA }) => {
+  const T = useDevT();
   const [draft, setDraft] = useState<string | null>(null);
   const bad = draft !== null && draft.trim() !== '' && !parse(draft);
   const shown = draft ?? format;
@@ -56,7 +57,7 @@ const ColorField = ({ label, format, parse, onValid, value }: { label: string; f
         }}
         className={`dh-input w-full font-mono ${bad ? '!border-red-500/60' : ''}`}
       />
-      <CopyButton text={format} label={`Copiar ${label}`} />
+      <CopyButton text={format} label={`${T('copy', 'Copiar')} ${label}`} />
     </div>
   );
 };

@@ -1,43 +1,43 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   DarkHub "Frost" design system
-   Identity comes from the brand mark (a white snow crystal on ink-black): cold ink neutrals, one glacial
-   accent, crystalline (chamfered) icon geometry, mono numerals. Pages keep their Tailwind classes; the
-   palettes below are remapped so every screen inherits the identity without per-page rewrites:
-     zinc                -> Ink (cold neutrals, hue 255)
+   DarkHub "Eclipse" design system (see docs/DESIGN.md)
+   Identity comes from the brand mark, a ring of light around a dark body: near-black graphite, one ivory
+   light for what is active or primary, and colour only when it means something (ok / warning / error).
+   Pages keep their Tailwind classes; the palettes below are remapped so every screen inherits the identity:
+     zinc                -> Graphite (neutral, a trace of warmth)
      blue/indigo/violet/
-     purple/sky/cyan     -> Glacier (the single accent)
-     emerald/amber/red/rose stay semantic (ok / warning / error).
+     purple/sky/cyan     -> Corona (the ivory light)
+     emerald/amber/red/rose stay semantic.
    ========================================================================== */
 @theme {
-  /* Ink neutrals */
-  --color-zinc-50: oklch(0.975 0.004 255);
-  --color-zinc-100: oklch(0.945 0.006 255);
-  --color-zinc-200: oklch(0.885 0.008 255);
-  --color-zinc-300: oklch(0.79 0.011 255);
-  --color-zinc-400: oklch(0.67 0.014 255);
-  --color-zinc-500: oklch(0.55 0.015 255);
-  --color-zinc-600: oklch(0.44 0.014 255);
-  --color-zinc-700: oklch(0.34 0.013 255);
-  --color-zinc-750: oklch(0.30 0.013 255);
-  --color-zinc-800: oklch(0.262 0.012 255);
-  --color-zinc-850: oklch(0.225 0.012 255);
-  --color-zinc-900: oklch(0.193 0.011 255);
-  --color-zinc-950: oklch(0.158 0.010 255);
+  /* Graphite neutrals */
+  --color-zinc-50: oklch(0.975 0.002 80);
+  --color-zinc-100: oklch(0.945 0.002 80);
+  --color-zinc-200: oklch(0.885 0.003 80);
+  --color-zinc-300: oklch(0.79 0.004 80);
+  --color-zinc-400: oklch(0.67 0.005 80);
+  --color-zinc-500: oklch(0.605 0.006 80);
+  --color-zinc-600: oklch(0.47 0.005 80);
+  --color-zinc-700: oklch(0.34 0.005 80);
+  --color-zinc-750: oklch(0.30 0.005 80);
+  --color-zinc-800: oklch(0.262 0.005 80);
+  --color-zinc-850: oklch(0.225 0.005 80);
+  --color-zinc-900: oklch(0.193 0.004 80);
+  --color-zinc-950: oklch(0.158 0.004 80);
 
-  /* Glacier accent (600 keeps >= 4.5:1 with white text) */
-  --color-blue-50: oklch(0.97 0.014 228);
-  --color-blue-100: oklch(0.94 0.028 228);
-  --color-blue-200: oklch(0.90 0.048 228);
-  --color-blue-300: oklch(0.86 0.068 228);
-  --color-blue-400: oklch(0.81 0.085 228);
-  --color-blue-500: oklch(0.70 0.10 230);
-  --color-blue-600: oklch(0.52 0.092 232);
-  --color-blue-700: oklch(0.45 0.08 234);
-  --color-blue-800: oklch(0.37 0.065 236);
-  --color-blue-900: oklch(0.29 0.05 238);
-  --color-blue-950: oklch(0.21 0.035 240);
+  /* Corona: ivory light. 50-500 are fills and text on dark (pair them with zinc-950 text); 600+ are dim tints */
+  --color-blue-50: oklch(0.985 0.010 88);
+  --color-blue-100: oklch(0.968 0.016 88);
+  --color-blue-200: oklch(0.950 0.022 88);
+  --color-blue-300: oklch(0.925 0.029 88);
+  --color-blue-400: oklch(0.90 0.034 88);
+  --color-blue-500: oklch(0.83 0.036 88);
+  --color-blue-600: oklch(0.50 0.026 88);
+  --color-blue-700: oklch(0.42 0.022 88);
+  --color-blue-800: oklch(0.34 0.018 88);
+  --color-blue-900: oklch(0.27 0.013 88);
+  --color-blue-950: oklch(0.21 0.009 88);
 
   --color-indigo-50: var(--color-blue-50); --color-indigo-100: var(--color-blue-100); --color-indigo-200: var(--color-blue-200);
   --color-indigo-300: var(--color-blue-300); --color-indigo-400: var(--color-blue-400); --color-indigo-500: var(--color-blue-500);
@@ -62,11 +62,11 @@
   --color-fuchsia-400: var(--color-blue-400); --color-fuchsia-500: var(--color-blue-500);
   --color-pink-400: var(--color-blue-400); --color-pink-500: var(--color-blue-500);
 
-  /* Semantic: success leans cold (aurora green) so it sits with the palette */
-  --color-emerald-300: oklch(0.86 0.11 168);
-  --color-emerald-400: oklch(0.80 0.13 166);
-  --color-emerald-500: oklch(0.72 0.14 164);
-  --color-emerald-600: oklch(0.58 0.12 164);
+  /* Semantic: success is a clear green, kept away from the ivory */
+  --color-emerald-300: oklch(0.86 0.13 155);
+  --color-emerald-400: oklch(0.79 0.15 153);
+  --color-emerald-500: oklch(0.70 0.15 152);
+  --color-emerald-600: oklch(0.56 0.12 152);
 
   /* Legacy aliases still referenced by a few components */
   --color-dark-bg: var(--color-zinc-950);
@@ -75,18 +75,19 @@
   --color-dark-border: var(--color-zinc-800);
   --color-primary: var(--color-blue-500);
 
-  /* Type: Geist for UI, Geist Mono for every number and identifier */
-  --font-sans: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  /* Type: Red Hat Text for UI, Display for titles, Mono for every number and identifier */
+  --font-sans: "Red Hat Text Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Red Hat Display Variable", "Red Hat Text Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Red Hat Mono Variable", "Cascadia Mono", Consolas, ui-monospace, monospace;
 
-  /* One radius scale: tight, precise */
-  --radius-sm: 3px;
-  --radius: 5px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  --radius-2xl: 12px;
-  --radius-3xl: 14px;
+  /* One radius scale: round like the mark, never a pill */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 16px;
+  --radius-3xl: 18px;
 
   /* Motion: crisp, never sluggish */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -103,17 +104,16 @@ html, body, #app {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: oklch(0.138 0.010 255);
+  background-color: oklch(0.128 0.003 80);
   color: var(--color-zinc-100);
   font-family: var(--font-sans);
-  font-feature-settings: "ss01", "cv11";
   user-select: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
 ::selection {
-  background: oklch(0.52 0.092 232 / 0.55);
+  background: oklch(0.90 0.034 88 / 0.28);
   color: var(--color-zinc-50);
 }
 
@@ -123,6 +123,7 @@ html, body, #app {
 /* Visible keyboard focus everywhere (mouse clicks do not trigger :focus-visible). Kept in the base layer so a
    component's own focus:ring / outline utilities still win. */
 @layer base {
+  h1, h2 { font-family: var(--font-display); }
   :where(a, button, input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
     outline: 1.5px solid var(--color-blue-400);
     outline-offset: 2px;
@@ -218,7 +219,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: 0.45; c
 select {
   appearance: none;
   padding-right: 28px !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b93a1' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2396918a' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 9px center;
 }
@@ -229,11 +230,11 @@ input[type="range"] { accent-color: var(--color-blue-400); cursor: pointer; }
 /* ---------------------------------------------------------------- component vocabulary (see docs/DESIGN.md) */
 @layer components {
   .dh-card {
-    border: 1px solid oklch(0.262 0.012 255 / 0.8);
-    background: oklch(0.193 0.011 255 / 0.45);
+    border: 1px solid oklch(0.262 0.005 80 / 0.8);
+    background: oklch(0.193 0.004 80 / 0.45);
     border-radius: var(--radius-xl);
   }
-  .dh-section-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--color-zinc-100); }
+  .dh-section-title { font-family: var(--font-display); font-size: 14.5px; font-weight: 600; letter-spacing: -0.002em; color: var(--color-zinc-100); }
   .dh-label { font-size: 12px; font-weight: 500; color: var(--color-zinc-400); }
   .dh-help { font-size: 12px; line-height: 1.5; color: var(--color-zinc-500); }
 
@@ -245,10 +246,10 @@ input[type="range"] { accent-color: var(--color-blue-400); cursor: pointer; }
   }
   .dh-btn:hover:not(:disabled) { background: var(--color-zinc-800); color: var(--color-zinc-50); }
   .dh-btn:disabled { opacity: 0.45; }
-  .dh-btn-primary { border-color: transparent; background: var(--color-zinc-100); color: var(--color-zinc-950); }
-  .dh-btn-primary:hover:not(:disabled) { background: var(--color-zinc-50); color: var(--color-zinc-950); }
-  .dh-btn-accent { border-color: transparent; background: var(--color-blue-600); color: white; }
-  .dh-btn-accent:hover:not(:disabled) { background: var(--color-blue-500); color: var(--color-zinc-950); }
+  .dh-btn-primary { border-color: transparent; background: var(--color-blue-300); color: var(--color-zinc-950); }
+  .dh-btn-primary:hover:not(:disabled) { background: var(--color-blue-50); color: var(--color-zinc-950); }
+  .dh-btn-accent { border-color: oklch(0.90 0.034 88 / 0.32); background: oklch(0.90 0.034 88 / 0.12); color: var(--color-blue-200); }
+  .dh-btn-accent:hover:not(:disabled) { background: oklch(0.90 0.034 88 / 0.22); color: var(--color-blue-50); }
   .dh-btn-danger { border-color: oklch(0.64 0.21 22 / 0.45); color: oklch(0.80 0.12 22); }
   .dh-btn-danger:hover:not(:disabled) { background: oklch(0.64 0.21 22 / 0.14); color: oklch(0.88 0.08 22); }
   .dh-btn-ghost { border-color: transparent; color: var(--color-zinc-400); }
@@ -277,7 +278,7 @@ input[type="range"] { accent-color: var(--color-blue-400); cursor: pointer; }
 /* Page enter: content settles in once per navigation (not on every re-render) */
 .dh-page { animation: dh-slide-up 220ms var(--ease-out) both; }
 
-/* Hairline that reads as "frost" on ink: a 1px top highlight on raised surfaces */
+/* A 1px top highlight on raised surfaces, like light catching an edge */
 .dh-raised { box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.045), 0 1px 2px oklch(0 0 0 / 0.35); }
 
 @media (prefers-reduced-motion: reduce) {

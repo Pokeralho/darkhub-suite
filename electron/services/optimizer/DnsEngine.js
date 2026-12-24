@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import ElevationHelper from './ElevationHelper.js';
 import DeepTweaksEngine from './DeepTweaksEngine.js';
 import { runPowerShell } from '../PowerShellRunner.js';
-import { isValidIpv4, medianFinite, psQuote } from './OptimizerUtils.js';
+import { dnsAutoScript, isValidIpv4, medianFinite, psQuote } from './OptimizerUtils.js';
 import { PS_SELECT_PRIMARY_ADAPTER } from './activeAdapterPs.js';
 
 /** Well known public resolvers whose operator is identifiable. Anything else is flagged as "not verified" in the UI. */
@@ -209,7 +209,7 @@ try { $static = (Get-ItemProperty -LiteralPath ('HKLM:\\SYSTEM\\CurrentControlSe
       const staticServers = (entry.servers || []).filter(isValidIpv4);
       const restore = entry.wasStatic && staticServers.length
         ? `Set-DnsClientServerAddress -InterfaceAlias ${psQuote(entry.adapter)} -ServerAddresses @(${staticServers.map(psQuote).join(',')})`
-        : `Set-DnsClientServerAddress -InterfaceAlias ${psQuote(entry.adapter)} -ResetServerAddresses`;
+        : dnsAutoScript(entry.adapter);
       const res = await ElevationHelper.runElevatedPowerShell(`$ErrorActionPreference = 'Stop'\r\n${restore}\r\nClear-DnsClientCache`);
       if (res.code !== 0) return { ok: false, error: res.stderr || 'Falha ao restaurar o DNS' };
       const after = await this._readServers(entry.adapter, entry.guid);

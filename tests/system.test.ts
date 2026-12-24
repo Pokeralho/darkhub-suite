@@ -11,8 +11,8 @@ describe('DarkHub Suite Core Verification', () => {
   });
 
   it('should include all necessary youtube downloader translations', () => {
-    expect(messages['en-US']['youtube.title']).toBe('YouTube & Media Downloader');
-    expect(messages['pt-BR']['youtube.title']).toBe('YouTube & Media Downloader');
+    expect(messages['en-US']['youtube.title']).toBe('Download videos');
+    expect(messages['pt-BR']['youtube.title']).toBe('Baixar vídeos');
     expect(messages['en-US']['youtube.search']).toBe('Search');
     expect(messages['pt-BR']['youtube.search']).toBe('Buscar');
   });

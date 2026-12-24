@@ -1,0 +1,40 @@
+[package]
+name = "darkhub"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "DarkHub Suite, native Rust edition"
+
+[[bin]]
+name = "DarkHub"
+path = "src/main.rs"
+
+[features]
+default = ["dh_optimizer", "dh_system", "dh_hardware", "dh_network", "dh_games", "dh_media", "dh_tools"]
+
+[dependencies]
+dh_core.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dh_optimizer = { workspace = true, optional = true }
+dh_system = { workspace = true, optional = true }
+dh_network = { workspace = true, optional = true }
+dh_games = { workspace = true, optional = true }
+dh_hardware = { workspace = true, optional = true }
+dh_media = { workspace = true, optional = true }
+dh_tools = { workspace = true, optional = true }
+image.workspace = true
+winreg.workspace = true
+windows.workspace = true
+rfd.workspace = true
+tray-icon = { version = "0.28.0", default-features = false }
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+regex.workspace = true
+egui_kittest.workspace = true
+
+[build-dependencies]
+winresource = "0.1.34"

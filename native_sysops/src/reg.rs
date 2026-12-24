@@ -8,7 +8,7 @@
 use crate::values::{depth, hex, RegData, RegPath};
 use serde_json::{json, Value};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows_sys::Win32::System::Diagnostics::Debug::{FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS};
 use windows_sys::Win32::System::Registry::*;
 
@@ -148,7 +148,44 @@ pub fn read(key: &str, p: Option<&RegPath>, name: &str) -> Value {
     r
 }
 
-fn encode(data: &RegData) -> (u32, Vec<u8>) {
+/// A value exactly as stored, (type, bytes). Unlike `read`, a key that cannot be read is an error, not "absent":
+/// an undo record made from a wrong "absent" would delete a value it never saw.
+pub fn get_raw(p: &RegPath, name: &str) -> Result<Option<(u32, Vec<u8>)>, String> {
+    match open(p, KEY_QUERY_VALUE) {
+        Ok(k) => query_raw(&k, name).map_err(err_text),
+        Err(rc) if not_found(rc) => Ok(None),
+        Err(rc) => Err(err_text(rc)),
+    }
+}
+
+pub fn key_exists(p: &RegPath) -> Result<bool, String> {
+    match open(p, KEY_QUERY_VALUE) {
+        Ok(_) => Ok(true),
+        Err(rc) if not_found(rc) => Ok(false),
+        Err(rc) => Err(err_text(rc)),
+    }
+}
+
+/// Names of the keys directly below; none when the key does not exist.
+pub fn subkeys(p: &RegPath) -> Result<Vec<String>, String> {
+    let k = match open(p, KEY_ENUMERATE_SUB_KEYS) {
+        Ok(k) => k,
+        Err(rc) if not_found(rc) => return Ok(vec![]),
+        Err(rc) => return Err(err_text(rc)),
+    };
+    let mut out = Vec::new();
+    loop {
+        let mut buf = [0u16; 256]; // a key name has at most 255 characters
+        let mut len = buf.len() as u32;
+        match unsafe { RegEnumKeyExW(k.0, out.len() as u32, buf.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut()) } {
+            ERROR_SUCCESS => out.push(String::from_utf16_lossy(&buf[..len as usize])),
+            ERROR_NO_MORE_ITEMS => return Ok(out),
+            rc => return Err(err_text(rc)),
+        }
+    }
+}
+
+pub fn encode(data: &RegData) -> (u32, Vec<u8>) {
     let sz = |s: &str| -> Vec<u8> { s.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect() };
     match data {
         RegData::Dword(v) => (REG_DWORD, v.to_le_bytes().to_vec()),
@@ -166,8 +203,12 @@ fn encode(data: &RegData) -> (u32, Vec<u8>) {
 }
 
 pub fn set(p: &RegPath, name: &str, data: &RegData) -> Result<(), String> {
-    let k = create(p).map_err(err_text)?;
     let (ty, bytes) = encode(data);
+    set_raw(p, name, ty, &bytes)
+}
+
+pub fn set_raw(p: &RegPath, name: &str, ty: u32, bytes: &[u8]) -> Result<(), String> {
+    let k = create(p).map_err(err_text)?;
     let wname = wide(name);
     let rc = unsafe { RegSetValueExW(k.0, wname.as_ptr(), 0, ty, bytes.as_ptr(), bytes.len() as u32) };
     if rc == ERROR_SUCCESS { Ok(()) } else { Err(err_text(rc)) }
@@ -260,6 +301,15 @@ mod tests {
         delete_value(&p(&k), "d").unwrap();
         assert_eq!(read(&k, Some(&p(&k)), "d")["exists"], json!(false));
         assert_eq!(read(&k, Some(&p(&k)), "d")["keyExists"], json!(true));
+
+        // raw: bytes and type survive as they are, also a type this module cannot build
+        set_raw(&p(&k), "n", 0, &[1, 2, 3]).unwrap();
+        assert_eq!(get_raw(&p(&k), "n").unwrap(), Some((0, vec![1, 2, 3])));
+        assert_eq!(get_raw(&p(&k), "missing").unwrap(), None);
+        assert_eq!(get_raw(&p(&format!("{BASE}\\none")), "x").unwrap(), None);
+        assert!(key_exists(&p(&k)).unwrap() && !key_exists(&p(&format!("{BASE}\\none"))).unwrap());
+        assert_eq!(subkeys(&p(BASE)).unwrap(), vec!["rt"]);
+        assert!(get_raw(&p("HKLM\\SAM\\SAM"), "C").is_err(), "denied is not absent");
 
         // not empty: kept
         delete_key_if_empty(&p(&k)).unwrap();

@@ -323,9 +323,9 @@ fn missing(p: &Path, wow: bool) -> bool {
     let s = p.to_string_lossy().to_string();
     let p = if wow { PathBuf::from(wow_path(&s)) } else { p.to_path_buf() };
     let drive_ok = s.get(..3).is_some_and(|d| Path::new(d).exists());
-    // `exists()` follows links and is false for reparse points it cannot resolve, such as the MSIX app execution
-    // aliases in %LOCALAPPDATA%\Microsoft\WindowsApps: the entry itself being there is enough.
-    drive_ok && !p.exists() && std::fs::symlink_metadata(&p).is_err()
+    // The entry itself being there is enough (`exists()` is false for the MSIX app execution aliases in
+    // %LOCALAPPDATA%\Microsoft\WindowsApps), and a path we may not read is not a missing one.
+    drive_ok && std::fs::symlink_metadata(&p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// What a 32-bit program sees for `path`: `\System32\` (any case, e.g. `C:\WINDOWS\SYSTEM32\`) is `\SysWOW64\`.
@@ -350,8 +350,10 @@ pub fn command_target(cmd: &str) -> Option<PathBuf> {
         let end = r.find('"')?;
         (r[..end].to_string(), r[end + 1..].to_string())
     } else {
-        let low = c.to_lowercase();
-        let end = [".exe", ".com", ".bat", ".cmd"].iter().filter_map(|e| low.find(e).map(|i| i + e.len())).min()?;
+        let low = c.to_ascii_lowercase(); // keeps byte offsets identical
+        // the extension ends the name: "C:\my.community\app.exe" is not "C:\my.com"
+        let ends = |i: &usize| low[*i..].chars().next().is_none_or(|x| x.is_whitespace() || x == ',' || x == '"');
+        let end = [".exe", ".com", ".bat", ".cmd"].iter().filter_map(|e| low.match_indices(e).map(|(i, _)| i + e.len()).find(ends)).min()?;
         (c[..end].to_string(), c[end..].to_string())
     };
     let name = exe.rsplit('\\').next().unwrap_or("").to_lowercase();

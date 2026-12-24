@@ -1,11 +1,13 @@
 //! Scan and clean of file rules, with optional shredding (overwrite before unlink).
-use crate::safety::{is_protected_dir, is_protected_file, norm, Env};
+use crate::safety::{is_personal, is_protected_dir, is_protected_file, norm, Env};
 use crate::util::{wild_match, XorShift};
 use crate::winapp2::{Rule, Target};
 use serde_json::{json, Value};
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, SystemTime};
 
 pub fn is_reparse(md: &Metadata) -> bool {
     #[cfg(windows)]
@@ -44,13 +46,36 @@ pub struct Stats {
     pub denied: u64,
     pub protected: u64,
     pub links: u64,
+    /// Kept because they are too new.
+    pub recent: u64,
+    /// Cookies, history or sessions among `files`.
+    pub personal: u64,
     pub sample: Vec<String>,
 }
 
-pub struct Opts {
+/// What another thread sees of a run, and how it stops it. A file already being deleted is finished.
+#[derive(Default)]
+pub struct Watch {
+    pub cancel: AtomicBool,
+    pub files: AtomicU64,
+    pub bytes: AtomicU64,
+}
+
+pub struct Opts<'a> {
     pub apply: bool,
     pub shred: u32,
     pub sample: usize,
+    /// When the analysis the user saw was made: what was created or changed later stays.
+    pub at: SystemTime,
+    pub watch: &'a Watch,
+}
+
+/// Files in a Temp folder are left alone for this long: an installer may still need them, also after a restart.
+const TEMP_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// Created or changed after `limit`. Both count: what an installer unpacks keeps its old date of change.
+fn fresh(md: &Metadata, limit: SystemTime) -> bool {
+    ![md.modified(), md.created()].iter().all(|t| t.as_ref().is_ok_and(|t| *t <= limit))
 }
 
 /// Overwrites the file `passes` times (random data, last pass zeros when there are two or more), flushes it to
@@ -137,10 +162,13 @@ pub fn delete_file(path: &Path, shred: u32) -> io::Result<()> {
     }
 }
 
-fn walk(t: &Target, rule: &Rule, dir: &Path, depth: u32, o: &Opts, s: &mut Stats) {
+fn walk(t: &Target, rule: &Rule, dir: &Path, depth: u32, limit: SystemTime, o: &Opts, s: &mut Stats) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let catch_all = rule.patterns.iter().any(|p| p == "*" || p == "*.*");
     for e in rd.flatten() {
+        if o.watch.cancel.load(Relaxed) {
+            return;
+        }
         let path = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         let Ok(md) = fs::symlink_metadata(&path) else { continue };
@@ -157,8 +185,8 @@ fn walk(t: &Target, rule: &Rule, dir: &Path, depth: u32, o: &Opts, s: &mut Stats
                 s.protected += 1;
                 continue;
             }
-            walk(t, rule, &path, depth + 1, o, s);
-            if o.apply && catch_all && !t.excluded(&path) {
+            walk(t, rule, &path, depth + 1, limit, o, s);
+            if o.apply && catch_all && !fresh(&md, limit) && !t.excluded(&path) {
                 let _ = fs::remove_dir(&path); // only succeeds when empty
             }
             continue;
@@ -168,6 +196,10 @@ fn walk(t: &Target, rule: &Rule, dir: &Path, depth: u32, o: &Opts, s: &mut Stats
         }
         if is_protected_file(&name) || t.excluded(&path) {
             s.protected += 1;
+            continue;
+        }
+        if fresh(&md, limit) {
+            s.recent += 1;
             continue;
         }
         let size = md.len();
@@ -183,6 +215,9 @@ fn walk(t: &Target, rule: &Rule, dir: &Path, depth: u32, o: &Opts, s: &mut Stats
         }
         s.files += 1;
         s.bytes += size;
+        s.personal += u64::from(t.source == "winapp2" && is_personal(&path));
+        o.watch.files.fetch_add(1, Relaxed);
+        o.watch.bytes.fetch_add(size, Relaxed);
         if s.sample.len() < o.sample {
             s.sample.push(path.to_string_lossy().to_string());
         }
@@ -201,8 +236,10 @@ pub fn run(env: &Env, targets: &[&Target], o: &Opts) -> Value {
                 refused.push(json!({ "dir": rule.dir.to_string_lossy(), "reason": why }));
                 continue;
             }
-            walk(t, rule, &rule.dir, 0, o, &mut s);
-            if o.apply && rule.remove_self {
+            let limit = if env.is_temp(&rule.dir) { o.at.checked_sub(TEMP_AGE).unwrap_or(SystemTime::UNIX_EPOCH) } else { o.at };
+            let old = fs::symlink_metadata(&rule.dir).is_ok_and(|md| !fresh(&md, limit));
+            walk(t, rule, &rule.dir, 0, limit, o, &mut s);
+            if o.apply && rule.remove_self && old {
                 let _ = fs::remove_dir(&rule.dir);
             }
         }
@@ -212,13 +249,16 @@ pub fn run(env: &Env, targets: &[&Target], o: &Opts) -> Value {
         total.denied += s.denied;
         total.protected += s.protected;
         total.links += s.links;
+        total.recent += s.recent;
         out.push(json!({
             "id": t.id, "name": t.name, "files": s.files, "bytes": s.bytes, "locked": s.locked, "denied": s.denied,
-            "protected": s.protected, "links": s.links, "sample": s.sample, "refused": refused,
+            "protected": s.protected, "links": s.links, "recent": s.recent, "personal": s.personal, "sample": s.sample, "refused": refused,
         }));
     }
     json!({
         "dry_run": !o.apply, "shred": o.shred, "targets": out,
-        "total": { "files": total.files, "bytes": total.bytes, "locked": total.locked, "denied": total.denied, "protected": total.protected, "links": total.links },
+        "total": { "files": total.files, "bytes": total.bytes, "locked": total.locked, "denied": total.denied, "protected": total.protected, "links": total.links, "recent": total.recent },
+        "at": o.at.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+        "cancelled": o.watch.cancel.load(Relaxed),
     })
 }

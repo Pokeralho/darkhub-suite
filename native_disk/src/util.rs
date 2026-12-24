@@ -1,19 +1,27 @@
 //! Errors, NDJSON progress and cancellation shared by every command.
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub struct Fail {
     pub code: &'static str,
     pub msg: String,
+    /// Where the overwritten sectors were saved, when the failure came after that.
+    pub backup: Option<String>,
 }
 
 impl Fail {
     pub fn new(code: &'static str, msg: impl Into<String>) -> Self {
-        Self { code, msg: msg.into() }
+        Self { code, msg: msg.into(), backup: None }
     }
+}
+
+/// The device is no longer there, as opposed to a sector that cannot be read.
+pub fn is_gone(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(21 | 55 | 433 | 1006 | 1110 | 1112 | 1167 | 1617))
 }
 
 impl From<io::Error> for Fail {
@@ -23,6 +31,7 @@ impl From<io::Error> for Fail {
             Some(32) | Some(33) => "in_use",
             Some(2) | Some(3) => "not_found",
             Some(21) => "not_ready",
+            _ if is_gone(&e) => "device_gone",
             Some(23) | Some(1117) => "io_error",
             _ => match e.kind() {
                 io::ErrorKind::NotFound => "not_found",
@@ -44,23 +53,17 @@ pub fn cancelled() -> bool {
     CANCEL.load(Ordering::Relaxed)
 }
 
-#[cfg(test)]
+/// Stops the long command that is running; the next one starts clean.
+pub fn request_cancel() {
+    CANCEL.store(true, Ordering::Relaxed);
+}
+
 pub fn reset_cancel() {
     CANCEL.store(false, Ordering::Relaxed);
 }
 
-/// A line "cancel" on stdin requests cancellation. EOF is ignored (stdin may simply be closed).
-pub fn listen_for_cancel() {
-    std::thread::spawn(|| {
-        for line in io::stdin().lock().lines() {
-            match line {
-                Ok(l) if l.trim().eq_ignore_ascii_case("cancel") => CANCEL.store(true, Ordering::Relaxed),
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-    });
-}
+/// Where progress events go.
+pub type Sink = Arc<dyn Fn(&Value) + Send + Sync>;
 
 pub fn emit(v: &Value) {
     let mut out = io::stdout().lock();
@@ -74,14 +77,15 @@ pub struct Progress {
     last: Option<Instant>,
     every: Duration,
     pub quiet: bool,
+    sink: Sink,
 }
 
 impl Progress {
-    pub fn new() -> Self {
-        Self { started: Instant::now(), last: None, every: Duration::from_millis(250), quiet: false }
+    pub fn to(sink: Sink) -> Self {
+        Self { started: Instant::now(), last: None, every: Duration::from_millis(250), quiet: false, sink }
     }
     pub fn silent() -> Self {
-        Self { quiet: true, ..Self::new() }
+        Self { quiet: true, ..Self::to(Arc::new(|_| {})) }
     }
     pub fn elapsed(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
@@ -108,11 +112,11 @@ impl Progress {
                 o.insert(k.clone(), x.clone());
             }
         }
-        emit(&v);
+        (self.sink)(&v);
     }
     pub fn event(&self, v: Value) {
         if !self.quiet {
-            emit(&v);
+            (self.sink)(&v);
         }
     }
 }

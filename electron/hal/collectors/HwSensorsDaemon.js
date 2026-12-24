@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import Logger from '../../services/LoggerService.js';
+import { silenceWatchdog } from './silenceWatchdog.js';
 import { integrityError } from '../../services/binaryIntegrity.js';
 
 let electron = null;
@@ -94,7 +95,9 @@ class HwSensorsDaemon extends EventEmitter {
     // decode as a stream: a multibyte UTF-8 char split across chunks must not become U+FFFD
     child.stdout.setEncoding?.('utf8');
     child.stderr.setEncoding?.('utf8');
+    const alive = silenceWatchdog(child, 30000, () => { this.lastError = 'Os sensores avançados pararam de responder e foram reiniciados.'; Logger.warn('HwSensorsDaemon', 'sem leituras há 30 s: reiniciando'); });
     child.stdout.on('data', (data) => {
+      alive();
       this.buffer += data.toString('utf8');
       const lines = this.buffer.split('\n');
       this.buffer = lines.pop();
@@ -105,6 +108,7 @@ class HwSensorsDaemon extends EventEmitter {
           const payload = JSON.parse(clean);
           this.lastSample = Date.now();
           this._failures = 0;
+          this.lastError = null;
           this.emit('data', payload);
         } catch { /* partial line */ }
       }

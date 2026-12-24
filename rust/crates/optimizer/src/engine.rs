@@ -1,0 +1,1011 @@
+//! Applies and undoes catalogue items. What was there before is written to the journal *before* anything changes, one entry per
+//! setting; an entry lists the items that use the setting, so undoing one item never undoes a piece another one still needs.
+//! What Ultra Low Latency sets for a while goes on top of an Optimizer entry instead of replacing it: turning it off gives back
+//! what the Optimizer had set.
+use crate::catalog::{Catalog, Facts, Item, Want};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// A value with nothing lost: registry type and bytes, or the text of a piece.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(untagged)]
+pub enum Val {
+    Reg { kind: u32, data: Vec<u8> },
+    Text(String),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Debug)]
+#[serde(untagged)]
+pub enum Setting {
+    Reg { key: String, name: String },
+    Piece(String),
+}
+
+impl std::fmt::Display for Setting {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Setting::Reg { key, name } => write!(f, "{key}\\{}", if name.is_empty() { "(default)" } else { name }),
+            Setting::Piece(p) => f.write_str(p),
+        }
+    }
+}
+
+pub type Read = Result<Option<Val>, String>;
+
+/// The system behind the engine; the tests put a pretend one here.
+pub trait Sys: Send + Sync {
+    /// `Ok(None)`: a registry value that does not exist, or a piece this PC does not have.
+    fn read(&self, on: &[Setting]) -> Vec<Read>;
+    /// `None` removes a registry value.
+    fn write(&self, on: &Setting, to: Option<&Val>) -> Result<(), String>;
+    fn key_exists(&self, key: &str) -> Result<bool, String>;
+    /// Removes the key when nothing is left in it.
+    fn drop_empty_key(&self, key: &str) -> Result<(), String>;
+    fn delete_tree(&self, key: &str) -> Result<(), String>;
+    /// Makes the running session follow what was written ("mouse", "keyboard"...).
+    fn live(&self, what: &str) -> Result<(), String>;
+    fn facts(&self) -> Facts;
+    fn elevated(&self) -> bool;
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub on: Setting,
+    pub prev: Option<Val>,
+    /// Topmost registry key that had to be created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
+    pub want: Val,
+    pub owners: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct Journal {
+    /// The Electron edition's undo records were already read.
+    pub imported: bool,
+    /// When the Electron edition saved the Ultra Low Latency record that was already read (ms).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ultra: u64,
+    pub entries: Vec<Entry>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+impl Journal {
+    /// The entry in force: the last one for the setting.
+    fn at(&mut self, on: &Setting) -> Option<&mut Entry> {
+        self.entries.iter_mut().rfind(|e| same(&e.on, on))
+    }
+    pub fn owned<'a>(&'a self, item: &'a str) -> impl Iterator<Item = &'a Entry> {
+        self.entries.iter().filter(move |e| e.owners.iter().any(|o| o == item))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum State {
+    On,
+    /// Some of the settings: how many, of how many.
+    Partial(usize, usize),
+    Off,
+    /// Could not be read; why.
+    Unknown(String),
+    /// Does not apply to this PC (other graphics card, other Windows version, service not installed).
+    Absent,
+    /// Runs once, has no state.
+    Action,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Status {
+    pub state: State,
+    /// DarkHub recorded what was there before.
+    pub ours: bool,
+    /// Another applied item that already set all of this.
+    pub by: Option<String>,
+    /// Without a record, the values of a standard Windows are known.
+    pub usual: bool,
+}
+
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub changed: usize,
+    /// Setting and what went wrong.
+    pub failed: Vec<(String, String)>,
+    /// Applied, but something only follows after signing in again.
+    pub later: bool,
+}
+
+pub struct Engine {
+    pub cat: &'static Catalog,
+    pub sys: Box<dyn Sys>,
+    file: PathBuf,
+    journal: Mutex<Journal>,
+    /// One change at a time: two pages share the engine.
+    turn: Mutex<()>,
+    /// The journal file could not be read and was set aside.
+    pub broken: bool,
+    /// The journal is there but could not be read: nothing may change, or the way back would be replaced.
+    unread: bool,
+    /// Another copy of DarkHub holds the journal: this one only reads.
+    pub other_open: bool,
+}
+
+fn same(a: &Setting, b: &Setting) -> bool {
+    match (a, b) {
+        (Setting::Reg { key: a, name: x }, Setting::Reg { key: b, name: y }) => a.eq_ignore_ascii_case(b) && x.eq_ignore_ascii_case(y),
+        (Setting::Piece(a), Setting::Piece(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn wide(b: &[u8]) -> Vec<u16> {
+    let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let end = w.iter().position(|c| *c == 0).unwrap_or(w.len());
+    w[..end].to_vec()
+}
+
+/// Is the setting as asked? Text ignores plain/expandable; a number stored as text is not the number.
+pub fn meets(on: &Setting, to: &Val, now: &Val) -> bool {
+    match (to, now) {
+        (Val::Reg { kind: a, data: x }, Val::Reg { kind: b, data: y }) => {
+            let text = |k: u32| k == 1 || k == 2;
+            if text(*a) && text(*b) { wide(x) == wide(y) } else { a == b && x == y }
+        }
+        (Val::Text(to), Val::Text(now)) => {
+            let Setting::Piece(p) = on else { return false };
+            match p.split(':').next().unwrap_or(p) {
+                // start type and delayed start; running or stopped does not count
+                "service" => to.split('|').zip(now.split('|')).take(2).all(|(a, b)| a == b),
+                "power" => crate::win::plan_is(to, now),
+                // odd: off for the user or for the system
+                "lastaccess" => to == now || to.parse::<u32>().is_ok_and(|v| v & 1 == 1) && now.parse::<u32>().is_ok_and(|v| v & 1 == 1),
+                "feature" => to == now || to.starts_with("Dis") && now.starts_with("Dis"),
+                // the policy exists or not; its name already says for which program
+                "qos" => to.is_empty() == now.is_empty(),
+                _ => to.eq_ignore_ascii_case(now),
+            }
+        }
+        _ => false,
+    }
+}
+
+impl Engine {
+    pub fn new(cat: &'static Catalog, sys: Box<dyn Sys>, file: PathBuf) -> Self {
+        let (mut broken, mut unread) = (false, false);
+        let journal = match dh_core::settings::read(&file) {
+            Ok(Some(b)) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+                broken = true;
+                let _ = std::fs::rename(&file, file.with_extension("broken"));
+                Journal::default()
+            }),
+            Ok(None) => Journal::default(),
+            Err(_) => {
+                unread = true;
+                Journal::default()
+            }
+        };
+        Self { cat, sys, file, journal: Mutex::new(journal), turn: Mutex::default(), broken, unread, other_open: false }
+    }
+
+    fn journal(&self) -> MutexGuard<'_, Journal> {
+        self.journal.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save(&self, j: &Journal) -> Result<(), String> {
+        if self.unread {
+            return Err(format!("{} could not be read. Reopen DarkHub", self.file.display()));
+        }
+        if self.other_open {
+            return Err("another DarkHub window is open".into());
+        }
+        let b = serde_json::to_vec_pretty(j).map_err(|e| e.to_string())?;
+        dh_core::settings::write_atomic(&self.file, &b).map_err(|e| format!("{}: {e}", self.file.display()))
+    }
+
+    /// Adds records that came from the Electron edition, once. Settings already recorded here win.
+    pub fn import(&self, read: impl FnOnce() -> Vec<Entry>) -> Result<usize, String> {
+        let mut j = self.journal();
+        if j.imported {
+            return Ok(0);
+        }
+        let mut n = 0;
+        for e in read() {
+            if self.cat.may_touch(&e.on) && !e.owners.is_empty() && j.at(&e.on).is_none() {
+                j.entries.push(e);
+                n += 1;
+            }
+        }
+        j.imported = true;
+        self.save(&j).map(|()| n)
+    }
+
+    /// What the Electron edition left on when it was closed or replaced with Ultra Low Latency on: it is given back like after
+    /// a crash of this one. Its file stays where it is, so each record counts once.
+    pub fn import_ultra(&self, saved: u64, read: impl FnOnce() -> Vec<Entry>) -> Result<usize, String> {
+        if saved == 0 || self.journal().ultra == saved {
+            return Ok(0);
+        }
+        let new = read();
+        let mut j = self.journal();
+        let mut n = 0;
+        for e in new {
+            if self.cat.may_touch(&e.on) && e.owners.iter().all(|o| o.starts_with(TEMPORARY)) && !e.owners.is_empty() && j.at(&e.on).is_none() {
+                j.entries.push(e);
+                n += 1;
+            }
+        }
+        j.ultra = saved;
+        self.save(&j).map(|()| n)
+    }
+
+    /// Items with something to undo, newest first.
+    pub fn applied(&self) -> Vec<String> {
+        let j = self.journal();
+        let mut seen = HashSet::new();
+        j.entries.iter().rev().flat_map(|e| &e.owners).filter(|o| seen.insert(o.as_str())).cloned().collect()
+    }
+
+    /// Reads the state of every item. `fast` leaves out what needs PowerShell: those items come back as `Unknown("")`.
+    pub fn status(&self, fast: bool) -> HashMap<String, Status> {
+        let facts = self.sys.facts();
+        let plans: Vec<(&Item, Vec<Want>)> = self.cat.items.iter().map(|i| (i, if i.action { vec![] } else { self.cat.wants(i, &facts, &*self.sys) })).collect();
+        let mut all: Vec<Setting> = plans.iter().flat_map(|(_, w)| w.iter().map(|w| w.on.clone())).collect();
+        let mut seen = HashSet::new();
+        all.retain(|s| seen.insert(s.clone()) && !(fast && crate::win::slow(s)));
+        let now: HashMap<Setting, Read> = all.iter().cloned().zip(self.sys.read(&all)).collect();
+        let j = self.journal();
+        plans.into_iter().map(|(item, wants)| (item.id.clone(), judge(item, &wants, &now, &j))).collect()
+    }
+
+    pub fn status_of(&self, id: &str) -> Option<Status> {
+        let item = self.cat.get(id)?;
+        let wants = self.cat.wants(item, &self.sys.facts(), &*self.sys);
+        let on: Vec<Setting> = wants.iter().map(|w| w.on.clone()).collect();
+        let now = on.iter().cloned().zip(self.sys.read(&on)).collect();
+        Some(judge(item, &wants, &now, &self.journal()))
+    }
+
+    pub fn holds(&self, owner: &str) -> bool {
+        self.journal().owned(owner).next().is_some()
+    }
+
+    /// Owners that start with `prefix`, oldest first.
+    pub fn owners(&self, prefix: &str) -> Vec<String> {
+        self.applied().into_iter().rev().filter(|o| o.starts_with(prefix)).collect()
+    }
+
+    /// What was recorded for the owner's settings: setting, previous value, value set.
+    pub fn records(&self, owner: &str) -> Vec<(Setting, Option<Val>, Val)> {
+        self.journal().owned(owner).map(|e| (e.on.clone(), e.prev.clone(), e.want.clone())).collect()
+    }
+
+    /// Sets everything a catalogue item asks for.
+    pub fn apply(&self, id: &str) -> Result<Outcome, String> {
+        let item = self.cat.get(id).ok_or("unknown item")?;
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let wants = self.cat.wants(item, &self.sys.facts(), &*self.sys);
+        for c in &item.conflicts {
+            if self.holds(c) {
+                self.undo_now(c)?;
+            }
+        }
+        let mut out = self.set(id, wants, !item.services.is_empty())?;
+        out.later = self.live(item);
+        Ok(out)
+    }
+
+    /// The same for settings that are not in the catalogue (DNS, graphics preference, Ultra Low Latency), under a name of their own.
+    pub fn apply_as(&self, owner: &str, wants: Vec<Want>) -> Result<Outcome, String> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(w) = wants.iter().find(|w| !self.cat.may_touch(&w.on)) {
+            return Err(format!("{}: not a setting of the Optimizer", w.on));
+        }
+        self.set(owner, wants, false)
+    }
+
+    /// Sets and reads back. All or nothing: when a part fails, what was already set goes back. With `keep`, the parts
+    /// Windows accepted stay and the refused ones are reported.
+    fn set(&self, id: &str, wants: Vec<Want>, keep: bool) -> Result<Outcome, String> {
+        let on: Vec<Setting> = wants.iter().map(|w| w.on.clone()).collect();
+        let mut todo = vec![];
+        for (w, now) in wants.into_iter().zip(self.sys.read(&on)) {
+            match now {
+                Ok(None) if matches!(w.on, Setting::Piece(_)) => {} // this PC does not have it
+                Ok(now) => todo.push((w, now)),
+                Err(e) => return Err(format!("{}: {e}", w.on)), // nothing changed yet: without the old value there is no undo
+            }
+        }
+        if todo.is_empty() {
+            return Err("not on this PC".into());
+        }
+        if !self.sys.elevated() && todo.iter().any(|(w, _)| needs_admin(&w.on)) {
+            return Err("administrator".into());
+        }
+        {
+            let mut j = self.journal();
+            for (w, now) in &todo {
+                let made = match &w.on {
+                    Setting::Reg { key, .. } => self.made(key, &j)?,
+                    Setting::Piece(_) => None,
+                };
+                let fresh = |made| Entry { on: w.on.clone(), prev: now.clone(), made, want: w.to.clone(), owners: vec![id.into()] };
+                match j.at(&w.on) {
+                    None => j.entries.push(fresh(made)),
+                    // someone else changed it after DarkHub did: what is there now is what the user will want back
+                    Some(e) if !now.as_ref().is_some_and(|n| meets(&w.on, &e.want, n)) => {
+                        let made = made.or(e.made.take());
+                        *e = fresh(made);
+                    }
+                    // for a while only: on top of what is there
+                    Some(e) if e.want != w.to && id.starts_with(TEMPORARY) && !e.owners.iter().any(|o| o == id) => j.entries.push(fresh(None)),
+                    // same setting, other value: the newer item takes over, the original stays
+                    Some(e) if e.want != w.to => {
+                        e.want = w.to.clone();
+                        e.owners = vec![id.into()];
+                    }
+                    Some(e) if !e.owners.iter().any(|o| o == id) => e.owners.push(id.into()),
+                    Some(_) => {}
+                }
+            }
+            self.save(&j)?;
+        }
+        let mut out = Outcome::default();
+        let mut wrote = vec![];
+        for (w, now) in &todo {
+            if now.as_ref().is_some_and(|n| meets(&w.on, &w.to, n)) {
+                continue;
+            }
+            match self.sys.write(&w.on, Some(&w.to)) {
+                Ok(()) => wrote.push(w),
+                Err(e) => out.failed.push((w.on.to_string(), e)),
+            }
+            if !out.failed.is_empty() && !keep {
+                break;
+            }
+        }
+        let back: Vec<Setting> = wrote.iter().map(|w| w.on.clone()).collect();
+        for (w, now) in wrote.iter().zip(self.sys.read(&back)) {
+            match now {
+                Ok(Some(n)) if meets(&w.on, &w.to, &n) => out.changed += 1,
+                Ok(_) => out.failed.push((w.on.to_string(), "Windows did not keep the value".into())),
+                Err(e) => out.failed.push((w.on.to_string(), e)),
+            }
+        }
+        if !out.failed.is_empty() {
+            if !keep || out.changed == 0 {
+                let why = out.failed.iter().map(|(s, e)| format!("{s}: {e}")).collect::<Vec<_>>().join("; ");
+                return Err(match self.undo_now(id) {
+                    Ok(u) if u.failed.is_empty() => why,
+                    Ok(u) => format!("{why}. Not restored: {}", u.failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")),
+                    Err(e) => format!("{why}. Not restored: {e}"),
+                });
+            }
+            let mut j = self.journal();
+            j.entries.retain(|e| !(e.owners == [id] && out.failed.iter().any(|f| f.0 == e.on.to_string())));
+            self.save(&j)?;
+        }
+        Ok(out)
+    }
+
+    /// Puts back exactly what was there before the item, except what another applied item still uses.
+    pub fn undo(&self, id: &str) -> Result<Outcome, String> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.undo_now(id)
+    }
+
+    fn undo_now(&self, id: &str) -> Result<Outcome, String> {
+        if self.other_open {
+            return Err("another DarkHub window is open".into());
+        }
+        let mut j = self.journal();
+        let mut out = Outcome::default();
+        let mine: Vec<Entry> = j.owned(id).cloned().collect();
+        if mine.is_empty() {
+            return Err("nothing recorded".into());
+        }
+        if !self.sys.elevated() && mine.iter().any(|e| e.owners.len() == 1 && needs_admin(&e.on)) {
+            return Err("administrator".into());
+        }
+        let mut keys = vec![];
+        for e in mine.iter().rev() {
+            let Some(at) = j.entries.iter().position(|x| x == e) else { continue };
+            if e.owners.len() > 1 {
+                j.entries[at].owners.retain(|o| o != id);
+                continue;
+            }
+            // something temporary is on top: it will give back what this one would
+            if let Some(over) = j.entries[at + 1..].iter_mut().find(|x| same(&x.on, &e.on)) {
+                over.prev = e.prev.clone();
+                over.made = e.made.clone();
+                j.entries.remove(at);
+                out.changed += 1;
+                continue;
+            }
+            match self.restore(e) {
+                Ok(()) => {
+                    out.changed += 1;
+                    j.entries.remove(at);
+                    if let (Setting::Reg { key, .. }, Some(made)) = (&e.on, &e.made) {
+                        keys.push((key.clone(), made.clone()));
+                    }
+                }
+                Err(why) => out.failed.push((e.on.to_string(), why)),
+            }
+        }
+        // the keys DarkHub created go away once nothing is left in them
+        for (key, made) in keys {
+            let mut k = key.as_str();
+            while k.get(..made.len()).is_some_and(|p| p.eq_ignore_ascii_case(&made)) {
+                if let Err(e) = self.sys.drop_empty_key(k) {
+                    out.failed.push((k.into(), e));
+                }
+                let Some((up, _)) = k.rsplit_once('\\') else { break };
+                k = up;
+            }
+        }
+        self.save(&j)?;
+        drop(j);
+        if let Some(item) = self.cat.get(id) {
+            out.later = self.live(item);
+        }
+        Ok(out)
+    }
+
+    fn restore(&self, e: &Entry) -> Result<(), String> {
+        if !self.cat.may_touch(&e.on) {
+            return Err("not a setting of the Optimizer".into());
+        }
+        let back = || -> Result<bool, String> {
+            Ok(match (&e.prev, self.sys.read(std::slice::from_ref(&e.on)).remove(0)?) {
+                (None, None) => true,
+                (Some(a @ Val::Reg { .. }), Some(b)) => *a == b,
+                (Some(a @ Val::Text(_)), Some(b)) => meets(&e.on, a, &b),
+                // the thing itself is gone (adapter removed, service uninstalled): nothing left to put back
+                (Some(Val::Text(_)), None) => true,
+                _ => false,
+            })
+        };
+        // already there: a setting that Windows refused to change also refuses to be written back
+        if back()? {
+            return Ok(());
+        }
+        self.sys.write(&e.on, e.prev.as_ref())?;
+        if back()? { Ok(()) } else { Err("Windows did not keep the previous value".into()) }
+    }
+
+    /// For what is on but was not switched on by DarkHub: the values of a standard Windows.
+    pub fn reset(&self, id: &str) -> Result<Outcome, String> {
+        let item = self.cat.get(id).ok_or("unknown item")?;
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let wants = self.cat.wants(item, &self.sys.facts(), &*self.sys);
+        if self.journal().entries.iter().any(|e| wants.iter().any(|w| same(&w.on, &e.on))) {
+            return Err("in use by another item".into());
+        }
+        if !self.sys.elevated() && wants.iter().any(|w| needs_admin(&w.on)) {
+            return Err("administrator".into());
+        }
+        let on: Vec<Setting> = wants.iter().map(|w| w.on.clone()).collect();
+        let mut out = Outcome::default();
+        for (w, now) in wants.iter().zip(self.sys.read(&on)) {
+            let now = match now {
+                Ok(Some(now)) => now,
+                Ok(None) => continue,
+                Err(e) => {
+                    out.failed.push((w.on.to_string(), e));
+                    continue;
+                }
+            };
+            let Some(usual) = w.usual.as_ref().filter(|_| meets(&w.on, &w.to, &now)) else { continue };
+            match self.sys.write(&w.on, usual.as_ref()) {
+                Ok(()) => out.changed += 1,
+                Err(e) => out.failed.push((w.on.to_string(), e)),
+            }
+        }
+        for k in item.uses.iter().filter_map(|u| self.cat.get(u)).chain([item]).flat_map(|i| &i.reset_keys) {
+            if let Err(e) = self.sys.delete_tree(k) {
+                out.failed.push((k.clone(), e));
+            }
+        }
+        out.later = self.live(item);
+        Ok(out)
+    }
+
+    /// Topmost missing ancestor of `key` (itself included), or the one another entry already created above it.
+    fn made(&self, key: &str, j: &Journal) -> Result<Option<String>, String> {
+        let above = |m: &str| key.get(..m.len()).is_some_and(|p| p.eq_ignore_ascii_case(m)) && matches!(key.as_bytes().get(m.len()), None | Some(b'\\'));
+        if let Some(m) = j.entries.iter().filter_map(|e| e.made.as_deref()).filter(|m| above(m)).min_by_key(|m| m.len()) {
+            return Ok(Some(m.into()));
+        }
+        let (mut k, mut missing) = (key, None);
+        while !self.sys.key_exists(k)? {
+            missing = Some(k.to_string());
+            let Some((up, _)) = k.rsplit_once('\\') else { break };
+            k = up;
+        }
+        Ok(missing)
+    }
+
+    /// True when part of it only shows after signing in again.
+    fn live(&self, item: &Item) -> bool {
+        let parts = || item.uses.iter().filter_map(|u| self.cat.get(u)).chain([item]);
+        let failed = parts().flat_map(|i| &i.live).filter(|l| self.sys.live(l).is_err()).count();
+        failed > 0 || parts().any(|i| i.relogin)
+    }
+
+    /// Does the item show up only after Explorer restarts? The caller restarts it once per batch.
+    pub fn wants_explorer(&self, id: &str) -> bool {
+        self.cat.get(id).is_some_and(|i| i.explorer || i.uses.iter().any(|u| self.wants_explorer(u)))
+    }
+}
+
+/// Start of the owner names of what is only set for a while.
+pub const TEMPORARY: &str = "ultra:";
+
+/// The engine of this PC, shared by both pages. The first call can wait and reads files: never from `show`.
+pub fn engine() -> &'static Engine {
+    static ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = dh_core::settings::data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        // Two copies of the app would overwrite each other's journal. After "Reopen as administrator" the old one takes a moment to close.
+        let lock = || std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(dir.join("optimizer-journal.lock"));
+        let held = (0..60).find_map(|_| lock().map_err(|_| std::thread::sleep(std::time::Duration::from_millis(250))).ok());
+        let mut e = Engine::new(crate::catalog::catalog(), Box::new(crate::win::Win), dir.join("optimizer-journal.json"));
+        e.other_open = held.is_none();
+        std::mem::forget(held); // Windows closes it with the process
+        if !e.other_open && let Ok(text) = std::fs::read_to_string(dh_core::settings::electron_dir().join("optimizer_undo_store.json")) {
+            // a failure to save only means that it is read again next time
+            let _ = e.import(|| crate::import::read(&text, e.cat, &e.sys.facts(), &*e.sys));
+        }
+        if !e.other_open && let Ok(text) = std::fs::read_to_string(dh_core::settings::electron_dir().join("latency-undo.json")) {
+            let (saved, record) = crate::import::ultra(&text);
+            let _ = e.import_ultra(saved, || crate::import::ultra_entries(&record, &*e.sys, crate::win::nic_named));
+        }
+        e
+    });
+    &ENGINE
+}
+
+pub fn needs_admin(on: &Setting) -> bool {
+    match on {
+        Setting::Reg { key, .. } => !key.get(..5).is_some_and(|h| h.eq_ignore_ascii_case(r"HKCU\")),
+        Setting::Piece(p) => !(p == "power" || p.starts_with("deny:")),
+    }
+}
+
+fn judge(item: &Item, wants: &[Want], now: &HashMap<Setting, Read>, j: &Journal) -> Status {
+    let ours = j.owned(&item.id).next().is_some();
+    let mut s = Status { state: State::Absent, ours, by: None, usual: false };
+    if item.action {
+        s.state = State::Action;
+        return s;
+    }
+    let entry = |w: &Want| j.entries.iter().rfind(|e| same(&e.on, &w.on));
+    let (mut on, mut total, mut unread) = (0, 0, None);
+    let mut held: Option<Vec<&String>> = None;
+    for w in wants {
+        // of many services, the ones Windows refused to change do not count once the item was applied
+        if ours && !item.services.is_empty() && entry(w).is_none() {
+            continue;
+        }
+        match now.get(&w.on) {
+            None => unread = Some(String::new()),
+            Some(Err(e)) => unread = Some(e.clone()),
+            Some(Ok(None)) if matches!(w.on, Setting::Piece(_)) => continue,
+            Some(Ok(v)) => on += usize::from(v.as_ref().is_some_and(|v| meets(&w.on, &w.to, v))),
+        }
+        total += 1;
+        let who: Vec<&String> = entry(w).map_or(vec![], |e| e.owners.iter().filter(|o| **o != item.id).collect());
+        held = Some(match held {
+            None => who,
+            Some(h) => h.into_iter().filter(|o| who.contains(o)).collect(),
+        });
+    }
+    if total == 0 {
+        return s;
+    }
+    s.usual = wants.iter().all(|w| w.usual.is_some() && entry(w).is_none());
+    s.state = match unread {
+        Some(e) => State::Unknown(e),
+        None if on == total => State::On,
+        // values that happen to match were not put there by this item
+        None if on == 0 || !ours => State::Off,
+        None => State::Partial(on, total),
+    };
+    if !ours && s.state == State::On {
+        s.by = held.and_then(|h| h.first().map(|o| (*o).clone()));
+    }
+    s
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::catalog::{DISPLAY_CLASS, catalog};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    #[derive(Clone, Default, PartialEq, Debug)]
+    pub struct World {
+        pub keys: BTreeSet<String>,
+        pub values: BTreeMap<(String, String), Val>,
+        pub pieces: BTreeMap<String, String>,
+    }
+
+    /// A pretend Windows: registry and pieces in memory. `writes_left` makes it refuse writes from some point on.
+    pub struct Fake {
+        pub w: Mutex<World>,
+        pub facts: Facts,
+        pub writes_left: Mutex<usize>,
+        pub admin: bool,
+    }
+
+    impl Fake {
+        pub fn new(build: u32) -> Arc<Self> {
+            let facts = Facts {
+                build,
+                ram_kb: 16_000_000,
+                gpus: ["nvidia", "amd", "intel"].iter().enumerate().map(|(i, v)| (format!(r"{DISPLAY_CLASS}\000{i}"), v.to_string())).collect(),
+                nics: vec!["{11111111-2222-3333-4444-555555555555}".into()],
+                plan: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
+                msi: vec![r"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\VEN_10DE\3&1\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties".into()],
+            };
+            Arc::new(Self { w: Mutex::default(), facts, writes_left: Mutex::new(usize::MAX), admin: true })
+        }
+        fn make(w: &mut World, key: &str) {
+            let mut k = key.to_lowercase();
+            // the hive itself always exists and is not listed
+            while let Some((up, _)) = k.clone().rsplit_once('\\') {
+                w.keys.insert(k);
+                k = up.into();
+            }
+        }
+        pub fn put(&self, key: &str, name: &str, v: Val) {
+            let mut w = self.w.lock().unwrap();
+            Self::make(&mut w, key);
+            w.values.insert((key.to_lowercase(), name.to_lowercase()), v);
+        }
+    }
+
+    impl Sys for Arc<Fake> {
+        fn read(&self, on: &[Setting]) -> Vec<Read> {
+            let w = self.w.lock().unwrap();
+            on.iter().map(|s| Ok(match s {
+                Setting::Reg { key, name } => w.values.get(&(key.to_lowercase(), name.to_lowercase())).cloned(),
+                Setting::Piece(p) => w.pieces.get(p).map(|t| Val::Text(t.clone())),
+            })).collect()
+        }
+        fn write(&self, on: &Setting, to: Option<&Val>) -> Result<(), String> {
+            let mut left = self.writes_left.lock().unwrap();
+            if *left == 0 {
+                return Err("access denied".into());
+            }
+            *left -= 1;
+            match (on, to) {
+                (Setting::Reg { key, name }, None) => drop(self.w.lock().unwrap().values.remove(&(key.to_lowercase(), name.to_lowercase()))),
+                (Setting::Reg { key, name }, Some(v)) => self.put(key, name, v.clone()),
+                (Setting::Piece(p), Some(Val::Text(t))) => {
+                    let t = match t.as_str() {
+                        "high" => "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+                        "ultimate" => "e9a42b02-d5df-448d-aa00-03f14749eb61",
+                        "balanced" => "381b4222-f694-41f0-9685-ff5bb260df2e",
+                        t => t,
+                    };
+                    self.w.lock().unwrap().pieces.insert(p.clone(), t.into());
+                }
+                _ => unreachable!(),
+            }
+            Ok(())
+        }
+        fn key_exists(&self, key: &str) -> Result<bool, String> {
+            Ok(!key.contains('\\') || self.w.lock().unwrap().keys.contains(&key.to_lowercase()))
+        }
+        fn drop_empty_key(&self, key: &str) -> Result<(), String> {
+            let mut w = self.w.lock().unwrap();
+            let k = key.to_lowercase();
+            if !w.values.keys().any(|(x, _)| *x == k) && !w.keys.iter().any(|x| x.starts_with(&format!("{k}\\"))) {
+                w.keys.remove(&k);
+            }
+            Ok(())
+        }
+        fn delete_tree(&self, key: &str) -> Result<(), String> {
+            let k = key.to_lowercase();
+            let mut w = self.w.lock().unwrap();
+            w.keys.retain(|x| *x != k && !x.starts_with(&format!("{k}\\")));
+            w.values.retain(|(x, _), _| *x != k && !x.starts_with(&format!("{k}\\")));
+            Ok(())
+        }
+        fn live(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn facts(&self) -> Facts {
+            self.facts.clone()
+        }
+        fn elevated(&self) -> bool {
+            self.admin
+        }
+    }
+
+    pub struct Dir(PathBuf);
+    impl Dir {
+        pub fn new(n: &str) -> Self {
+            Self(std::env::temp_dir().join(format!("dh-engine-{n}-{}", std::process::id())))
+        }
+        pub fn engine(&self, f: &Arc<Fake>) -> Engine {
+            Engine::new(catalog(), Box::new(f.clone()), self.0.join("journal.json"))
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Puts every setting of the item in a state that is not what it asks for. 0: nothing exists; 1: other values, other type; 2: half already right.
+    fn prepare(f: &Arc<Fake>, item: &Item, variant: usize) {
+        for (s, _) in &item.services {
+            f.put(&format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{s}"), "Start", Val::Reg { kind: 4, data: vec![2, 0, 0, 0] });
+        }
+        for used in item.uses.iter().filter_map(|u| catalog().get(u)).chain([item]) {
+            for r in used.rows.iter().filter(|_| used.dynamic == "existing") {
+                Fake::make(&mut f.w.lock().unwrap(), &r.0);
+            }
+        }
+        for (n, w) in catalog().wants(item, &f.facts, f).iter().enumerate() {
+            match &w.on {
+                Setting::Reg { name, .. } if name == "Start" && !item.services.is_empty() => {}
+                Setting::Reg { key, name } => match variant {
+                    0 => {}
+                    1 if n % 2 == 0 => f.put(key, name, Val::Reg { kind: 3, data: vec![7, 7, 7] }),
+                    1 => f.put(key, name, Val::Reg { kind: 1, data: b"\xe7\0\0\0".to_vec() }),
+                    _ if n % 2 == 1 => f.put(key, name, w.to.clone()),
+                    _ => {}
+                },
+                Setting::Piece(p) => {
+                    let v = match p.split(':').next().unwrap() {
+                        "service" => "2|1|run",
+                        "power" => "a1841308-3541-4fab-bc81-f71556f20b4a",
+                        "lastaccess" => ["", "2147483650", "2"][variant],
+                        "bcd" => ["", "No", ""][variant],
+                        "capability" => "Installed",
+                        "feature" | "reservedstorage" => "Enabled",
+                        "tcp" => ["enabled", "enabled", "disabled"][variant],
+                        "deny" | "denydir" => ["absent", "open", "absent"][variant],
+                        "eee" => "1",
+                        "cpu" => "5",
+                        "hibernate" => ["", "1", ""][variant],
+                        "task" => "on",
+                        other => panic!("{other}"),
+                    };
+                    f.w.lock().unwrap().pieces.insert(p.clone(), v.into());
+                }
+            }
+        }
+    }
+
+    /// The proof: every item of the catalogue, from three starting points, applies, reads as active and goes back to exactly what was there.
+    #[test]
+    fn every_item_applies_and_undoes_exactly() {
+        let dir = Dir::new("all");
+        let mut done = BTreeSet::new();
+        for (variant, build) in (0..3).flat_map(|v| [(v, 19045), (v, 26100)]) {
+            for item in catalog().items.iter().filter(|i| !i.action) {
+                let f = Fake::new(build);
+                prepare(&f, item, variant);
+                if catalog().wants(item, &f.facts, &f).is_empty() {
+                    continue; // made for the other Windows version
+                }
+                let before = f.w.lock().unwrap().clone();
+                let e = dir.engine(&f);
+                let wrong = e.status_of(&item.id).unwrap().state;
+                assert!(matches!(wrong, State::Off | State::Partial(..) | State::On), "{} {wrong:?}", item.id);
+                e.apply(&item.id).unwrap_or_else(|x| panic!("{}: {x}", item.id));
+                let s = e.status_of(&item.id).unwrap();
+                assert!(s.state == State::On && s.ours, "{}: {s:?}", item.id);
+                drop(e);
+                // the app closed: another process undoes it from the file
+                let e = dir.engine(&f);
+                assert_eq!(e.applied(), [item.id.clone()]);
+                let o = e.undo(&item.id).unwrap();
+                assert!(o.failed.is_empty(), "{}: {o:?}", item.id);
+                assert_eq!(*f.w.lock().unwrap(), before, "{} (start {variant}, build {build})", item.id);
+                assert!(e.applied().is_empty());
+                done.insert(&item.id);
+            }
+        }
+        let missed: Vec<_> = catalog().items.iter().filter(|i| !i.action && !done.contains(&i.id)).map(|i| &i.id).collect();
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    /// Windows refuses a write in the middle, or DarkHub dies there: nothing stays half done.
+    #[test]
+    fn a_failure_or_a_crash_in_the_middle_goes_back() {
+        let dir = Dir::new("fail");
+        for id in ["optimizer:kernelExtreme", "optimizer:advancedNetwork", "tweak:blockAdsAndSuggestions"] {
+            for n in 0..6 {
+                let f = Fake::new(26100);
+                prepare(&f, catalog().get(id).unwrap(), 1);
+                let before = f.w.lock().unwrap().clone();
+                *f.writes_left.lock().unwrap() = n;
+                let e = dir.engine(&f);
+                let _ = e.apply(id);
+                // now as after a crash: a new process with the journal of the old one
+                *f.writes_left.lock().unwrap() = usize::MAX;
+                let e = dir.engine(&f);
+                for id in e.applied() {
+                    assert!(e.undo(&id).unwrap().failed.is_empty());
+                }
+                assert_eq!(*f.w.lock().unwrap(), before, "{id} after {n} writes");
+            }
+        }
+    }
+    #[test]
+    fn a_failure_reports_and_restores_at_once() {
+        // the first write works, the second is refused, undoing is allowed again
+        struct Once(Arc<Fake>, Mutex<usize>);
+        impl Sys for Once {
+            fn read(&self, on: &[Setting]) -> Vec<Read> { self.0.read(on) }
+            fn write(&self, on: &Setting, to: Option<&Val>) -> Result<(), String> {
+                let mut n = self.1.lock().unwrap();
+                *n += 1;
+                if *n == 2 { Err("refused".into()) } else { self.0.write(on, to) }
+            }
+            fn key_exists(&self, k: &str) -> Result<bool, String> { self.0.key_exists(k) }
+            fn drop_empty_key(&self, k: &str) -> Result<(), String> { self.0.drop_empty_key(k) }
+            fn delete_tree(&self, k: &str) -> Result<(), String> { self.0.delete_tree(k) }
+            fn live(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn facts(&self) -> Facts { self.0.facts() }
+            fn elevated(&self) -> bool { true }
+        }
+        let dir = Dir::new("once");
+        let f = Fake::new(26100);
+        let before = f.w.lock().unwrap().clone();
+        let e = Engine::new(catalog(), Box::new(Once(f.clone(), Mutex::new(0))), dir.0.join("journal.json"));
+        let why = e.apply("group:kernelCore").unwrap_err();
+        assert!(why.contains("refused") && !why.contains("Not restored"), "{why}");
+        assert_eq!(*f.w.lock().unwrap(), before);
+        assert!(e.applied().is_empty());
+    }
+
+    #[test]
+    fn shared_pieces_stay_while_another_item_needs_them() {
+        let dir = Dir::new("shared");
+        let f = Fake::new(26100);
+        prepare(&f, catalog().get("optimizer:kernelExtreme").unwrap(), 1);
+        let before = f.w.lock().unwrap().clone();
+        let e = dir.engine(&f);
+        e.apply("optimizer:kernelExtreme").unwrap();
+        assert_eq!(e.status_of("optimizer:optimizeGameRoute").unwrap().by.as_deref(), Some("optimizer:kernelExtreme"));
+        assert!(e.reset("optimizer:optimizeGameRoute").is_err(), "would break the other item");
+        e.apply("optimizer:optimizeGameRoute").unwrap();
+        e.undo("optimizer:kernelExtreme").unwrap();
+        assert_eq!(e.status_of("optimizer:optimizeGameRoute").unwrap().state, State::On);
+        assert_eq!(e.status_of("optimizer:timerTuning").unwrap().state, State::Off);
+        e.undo("optimizer:optimizeGameRoute").unwrap();
+        assert_eq!(*f.w.lock().unwrap(), before);
+    }
+
+    /// One plan after the other: the first plan is what comes back, whichever is undone.
+    #[test]
+    fn the_newer_power_plan_takes_over_and_the_original_comes_back() {
+        let dir = Dir::new("plan");
+        let f = Fake::new(26100);
+        f.w.lock().unwrap().pieces.insert("power".into(), "a1841308-3541-4fab-bc81-f71556f20b4a".into());
+        let e = dir.engine(&f);
+        e.apply("optimizer:powerPlanHighPerformance").unwrap();
+        e.apply("optimizer:powerPlanUltimate").unwrap();
+        assert_eq!(e.applied(), ["optimizer:powerPlanUltimate"]);
+        e.undo("optimizer:powerPlanUltimate").unwrap();
+        assert_eq!(f.w.lock().unwrap().pieces["power"], "a1841308-3541-4fab-bc81-f71556f20b4a");
+    }
+
+    #[test]
+    fn ultra_goes_on_top_and_gives_back_what_the_optimizer_set() {
+        let dir = Dir::new("top");
+        let f = Fake::new(26100);
+        let power = || f.w.lock().unwrap().pieces["power"].clone();
+        let (mine, high, balanced) = ("a1841308-3541-4fab-bc81-f71556f20b4a", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "381b4222-f694-41f0-9685-ff5bb260df2e");
+        let ultra = || vec![Want { on: Setting::Piece("power".into()), to: Val::Text("high".into()), usual: None }];
+        f.w.lock().unwrap().pieces.insert("power".into(), mine.into());
+        let e = dir.engine(&f);
+        e.apply("optimizer:powerPlanBalanced").unwrap();
+        e.apply_as("ultra:power", ultra()).unwrap();
+        assert_eq!(power(), high);
+        e.undo("ultra:power").unwrap();
+        assert_eq!(power(), balanced);
+        // the one below goes first
+        e.apply_as("ultra:power", ultra()).unwrap();
+        e.undo("optimizer:powerPlanBalanced").unwrap();
+        assert_eq!(power(), high);
+        e.undo("ultra:power").unwrap();
+        assert_eq!(power(), mine);
+        assert!(e.applied().is_empty() && e.apply_as("x", vec![Want { on: Setting::Piece("service:EventLog".into()), to: Val::Text("4|0|stop".into()), usual: None }]).is_err());
+    }
+
+    #[test]
+    fn conflicts_are_undone_first_and_admin_is_needed() {
+        let dir = Dir::new("conflict");
+        let f = Fake::new(26100);
+        let e = dir.engine(&f);
+        e.apply("tweak:preferIPv4").unwrap();
+        e.apply("tweak:disableIPv6").unwrap();
+        assert_eq!(e.applied(), ["tweak:disableIPv6"]);
+        e.undo("tweak:disableIPv6").unwrap();
+        assert_eq!(*f.w.lock().unwrap(), World::default());
+
+        let mut user = Fake::new(26100);
+        Arc::get_mut(&mut user).unwrap().admin = false;
+        let e = Dir::new("user").engine(&user);
+        assert_eq!(e.apply("tweak:preferIPv4").unwrap_err(), "administrator");
+        assert_eq!(*user.w.lock().unwrap(), World::default());
+        let mine = Dir::new("user");
+        let e = mine.engine(&user);
+        e.apply("tweak:showFileExtensions").unwrap();
+        e.undo("tweak:showFileExtensions").unwrap();
+    }
+
+    #[test]
+    fn resets_what_was_on_before_darkhub() {
+        let dir = Dir::new("reset");
+        let f = Fake::new(26100);
+        let item = catalog().get("optimizer:classicContextMenu").unwrap();
+        for w in catalog().wants(item, &f.facts, &f) {
+            if let Setting::Reg { key, name } = &w.on {
+                f.put(key, name, w.to.clone());
+            }
+        }
+        let e = dir.engine(&f);
+        let s = e.status_of(&item.id).unwrap();
+        assert!(s.state == State::On && !s.ours && s.usual);
+        e.reset(&item.id).unwrap();
+        assert_eq!(e.status_of(&item.id).unwrap().state, State::Off);
+        assert!(!f.w.lock().unwrap().keys.iter().any(|k| k.contains("86ca1aa0")));
+    }
+
+    #[test]
+    fn a_broken_journal_is_kept_aside() {
+        let dir = Dir::new("broken");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("journal.json"), "{oops").unwrap();
+        assert!(dir.engine(&Fake::new(1)).broken && dir.0.join("journal.broken").is_file());
+    }
+
+    /// The same engine on the real registry, in a private key that the test deletes.
+    #[test]
+    fn real_registry_round_trip() {
+        use sysops_core::{reg, values::split_key};
+        let root = format!(r"HKCU\Software\DarkHubNativeTest{}", std::process::id());
+        struct Clean(String);
+        impl Drop for Clean {
+            fn drop(&mut self) {
+                let _ = reg::delete_key(&split_key(&self.0).unwrap());
+            }
+        }
+        let _clean = Clean(root.clone());
+        let rows = [("a", "REG_DWORD", "1"), ("b", "REG_SZ", "x"), ("c", "REG_BINARY", "0102"), ("", "REG_SZ", "")]
+            .map(|(n, t, v)| serde_json::json!([format!(r"{root}\one"), n, t, v, null])).into_iter()
+            .chain([serde_json::json!([format!(r"{root}\new\deep\er"), "d", "REG_DWORD", "5", null])]).collect::<Vec<_>>();
+        let cat: &'static Catalog = Box::leak(Box::new(Catalog::parse(&serde_json::json!({"items": [{"id": "t", "category": "x", "rows": rows}]}).to_string()).unwrap()));
+        let p = |k: &str| split_key(&format!(r"{root}\{k}")).unwrap();
+        // odd starting point: a number stored as raw bytes with another type, one value missing, one key missing
+        reg::set_raw(&p("one"), "a", 11, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        reg::set_raw(&p("one"), "b", 2, "%SystemRoot%\0".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>().as_slice()).unwrap();
+        let look = || (["a", "b", "c", ""].map(|n| reg::get_raw(&p("one"), n).unwrap()), reg::subkeys(&split_key(&root).unwrap()).unwrap());
+        let before = look();
+        let dir = Dir::new("real");
+        let e = Engine::new(cat, Box::new(crate::win::Win), dir.0.join("journal.json"));
+        assert_eq!(e.status_of("t").unwrap().state, State::Off);
+        assert_eq!(e.apply("t").unwrap().changed, 5);
+        assert_eq!(e.status_of("t").unwrap().state, State::On);
+        assert!(reg::key_exists(&p(r"new\deep\er")).unwrap());
+        let e = Engine::new(cat, Box::new(crate::win::Win), dir.0.join("journal.json"));
+        assert!(e.undo("t").unwrap().failed.is_empty());
+        assert_eq!(look(), before);
+        assert_eq!(before.1, ["one"]);
+    }
+}

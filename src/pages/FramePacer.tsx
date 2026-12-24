@@ -12,6 +12,9 @@ import {
 import PageHeader from '../components/ui/PageHeader'
 import VulkanLowLatencyCard from '../components/VulkanLowLatencyCard'
 
+/** What the limiter and its engine call "no game". */
+const NO_GAME = new Set(['', 'Nenhum Jogo Detectado', 'Sistema Global'])
+
 export default function FramePacerPage() {
   const { t } = useI18n()
   const [isRunning, setIsRunning] = useState(false)
@@ -30,6 +33,8 @@ export default function FramePacerPage() {
     frametimeJitterMs: number
     stutterCount: number
     activeGame?: string | null
+    /** 'ok:<arch>', 'refused:<code>' (never retried) or 'failed:<code>' */
+    injectStatus?: string
     history: number[]
   }>({
     currentFps: 0,
@@ -44,6 +49,8 @@ export default function FramePacerPage() {
     history: []
   })
 
+  const [error, setError] = useState<string | null>(null)
+
   const live = isRunning && metrics.hasLiveTelemetry === true
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
@@ -54,8 +61,10 @@ export default function FramePacerPage() {
       window.darkhub.framepacer.getMetrics().then((m) => {
         if (!active || !m) return
         setIsRunning(m.isRunning)
-        if (m.targetFps) setTargetFps(m.targetFps)
+        // 0 = unlimited, a real choice
+        if (typeof m.targetFps === 'number') setTargetFps(m.targetFps)
         if (m.pacingMode) setPacingMode(m.pacingMode as any)
+        setError(m.isRunning ? null : m.error ?? null)
         setMetrics(m)
       }).catch(() => {})
 
@@ -68,6 +77,8 @@ export default function FramePacerPage() {
       const unsub = window.darkhub.framepacer.onMetrics((data) => {
         if (!active || !data) return
         setIsRunning(data.isRunning)
+        if (data.isRunning) setError(null)
+        else if (data.error) setError(data.error)
         setMetrics(data)
       })
 
@@ -91,7 +102,7 @@ export default function FramePacerPage() {
     const history = metrics.history || []
     if (history.length < 2) {
 
-      ctx.strokeStyle = 'rgba(64, 72, 88, 0.6)'
+      ctx.strokeStyle = 'rgba(74, 71, 66, 0.6)'
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(0, h / 2)
@@ -104,7 +115,7 @@ export default function FramePacerPage() {
     const maxScaleMs = Math.max(25, targetFt * 2.2)
 
     const targetY = h - (targetFt / maxScaleMs) * h
-    ctx.strokeStyle = 'rgba(160, 212, 236, 0.35)'
+    ctx.strokeStyle = 'rgba(236, 224, 200, 0.35)'
     ctx.lineWidth = 1
     ctx.setLineDash([4, 4])
     ctx.beginPath()
@@ -123,7 +134,7 @@ export default function FramePacerPage() {
       else ctx.lineTo(x, y)
     }
 
-    ctx.strokeStyle = '#a0d4ec'
+    ctx.strokeStyle = '#efe5d0'
     ctx.lineWidth = 1.6
     ctx.stroke()
 
@@ -131,8 +142,8 @@ export default function FramePacerPage() {
     ctx.lineTo(0, h)
     ctx.closePath()
     const grad = ctx.createLinearGradient(0, 0, 0, h)
-    grad.addColorStop(0, 'rgba(160, 212, 236, 0.14)')
-    grad.addColorStop(1, 'rgba(160, 212, 236, 0.0)')
+    grad.addColorStop(0, 'rgba(236, 224, 200, 0.14)')
+    grad.addColorStop(1, 'rgba(236, 224, 200, 0.0)')
     ctx.fillStyle = grad
     ctx.fill()
 
@@ -154,16 +165,19 @@ export default function FramePacerPage() {
   const handleToggleEngine = async () => {
     if (engineBusy) return
     setEngineBusy(true)
+    setError(null)
     try {
       if (isRunning) {
         const res: any = await window.darkhub?.framepacer?.stop?.()
         setIsRunning(typeof res?.isRunning === 'boolean' ? res.isRunning : false)
       } else {
         const res: any = await window.darkhub?.framepacer?.start?.({ targetFps, pacingMode })
-        setIsRunning(typeof res?.isRunning === 'boolean' ? res.isRunning : true)
+        setIsRunning(Boolean(res?.isRunning))
+        if (!res?.ok) setError(res?.error ?? t('framepacer.err.start', 'Não foi possível iniciar o limitador'))
       }
-    } catch (e) {
+    } catch (e: any) {
       console.warn('[FramePacer] toggle failed', e)
+      setError(`${t('framepacer.err.start', 'Não foi possível iniciar o limitador')}: ${e?.message ?? e}`)
     } finally {
       setEngineBusy(false)
     }
@@ -215,13 +229,13 @@ export default function FramePacerPage() {
     {
       id: 'flatline',
       title: t('framepacer.mode.flatline.title', 'Flatline Smooth (Recomendado)'),
-      desc: t('framepacer.mode.flatline.desc', 'Trava os frametimes em linha perfeitamente reta com relógio Win32 multimídia. Elimina stutters em qualquer jogo.'),
+      desc: t('framepacer.mode.flatline.desc', 'Segura cada quadro pronto até a hora certa, para frametimes o mais uniformes possível.'),
       badge: t('framepacer.mode.flatline.badge', 'Máxima Fluidez')
     },
     {
       id: 'reflex',
-      title: t('framepacer.mode.reflex.title', 'Reflex Low-Latency'),
-      desc: t('framepacer.mode.reflex.desc', 'Prioriza a resposta instantânea e o menor input lag, permitindo micro-oscilações para entrega imediata.'),
+      title: t('framepacer.mode.reflex.title', 'Baixa latência'),
+      desc: t('framepacer.mode.reflex.desc', 'Mostra o quadro assim que fica pronto e espera depois dele, então o jogo lê mouse e teclado mais tarde. Menos input lag, frametimes um pouco menos uniformes. Só tem efeito com um limite de FPS ativo.'),
       badge: t('framepacer.mode.reflex.badge', 'Competitivo')
     },
     {
@@ -232,6 +246,15 @@ export default function FramePacerPage() {
     }
   ]
 
+  const [injectState, injectCode = ''] = String(metrics.injectStatus ?? '').split(':')
+  // the limiter keeps the last game's result until another one is detected
+  const refused = isRunning && !live && !NO_GAME.has(metrics.activeGame ?? '') && (injectState === 'refused' || injectState === 'failed') ? injectCode : null
+  const refusedText = refused === null ? null
+    : refused === 'anticheat' ? t('framepacer.refused.anticheat', 'O DarkPacer não entra em jogos com anti-cheat, para não arriscar sua conta. Use o limite de FPS do próprio jogo ou do driver.')
+    : refused === 'protected_process' ? t('framepacer.refused.protected_process', 'O Windows protege este processo e o DarkPacer não pode limitá-lo.')
+    : refused === 'access_denied' ? t('framepacer.refused.access_denied', 'Sem permissão para acessar o jogo. Se ele roda como administrador, abra o DarkHub como administrador também.')
+    : t('framepacer.refused.other', 'O DarkPacer não conseguiu entrar neste jogo ({code}). O FPS não está limitado.').replace('{code}', refused)
+
   const dash = <span className="text-zinc-600">--</span>
 
   return (
@@ -239,7 +262,7 @@ export default function FramePacerPage() {
       <PageHeader
         title="DarkPacer"
         subtitle={<>
-          Pacing de Quadros & Limitador de FPS de Baixo Nível com Injeção Direta em DXGI SwapChain.
+          {t('framepacer.pageSubtitle', 'Limita o FPS e uniformiza a entrega dos quadros por dentro do jogo (DXGI e OpenGL).')}
           <span className="dh-tag ml-2">dxgi native hook</span>
         </>}
         actions={<>
@@ -262,6 +285,13 @@ export default function FramePacerPage() {
         </>}
       />
 
+      {error && <p role="alert" className="text-[12.5px] text-red-300 break-words">{error}</p>}
+      {refusedText && (
+        <p role="status" className="text-[12.5px] text-amber-300 break-words">
+          <span className="font-mono">{metrics.activeGame}</span>: {refusedText}
+        </p>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Telemetry */}
         <section className="dh-card p-5 flex flex-col">
@@ -269,7 +299,7 @@ export default function FramePacerPage() {
             <h2 className="dh-section-title">{t('framepacer.liveTelemetry', 'Telemetria ao Vivo')}</h2>
             <span className="inline-flex items-center gap-1.5 text-[11.5px] font-mono text-zinc-400 min-w-0">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${live ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
-              <span className="truncate">{metrics.activeGame || 'Sistema'}</span>
+              <span className="truncate">{!metrics.activeGame || NO_GAME.has(metrics.activeGame) ? t('framepacer.noGame', 'Nenhum jogo detectado') : metrics.activeGame}</span>
             </span>
           </div>
 
@@ -327,7 +357,7 @@ export default function FramePacerPage() {
             <canvas ref={canvasRef} width={640} height={170} className="w-full h-full block" />
             {!live && (
               <p className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <span className="px-2 bg-zinc-950 text-[12px] text-zinc-500">{isRunning ? t('framepacer.waitingTelemetry', 'Aguardando telemetria do jogo...') : t('framepacer.inactiveHint', 'Ative o FramePacer para ver o frametime ao vivo.')}</span>
+                <span className="px-2 bg-zinc-950 text-[12px] text-zinc-500">{refusedText ? '--' : isRunning ? t('framepacer.waitingTelemetry', 'Aguardando telemetria do jogo...') : t('framepacer.inactiveHint', 'Ative o FramePacer para ver o frametime ao vivo.')}</span>
               </p>
             )}
           </div>
@@ -396,11 +426,11 @@ export default function FramePacerPage() {
                 onClick={() => handleUpdateFps(p.val)}
                 aria-pressed={active}
                 className={`py-2.5 flex flex-col items-center justify-center transition-colors duration-150 ${
-                  active ? 'bg-zinc-100 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800/70'
+                  active ? 'bg-blue-400 text-zinc-950' : 'text-zinc-300 hover:bg-zinc-800/70'
                 }`}
               >
                 <span className="text-[12.5px] font-medium">{p.label}</span>
-                <span className={`text-[10.5px] font-mono mt-0.5 ${active ? 'text-zinc-600' : 'text-zinc-500'}`}>{p.sub}</span>
+                <span className={`text-[10.5px] font-mono mt-0.5 ${active ? 'text-zinc-700' : 'text-zinc-500'}`}>{p.sub}</span>
               </button>
             )
           })}
@@ -434,6 +464,9 @@ export default function FramePacerPage() {
                       <span className="dh-tag">{m.badge}</span>
                     </span>
                     <span className="block mt-0.5 text-[12px] leading-relaxed text-zinc-400">{m.desc}</span>
+                    {m.id === 'reflex' && active && isRunning && metrics.injectStatus === 'ok:x86' && (
+                      <span className="block mt-0.5 text-[12px] text-amber-300">{t('framepacer.mode.reflex32', 'Este jogo é 32-bit: nele, este modo funciona como o Flatline.')}</span>
+                    )}
                   </span>
                 </button>
               )
@@ -444,18 +477,18 @@ export default function FramePacerPage() {
         {/* HUD overlay */}
         <section className="dh-card p-5 flex flex-col">
           <div className="flex items-baseline justify-between gap-3">
-            <h2 className="dh-section-title">HUD Overlay Flutuante</h2>
+            <h2 className="dh-section-title">{t('framepacer.hud.title', 'HUD Overlay Flutuante')}</h2>
             <span className="dh-tag">in-game hud</span>
           </div>
-          <p className="dh-help mt-0.5">Personalize o gráfico in-game transparente sobreposto ao jogo.</p>
+          <p className="dh-help mt-0.5">{t('framepacer.hud.desc', 'Personalize o gráfico in-game transparente sobreposto ao jogo.')}</p>
 
           <div className="mt-4 divide-y divide-zinc-800/80 border-y border-zinc-800/80">
             <div className="flex items-center justify-between gap-3 py-3">
               <div className="flex items-start gap-3 min-w-0">
                 <MousePointer size={16} className="text-zinc-500 shrink-0 mt-0.5" />
                 <div className="min-w-0">
-                  <div className="text-[12.5px] font-medium text-zinc-200">Modo Click-Through</div>
-                  <div className="text-[11.5px] text-zinc-500">Permite clicar através do overlay sem interferir no jogo</div>
+                  <div className="text-[12.5px] font-medium text-zinc-200">{t('framepacer.hud.click', 'Modo Click-Through')}</div>
+                  <div className="text-[11.5px] text-zinc-500">{t('framepacer.hud.clickDesc', 'Permite clicar através do overlay sem interferir no jogo')}</div>
                 </div>
               </div>
               <button
@@ -465,31 +498,31 @@ export default function FramePacerPage() {
                 onClick={handleToggleClickThrough}
                 className={`dh-btn dh-btn-sm shrink-0 ${clickThrough ? 'border-blue-400/60 text-blue-200' : 'text-zinc-400'}`}
               >
-                {clickThrough ? 'Ativado' : 'Desativado'}
+                {clickThrough ? t('framepacer.hud.on', 'Ativado') : t('framepacer.hud.off', 'Desativado')}
               </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 py-3">
               <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-zinc-200">Atalho Global</div>
-                <div className="text-[11.5px] text-zinc-500">Pressione durante o jogo para exibir/ocultar</div>
+                <div className="text-[12.5px] font-medium text-zinc-200">{t('framepacer.hud.hotkey', 'Atalho Global')}</div>
+                <div className="text-[11.5px] text-zinc-500">{t('framepacer.hud.hotkeyDesc', 'Pressione durante o jogo para exibir/ocultar')}</div>
               </div>
               <kbd className="font-mono text-[12px] text-zinc-200 shrink-0">Ctrl + Shift + F</kbd>
             </div>
 
             <div className="flex items-center justify-between gap-3 py-3">
               <div className="min-w-0">
-                <div className="text-[12.5px] font-medium text-zinc-200">Arrastar & Posicionar</div>
-                <div className="text-[11.5px] text-zinc-500">Arraste a barra superior do overlay para onde preferir</div>
+                <div className="text-[12.5px] font-medium text-zinc-200">{t('framepacer.hud.drag', 'Arrastar & Posicionar')}</div>
+                <div className="text-[11.5px] text-zinc-500">{t('framepacer.hud.dragDesc', 'Arraste a barra superior do overlay para onde preferir')}</div>
               </div>
-              <span className="text-[12px] text-zinc-400 shrink-0">Totalmente Livre</span>
+              <span className="text-[12px] text-zinc-400 shrink-0">{t('framepacer.hud.free', 'Totalmente Livre')}</span>
             </div>
           </div>
 
           <div className="mt-auto pt-4 flex justify-end">
             <button type="button" onClick={handleToggleOverlay} className="dh-btn">
               <Layers size={14} />
-              {overlayOpen ? 'Ocultar Overlay' : 'Lançar Overlay Agora'}
+              {overlayOpen ? t('framepacer.hud.hide', 'Ocultar Overlay') : t('framepacer.hud.show', 'Lançar Overlay Agora')}
             </button>
           </div>
         </section>

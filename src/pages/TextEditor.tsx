@@ -16,23 +16,31 @@ const INSTALL_HINT: Partial<Record<CodeLanguage, string>> = {
 };
 const TEXT_EXT = ['txt', 'md', 'json', 'log', 'csv', 'xml', 'yaml', 'yml', 'ini', 'html', 'css'];
 
+// Leaving the screen unmounts it: the text being edited waits here (memory only) until the user comes back.
+const draft = {
+  content: '', savedContent: '', filePath: null as string | null, fileEncoding: { encoding: 'utf-8', bom: false },
+  language: '' as CodeLanguage | '', stdin: '', timeoutSec: 10
+};
+
 const TextEditor = () => {
   const { t } = useI18n();
-  const [content, setContent] = useState('');
-  const [filePath, setFilePath] = useState<string | null>(null);
+  const [content, setContent] = useState(draft.content);
+  const [filePath, setFilePath] = useState<string | null>(draft.filePath);
   // what is on disk: the editor is dirty while content differs from it
-  const [savedContent, setSavedContent] = useState('');
+  const [savedContent, setSavedContent] = useState(draft.savedContent);
   // encoding/BOM the file was read with, written back unchanged on save
-  const [fileEncoding, setFileEncoding] = useState<{ encoding: string; bom: boolean }>({ encoding: 'utf-8', bom: false });
+  const [fileEncoding, setFileEncoding] = useState<{ encoding: string; bom: boolean }>(draft.fileEncoding);
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [language, setLanguage] = useState<CodeLanguage | ''>('');
+  const [language, setLanguage] = useState<CodeLanguage | ''>(draft.language);
   const [runtimes, setRuntimes] = useState<Runtimes | null>(null);
-  const [stdin, setStdin] = useState('');
-  const [timeoutSec, setTimeoutSec] = useState(10);
+  const [stdin, setStdin] = useState(draft.stdin);
+  const [timeoutSec, setTimeoutSec] = useState(draft.timeoutSec);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RunResult | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { Object.assign(draft, { content, savedContent, filePath, fileEncoding, language, stdin, timeoutSec }); }, [content, savedContent, filePath, fileEncoding, language, stdin, timeoutSec]);
 
   const api = () => window.darkhub?.code;
   const loadRuntimes = (refresh = false) => { void api()?.runtimes({ refresh }).then((r) => { if (r?.ok && r.runtimes) setRuntimes(r.runtimes); }).catch(() => {}); };
@@ -134,8 +142,8 @@ const TextEditor = () => {
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.key === 'Enter' && (e.ctrlKey || e.metaKey)) || e.key === 'F5') { e.preventDefault(); void run(); return; }
-    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
-      // indent with spaces instead of leaving the editor
+    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+      // indent with spaces; Shift+Tab leaves the editor (keyboard users must be able to get out)
       e.preventDefault();
       const el = e.currentTarget;
       const { selectionStart: a, selectionEnd: b } = el;

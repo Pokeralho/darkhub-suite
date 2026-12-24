@@ -47,7 +47,34 @@ export function decodeText(kind: EncodeKind, text: string): string {
 }
 
 // ---------- JSON ----------
-export function jsonMinify(text: string): string { return JSON.stringify(JSON.parse(text)); }
+/**
+ * Re-indents JSON (indent 0 = minify) without re-serializing the values: JSON.stringify(JSON.parse(x)) rounds large
+ * integers and long decimals and drops duplicate keys. Throws JSON.parse's error on invalid input.
+ */
+export function reformatJson(text: string, indent = 2): string {
+  JSON.parse(text);
+  const out: string[] = [];
+  let depth = 0;
+  const nl = () => { if (indent) out.push('\n' + ' '.repeat(indent * depth)); };
+  // after JSON.parse accepted the text, it is only strings, punctuation, whitespace and literals
+  const tokens = text.match(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/g) ?? [];
+  tokens.forEach((tok, i) => {
+    if (tok === '{' || tok === '[') {
+      out.push(tok);
+      depth++;
+      if (tokens[i + 1] !== '}' && tokens[i + 1] !== ']') nl();
+    } else if (tok === '}' || tok === ']') {
+      depth--;
+      if (tokens[i - 1] !== '{' && tokens[i - 1] !== '[') nl();
+      out.push(tok);
+    } else if (tok === ',') { out.push(tok); nl(); }
+    else if (tok === ':') out.push(indent ? ': ' : ':');
+    else out.push(tok);
+  });
+  return out.join('');
+}
+
+export function jsonMinify(text: string): string { return reformatJson(text, 0); }
 
 // ---------- hashes ----------
 export type ShaAlg = 'SHA-1' | 'SHA-256' | 'SHA-384' | 'SHA-512';
@@ -195,52 +222,57 @@ const RANGES: [number, number][] = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
 const ALIASES: Record<string, string> = { '@hourly': '0 * * * *', '@daily': '0 0 * * *', '@midnight': '0 0 * * *', '@weekly': '0 0 * * 0', '@monthly': '0 0 1 * *', '@yearly': '0 0 1 1 *', '@annually': '0 0 1 1 *' };
 const NAME_MAP: Record<string, number>[] = [{}, {}, {}, Object.fromEntries(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].map((m, i) => [m, i + 1])), Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d, i) => [d, i]))];
 
+/** Translator for the cron texts: (key, Portuguese text) => text. The screen passes T('cron.x', ...). */
+export type CronText = (key: string, pt: string) => string;
+const ptText: CronText = (_key, pt) => pt;
+
 /** Expands one cron field into the sorted list of values it matches. Throws on invalid syntax. */
-export function expandCronField(field: string, idx: number): number[] {
+export function expandCronField(field: string, idx: number, tr: CronText = ptText): number[] {
+  const fieldName = () => tr(`cron.f${idx}`, FIELD_NAMES[idx]);
   const [lo, hi] = RANGES[idx];
   const set = new Set<number>();
   const num = (s: string): number => {
     const v = NAME_MAP[idx][s.toLowerCase()] ?? (/^\d+$/.test(s) ? parseInt(s, 10) : NaN);
-    if (Number.isNaN(v) || v < lo || v > hi) throw new Error(`Valor inválido "${s}" em ${FIELD_NAMES[idx]}`);
+    if (Number.isNaN(v) || v < lo || v > hi) throw new Error(tr('cron.badValue', 'Valor inválido "{v}" em {f}').replace('{v}', () => s).replace('{f}', fieldName()));
     return v;
   };
   for (const part of field.split(',')) {
     const [rangePart, stepPart] = part.split('/');
     const step = stepPart === undefined ? 1 : parseInt(stepPart, 10);
-    if (!(step >= 1)) throw new Error(`Passo inválido em ${FIELD_NAMES[idx]}`);
+    if (!(step >= 1)) throw new Error(tr('cron.badStep', 'Passo inválido em {f}').replace('{f}', fieldName()));
     let a: number, b: number;
     if (rangePart === '*' || rangePart === '?') { a = lo; b = idx === 4 ? 6 : hi; }
     else if (rangePart.includes('-')) { const [x, y] = rangePart.split('-'); a = num(x); b = num(y); }
     else { a = num(rangePart); b = stepPart === undefined ? a : hi; }
-    if (a > b) throw new Error(`Intervalo inválido em ${FIELD_NAMES[idx]}`);
+    if (a > b) throw new Error(tr('cron.badRange', 'Intervalo inválido em {f}').replace('{f}', fieldName()));
     for (let v = a; v <= b; v += step) set.add(idx === 4 && v === 7 ? 0 : v);
   }
   return [...set].sort((x, y) => x - y);
 }
 
 const p2 = (n: number) => String(n).padStart(2, '0');
-const join = (xs: string[]) => (xs.length <= 1 ? xs.join('') : xs.slice(0, -1).join(', ') + ' e ' + xs[xs.length - 1]);
 
-/** Human readable (Portuguese) description of a 5-field cron expression. Throws on invalid input. */
-export function explainCron(expr: string): string {
+/** Human readable description of a 5-field cron expression (Portuguese unless `tr` translates). Throws on invalid input. */
+export function explainCron(expr: string, tr: CronText = ptText): string {
+  const join = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${tr('cron.and', 'e')} ${xs[xs.length - 1]}`);
   const trimmed = expr.trim();
   const e = ALIASES[trimmed.toLowerCase()] ?? trimmed;
   const f = e.split(/\s+/);
-  if (f.length !== 5) throw new Error('Esperados 5 campos: minuto hora dia-do-mês mês dia-da-semana');
-  const v = f.map((x, i) => expandCronField(x, i));
+  if (f.length !== 5) throw new Error(tr('cron.fields', 'Esperados 5 campos: minuto hora dia-do-mês mês dia-da-semana'));
+  const v = f.map((x, i) => expandCronField(x, i, tr));
   const [mins, hours, doms, months, dows] = v;
   const full = (i: number) => v[i].length === (i === 4 ? 7 : RANGES[i][1] - RANGES[i][0] + 1) || f[i] === '*' || f[i] === '?';
   let when: string;
-  if (f[0] === '*' && f[1] === '*') when = 'A cada minuto';
-  else if (/^\*\/\d+$/.test(f[0]) && f[1] === '*') when = `A cada ${f[0].slice(2)} minutos`;
-  else if (f[1] === '*') when = `No(s) minuto(s) ${join(mins.map(String))} de cada hora`;
-  else if (/^\*\/\d+$/.test(f[1]) && mins.length === 1) when = `No minuto ${mins[0]}, a cada ${f[1].slice(2)} horas`;
-  else if (mins.length * hours.length <= 6) when = `Às ${join(hours.flatMap(h => mins.map(m => `${p2(h)}:${p2(m)}`)))}`;
-  else when = `No(s) minuto(s) ${join(mins.map(String))} das horas ${join(hours.map(String))}`;
+  if (f[0] === '*' && f[1] === '*') when = tr('cron.everyMin', 'A cada minuto');
+  else if (/^\*\/\d+$/.test(f[0]) && f[1] === '*') when = tr('cron.everyN', 'A cada {n} minutos').replace('{n}', f[0].slice(2));
+  else if (f[1] === '*') when = tr('cron.minOfHour', 'No(s) minuto(s) {m} de cada hora').replace('{m}', join(mins.map(String)));
+  else if (/^\*\/\d+$/.test(f[1]) && mins.length === 1) when = tr('cron.minEveryH', 'No minuto {m}, a cada {n} horas').replace('{m}', String(mins[0])).replace('{n}', f[1].slice(2));
+  else if (mins.length * hours.length <= 6) when = tr('cron.at', 'Às {t}').replace('{t}', join(hours.flatMap(h => mins.map(m => `${p2(h)}:${p2(m)}`))));
+  else when = tr('cron.minHours', 'No(s) minuto(s) {m} das horas {h}').replace('{m}', join(mins.map(String))).replace('{h}', join(hours.map(String)));
   const parts = [when];
-  if (!full(2)) parts.push(`no(s) dia(s) ${join(doms.map(String))} do mês`);
-  if (!full(4)) parts.push(`${dows.length === 5 && dows[0] === 1 && dows[4] === 5 ? 'de segunda a sexta' : 'em ' + join(dows.map(d => DOWS[d]))}`);
-  if (!full(3)) parts.push(`em ${join(months.map(m => MONTHS[m - 1]))}`);
+  if (!full(2)) parts.push(tr('cron.doms', 'no(s) dia(s) {d} do mês').replace('{d}', join(doms.map(String))));
+  if (!full(4)) parts.push(dows.length === 5 && dows[0] === 1 && dows[4] === 5 ? tr('cron.weekdays', 'de segunda a sexta') : tr('cron.dows', 'em {d}').replace('{d}', join(dows.map(d => tr(`cron.d${d}`, DOWS[d])))));
+  if (!full(3)) parts.push(tr('cron.months', 'em {m}').replace('{m}', join(months.map(m => tr(`cron.m${m}`, MONTHS[m - 1])))));
   return parts.join(', ');
 }
 
@@ -252,14 +284,22 @@ export function nextCronRuns(expr: string, count = 5, from = new Date()): Date[]
   const [mins, hours, doms, months, dows] = f.map((x, i) => new Set(expandCronField(x, i)));
   const domStar = f[2] === '*' || f[2] === '?', dowStar = f[4] === '*' || f[4] === '?';
   const out: Date[] = [];
-  const d = new Date(from.getTime());
-  d.setSeconds(0, 0);
-  d.setMinutes(d.getMinutes() + 1);
-  for (let i = 0; i < 366 * 24 * 60 && out.length < count; i++, d.setMinutes(d.getMinutes() + 1)) {
-    if (!mins.has(d.getMinutes()) || !hours.has(d.getHours()) || !months.has(d.getMonth() + 1)) continue;
-    const domOk = doms.has(d.getDate()), dowOk = dows.has(d.getDay());
-    const dayOk = domStar && dowStar ? true : domStar ? dowOk : dowStar ? domOk : domOk || dowOk;
-    if (dayOk) out.push(new Date(d.getTime()));
+  const first = new Date(from.getTime());
+  first.setSeconds(0, 0);
+  // Day by day, so rare dates are found too: five runs of "29 February" take up to 28 years.
+  for (let i = 0; i < 366 * 30 && out.length < count; i++) {
+    const day = new Date(first.getFullYear(), first.getMonth(), first.getDate() + i);
+    if (!months.has(day.getMonth() + 1)) continue;
+    const domOk = doms.has(day.getDate()), dowOk = dows.has(day.getDay());
+    if (!(domStar && dowStar ? true : domStar ? dowOk : dowStar ? domOk : domOk || dowOk)) continue;
+    for (const h of hours) {
+      for (const m of mins) {
+        const run = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m);
+        // a time skipped by daylight saving does not exist that day
+        if (run.getHours() !== h || run.getMinutes() !== m || run <= first) continue;
+        if (out.push(run) === count) return out;
+      }
+    }
   }
   return out;
 }

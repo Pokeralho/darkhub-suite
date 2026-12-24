@@ -54,12 +54,21 @@ export default function SettingsPage() {
     }
   }, [])
 
+  // The main process keeps the value. localStorage only carries the choice made in versions that kept it here.
   useEffect(() => {
-    localStorage.setItem('darkhub.vault.autoLockMin', String(vaultAutoLockMinutes))
-    if (window.darkhub?.vault?.setAutoLockMinutes) {
-      window.darkhub.vault.setAutoLockMinutes(vaultAutoLockMinutes)
-    }
-  }, [vaultAutoLockMinutes])
+    let alive = true
+    window.darkhub?.vault?.status?.().then((s) => {
+      if (!alive || !s) return
+      if (s.autoLockSaved === false && localStorage.getItem('darkhub.vault.autoLockMin') !== null) void window.darkhub.vault.setAutoLockMinutes(vaultAutoLockMinutes)
+      else setVaultAutoLockMinutes(s.autoLockMinutes)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [])
+
+  const changeVaultAutoLock = (minutes: number) => {
+    setVaultAutoLockMinutes(minutes)
+    void window.darkhub?.vault?.setAutoLockMinutes?.(minutes).catch(() => {})
+  }
 
   const saveLiveServices = async () => {
     setLiveServicesBusy(true)
@@ -138,7 +147,7 @@ export default function SettingsPage() {
                 className="dh-input w-56"
                 aria-label={t('settings.language')}
               >
-                <optgroup label="Idiomas oficiais">
+                <optgroup label={t('settings.lang.official', 'Idiomas oficiais')}>
                   {languages?.map((l) => (
                     <option key={l.code} value={l.code}>
                       {l.nativeName} ({l.code})
@@ -146,7 +155,7 @@ export default function SettingsPage() {
                   ))}
                 </optgroup>
                 {customLanguages && customLanguages.length > 0 && (
-                  <optgroup label="Traduções da comunidade">
+                  <optgroup label={t('settings.lang.community', 'Traduções da comunidade')}>
                     {customLanguages.map((cl) => (
                       <option key={cl.code} value={cl.code}>
                         {cl.label} ({cl.code})
@@ -161,7 +170,7 @@ export default function SettingsPage() {
                 aria-expanded={showTranslateModal}
                 className="dh-btn dh-btn-ghost"
               >
-                <FileCode size={14} /> {showTranslateModal ? 'Fechar tradutor' : 'Colaborar / importar'}
+                <FileCode size={14} /> {showTranslateModal ? t('settings.lang.closeEditor', 'Fechar tradutor') : t('settings.lang.openEditor', 'Colaborar / importar')}
               </button>
             </div>
           }
@@ -170,9 +179,9 @@ export default function SettingsPage() {
             <div className="mt-4 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-4 space-y-4 animate-in">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div>
-                  <h3 className="dh-section-title">Importar ou criar tradução da comunidade</h3>
+                  <h3 className="dh-section-title">{t('settings.lang.importTitle', 'Importar ou criar tradução da comunidade')}</h3>
                   <p className="dh-help mt-0.5 max-w-[60ch]">
-                    Contribua traduzindo o DarkHub Suite para qualquer idioma usando arquivos JSON padronizados.
+                    {t('settings.lang.importDesc', 'Traduza o DarkHub Suite para qualquer idioma com um arquivo JSON.')}
                   </p>
                 </div>
                 <button
@@ -193,7 +202,7 @@ export default function SettingsPage() {
                   }}
                   className="dh-btn dh-btn-sm shrink-0 self-start"
                 >
-                  <Download size={14} /> Baixar modelo JSON
+                  <Download size={14} /> {t('settings.lang.template', 'Baixar modelo JSON')}
                 </button>
               </div>
 
@@ -261,7 +270,7 @@ export default function SettingsPage() {
                   }}
                   className="dh-btn dh-btn-accent"
                 >
-                  <CheckCircle2 size={14} /> Aplicar tradução
+                  <CheckCircle2 size={14} /> {t('settings.lang.apply', 'Aplicar tradução')}
                 </button>
                 <StatusLine status={translateMsg} />
               </div>
@@ -271,7 +280,7 @@ export default function SettingsPage() {
 
         <SettingRow
           label={t('settings.windowsStartup', 'Inicialização com o Windows')}
-          description="Inicie o DarkHub Suite automaticamente ao ligar o computador (inicia na bandeja)."
+          description={t('settings.startupDesc', 'Abre o DarkHub Suite ao ligar o computador, direto na bandeja.')}
           status={startupStatus}
           control={
             <label className="flex items-center gap-2 text-[12.5px] text-zinc-300 cursor-pointer">
@@ -282,13 +291,13 @@ export default function SettingsPage() {
                 disabled={startupBusy}
                 onChange={(e) => saveStartupBehavior(e.target.checked)}
               />
-              <span>Iniciar com o Windows</span>
+              <span>{t('settings.startupToggle', 'Iniciar com o Windows')}</span>
             </label>
           }
         />
 
         <SettingRow
-          label="Comportamento da janela"
+          label={t('settings.windowBehavior', 'Comportamento da janela')}
           description={t('settings.closeActionDesc', 'Defina a ação ao fechar a janela do DarkHub.')}
           status={windowBehaviorStatus}
           control={
@@ -300,7 +309,7 @@ export default function SettingsPage() {
                 disabled={windowBehaviorBusy}
                 onChange={(e) => saveWindowBehavior(e.target.checked)}
               />
-              <span>Minimizar para a bandeja ao fechar</span>
+              <span>{t('settings.closeToTray', 'Minimizar para a bandeja ao fechar')}</span>
             </label>
           }
         />
@@ -346,7 +355,7 @@ export default function SettingsPage() {
                 max={240}
                 aria-label={t('settings.vaultAutoLock')}
                 value={vaultAutoLockMinutes}
-                onChange={(e) => setVaultAutoLockMinutes(Math.max(0, Math.min(240, Math.trunc(Number(e.target.value) || 0))))}
+                onChange={(e) => changeVaultAutoLock(Math.max(0, Math.min(240, Math.trunc(Number(e.target.value) || 0))))}
                 className="dh-input w-20 text-center font-mono"
               />
               <span className="text-[12px] text-zinc-500">min</span>
@@ -435,9 +444,9 @@ function ResourceUsageSection() {
           <table className="w-full text-[12px]">
             <thead>
               <tr className="text-[11px] text-zinc-500 text-left">
-                <th className="font-normal py-2">Processo</th>
+                <th className="font-normal py-2">{t('settings.res.process', 'Processo')}</th>
                 <th className="font-normal py-2 text-right">CPU</th>
-                <th className="font-normal py-2 text-right">Memória</th>
+                <th className="font-normal py-2 text-right">{t('settings.res.memory', 'Memória')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/60">

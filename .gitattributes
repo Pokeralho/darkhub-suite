@@ -56,3 +56,4 @@ electron/services/hwsensors/*.dll linguist-vendored=true
 
 # hashed in electron/services/integrity.json: must be byte-identical on every checkout
 electron/services/hwsensors/*.config -text
+graphify-out/graph.json merge=graphify

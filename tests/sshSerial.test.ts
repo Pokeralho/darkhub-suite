@@ -84,7 +84,8 @@ describe('text helpers', () => {
 
 describe('terminal settings', () => {
   it('clamps values and persists only known fields', () => {
-    expect(normalizeTerminalSettings({ fontSize: 99, cursorStyle: 'weird', scrollback: 10, fontFamily: 'x;}<script>' })).toMatchObject({ fontSize: 13, cursorStyle: 'block', scrollback: 10000, fontFamily: 'Geist Mono Variable' })
+    expect(normalizeTerminalSettings({ fontSize: 99, cursorStyle: 'weird', scrollback: 10, fontFamily: 'x;}<script>' })).toMatchObject({ fontSize: 13, cursorStyle: 'block', scrollback: 10000, fontFamily: 'Red Hat Mono Variable' })
+    expect(normalizeTerminalSettings({ fontFamily: 'Geist Mono Variable' }).fontFamily).toBe('Red Hat Mono Variable')
     const s = new SshVaultStore({ getKey: () => crypto.randomBytes(32), persist: false })
     s.saveSettings({ terminal: { fontSize: 16, copyOnSelect: true } })
     expect(s.getState().settings.terminal).toMatchObject({ fontSize: 16, copyOnSelect: true, rightClickPaste: true })

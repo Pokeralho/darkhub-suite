@@ -1,8 +1,8 @@
 import SensorBus from './SensorBus.js';
 import GpuCollector from './GpuCollector.js';
 import { BaseCollector } from './BaseCollector.js';
-import { createSensor, createUnavailableSensor, classifyTemperature, sameGpu } from '../models/SensorModel.js';
-import { summarizeLhm } from './lhmSummary.js';
+import { createSensor, createUnavailableSensor, classifyTemperature } from '../models/SensorModel.js';
+import lhmState from './lhmState.js';
 
 const TEMPS_STALE_MS = 180000;
 
@@ -18,17 +18,9 @@ class TempsCollector extends BaseCollector {
     this._lastDiskTempsUpdate = 0;
     this._lastZonesUpdate = 0;
     this._lastHwmonUpdate = 0;
-    this._lhm = null;
-    this._lastLhmUpdate = 0;
-    this._minMax = new Map();
 
     SensorBus.on('data', (payload) => {
       switch (payload.type) {
-        case 'lhm':
-          this._lhm = summarizeLhm(payload);
-          this._lastLhmUpdate = Date.now();
-          this._trackMinMax(this._lhm.tree);
-          break;
         case 'diskTemps':
           if (Array.isArray(payload.drives)) {
             this._diskTemps = payload.drives;
@@ -65,23 +57,9 @@ class TempsCollector extends BaseCollector {
     return s.includes('CoreTemp') ? 'coretemp' : s.includes('Libre') ? 'lhm-wmi' : s.includes('Open') ? 'ohm-wmi' : 'hwmon';
   }
 
-  /** Session min/max per sensor, like HWMonitor; written onto the tree entries. */
-  _trackMinMax(tree) {
-    for (const hw of tree) {
-      for (const x of hw.sensors) {
-        const key = `${hw.kind}|${hw.name}|${x.type}|${x.name}`;
-        const m = this._minMax.get(key);
-        if (m) { m.min = Math.min(m.min, x.value); m.max = Math.max(m.max, x.value); } else this._minMax.set(key, { min: x.value, max: x.value });
-        const r = this._minMax.get(key);
-        x.min = r.min; x.max = r.max;
-      }
-    }
-  }
-
-  _lhmFresh() { return this._lhm && Date.now() - this._lastLhmUpdate <= 10000; }
-
   _resolveCpuTemp() {
-    if (this._lhmFresh() && this._lhm.cpu) return { value: this._lhm.cpu.temp, source: 'lhm', quality: 'high' };
+    const lhm = lhmState.fresh();
+    if (lhm?.cpu) return { value: lhm.cpu.temp, source: 'lhm', quality: 'high' };
     if (this._hwmonCpu !== null && this._isFresh(this._lastHwmonUpdate)) {
       const label = this._hwmonLabel();
       return { value: this._hwmonCpu, source: label, quality: 'high' };
@@ -98,7 +76,8 @@ class TempsCollector extends BaseCollector {
       this._lastHwmonUpdate,
       this._lastZonesUpdate,
       this._lastDiskTempsUpdate,
-      this._lastLhmUpdate,
+      // a source that goes stale must leave the cached result, even when nothing else arrives
+      lhmState.fresh() ? lhmState.stamp : 0,
       gpuStamp
     ].join('|');
 
@@ -107,6 +86,7 @@ class TempsCollector extends BaseCollector {
 
   _build() {
     const probes = [];
+    const lhm = lhmState.fresh();
 
     const cpuTemp = this._resolveCpuTemp();
     probes.push({
@@ -126,10 +106,7 @@ class TempsCollector extends BaseCollector {
 
     if (gpus.length > 0) {
       gpus.forEach((gpu, idx) => {
-        // Advanced sensors read the GPU's own core sensor (NVAPI / ADL): preferred over WMI / nvidia-smi.
-        // matched by name: LHM, DXGI and nvidia-smi list GPUs in different orders (iGPU + dGPU systems)
-        const lg = this._lhmFresh() ? this._lhm.gpus.find((g) => sameGpu(g.name, gpu.name)) || null : null;
-        const temp = lg && lg.temp !== null ? { value: lg.temp, source: 'lhm' } : gpu.temperature;
+        const temp = gpu.temperature;
         const hasTemp = temp && temp.value !== null && temp.value !== undefined;
 
         if (hasTemp) {
@@ -139,9 +116,9 @@ class TempsCollector extends BaseCollector {
             component: 'gpu',
             temperature: createSensor(temp.value, '°C', temp.source, {
               status: classifyTemperature(temp.value, 'gpu'),
-              quality: temp.source === 'nvidia-smi' || temp.source === 'lhm' ? 'high' : 'medium'
+              quality: 'high'
             }),
-            ...(lg ? { hotspot: lg.hotspot, memoryTemp: lg.memory, powerW: lg.power, fanRpm: lg.fanRpm } : {})
+            hotspot: gpu.hotspot?.value ?? null, memoryTemp: gpu.memoryTemp?.value ?? null, powerW: gpu.powerDraw?.value ?? null, fanRpm: gpu.fanRpm?.value ?? null
           });
           return;
         }
@@ -172,8 +149,17 @@ class TempsCollector extends BaseCollector {
       });
     }
 
+    // Advanced sensors read the drives every second; the Windows storage counters (2 min old at worst) fill in only
+    // the drives they do not list.
+    const lhmDisks = lhm?.disks || [];
+    lhmDisks.forEach((d) => probes.push({
+      name: d.name, category: 'storage', component: 'storage',
+      temperature: createSensor(d.temp, '°C', 'lhm', { status: classifyTemperature(d.temp, 'storage'), quality: 'high' })
+    }));
     if (this._diskTemps.length > 0 && this._isFresh(this._lastDiskTempsUpdate)) {
-      this._diskTemps.forEach((d) => {
+      const key = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const known = lhmDisks.map((d) => key(d.name));
+      this._diskTemps.filter((d) => !known.some((n) => n && key(d.model) && (n.includes(key(d.model)) || key(d.model).includes(n)))).forEach((d) => {
         const tempC = typeof d.tempC === 'number' ? d.tempC : null;
         const busLabel = d.busType === 'NVMe' ? 'NVMe' : d.mediaType === 'SSD' ? 'SSD' : 'HDD';
         probes.push({
@@ -181,21 +167,10 @@ class TempsCollector extends BaseCollector {
           category: 'storage',
           component: 'storage',
           temperature: tempC !== null
-            ? createSensor(tempC, '°C', 'storage-reliability', {
-                status: classifyTemperature(tempC, 'storage'),
-                quality: 'high'
-              })
+            ? createSensor(tempC, '°C', 'storage-reliability', { status: classifyTemperature(tempC, 'storage'), quality: 'high' })
             : createUnavailableSensor('°C', 'storage-reliability', 'Unavailable')
         });
       });
-    }
-
-    const hasDiskTemps = this._diskTemps.length > 0 && this._isFresh(this._lastDiskTempsUpdate);
-    if (!hasDiskTemps && this._lhmFresh()) {
-      this._lhm.disks.forEach((d) => probes.push({
-        name: d.name, category: 'storage', component: 'storage',
-        temperature: createSensor(d.temp, '°C', 'lhm', { status: classifyTemperature(d.temp, 'storage'), quality: 'high' })
-      }));
     }
 
     if (this._thermalZones.length > 0 && this._isFresh(this._lastZonesUpdate)) {
@@ -227,12 +202,13 @@ class TempsCollector extends BaseCollector {
           : createUnavailableSensor('°C', 'none', 'Unavailable'),
         probes,
         // Advanced sensors only (empty without them): per-core CPU temperatures, Super I/O fans and voltages.
-        cpuCores: this._lhmFresh() ? this._lhm.cpuCores : [],
-        cpuPowerW: this._lhmFresh() && this._lhm.cpu ? this._lhm.cpu.power : null,
-        fans: this._lhmFresh() ? this._lhm.fans : [],
-        voltages: this._lhmFresh() ? this._lhm.voltages : [],
+        cpuCores: lhm?.cpuCores || [],
+        cpuClocks: lhm?.cpuClocks || [],
+        cpuPowerW: lhm?.cpu?.power ?? null,
+        fans: lhm?.fans || [],
+        voltages: lhm?.voltages || [],
         // every LHM sensor with session min/max (null while advanced sensors are off or stale)
-        lhm: this._lhmFresh() ? { ring0: this._lhm.ring0, admin: this._lhm.admin, pawnio: this._lhm.pawnio, tree: this._lhm.tree } : null
+        lhm: lhm ? { ring0: lhm.ring0, admin: lhm.admin, pawnio: lhm.pawnio, tree: lhm.tree } : null
       }
     };
   }

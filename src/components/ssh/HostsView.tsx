@@ -165,7 +165,7 @@ export default function HostsView({ vault, reload }: VaultProps) {
         <button type="button" className="dh-btn" onClick={() => setGroupName('')}><FolderOpen size={14} />{t('ssh.group.new', 'Novo grupo')}</button>
         <button type="button" className="dh-btn" onClick={() => setSerial(true)}><Usb size={14} />{t('ssh.serial.button', 'Serial')}</button>
         <button type="button" className="dh-btn" onClick={previewImport}><Upload size={14} />{t('ssh.import.button', 'Importar ~/.ssh/config')}</button>
-        <button type="button" className="dh-btn dh-btn-ghost" aria-label="layout" onClick={() => setGrid((g) => !g)}>{grid ? <List size={14} /> : <LayoutGrid size={14} />}</button>
+        <button type="button" className="dh-btn dh-btn-ghost" aria-label={grid ? t('ssh.host.viewList', 'Ver em lista') : t('ssh.host.viewGrid', 'Ver em grade')} onClick={() => setGrid((g) => !g)}>{grid ? <List size={14} /> : <LayoutGrid size={14} />}</button>
       </div>
       {msg ? <p className="text-[12.5px] text-zinc-300">{msg}</p> : null}
 
@@ -174,14 +174,16 @@ export default function HostsView({ vault, reload }: VaultProps) {
           <h2 className="dh-section-title">{t('ssh.groups', 'Grupos')}</h2>
           <div className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(180px,1fr))]">
             {vault.groups.map((g) => (
-              <div key={g.id} role="button" tabIndex={0} onClick={() => setGroupFilter(groupFilter === g.id ? null : g.id)}
-                className={`group dh-card p-3 flex items-center gap-2 cursor-pointer ${groupFilter === g.id ? 'border-blue-500/60' : ''}`}>
-                <FolderOpen size={16} className={groupFilter === g.id ? 'text-blue-300' : 'text-zinc-400'} />
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] text-zinc-100 truncate">{g.name}</div>
-                  <div className="text-[11.5px] text-zinc-500"><span className="font-mono">{hostCount(g.id)}</span> {t('ssh.hostsWord', 'hosts')}</div>
-                </div>
-                <button type="button" className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-red-300" onClick={(e) => { e.stopPropagation(); void delGroup(g.id, g.name); }}><Trash2 size={13} /></button>
+              <div key={g.id} className={`group relative dh-card flex items-center ${groupFilter === g.id ? 'border-blue-500/60' : ''}`}>
+                <button type="button" aria-pressed={groupFilter === g.id} onClick={() => setGroupFilter(groupFilter === g.id ? null : g.id)}
+                  className="flex-1 min-w-0 p-3 flex items-center gap-2 text-left rounded-[inherit] outline-none focus-visible:ring-1 focus-visible:ring-blue-400/60">
+                  <FolderOpen size={16} className={groupFilter === g.id ? 'text-blue-300' : 'text-zinc-400'} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] text-zinc-100 truncate">{g.name}</span>
+                    <span className="block text-[11.5px] text-zinc-500"><span className="font-mono">{hostCount(g.id)}</span> {t('ssh.hostsWord', 'hosts')}</span>
+                  </span>
+                </button>
+                <button type="button" aria-label={t('ssh.group.deleteNamed', 'Excluir o grupo {n}').replace('{n}', g.name)} className="p-1.5 mr-1.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500 hover:text-red-300" onClick={() => void delGroup(g.id, g.name)}><Trash2 size={13} /></button>
               </div>
             ))}
           </div>

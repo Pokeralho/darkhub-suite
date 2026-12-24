@@ -2,7 +2,7 @@
 // Runs in its own Node process (Electron as Node): argv[2] = manifest.yaml, argv[3] = output index.json.
 import fs from 'node:fs'
 // js-yaml parses the 18 MB manifest in ~1.5 s (the 'yaml' package took ~2 min)
-import yaml from 'js-yaml'
+import { load } from 'js-yaml'
 
 const isWindows = (when) => !Array.isArray(when) || when.length === 0 || when.some((w) => !w?.os || w.os === 'windows')
 
@@ -25,7 +25,7 @@ export function buildIndex(manifest) {
 }
 
 if (process.argv[2] && process.argv[3]) {
-  const index = buildIndex(yaml.load(fs.readFileSync(process.argv[2], 'utf8')))
+  const index = buildIndex(load(fs.readFileSync(process.argv[2], 'utf8')))
   fs.writeFileSync(process.argv[3], JSON.stringify(index))
   process.stdout.write(JSON.stringify({ ok: true, games: index.length }) + '\n')
 }

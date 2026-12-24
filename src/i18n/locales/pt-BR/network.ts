@@ -85,7 +85,7 @@ const dict: Record<string, string> = {
   "netx.create": "Criar",
   "netx.stateTitle": "Estado atual da pilha de rede (somente leitura)",
   "netx.default": "padrão",
-  "netx.elsewhere": "Nagle (TcpAckFrequency/TCPNoDelay por adaptador), Energy-Efficient Ethernet, RSS/RSC, timestamps/autotuning e NetworkThrottlingIndex/SystemResponsiveness já existem, com restauração, no Otimizador do Sistema (itens \"Rede: TCP NoDelay/AckFrequency por adaptador, EEE off, QoS\", \"Pilha TCP: RSC desligado, RSS ligado, timestamps off\" e \"Prioridade Multimídia para Jogos (MMCSS)\"). Limpar DNS e redefinir Winsock ficam na aba Diagnósticos.",
+  "netx.elsewhere": "Nagle (TcpAckFrequency/TCPNoDelay por adaptador), Energy-Efficient Ethernet, RSS/RSC e NetworkThrottlingIndex/SystemResponsiveness já existem, com restauração, no Otimizador do Sistema (itens \"Rede: TCP NoDelay/AckFrequency por adaptador, EEE off, QoS\", \"Pilha TCP: RSC desligado, RSS ligado\" e \"Prioridade Multimídia para Jogos (MMCSS)\"). Limpar DNS e redefinir Winsock ficam na aba Diagnósticos.",
   "netx.tab.live": "Monitor ao vivo",
   "netx.tab.route": "Rota & MTU",
   "netx.tab.bloat": "Bufferbloat",

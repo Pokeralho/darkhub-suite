@@ -10,6 +10,24 @@ export function psQuote(value) {
   return `'${String(value ?? '').replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`;
 }
 
+/**
+ * Applies the mouse acceleration values stored in HKCU to the running session (SPI_SETMOUSE) and prints the live
+ * values read back with SPI_GETMOUSE as "threshold1,threshold2,speed". Shared by the Optimizer and Ultra Low Latency.
+ */
+export const PS_APPLY_MOUSE_SPI = `
+$sig = @'
+using System; using System.Runtime.InteropServices;
+public static class DhSpi { [DllImport("user32.dll", SetLastError=true)] public static extern bool SystemParametersInfo(uint a, uint b, int[] c, uint d); }
+'@
+Add-Type -TypeDefinition $sig -ErrorAction Stop
+$m = Get-ItemProperty -LiteralPath 'HKCU:\\Control Panel\\Mouse'
+$p = [int[]]@([int]$m.MouseThreshold1, [int]$m.MouseThreshold2, [int]$m.MouseSpeed)
+if (-not [DhSpi]::SystemParametersInfo(0x0004, 0, $p, 3)) { throw 'SPI_SETMOUSE falhou' }
+$live = [int[]]@(0, 0, 0)
+if (-not [DhSpi]::SystemParametersInfo(0x0003, 0, $live, 0)) { throw 'SPI_GETMOUSE falhou' }
+if (($live -join ',') -ne ($p -join ',')) { throw 'O Windows nao aplicou a aceleracao do mouse' }
+$live -join ','`;
+
 export const HIVES = {
   HKCU: { ps: 'CurrentUser', native: 'HKEY_CURRENT_USER' },
   HKLM: { ps: 'LocalMachine', native: 'HKEY_LOCAL_MACHINE' },
@@ -595,4 +613,14 @@ export function isSafeInstallLocationFor(location, roots, sep = '\\') {
     return true;
   }
   return false;
+}
+
+/** DNS of an adapter back to automatic. The reset also clears IPv6 servers typed by the user, so they are put back. */
+export function dnsAutoScript(adapterName) {
+  return [
+    `$dhA = Get-NetAdapter -Name ${psQuote(adapterName)} | Select-Object -First 1`,
+    "$dhV6 = [string](Get-ItemProperty -LiteralPath ('HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters\\Interfaces\\' + $dhA.InterfaceGuid) -ErrorAction SilentlyContinue).NameServer",
+    'Set-DnsClientServerAddress -InterfaceIndex $dhA.ifIndex -ResetServerAddresses',
+    "if ($dhV6) { Set-DnsClientServerAddress -InterfaceIndex $dhA.ifIndex -ServerAddresses ($dhV6 -split '[, ]+') }"
+  ].join('\r\n');
 }

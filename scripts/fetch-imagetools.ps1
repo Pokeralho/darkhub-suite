@@ -38,6 +38,10 @@ try {
     if (-not (Test-Path $src)) { throw "Faltando no pacote LibRaw: $f" }
     Copy-Item $src $dest
   }
+  # texconv precisa do OpenMP da Microsoft, que um Windows novo nao tem; vem com as ferramentas C++ do Visual Studio
+  $omp = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\*OpenMP\vcomp140.dll", "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\*OpenMP\vcomp140.dll" -ErrorAction SilentlyContinue | Select-Object -Last 1
+  if (-not $omp) { throw 'vcomp140.dll nao encontrada: instale as ferramentas C++ do Visual Studio.' }
+  Copy-Item $omp $dest
   foreach ($f in @('LICENSE.LGPL', 'LICENSE.CDDL', 'COPYRIGHT')) {
     $src = Join-Path $lr.FullName $f
     if (Test-Path $src) { Copy-Item $src (Join-Path $dest "LibRaw-$f.txt") }

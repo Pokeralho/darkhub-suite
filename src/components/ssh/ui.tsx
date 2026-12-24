@@ -1,12 +1,14 @@
 import React, { useId, useRef } from 'react';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { X } from '../icons';
+import { useI18n } from '../../i18n/I18nProvider';
 import type { SshResult, SshVaultState } from '../../global';
 
 export interface VaultProps { vault: SshVaultState; reload: () => Promise<void> }
 
 /** Right-side drawer used for the host, key, snippet and tunnel forms. */
 export function Drawer({ title, onClose, children, footer }: { title: React.ReactNode; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode }) {
+  const { t } = useI18n();
   const ref = useRef<HTMLElement>(null);
   const titleId = useId();
   useDialogA11y(ref, true, onClose);
@@ -15,7 +17,7 @@ export function Drawer({ title, onClose, children, footer }: { title: React.Reac
       <aside ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} className="w-[min(440px,100vw)] h-full flex flex-col bg-zinc-950 border-l border-zinc-800 shadow-2xl">
         <header className="flex items-center justify-between h-12 px-4 border-b border-zinc-800/80">
           <h2 id={titleId} className="dh-section-title">{title}</h2>
-          <button type="button" className="dh-btn dh-btn-sm dh-btn-ghost" aria-label="Close" onClick={onClose}><X size={16} /></button>
+          <button type="button" className="dh-btn dh-btn-sm dh-btn-ghost" aria-label={t('ssh.close', 'Fechar')} onClick={onClose}><X size={16} /></button>
         </header>
         <div className="flex-1 overflow-y-auto p-4 space-y-4">{children}</div>
         {footer ? <footer className="flex items-center justify-end gap-2 px-4 py-3 border-t border-zinc-800/80">{footer}</footer> : null}

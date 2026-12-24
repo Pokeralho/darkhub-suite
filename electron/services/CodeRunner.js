@@ -17,8 +17,10 @@ export const RUNTIMES = {
   powershell: { label: 'PowerShell', ext: 'ps1', candidates: ['pwsh', 'powershell'], run: (exe, f) => [exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & ${psQuote(f)}; exit $LASTEXITCODE`]] },
   c: { label: 'C', ext: 'c', candidates: ['gcc', 'clang'], compile: (exe, f, out) => [exe, [f, '-O1', '-o', out]], run: (_exe, _f, out) => [out, []] },
   cpp: { label: 'C++', ext: 'cpp', candidates: ['g++', 'clang++'], compile: (exe, f, out) => [exe, [f, '-O1', '-std=c++20', '-o', out]], run: (_exe, _f, out) => [out, []] },
-  csharp: { label: 'C# (.NET 10+)', ext: 'cs', candidates: ['dotnet'], run: (exe, f) => [exe, ['run', f]], env: { DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' } },
-  java: { label: 'Java', ext: 'java', candidates: ['java'], run: (exe, f) => [exe, [f]] },
+  // running a lone .cs file needs SDK 10; an older one answers "could not find a project"
+  csharp: { label: 'C# (.NET 10+)', ext: 'cs', candidates: ['dotnet'], usable: async (exe) => (await versionsOf(exe, ['--list-sdks'])).some((v) => v >= 10), run: (exe, f) => [exe, ['run', f]], env: { DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' } },
+  // the single-file launcher came with Java 11; Java 8 calls itself 1.8
+  java: { label: 'Java 11+', ext: 'java', candidates: ['java'], usable: async (exe) => (await versionsOf(exe, ['-version'])).some((v) => v >= 11), run: (exe, f) => [exe, [f]] },
   go: { label: 'Go', ext: 'go', candidates: ['go'], run: (exe, f) => [exe, ['run', f]] },
   rust: { label: 'Rust', ext: 'rs', candidates: ['rustc'], compile: (exe, f, out) => [exe, [f, '-O', '-o', out]], run: (_exe, _f, out) => [out, []] },
   batch: { label: 'Batch (cmd)', ext: 'bat', builtin: true, run: (_exe, f) => [process.env.ComSpec || 'cmd.exe', ['/d', '/c', f]] }
@@ -32,6 +34,11 @@ const which = (name) => new Promise((resolve) => {
   })
 })
 
+/** Major versions a tool prints: one per line ("10.0.100 [C:\\...]") or quoted (java version "1.8.0", on stderr). */
+const versionsOf = (exe, args) => new Promise((resolve) => {
+  execFile(exe, args, { windowsHide: true, timeout: 8000 }, (err, stdout, stderr) => resolve(err ? [] : `${stdout}\n${stderr}`.split(/\r?\n/).map((l) => parseInt(l.match(/version "(\d+)/)?.[1] ?? l, 10)).filter(Number.isFinite)))
+})
+
 let detected = { at: 0, map: null }
 /** { id: { label, available, path } } for every runtime, cached for a minute. */
 export async function detectRuntimes(force = false) {
@@ -40,6 +47,7 @@ export async function detectRuntimes(force = false) {
   await Promise.all(Object.entries(RUNTIMES).map(async ([id, r]) => {
     let exe = r.builtin ? (id === 'javascript' ? process.execPath : 'cmd.exe') : null
     for (const c of r.candidates || []) { if (exe) break; exe = await which(c) }
+    if (exe && r.usable && !(await r.usable(exe))) exe = null
     map[id] = { label: r.label, available: Boolean(exe), path: exe }
   }))
   detected = { at: Date.now(), map }

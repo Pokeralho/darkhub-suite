@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { CATEGORIES, convert, formatNumber, parseBase, formatBase, unixToIso, isoToUnix } from '../src/devtools/units';
+import { CATEGORIES, convert, formatNumber, parseBase, formatBase, parseNumber, ruleOfThree, unixToIso, isoToUnix } from '../src/devtools/units';
 import {
   parseHex, rgbaToHex, rgbToHsl, hslToRgb, rgbToHsv, hsvToRgb, rgbToCmyk, cmykToRgb, parseColor, contrastRatio, wcagLevels, formatRgb, formatHsl,
 } from '../src/devtools/color';
 import {
   base64Encode, base64Decode, htmlEncode, htmlDecode, decodeJwt, entropyBits, explainCron, nextCronRuns, expandCronField, ulid, ulidTime, uuidV4, shaHex,
-  regexSegments, lorem, jsonMinify,
+  regexSegments, lorem, jsonMinify, reformatJson,
 } from '../src/devtools/textTools';
+import enDevTools from '../src/i18n/locales/en-US/devTools';
 
 describe('unit conversion', () => {
   it('known values', () => {
@@ -63,6 +64,31 @@ describe('unit conversion', () => {
     expect(isoToUnix(unixToIso(1700000000)!)).toBe(1700000000);
     expect(isoToUnix(unixToIso(1700000000123, 'ms')!, 'ms')).toBe(1700000000123);
     expect(isoToUnix('nonsense')).toBeNull();
+  });
+
+  it('a date and time without an offset is UTC, whatever the timezone of the PC', () => {
+    const utc = Date.UTC(2024, 0, 1, 12, 0) / 1000;
+    for (const s of ['2024-01-01T12:00', '2024-01-01 12:00:00', '2024-01-01T12:00:00.000', '2024-01-01T12:00:00Z', '2024-01-01T09:00:00-03:00']) expect(isoToUnix(s), s).toBe(utc);
+    expect(isoToUnix('2024-01-01')).toBe(Date.UTC(2024, 0, 1) / 1000);
+    // ambiguous formats would be read in local time
+    for (const s of ['01-01-2024', '2024/01/01 12:00', 'Jan 1 2024']) expect(isoToUnix(s), s).toBeNull();
+  });
+
+  it('parses typed numbers strictly, in both decimal styles', () => {
+    for (const [s, n] of [['1,5', 1.5], ['1.5', 1.5], ['1.234,5', 1234.5], ['1,234.5', 1234.5], ['1 234,5', 1234.5], ['1.234.567', 1234567], ['-3', -3], ['.5', 0.5], ['1.5e3', 1500], ['1e-7', 1e-7]] as const) expect(parseNumber(s), s).toBe(n);
+    for (const s of ['', 'abc', '12abc', '1.2.3', '1,2,3', '1.23,4.5', '--1', '12.34,5', '1e']) expect(parseNumber(s), s).toBeNull();
+    expect(parseNumber('1,000')).toBe(1);
+    expect(parseNumber('1,000', true)).toBe(1000);
+    expect(parseNumber('0,125', true)).toBe(0.125);
+    // whatever the converter shows can be typed back
+    for (const n of [1.609344, 1e-9, 3e20, 1234567.25]) expect(parseNumber(formatNumber(n), true)).toBe(n);
+  });
+
+  it('rule of three has no result when it divides by zero', () => {
+    expect(ruleOfThree(2, 10, 3, false)).toBe(15);
+    expect(ruleOfThree(2, 10, 4, true)).toBe(5);
+    expect(ruleOfThree(0, 10, 3, false)).toBeNull();
+    expect(ruleOfThree(2, 10, 0, true)).toBeNull();
   });
 });
 
@@ -174,6 +200,34 @@ describe('text tools', () => {
     const runs = nextCronRuns('0 12 * * *', 3, new Date(2025, 0, 1, 0, 0));
     expect(runs.map(d => d.getHours())).toEqual([12, 12, 12]);
     expect(runs[1].getDate()).toBe(2);
+  });
+
+  it('cron finds rare dates and never returns the current minute', () => {
+    const leap = nextCronRuns('0 0 29 2 *', 5, new Date(2025, 0, 1));
+    expect(leap.map(d => d.getFullYear())).toEqual([2028, 2032, 2036, 2040, 2044]);
+    expect(nextCronRuns('0 0 31 2 *', 5, new Date(2025, 0, 1))).toEqual([]);
+    const at = new Date(2025, 0, 6, 9, 15, 30); // Monday
+    expect(nextCronRuns('*/15 9-17 * * 1-5', 2, at).map(d => d.getMinutes())).toEqual([30, 45]);
+    // day of month OR weekday when both are given
+    expect(nextCronRuns('0 0 10 * 1', 3, new Date(2025, 0, 6, 1)).map(d => d.getDate())).toEqual([10, 13, 20]);
+  });
+
+  it('cron text and errors follow the language of the app', () => {
+    const T = (key: string, pt: string) => enDevTools[`devx.${key}`] ?? pt;
+    expect(explainCron('*/5 * * * *', T)).toBe('Every 5 minutes');
+    expect(explainCron('0 9 1 1,2 1-5', T)).toBe('At 09:00, on day(s) 1 of the month, Monday to Friday, in January and February');
+    expect(() => explainCron('61 * * * *', T)).toThrow('Invalid value "61" in minute');
+    expect(() => explainCron('* *', T)).toThrow(/Expected 5 fields/);
+  });
+
+  it('JSON formatting keeps the values as written', () => {
+    const src = '{"id":12345678901234567890,"p":0.10000000000000000001,"e":1E5,"a":[],"o":{ },"s":"a, {b}: \\"c\\" \\u00e9","l":[1,true,null]}';
+    expect(reformatJson(src)).toBe('{\n  "id": 12345678901234567890,\n  "p": 0.10000000000000000001,\n  "e": 1E5,\n  "a": [],\n  "o": {},\n  "s": "a, {b}: \\"c\\" \\u00e9",\n  "l": [\n    1,\n    true,\n    null\n  ]\n}');
+    expect(jsonMinify(reformatJson(src))).toBe(src.replace('{ }', '{}'));
+    const plain = { a: [1, { b: [] }, 'x'], c: { d: -1.5, e: 'olá\n' } };
+    expect(reformatJson(JSON.stringify(plain))).toBe(JSON.stringify(plain, null, 2));
+    expect(reformatJson(JSON.stringify('x'.repeat(3_000_000)))).toHaveLength(3_000_002);
+    expect(() => reformatJson('{"a":1,}')).toThrow();
   });
 
   it('lorem is deterministic; json minify', () => {

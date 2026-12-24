@@ -140,6 +140,7 @@ graphify-out/
 vendor/realesrgan/
 vendor/libreoffice/
 vendor/imagetools/
+vendor/tesseract/
 
 # compiled shaders are committed: building the engine does not need the Windows SDK
 !native_gpubench/shaders/out/

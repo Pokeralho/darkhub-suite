@@ -6,16 +6,16 @@ export type DiskCategory = 'system' | 'programs' | 'games' | 'personal' | 'archi
 /** Display order of the legend (most important / most actionable first). */
 export const CATEGORIES: DiskCategory[] = ['system', 'programs', 'games', 'personal', 'archives', 'dev', 'junk', 'other'];
 
-/** [lightness, chroma, hue] per category, tuned for the Frost dark canvas. Junk is the only warm, saturated one. */
+/** [lightness, chroma, hue] per category, tuned for the dark canvas. Junk is the only warm, saturated one. */
 const BASE: Record<DiskCategory, [number, number, number]> = {
-  system: [0.33, 0.018, 255],
+  system: [0.33, 0.006, 80],
   programs: [0.45, 0.075, 262],
   games: [0.46, 0.095, 305],
   personal: [0.50, 0.075, 195],
   archives: [0.50, 0.075, 95],
   dev: [0.47, 0.085, 150],
   junk: [0.64, 0.155, 48],
-  other: [0.40, 0.012, 255]
+  other: [0.40, 0.005, 80]
 };
 
 const oklch = (l: number, c: number, h: number, a?: number) => `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${h}${a === undefined ? '' : ` / ${a}`})`;

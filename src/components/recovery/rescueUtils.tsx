@@ -20,7 +20,7 @@ export function fmtEta(s: number): string {
 
 /** Colours per filesystem family (data colours, not UI accents). */
 export const KIND_STYLE: Record<RescueLayoutItem['kind'], { bar: string; dot: string; label: string }> = {
-  ntfs: { bar: 'bg-blue-500/70', dot: 'bg-blue-400', label: 'NTFS / ReFS' },
+  ntfs: { bar: 'bg-blue-700', dot: 'bg-blue-400', label: 'NTFS / ReFS' },
   fat: { bar: 'bg-emerald-500/60', dot: 'bg-emerald-400', label: 'FAT / exFAT' },
   ext: { bar: 'bg-orange-500/65', dot: 'bg-orange-400', label: 'ext / Linux' },
   raw: { bar: 'bg-zinc-600/70', dot: 'bg-zinc-500', label: 'RAW' },
@@ -54,7 +54,7 @@ export function JobProgress({ ev, label, onCancel, cancelLabel }: { ev: Progress
 }
 
 /** Engine error codes with a translated message (`rescue.err.<code>`); other codes show the engine's own text. */
-const TRANSLATED_CODES = new Set(['disk_mismatch', 'same_disk', 'same_disk_unknown']);
+const TRANSLATED_CODES = new Set(['disk_mismatch', 'efi_disk', 'efi_unknown', 'same_disk', 'same_disk_unknown']);
 
 export function rescueError(t: (key: string, fallback?: string) => string, r: { code?: string; error?: string } | null | undefined, fallback: string): string {
   if (r?.code && TRANSLATED_CODES.has(r.code)) return t(`rescue.err.${r.code}`, r.error || fallback);

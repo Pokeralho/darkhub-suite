@@ -20,12 +20,20 @@ function StabilityChart({ loops, label }: { loops: GpuStressLoop[]; label: strin
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-24" role="img" aria-label={label}>
         <line x1="0" x2={W} y1={y(97)} y2={y(97)} className="stroke-zinc-700" strokeDasharray="4 4" />
         {tests.map((test) => (
-          <polyline key={test} fill="none" strokeWidth="1.5" className={test === 'rt' ? 'stroke-zinc-300' : 'stroke-blue-400'}
+          <polyline key={test} fill="none" strokeWidth="1.75" strokeDasharray={test === 'rt' ? '5 3' : undefined} className="stroke-blue-400"
             points={loops.filter((l) => l.test === test).map((l) => `${(l.index / (n - 1)) * W},${y((l.fps / best(test)) * 100)}`).join(' ')} />
         ))}
         {loops.filter((l) => l.error).map((l) => <circle key={l.index} cx={(l.index / (n - 1)) * W} cy={y(100) + 4} r="3" className="fill-red-400" />)}
       </svg>
-      <figcaption className="dh-help">{label}</figcaption>
+      <figcaption className="dh-help flex flex-wrap items-center gap-x-4">
+        <span>{label}</span>
+        {tests.length > 1 ? tests.map((test) => (
+          <span key={test} className="inline-flex items-center gap-1.5 text-zinc-300">
+            <svg width="18" height="2" aria-hidden="true"><line x1="0" x2="18" y1="1" y2="1" strokeWidth="2" strokeDasharray={test === 'rt' ? '5 3' : undefined} className="stroke-blue-400" /></svg>
+            {test === 'rt' ? 'Ray tracing' : 'Raster'}
+          </span>
+        )) : null}
+      </figcaption>
     </figure>
   );
 }

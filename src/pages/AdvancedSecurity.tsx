@@ -77,12 +77,16 @@ export default function AdvancedSecurity() {
     setStatusMsg(null);
     try {
       const res = await sec?.scanProcesses();
-      setThreats(Array.isArray(res) ? res : []);
+      if (!res?.ok) throw new Error(res?.error || errorText(t));
+      setThreats(res.processes);
+      setHasScanned(true);
     } catch (err: any) {
-      setStatusMsg({ ok: false, msg: err?.message ?? String(err) });
+      // an unfinished scan is not a clean one: no verdict on screen
+      setThreats([]);
+      setHasScanned(false);
+      setStatusMsg({ ok: false, msg: `${t('secx.proc.scanFailed', 'A varredura não terminou, então não há resultado. Tente de novo.')} ${err?.message ?? String(err)}` });
     }
     setIsScanning(false);
-    setHasScanned(true);
   };
 
   const handleKill = async (pid: number, name?: string) => {

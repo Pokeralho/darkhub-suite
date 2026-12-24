@@ -4,6 +4,7 @@ import {
   decodeJwt, decodeText, encodeText, entropyBits, explainCron, generatePassword, lorem, nextCronRuns, regexSegments, strengthLabel, ulid, ulidTime, uuidV4,
   type EncodeKind,
 } from './textTools';
+import { useI18n } from '../i18n/I18nProvider';
 import { CopyButton, Segmented, textareaCls, useDevT } from './ui';
 
 // ---------------- Base64 / URL / HTML ----------------
@@ -159,10 +160,13 @@ export const RegexTool = () => {
 // ---------------- Cron ----------------
 export const CronTool = () => {
   const T = useDevT();
+  const { lang } = useI18n();
   const [expr, setExpr] = useState('*/15 9-17 * * 1-5');
   const res = useMemo(() => {
-    try { return { ok: true as const, text: explainCron(expr), runs: nextCronRuns(expr, 5) }; } catch (e: any) { return { ok: false as const, error: String(e?.message || e) }; }
-  }, [expr]);
+    try { return { ok: true as const, text: explainCron(expr, T), runs: nextCronRuns(expr, 5) }; } catch (e: any) { return { ok: false as const, error: String(e?.message || e) }; }
+    // T changes on every render; the language is what matters
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expr, lang]);
   const presets = ['*/5 * * * *', '0 * * * *', '0 0 * * *', '0 9 * * 1-5', '0 0 1 * *', '@weekly'];
   return (
     <div className="space-y-4 max-w-3xl">

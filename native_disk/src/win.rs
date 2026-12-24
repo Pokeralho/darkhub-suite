@@ -71,6 +71,8 @@ pub struct Geometry {
     pub logical: u32,
     pub physical: u32,
     pub media_type: u32,
+    /// As the geometry gives it, which needs no administrator: the same value for every reader.
+    plain_size: u64,
 }
 
 fn geometry(f: &File) -> io::Result<Geometry> {
@@ -78,7 +80,8 @@ fn geometry(f: &File) -> io::Result<Geometry> {
     ioctl(f, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut g)?;
     let mut logical = u32le(&g, 20);
     let media_type = u32le(&g, 8);
-    let mut size = u64le(&g, 24);
+    let plain_size = u64le(&g, 24);
+    let mut size = plain_size;
     let mut len = [0u8; 8];
     if ioctl(f, IOCTL_DISK_GET_LENGTH_INFO, &[], &mut len).is_ok() {
         size = u64::from_le_bytes(len);
@@ -101,7 +104,7 @@ fn geometry(f: &File) -> io::Result<Geometry> {
     if logical == 0 {
         logical = 512;
     }
-    Ok(Geometry { size, logical, physical, media_type })
+    Ok(Geometry { size, logical, physical, media_type, plain_size })
 }
 
 fn bus_name(b: u32) -> &'static str {
@@ -153,6 +156,11 @@ fn device_info(f: &File) -> Value {
         "bus": bus_name(u32le(&d, 28)),
         "removable": d[10] != 0,
     })
+}
+
+/// shortcut: two disks with the same model, serial and size look equal, add the partition table if that ever happens.
+fn identity(info: &Value, g: &Geometry) -> String {
+    format!("{}|{}|{}", info["model"].as_str().unwrap_or(""), info["serial"].as_str().unwrap_or(""), g.plain_size)
 }
 
 /// A mounted volume and the disk extents that back it.
@@ -254,7 +262,9 @@ pub fn list_drives() -> Value {
                 json!({ "volume": v.guid_path, "mount_points": v.mount_points, "offset": e.1, "length": e.2 })
             })
             .collect();
+        let id = identity(&info, &g);
         let obj = info.as_object_mut().unwrap();
+        obj.insert("identity".into(), json!(id));
         obj.insert("index".into(), json!(n));
         obj.insert("path".into(), json!(disk_path(n)));
         obj.insert("size".into(), json!(g.size));
@@ -390,6 +400,8 @@ pub fn lock_volumes(n: u32) -> VolumeLocks {
 pub struct PhysicalDisk {
     file: File,
     geo: Geometry,
+    number: u32,
+    id: String,
     buf: AlignedBuf,
     #[allow(dead_code)] // held so the volumes stay locked while we write
     locks: Option<VolumeLocks>,
@@ -421,7 +433,7 @@ impl PhysicalDisk {
         if ioctl(&file, IOCTL_STORAGE_GET_DEVICE_NUMBER, &[], &mut dn).is_ok() && u32le(&dn, 4) != n {
             return Err(io::Error::other("número do disco não confere"));
         }
-        Ok(Self { file, geo, buf: AlignedBuf::new(1 << 20, ALIGN), locks })
+        Ok(Self { id: identity(&device_info(&file), &geo), number: n, file, geo, buf: AlignedBuf::new(1 << 20, ALIGN), locks })
     }
 }
 
@@ -486,5 +498,13 @@ impl BlockDevice for PhysicalDisk {
         self.file.sync_all()?;
         let _ = ioctl(&self.file, IOCTL_DISK_UPDATE_PROPERTIES, &[], &mut []);
         Ok(())
+    }
+    fn identity(&self) -> Option<String> {
+        Some(self.id.clone())
+    }
+    fn alive(&mut self) -> bool {
+        // this handle still answers, and the number still names the same disk
+        ioctl(&self.file, IOCTL_DISK_GET_LENGTH_INFO, &[], &mut [0u8; 8]).is_ok()
+            && open_query(&disk_path(self.number)).and_then(|f| Ok(identity(&device_info(&f), &geometry(&f)?))).is_ok_and(|id| id == self.id)
     }
 }

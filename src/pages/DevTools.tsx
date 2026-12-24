@@ -5,7 +5,9 @@ import * as Diff from 'diff';
 import UnitConverter from '../devtools/UnitConverter';
 import ColorPicker from '../devtools/ColorPicker';
 import { EncodeTool, IdTool, JwtTool, RegexTool, CronTool, LoremTool, PasswordTool } from '../devtools/TextToolViews';
-import { jsonMinify } from '../devtools/textTools';
+import { reformatJson } from '../devtools/textTools';
+import { formatNumber, parseNumber, ruleOfThree } from '../devtools/units';
+import { useI18n } from '../i18n/I18nProvider';
 import { CopyButton, textareaCls, useDevT } from '../devtools/ui';
 
 import ScrollRow from '../components/ui/ScrollRow';
@@ -22,9 +24,10 @@ const DevTools = () => {
   const [hashInput, setHashInput] = useState('');
   const [hashes, setHashes] = useState({ md5: '', sha1: '', sha256: '', sha512: '' });
 
-  const [r3A, setR3A] = useState(1);
-  const [r3B, setR3B] = useState(1);
-  const [r3C, setR3C] = useState(1);
+  const { lang } = useI18n();
+  const [r3A, setR3A] = useState('1');
+  const [r3B, setR3B] = useState('1');
+  const [r3C, setR3C] = useState('1');
   const [r3Inverse, setR3Inverse] = useState(false);
 
   const [diffOld, setDiffOld] = useState('');
@@ -33,9 +36,8 @@ const DevTools = () => {
   const runJson = (mode: 'format' | 'minify' | 'validate') => {
     try {
       setJsonError('');
-      const parsed = JSON.parse(jsonInput);
-      if (mode === 'format') setJsonOutput(JSON.stringify(parsed, null, 2));
-      else if (mode === 'minify') setJsonOutput(jsonMinify(jsonInput));
+      const pretty = reformatJson(jsonInput, mode === 'minify' ? 0 : 2); // throws when invalid
+      if (mode !== 'validate') setJsonOutput(pretty);
       else setJsonOutput(T('jsonValid', 'JSON válido.'));
     } catch (e: any) {
       setJsonError(e.message);
@@ -69,9 +71,8 @@ const DevTools = () => {
     [activeTab, diffOld, diffNew]
   );
 
-  const rule3Result = r3Inverse
-    ? (r3C === 0 ? 0 : (r3A * r3B) / r3C)
-    : (r3A === 0 ? 0 : (r3B * r3C) / r3A);
+  const [r3a, r3b, r3c] = [r3A, r3B, r3C].map(v => parseNumber(v, lang.startsWith('en')));
+  const rule3Result = r3a === null || r3b === null || r3c === null ? null : ruleOfThree(r3a, r3b, r3c, r3Inverse);
 
   const groups = [
     {
@@ -163,7 +164,7 @@ const DevTools = () => {
                     </button>
                   </div>
                 </div>
-                <textarea id="json-in" value={jsonInput} onChange={e => setJsonInput(e.target.value)} spellCheck={false} className={`${textareaCls} h-[460px]`} placeholder='{"exemplo": "cole aqui"}' />
+                <textarea id="json-in" value={jsonInput} onChange={e => setJsonInput(e.target.value)} spellCheck={false} className={`${textareaCls} h-[460px]`} placeholder={T('json.ph', '{"exemplo": "cole aqui"}')} />
               </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between min-h-7">
@@ -219,14 +220,14 @@ const DevTools = () => {
                 </div>
               </div>
               <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-center max-w-xl">
-                <input type="number" aria-label="A" value={r3A} onChange={e => setR3A(parseFloat(e.target.value) || 0)} className="dh-input w-full font-mono" placeholder="A" />
+                <input inputMode="decimal" aria-label="A" aria-invalid={r3a === null} value={r3A} onChange={e => setR3A(e.target.value)} className={`dh-input w-full font-mono ${r3a === null ? '!border-red-500/60' : ''}`} placeholder="A" />
                 <ArrowRight size={14} className="text-zinc-600" />
-                <input type="number" aria-label="B" value={r3B} onChange={e => setR3B(parseFloat(e.target.value) || 0)} className="dh-input w-full font-mono" placeholder="B" />
+                <input inputMode="decimal" aria-label="B" aria-invalid={r3b === null} value={r3B} onChange={e => setR3B(e.target.value)} className={`dh-input w-full font-mono ${r3b === null ? '!border-red-500/60' : ''}`} placeholder="B" />
 
-                <input type="number" aria-label="C" value={r3C} onChange={e => setR3C(parseFloat(e.target.value) || 0)} className="dh-input w-full font-mono" placeholder="C" />
+                <input inputMode="decimal" aria-label="C" aria-invalid={r3c === null} value={r3C} onChange={e => setR3C(e.target.value)} className={`dh-input w-full font-mono ${r3c === null ? '!border-red-500/60' : ''}`} placeholder="C" />
                 <ArrowRight size={14} className="text-zinc-600" />
                 <output className="flex h-8 items-center gap-2 px-2.5 rounded-md border border-zinc-800/80 bg-zinc-900/60 font-mono text-[13px] text-zinc-50">
-                  <span className="text-zinc-500">X =</span> {rule3Result.toFixed(4)}
+                  <span className="text-zinc-500">X =</span> {rule3Result === null ? '--' : formatNumber(rule3Result)}
                 </output>
               </div>
             </section>

@@ -23,7 +23,7 @@ export default defineConfig({
   base: './',
   server: {
     // build outputs and test scratch are not renderer sources: watching them crashes Vite on locked files (EBUSY)
-    watch: { ignored: ['**/scratch/**', '**/dist/**', '**/dist_release/**', '**/graphify-out/**', '**/docs/map/**', '**/native_*/target/**', '**/tools/**/target/**'] }
+    watch: { ignored: ['**/scratch/**', '**/_recuperado_chats/**', '**/_nao_usados/**', '**/.claude/**', '**/dist/**', '**/dist_release/**', '**/graphify-out/**', '**/docs/map/**', '**/native_*/target/**', '**/tools/**/target/**'] }
   },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version)
@@ -41,6 +41,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    // agent worktrees, recovered snapshots and set-aside files hold copies of the tests
+    exclude: ['**/node_modules/**', '**/dist*/**', '.claude/**', '_recuperado_chats/**', '_nao_usados/**', 'scratch/**'],
     env: {
       // Since Electron 42 a plain require('electron') downloads the ~100 MB binary when it is missing. Tests mock
       // the module, but electron-log requires it on its own (CommonJS, not seen by vi.mock) and would start that

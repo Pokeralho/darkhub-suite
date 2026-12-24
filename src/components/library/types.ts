@@ -7,6 +7,7 @@ export type GameProfileTweaks = {
   gpuHighPerformance?: boolean
   qosForExe?: boolean
   disableNagle?: boolean
+  tcpStack?: boolean
   killBackground?: boolean
   dnsCloudflare?: boolean
 }
@@ -32,6 +33,7 @@ export type OptiScalerConfig = {
   loader?: string
   upscaler?: string
   inputApi?: string
+  frameGen?: 'off' | 'fsrfg' | 'xefg'
   includeAgilitySdk?: boolean
 }
 
@@ -72,6 +74,7 @@ export const defaultProfile = (): GameProfile => ({
     gpuHighPerformance: true,
     qosForExe: true,
     disableNagle: true,
+    tcpStack: false,
     killBackground: true,
     dnsCloudflare: true
   }

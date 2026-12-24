@@ -10,6 +10,7 @@ import type { SshTerminalSettings } from '../../global';
 import { useI18n } from '../../i18n/I18nProvider';
 import { attachOutput, startSession, reconnectPane, setPaneLogging, type Pane } from './sshStore';
 import { themeById } from './terminalThemes';
+import { replayAndWire } from './terminalReplay';
 import { simpleKeyAction, pastedLines, commandBoxPayload } from './terminalKeys';
 import { Modal } from './ui';
 
@@ -116,7 +117,7 @@ export default function TerminalPane({ tabId, pane, themeId, focused, broadcastT
       if (!box.current) return null;
       const st = settingsRef.current;
       const xt = new Terminal({
-        fontFamily: `"${st.fontFamily}", "Geist Mono Variable", "Cascadia Mono", Consolas, monospace`,
+        fontFamily: `"${st.fontFamily}", "Red Hat Mono Variable", "Cascadia Mono", Consolas, monospace`,
         fontSize: st.fontSize,
         lineHeight: st.lineHeight,
         cursorBlink: st.cursorBlink,
@@ -138,10 +139,9 @@ export default function TerminalPane({ tabId, pane, themeId, focused, broadcastT
       try { fa.fit(); } catch { /* hidden */ }
 
       const { backlog, detach } = attachOutput(pane.sessionId, (d) => xt.write(d));
-      if (backlog) xt.write(backlog);
+      const input = replayAndWire(xt, backlog, send);
       void startSession(pane, xt.cols, xt.rows);
 
-      const input = xt.onData((d) => send(d));
       const sel = xt.onSelectionChange(() => { if (settingsRef.current.copyOnSelect) { const txt = xt.getSelection(); if (txt) void navigator.clipboard.writeText(txt); } });
       const bell = xt.onBell(() => { if (settingsRef.current.bell) beep(); });
       const boxEl = box.current;
@@ -225,7 +225,7 @@ export default function TerminalPane({ tabId, pane, themeId, focused, broadcastT
     const xt = term.current;
     if (!xt) return;
     xt.options.fontSize = Math.max(6, settings.fontSize + zoom);
-    xt.options.fontFamily = `"${settings.fontFamily}", "Geist Mono Variable", "Cascadia Mono", Consolas, monospace`;
+    xt.options.fontFamily = `"${settings.fontFamily}", "Red Hat Mono Variable", "Cascadia Mono", Consolas, monospace`;
     xt.options.lineHeight = settings.lineHeight;
     xt.options.cursorStyle = settings.cursorStyle;
     xt.options.cursorBlink = settings.cursorBlink;

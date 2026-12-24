@@ -85,7 +85,7 @@ const dict: Record<string, string> = {
   "netx.create": "Create",
   "netx.stateTitle": "Current network stack state (read-only)",
   "netx.default": "default",
-  "netx.elsewhere": "Nagle (per-adapter TcpAckFrequency/TCPNoDelay), Energy-Efficient Ethernet, RSS/RSC, timestamps/autotuning and NetworkThrottlingIndex/SystemResponsiveness already exist, with restore, in the System Optimizer (items \"Network: per-adapter TCP NoDelay/AckFrequency, EEE off, QoS\", \"TCP stack: RSC off, RSS on, timestamps off\" and \"Multimedia priority for games (MMCSS)\"). Flushing DNS and resetting Winsock are in the Diagnostics tab.",
+  "netx.elsewhere": "Nagle (per-adapter TcpAckFrequency/TCPNoDelay), Energy-Efficient Ethernet, RSS/RSC and NetworkThrottlingIndex/SystemResponsiveness already exist, with restore, in the System Optimizer (items \"Network: per-adapter TCP NoDelay/AckFrequency, EEE off, QoS\", \"TCP stack: RSC off, RSS on\" and \"Multimedia priority for games (MMCSS)\"). Flushing DNS and resetting Winsock are in the Diagnostics tab.",
   "netx.tab.live": "Live monitor",
   "netx.tab.route": "Route & MTU",
   "netx.tab.bloat": "Bufferbloat",

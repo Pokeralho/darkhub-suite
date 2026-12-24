@@ -350,10 +350,8 @@ const dict: Record<string, string> = {
   "driver.adapters": "Display adapters",
   "common.dismiss": "Dismiss",
   "youtube.retry": "Try again",
-  "youtube.cancelDownload": "Stop / Cancel",
-  "youtube.cancelled": "Download cancelled by the user.",
-  "youtube.cancelNotRunning": "Nothing to stop yet: the download is still being prepared.",
-  "youtube.failed": "Download failed.",
+  "youtube.cancelDownload": "Cancel",
+  "youtube.cancelled": "Download canceled.",
   "ocr.language": "Language",
   "ocr.preprocess": "Contrast filter",
   "ocr.removeImage": "Remove image",
@@ -770,7 +768,9 @@ const dict: Record<string, string> = {
   "dashboard.dpcRate": "DPCs per second",
   "monitor.temps.gpuNoSensor": "Turn on advanced sensors",
   "darkos.tamper.step": "Windows needs one manual step: open Windows Security > Virus & threat protection > Manage settings, turn Tamper Protection off, then apply again.",
-  "darkos.tamper.open": "Open Windows Security"
+  "darkos.tamper.open": "Open Windows Security",
+  "optimizer.audit.tweak.tweak:globalTimer.title": "Global timer (Windows 11)",
+  "optimizer.audit.tweak.tweak:globalTimer.desc": "Since Windows 10 2004, the timer resolution a program requests applies only to that program. This setting brings back the old behavior: any program's request applies to the whole system, so the 0.5 ms timer of Ultra mode reaches the game. Requires a restart, raises idle power use and does not guarantee more FPS."
 };
 
 export default dict;

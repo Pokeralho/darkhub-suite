@@ -3,6 +3,10 @@ name = "darkhub_gpubench"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "gpubench_core"
+path = "src/lib.rs"
+
 [[bin]]
 name = "DarkHub_GpuBench"
 path = "src/main.rs"

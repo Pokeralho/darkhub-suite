@@ -8,22 +8,27 @@ const api = () => window.darkhub?.powershell;
 const MAX_OUTPUT = 400000;
 type Line = { type: 'stdout' | 'stderr' | 'info'; text: string };
 
+// The tab unmounts when the user goes elsewhere: the script being written waits here (memory only).
+const draft = { script: 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, Id, CPU', elevated: false, name: '', snippetId: null as string | null };
+
 /** Free-form script runner: live output, stop, elevated option, and named snippets stored in userData. */
 export default function CustomScriptRunner() {
   const { t } = useI18n();
-  const [script, setScript] = useState('Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, Id, CPU');
-  const [elevated, setElevated] = useState(false);
+  const [script, setScript] = useState(draft.script);
+  const [elevated, setElevated] = useState(draft.elevated);
   const [running, setRunning] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
   const [output, setOutput] = useState<Line[]>([]);
   const [confirmRun, setConfirmRun] = useState(false);
   const [snippets, setSnippets] = useState<PsSnippet[]>([]);
-  const [snippetId, setSnippetId] = useState<string | null>(null);
-  const [name, setName] = useState('');
+  const [snippetId, setSnippetId] = useState<string | null>(draft.snippetId);
+  const [name, setName] = useState(draft.name);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [toDelete, setToDelete] = useState<PsSnippet | null>(null);
   const runIdRef = useRef<string | null>(null);
   const outRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => { Object.assign(draft, { script, elevated, name, snippetId }); }, [script, elevated, name, snippetId]);
 
   const push = useCallback((l: Line) => {
     setOutput((cur) => {
@@ -132,7 +137,7 @@ export default function CustomScriptRunner() {
             spellCheck={false} value={script} onChange={(e) => setScript(e.target.value)} disabled={running}
             aria-label={t('psx.custom.editor', 'Script PowerShell')} placeholder="Get-ChildItem $env:TEMP | Measure-Object"
             onKeyDown={(e) => {
-              if (e.key === 'Tab') {
+              if (e.key === 'Tab' && !e.shiftKey) {
                 e.preventDefault();
                 const el = e.currentTarget; const s = el.selectionStart; const end = el.selectionEnd;
                 const next = script.slice(0, s) + '  ' + script.slice(end);

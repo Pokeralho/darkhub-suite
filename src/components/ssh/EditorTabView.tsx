@@ -11,11 +11,11 @@ import { Save, RefreshCw, Loader2, Search, AlertTriangle, Lock, Unlock, Hash } f
 import { useI18n } from '../../i18n/I18nProvider';
 import type { SshTextFile } from '../../global';
 import { Modal, errText, fmtBytes, fmtDate } from './ui';
-import { setEditorDirty, type EditorTab } from './sshStore';
+import { setEditorDirty, getEditorDraft, keepEditorDraft, dropEditorDraft, type EditorTab } from './sshStore';
 
-const frost = EditorView.theme({
+const editorTheme = EditorView.theme({
   '&': { height: '100%', fontSize: '13px', backgroundColor: '#0b0c0f' },
-  '.cm-scroller': { fontFamily: '"Geist Mono Variable", "Cascadia Mono", Consolas, monospace', lineHeight: '1.5' },
+  '.cm-scroller': { fontFamily: '"Red Hat Mono Variable", "Cascadia Mono", Consolas, monospace', lineHeight: '1.5' },
   '.cm-gutters': { backgroundColor: '#0b0c0f', borderRight: '1px solid #1c1f24' },
   '.cm-activeLine': { backgroundColor: '#ffffff08' },
   '.cm-activeLineGutter': { backgroundColor: '#ffffff0a' },
@@ -53,17 +53,23 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error' | 'binary' | 'large'>('loading');
   const [err, setErr] = useState('');
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [wrap, setWrap] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [eol, setEol] = useState<'lf' | 'crlf'>('lf');
+  // latest values for the unmount cleanup and the editor's listener, which are created once
+  const eolRef = useRef(eol);
+  eolRef.current = eol;
+  const roRef = useRef(readOnly);
+  roRef.current = readOnly;
   const [cursor, setCursor] = useState({ line: 1, col: 1, lines: 1, sel: 0 });
   const [conflict, setConflict] = useState<{ deleted?: boolean } | null>(null);
   const [langName, setLangName] = useState('');
   const saveRef = useRef<(force?: boolean) => void>(() => {});
 
-  const markDirty = useCallback((d: boolean) => { setDirty(d); setEditorDirty(tab.id, d); }, [tab.id]);
+  const markDirty = useCallback((d: boolean) => { dirtyRef.current = d; setDirty(d); setEditorDirty(tab.id, d); }, [tab.id]);
 
   const load = useCallback(async (force = false) => {
     setPhase('loading'); setErr(''); setNote(null);
@@ -77,12 +83,15 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
     saved.current = r.content;
     setFile(r);
     setEol(r.eol);
-    setReadOnly(r.readOnly);
+    eolRef.current = r.eol;
+    // forced open = a binary file shown as text: saving it could corrupt it, so it stays read-only
+    const ro = r.readOnly || force;
+    setReadOnly(ro);
     setPhase('ready');
     markDirty(false);
     const v = view.current;
     if (v) {
-      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: r.content }, effects: comp.current.ro.reconfigure(EditorState.readOnly.of(r.readOnly)) });
+      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: r.content }, effects: comp.current.ro.reconfigure(EditorState.readOnly.of(ro)) });
     }
   }, [tab.sftpId, tab.side, tab.path, markDirty]);
 
@@ -90,10 +99,11 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
   useEffect(() => {
     if (!host.current) return;
     const c = comp.current;
+    const draft = getEditorDraft(tab.id);
     const v = new EditorView({
       parent: host.current,
       state: EditorState.create({
-        doc: '',
+        doc: draft?.content ?? '',
         extensions: [
           basicSetup,
           keymap.of([
@@ -102,13 +112,13 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
             { key: 'Mod-g', preventDefault: true, run: gotoLine }
           ]),
           oneDark,
-          frost,
+          editorTheme,
           c.lang.of([]),
           c.wrap.of([]),
-          c.ro.of(EditorState.readOnly.of(false)),
+          c.ro.of(EditorState.readOnly.of(draft?.readOnly ?? false)),
           c.indent.of(indentUnit.of('  ')),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged) markDirty(u.state.doc.toString() !== saved.current);
+            if (u.docChanged) markDirty(u.state.doc.toString() !== saved.current || (meta.current !== null && eolRef.current !== meta.current.eol));
             if (u.docChanged || u.selectionSet) {
               const pos = u.state.selection.main;
               const line = u.state.doc.lineAt(pos.head);
@@ -119,12 +129,29 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
       })
     });
     view.current = v;
-    void load();
+    if (draft) {
+      // back from another screen: carry on with the unsaved text; saving still checks the file on the server for changes
+      meta.current = draft.meta;
+      saved.current = draft.saved;
+      eolRef.current = draft.eol;
+      roRef.current = draft.readOnly;
+      setFile(draft.meta);
+      setEol(draft.eol);
+      setReadOnly(draft.readOnly);
+      setCursor({ line: 1, col: 1, lines: v.state.doc.lines, sel: 0 });
+      setPhase('ready');
+      markDirty(true);
+    } else void load();
     // syntax highlighting loads lazily per language
     const lang = languageFor(tab.title);
     setLangName(lang?.name ?? t('ssh.ed.plain', 'Texto'));
     if (lang) void lang.load().then((support) => { if (view.current === v) v.dispatch({ effects: c.lang.reconfigure(support) }); }).catch(() => {});
-    return () => { v.destroy(); view.current = null; };
+    return () => {
+      if (dirtyRef.current && meta.current) keepEditorDraft(tab.id, { content: v.state.doc.toString(), saved: saved.current, meta: meta.current, eol: eolRef.current, readOnly: roRef.current });
+      else dropEditorDraft(tab.id);
+      v.destroy();
+      view.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -151,7 +178,12 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
     meta.current = { ...m, mtimeMs: r.mtimeMs, size: r.size, eol };
     setFile(meta.current);
     saved.current = content;
-    markDirty(false);
+    // typed while the save was running: still unsaved
+    const stillDirty = v.state.doc.toString() !== content;
+    const kept = getEditorDraft(tab.id);
+    // the user left this screen before the save finished: the kept text must not look unsaved or in conflict
+    if (kept && view.current !== v) { if (stillDirty) keepEditorDraft(tab.id, { ...kept, saved: content, meta: meta.current }); else dropEditorDraft(tab.id); }
+    markDirty(stillDirty);
     setNote({ ok: true, text: t('ssh.ed.saved', 'Salvo às {t}.').replace('{t}', new Date().toLocaleTimeString()) });
   }, [tab.sftpId, tab.side, tab.path, eol, saving, markDirty, t]);
   saveRef.current = (force?: boolean) => { void save(force); };
@@ -161,7 +193,7 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
     void load();
   };
 
-  const changeEol = (v: 'lf' | 'crlf') => { setEol(v); markDirty(true); };
+  const changeEol = (v: 'lf' | 'crlf') => { setEol(v); markDirty(v !== meta.current?.eol || view.current?.state.doc.toString() !== saved.current); };
 
   return (
     <div className={`${visible ? 'flex' : 'hidden'} flex-col h-full min-h-0 rounded-xl border border-zinc-800/80 overflow-hidden`}>
@@ -188,7 +220,7 @@ export default function EditorTabView({ tab, visible }: { tab: EditorTab; visibl
               <AlertTriangle size={20} className="mx-auto text-amber-300" />
               <p className="text-[13px] text-zinc-300">{phase === 'binary' ? t('ssh.ed.binary', 'Este arquivo parece binário. Abrir como texto pode corrompê-lo ao salvar.') : phase === 'large' ? t('ssh.ed.large', 'Arquivo grande demais para o editor (limite 10 MB). Use "Editar no app do Windows" ou baixe o arquivo.') : err}</p>
               <div className="flex justify-center gap-2">
-                {phase === 'binary' ? <button type="button" className="dh-btn" onClick={() => { setReadOnly(true); void load(true); }}>{t('ssh.ed.openAnyway', 'Abrir somente leitura')}</button> : null}
+                {phase === 'binary' ? <button type="button" className="dh-btn" onClick={() => { void load(true); }}>{t('ssh.ed.openAnyway', 'Abrir somente leitura')}</button> : null}
                 {phase === 'error' ? <button type="button" className="dh-btn" onClick={() => load()}>{t('ssh.retry', 'Tentar de novo')}</button> : null}
               </div>
             </div>
