@@ -24,15 +24,21 @@ pub struct Step {
 const REPO: &str = "https://github.com/Pokeralho/darkhub-suite/releases/";
 const MAX: u64 = 1 << 30;
 
-fn number(v: &str) -> Option<[u32; 3]> {
+/// `1.0.0-alpha.2` comes before `1.0.0`.
+fn number(v: &str) -> Option<[u32; 4]> {
+    let (v, alpha) = match v.split_once("-alpha.") {
+        Some((v, n)) => (v, n.parse().ok()?),
+        None => (v, u32::MAX),
+    };
     let mut p = v.split('.').map(|n| n.parse().ok());
-    let r = [p.next()??, p.next()??, p.next()??];
+    let r = [p.next()??, p.next()??, p.next()??, alpha];
     p.next().is_none().then_some(r)
 }
 
-/// The newest release that carries `DarkHub-Setup-x.y.z.exe` with its SHA-256, when it is newer than `now`.
+/// The newest release that carries `DarkHub-Setup-x.y.z.exe` with its SHA-256, when it is newer than `now`. Test versions are
+/// offered only to who already has one.
 fn newest(list: &Value, now: &str) -> Option<New> {
-    list.as_array()?.iter().filter(|r| r["draft"] != true && r["prerelease"] != true).filter_map(|r| {
+    list.as_array()?.iter().filter(|r| r["draft"] != true && (r["prerelease"] != true || now.contains('-'))).filter_map(|r| {
         let page = r["html_url"].as_str().filter(|u| u.starts_with(REPO))?;
         r["assets"].as_array()?.iter().find_map(|a| {
             let v = a["name"].as_str()?.strip_prefix("DarkHub-Setup-")?.strip_suffix(".exe")?;
@@ -119,6 +125,10 @@ mod tests {
         evil["assets"][0]["browser_download_url"] = "https://example.com/x.exe".into();
         let l = Value::Array(vec![r("0.9.7", false), r("1.10.0", false), r("1.9.1", false), r("9.0.0", true), bad, evil]);
         assert_eq!(newest(&l, "1.9.1").unwrap().version, "1.10.0");
+        let l2 = Value::Array(vec![r("1.0.0-alpha.2", true), r("1.0.0-alpha.10", true)]);
+        assert_eq!(newest(&l2, "1.0.0-alpha.2").unwrap().version, "1.0.0-alpha.10");
+        assert!(newest(&l2, "0.9.7").is_none() && newest(&l2, "1.0.0").is_none());
+        assert_eq!(newest(&Value::Array(vec![r("1.0.0", false), r("1.0.0-alpha.3", true)]), "1.0.0-alpha.3").unwrap().version, "1.0.0");
         assert!(newest(&l, "1.10.0").is_none() && newest(&Value::Null, "0.1.0").is_none());
     }
     #[test]
