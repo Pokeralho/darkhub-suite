@@ -9,7 +9,7 @@ Push-Location $PSScriptRoot
 try {
   cargo build --release -p darkhub
   if ($LASTEXITCODE) { throw 'cargo build failed' }
-  $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\d.]+)"').Groups[1].Value
+  $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\w.-]+)"').Groups[1].Value
   $stage = Join-Path $PSScriptRoot 'dist\DarkHub'
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   $res = New-Item -ItemType Directory -Force (Join-Path $stage 'resources')

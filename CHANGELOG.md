@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.1] - 2026-12-24
+
+Test version of the native edition. The Electron edition does not offer it as an update.
+
 ### Added
 - **Anteiku** in the DarkHub services: the hosting of Discord bots (console, files, backups, GitHub, plans) inside the
   app, with a sign-in of its own. Payment opens in the browser.
