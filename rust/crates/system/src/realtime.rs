@@ -2,11 +2,11 @@
 //! arrive in the watched folders.
 use crate::{clam, feeds, memory, quarantine};
 use dh_core::settings;
-use eframe::egui::Context;
+use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -60,6 +60,8 @@ impl Default for Protection {
 pub struct Config {
     pub optimizer: Optimizer,
     pub protection: Protection,
+    /// What was on (protection, optimizer) when both were switched off together.
+    paused: (bool, bool),
 }
 
 /// `name.exe`, when a rule may use it: not a part of Windows and not DarkHub.
@@ -72,6 +74,22 @@ pub fn rule_name(raw: &str) -> Option<String> {
 }
 
 impl Config {
+    /// The options as they were typed. The switch is another control, and may have changed meanwhile.
+    pub fn options(&mut self, n: Optimizer) {
+        self.optimizer = Optimizer { enabled: self.optimizer.enabled, ..n };
+    }
+
+    /// All but the check of files, which may need a download first. True: turn it on too.
+    fn turn_all(&mut self, on: bool) -> bool {
+        if on {
+            self.optimizer.enabled |= self.paused.1;
+            return self.paused.0 || !self.paused.1;
+        }
+        self.paused = (self.protection.enabled, self.optimizer.enabled);
+        (self.protection.enabled, self.optimizer.enabled) = (false, false);
+        false
+    }
+
     fn clean(mut self) -> Self {
         let o = &mut self.optimizer;
         o.memory_threshold_pct = o.memory_threshold_pct.clamp(5, 40);
@@ -94,6 +112,30 @@ impl Config {
     }
 }
 
+/// What the check of files can do as it is now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Guard {
+    Off,
+    /// On, with nothing to compare a file with.
+    Blind,
+    /// On, with no folder to watch.
+    Nowhere,
+    On,
+}
+/// `known`: bad files in the lists that are on.
+pub fn guard(p: &Protection, known: usize, clam: bool) -> Guard {
+    match () {
+        () if !p.enabled => Guard::Off,
+        () if known == 0 && !clam => Guard::Blind,
+        () if p.folders.is_empty() => Guard::Nowhere,
+        () => Guard::On,
+    }
+}
+/// ClamAV is wanted, installed, and has its list of viruses.
+pub fn clam_ready(p: &Protection) -> bool {
+    p.clamav && clam::installed() && clam::database().is_some()
+}
+
 /// The Electron edition's choices, switched off: it may still be running, and nothing acts before being turned on here.
 fn import(old: &[u8]) -> Config {
     let mut c = serde_json::from_slice::<Config>(old).unwrap_or_default();
@@ -112,6 +154,10 @@ fn known(id: &windows::core::GUID) -> Option<String> {
     }
 }
 
+fn usual_folders() -> Vec<String> {
+    [FOLDERID_Downloads, FOLDERID_Desktop].iter().filter_map(known).collect()
+}
+
 fn load() -> Config {
     if settings::data_dir().join("realtime.json").is_file() {
         return settings::load::<Config>("realtime").clean();
@@ -119,7 +165,7 @@ fn load() -> Config {
     let old = settings::electron_dir().join("realtime.json");
     let mut c = import(&std::fs::read(old).unwrap_or_default());
     if c.protection.folders.is_empty() {
-        c.protection.folders = [FOLDERID_Downloads, FOLDERID_Desktop].iter().filter_map(known).collect();
+        c.protection.folders = usual_folders();
     }
     c.clean()
 }
@@ -130,11 +176,6 @@ pub struct Event {
     pub at: i64,
     pub kind: String,
     pub vars: Vec<(String, String)>,
-}
-impl Event {
-    pub fn bad(&self) -> bool {
-        matches!(self.kind.as_str(), "detected" | "quarantined" | "clamFail" | "clamStale")
-    }
 }
 
 struct Pending {
@@ -154,7 +195,18 @@ pub struct Counters {
     pub detections: AtomicU64,
 }
 
+/// What stops the check of files from doing its work.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Problem {
+    /// This folder cannot be watched, and why.
+    Folder(String, String),
+    /// A threat that could not be isolated.
+    File(String, String),
+    Clam(String),
+}
+
 pub struct Engine {
+    /// Held only for moments: the window reads it on every frame.
     config: Mutex<Config>,
     pub log: Mutex<VecDeque<Event>>,
     pub count: Counters,
@@ -163,7 +215,9 @@ pub struct Engine {
     watch: AtomicU64,
     pub setup: AtomicBool,
     started: AtomicBool,
-    pub problem: Mutex<String>,
+    pub problem: Mutex<Option<Problem>>,
+    /// Is there something to compare files with? 0: nobody looked yet, 1: no, 2: yes.
+    able: AtomicU8,
     /// Programs whose priority was lowered: process, when it started, what it had, name.
     lowered: Mutex<Vec<(u32, u64, th::PROCESS_CREATION_FLAGS, String)>>,
 }
@@ -182,6 +236,7 @@ pub static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
         setup: AtomicBool::new(false),
         started: AtomicBool::new(false),
         problem: Mutex::default(),
+        able: AtomicU8::new(0),
         lowered: Mutex::default(),
     })
 });
@@ -201,18 +256,54 @@ impl Engine {
         lock(&self.config).clone()
     }
 
-    pub fn set(&self, f: impl FnOnce(&mut Config)) -> Result<(), String> {
+    /// Counts at once; the file is written on another thread, because the window calls this.
+    pub fn set(&self, f: impl FnOnce(&mut Config)) {
         let mut c = lock(&self.config);
         let old = (c.protection.enabled, c.protection.folders.clone());
         let mut n = c.clone();
         f(&mut n);
-        let n = n.clean();
-        settings::save("realtime", &n).map_err(|e| e.to_string())?;
-        if old != (n.protection.enabled, n.protection.folders.clone()) {
+        *c = n.clean();
+        if old != (c.protection.enabled, c.protection.folders.clone()) {
             self.watch.fetch_add(1, Relaxed);
         }
-        *c = n;
+        settings::save_later("realtime", &*c);
+    }
+
+    /// The check of files, with something to compare them with and somewhere to look. May download: never from the window.
+    pub fn turn_on(&self) -> Result<(), String> {
+        if feeds::known() == 0 && !clam_ready(&self.config().protection) {
+            feeds::use_hashes()?;
+        }
+        self.set(|c| {
+            c.protection.enabled = true;
+            if c.protection.folders.is_empty() {
+                c.protection.folders = usual_folders();
+            }
+        });
+        self.look();
         Ok(())
+    }
+
+    /// How the check of files is, for every page and frame. `None`: on, and nobody looked yet if it has lists.
+    pub fn guard(&self) -> Option<Guard> {
+        let c = lock(&self.config);
+        match self.able.load(Relaxed) {
+            0 if c.protection.enabled => None,
+            n => Some(guard(&c.protection, usize::from(n == 2), false)),
+        }
+    }
+    /// Looks at the lists on the disk for `guard`: never from the window.
+    pub fn look(&self) -> usize {
+        let known = feeds::known();
+        self.able.store(if known > 0 || clam_ready(&self.config().protection) { 2 } else { 1 }, Relaxed);
+        known
+    }
+
+    /// Both off, or on again as they were; without a "before", the protection. May download: never from the window.
+    pub fn turn_all(&self, on: bool) -> Result<(), String> {
+        let mut files = false;
+        self.set(|c| files = c.turn_all(on));
+        if files { self.turn_on() } else { Ok(()) }
     }
 
     pub fn event(&self, kind: &'static str, vars: Vec<(&'static str, String)>) {
@@ -225,7 +316,7 @@ impl Engine {
     /// The history survives closing DarkHub.
     fn keep(&self, l: &VecDeque<Event>) {
         if self.started.load(Relaxed) {
-            let _ = settings::save("realtime-log", l); // a lost line of history is not worth an error
+            settings::save_later("realtime-log", l);
         }
     }
 
@@ -250,7 +341,7 @@ impl Engine {
     }
 
     /// False when it was trusted already.
-    pub fn trust(&self, hash: &str, file: &str) -> Result<bool, String> {
+    pub fn trust(&self, hash: &str, file: &str) -> bool {
         let mut new = false;
         self.set(|c| {
             let p = &mut c.protection;
@@ -259,12 +350,12 @@ impl Engine {
                 p.allow_hashes.push(hash.into());
             }
             p.trusted_names.insert(hash.into(), file.into());
-        })?;
-        Ok(new)
+        });
+        new
     }
 
-    pub fn distrust(&self, hash: &str) -> Result<(), String> {
-        self.set(|c| c.protection.allow_hashes.retain(|h| h != hash))
+    pub fn distrust(&self, hash: &str) {
+        self.set(|c| c.protection.allow_hashes.retain(|h| h != hash));
     }
 
     /// Two threads for as long as DarkHub is open. They sleep unless something is turned on.
@@ -275,7 +366,10 @@ impl Engine {
         let (e, c) = (self.clone(), ctx.clone());
         std::thread::spawn(move || e.optimize(&c));
         let (e, c) = (self.clone(), ctx.clone());
-        std::thread::spawn(move || e.protect(&c));
+        std::thread::spawn(move || {
+            e.look();
+            e.protect(&c);
+        });
     }
 
     fn optimize(&self, ctx: &Context) {
@@ -302,7 +396,7 @@ impl Engine {
                     self.count.trims.fetch_add(1, Relaxed);
                     self.count.freed.fetch_add(freed, Relaxed);
                     self.event("trim", vec![("mb", (freed >> 20).to_string()), ("n", r.processes.to_string()), ("pct", (a * 100 / t).to_string())]);
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 }
             }
             if Instant::now() >= next_rules {
@@ -335,7 +429,7 @@ impl Engine {
                     if done {
                         self.count.rules.fetch_add(1, Relaxed);
                         self.event(if close { "closed" } else { "lowered" }, vec![("name", name)]);
-                        ctx.request_repaint();
+                        ctx.request_repaint_of(ViewportId::ROOT);
                     }
                 }
             }
@@ -356,12 +450,19 @@ impl Engine {
             let g = self.watch.load(Relaxed);
             if g != generation {
                 generation = g;
-                lock(&self.problem).clear();
+                *lock(&self.problem) = None;
                 for f in c.folders.iter().filter(|_| c.enabled) {
                     let (e, f) = (self.clone(), f.clone());
                     std::thread::spawn(move || {
-                        if let Err(x) = watch(&e, Path::new(&f), g) {
-                            *lock(&e.problem) = format!("{f}: {x}");
+                        while let Err(x) = watch(&e, Path::new(&f), g) {
+                            *lock(&e.problem) = Some(Problem::Folder(f.clone(), x));
+                            // a disk that was unplugged may come back
+                            for _ in 0..10 {
+                                std::thread::sleep(Duration::from_millis(500));
+                                if e.watch.load(Relaxed) != g {
+                                    return;
+                                }
+                            }
                         }
                     });
                 }
@@ -386,9 +487,14 @@ impl Engine {
             if stamp != Some(now) {
                 stamp = Some(now);
                 hashes = feeds::hashes();
+                self.look();
             }
             for (path, manual) in ready {
-                let Ok(m) = std::fs::metadata(&path) else { continue };
+                let unread = |e: &Self| if manual { e.event("scanUnread", vec![("f", path.display().to_string())]) };
+                let Ok(m) = std::fs::metadata(&path) else {
+                    unread(self);
+                    continue;
+                };
                 let key = (m.len(), m.modified().ok());
                 if !manual && cache.get(&path) == Some(&key) {
                     continue;
@@ -400,7 +506,10 @@ impl Engine {
                     }
                     continue;
                 }
-                let Ok(h) = dh_core::web::sha256_file(&path) else { continue };
+                let Ok(h) = dh_core::web::sha256_file(&path) else {
+                    unread(self);
+                    continue;
+                };
                 if cache.len() > 4000 {
                     cache.clear();
                 }
@@ -411,7 +520,7 @@ impl Engine {
                         self.event("scanTrusted", vec![("f", name)]);
                     }
                 } else if let Some(d) = hashes.get(&h) {
-                    self.threat(&c, &path, "hash", d);
+                    self.threat(&c, &path, &h, "hash", d);
                 } else if c.clamav && clam::installed() && clam::database().is_some() {
                     if waiting.is_empty() {
                         since = Instant::now();
@@ -420,17 +529,17 @@ impl Engine {
                 } else if manual {
                     self.event(if feeds::known() == 0 { "scanNoLists" } else { "scanHashOnly" }, vec![("f", name)]);
                 }
-                ctx.request_repaint();
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
             // loading the database takes longer than checking: files go in groups
             if !waiting.is_empty() && (waiting.len() >= 32 || since.elapsed() > Duration::from_secs(4)) {
                 let files: Vec<PathBuf> = waiting.iter().map(|w| w.0.clone()).collect();
                 match clam::scan(&files, &AtomicBool::new(false)) {
                     Ok(found) => {
-                        lock(&self.problem).clear();
-                        for (p, manual, _) in &waiting {
+                        lock(&self.problem).take_if(|p| matches!(p, Problem::Clam(_)));
+                        for (p, manual, h) in &waiting {
                             if let Some(d) = found.get(&p.display().to_string().to_lowercase()) {
-                                self.threat(&c, p, "ClamAV", d);
+                                self.threat(&c, p, h, "ClamAV", d);
                             } else if *manual {
                                 self.event("scanClean", vec![("f", p.display().to_string())]);
                             }
@@ -438,19 +547,19 @@ impl Engine {
                     }
                     Err(e) => {
                         waiting.iter().filter(|w| w.1).for_each(|w| self.event("scanHashOnly", vec![("f", w.0.display().to_string())]));
-                        *lock(&self.problem) = format!("ClamAV: {e}");
+                        *lock(&self.problem) = Some(Problem::Clam(e));
                     }
                 }
                 waiting.clear();
-                ctx.request_repaint();
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
         }
     }
 
-    fn threat(&self, c: &Protection, path: &Path, engine: &str, detection: &str) {
+    fn threat(&self, c: &Protection, path: &Path, hash: &str, engine: &str, detection: &str) {
         self.count.detections.fetch_add(1, Relaxed);
-        let vars = vec![("d", detection.to_string()), ("f", path.display().to_string())];
-        let t = dh_core::i18n::I18n::new(settings::load::<settings::Settings>("settings").lang());
+        let vars = vec![("d", detection.to_string()), ("f", path.display().to_string()), ("h", hash.to_string())];
+        let t = dh_core::i18n::I18n::new(settings::lang());
         // the file is about to leave its folder, maybe with DarkHub's window hidden: say so
         let tell = |done: bool| {
             let what = if done { t.tx("foi para a quarentena do DarkHub.", "went to DarkHub's quarantine.") } else { t.tx("continua na pasta. Abra Tempo real para isolar.", "is still in its folder. Open Real time to isolate it.") };
@@ -460,7 +569,7 @@ impl Engine {
             tell(false);
             return self.event("detected", vars);
         }
-        match quarantine::add(&quarantine::dir(), path, engine, detection) {
+        match quarantine::add(path, engine, detection) {
             Ok(_) => {
                 tell(true);
                 self.event("quarantined", vars);
@@ -468,7 +577,7 @@ impl Engine {
             Err(e) => {
                 tell(false);
                 self.event("detected", vars);
-                *lock(&self.problem) = format!("{}: {e}", path.display());
+                *lock(&self.problem) = Some(Problem::File(path.display().to_string(), e));
             }
         }
     }
@@ -476,7 +585,9 @@ impl Engine {
     /// Files whose size stopped changing: a download is only checked when it is complete.
     fn settled(&self, enabled: bool) -> Vec<(PathBuf, bool)> {
         let mut out = vec![];
-        lock(&self.pending).retain(|p, w| {
+        // looked at without the lock: the window adds files to it, and a disk may take long to answer
+        let mut all = std::mem::take(&mut *lock(&self.pending));
+        all.retain(|p, w| {
             if !enabled && !w.manual {
                 return false;
             }
@@ -500,6 +611,10 @@ impl Engine {
             out.push((p.clone(), w.manual));
             false
         });
+        let mut now = lock(&self.pending);
+        for (p, w) in all {
+            now.entry(p).or_insert(w); // asked for again meanwhile: that one counts
+        }
         out
     }
 }
@@ -568,6 +683,7 @@ fn watch(e: &Engine, dir: &Path, generation: u64) -> Result<(), String> {
                     break Err(x.message());
                 }
             }
+            lock(&e.problem).take_if(|p| matches!(p, Problem::Folder(f, _) if Path::new(f) == dir));
             while th::WaitForSingleObject(ev, 500) != WAIT_OBJECT_0 {
                 if e.watch.load(Relaxed) != generation {
                     let _ = CancelIoEx(h, Some(&o)); // the buffer belongs to Windows until the wait below returns
@@ -654,7 +770,7 @@ mod tests {
     fn engine(c: Config) -> Arc<Engine> {
         Arc::new(Engine {
             config: Mutex::new(c), log: Mutex::default(), count: Counters::default(), pending: Mutex::default(), watch: AtomicU64::new(0), setup: AtomicBool::new(false), started: AtomicBool::new(false),
-            problem: Mutex::default(), lowered: Mutex::default(),
+            problem: Mutex::default(), able: AtomicU8::new(0), lowered: Mutex::default(),
         })
     }
     #[test]
@@ -674,6 +790,47 @@ mod tests {
         assert_eq!(lock(&e.log)[0].kind, "quarantined");
     }
     #[test]
+    fn it_only_guards_with_something_to_compare_and_somewhere_to_look() {
+        let p = |enabled, folders: &[&str]| Protection { enabled, folders: folders.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        assert_eq!(guard(&p(false, &["C:\\a"]), 9, true), Guard::Off);
+        assert_eq!(guard(&p(true, &["C:\\a"]), 0, false), Guard::Blind);
+        assert_eq!((guard(&p(true, &["C:\\a"]), 9, false), guard(&p(true, &["C:\\a"]), 0, true)), (Guard::On, Guard::On));
+        assert_eq!(guard(&p(true, &[]), 9, false), Guard::Nowhere);
+        assert!(usual_folders().iter().all(|f| Path::new(f).is_absolute()));
+    }
+    /// While a disk answers slowly the window can still ask for more files.
+    #[test]
+    fn files_asked_for_again_are_not_lost() {
+        let e = engine(Config::default());
+        let f = std::env::temp_dir().join(format!("dh-settled-{}.bin", std::process::id()));
+        std::fs::write(&f, "x").unwrap();
+        e.check(vec![f.clone(), "C:\\dh-does-not-exist.bin".into()]);
+        assert!(e.settled(false).is_empty(), "first the size, then the file");
+        assert_eq!(e.settled(false), [(f.clone(), true)]);
+        assert!(e.settled(false).is_empty() && lock(&e.pending).is_empty());
+        std::fs::remove_file(f).unwrap();
+    }
+    #[test]
+    fn one_switch_for_both_brings_back_what_was_on() {
+        let e = engine(Config { protection: Protection { enabled: true, folders: vec!["C:\\a".into()], ..Default::default() }, ..Default::default() });
+        assert_eq!(e.guard(), None, "nobody looked yet");
+        e.able.store(1, Relaxed);
+        assert_eq!(e.guard(), Some(Guard::Blind));
+        // only the optimizer was on: turning on again downloads nothing
+        for (files, optimizer) in [(false, true), (true, false), (true, true)] {
+            let mut c = Config::default();
+            (c.protection.enabled, c.optimizer.enabled) = (files, optimizer);
+            assert!(!c.turn_all(false) && !c.protection.enabled && !c.optimizer.enabled);
+            assert_eq!((c.turn_all(true), c.optimizer.enabled), (files, optimizer));
+        }
+        assert!(Config::default().turn_all(true), "nothing was on before: the check of files");
+    }
+    #[test]
+    fn a_folder_that_is_gone_is_said() {
+        let e = engine(Config::default());
+        assert!(watch(&e, Path::new("C:\\dh-does-not-exist"), 0).is_err());
+    }
+    #[test]
     fn import_keeps_choices_but_starts_nothing() {
         let c = import(br#"{"optimizer":{"enabled":true,"cooldownMin":7},"protection":{"enabled":true,"clamav":true}}"#);
         assert!(!c.optimizer.enabled && !c.protection.enabled && c.optimizer.cooldown_min == 7 && c.protection.clamav);
@@ -687,6 +844,10 @@ mod tests {
         assert_eq!(c.optimizer.rules, [Rule { name: "OneDrive.exe".into(), action: "lower".into() }]);
         assert_eq!(c.protection.folders, ["C:\\Users"]);
         assert!(rule_name("DarkHub Suite.exe").is_none() && rule_name("explorer").is_none() && rule_name("").is_none());
+        // options that were being typed do not undo the switch
+        let mut now = Config { optimizer: Optimizer { enabled: false, ..c.optimizer.clone() }, ..Default::default() };
+        now.options(Optimizer { enabled: true, min_process_mb: 300, ..Default::default() });
+        assert!(!now.optimizer.enabled && now.optimizer.min_process_mb == 300);
         let mut o = c.optimizer;
         o.rules = vec![Rule { name: "Widgets.exe".into(), action: "close".into() }];
         let r = rules(&o);
@@ -723,7 +884,7 @@ mod tests {
     }
     #[test]
     fn priority_goes_down_and_comes_back() {
-        let mut c = std::process::Command::new(r"C:\Windows\System32\PING.EXE").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut c = std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new(r"C:\Windows\System32\PING.EXE"), th::NORMAL_PRIORITY_CLASS.0).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let old = lower(c.id()).unwrap();
         assert!(lower(c.id()).is_none());

@@ -4,6 +4,7 @@
 //! target once more on its own. Partition numbers are the ones Windows uses, not the engine's slots.
 use crate::disk;
 use base64::Engine;
+pub use dh_core::drive::Role;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -42,34 +43,6 @@ impl Fs {
     }
     fn max_size(self) -> Option<u64> {
         (self == Fs::Fat32).then_some(32 * GIB)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role {
-    Esp,
-    Msr,
-    Recovery,
-    Basic,
-    Dynamic,
-    Spaces,
-    Linux,
-    Extended,
-    Unknown,
-}
-impl Role {
-    pub fn id(self) -> &'static str {
-        match self {
-            Role::Esp => "esp",
-            Role::Msr => "msr",
-            Role::Recovery => "recovery",
-            Role::Basic => "basic",
-            Role::Dynamic => "dynamic",
-            Role::Spaces => "spaces",
-            Role::Linux => "linux",
-            Role::Extended => "extended",
-            Role::Unknown => "unknown",
-        }
     }
 }
 
@@ -430,30 +403,6 @@ pub fn verify(req: &Req, want: &Disk, got: &Disk) -> Vec<String> {
 
 // ---------------------------------------------------------------- reading
 
-fn role(gpt: Option<&str>, mbr: Option<u64>) -> Role {
-    if let Some(g) = gpt.filter(|g| !g.is_empty()) {
-        return match g.trim_matches(['{', '}']).to_lowercase().as_str() {
-            "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" => Role::Esp,
-            "e3c9e316-0b5c-4db8-817d-f92df00215ae" => Role::Msr,
-            "de94bba4-06d1-4d40-a16a-bfd50179d6ac" => Role::Recovery,
-            "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7" => Role::Basic,
-            "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3" | "af9b60a0-1431-4f62-bc68-3311714a69ad" => Role::Dynamic,
-            "e75caf8f-f680-4cee-afa3-b001e56efc2d" => Role::Spaces,
-            "0fc63daf-8483-4772-8e79-3d69d8477de4" | "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f" | "e6d6d379-f507-44c2-a23c-238f2a3df928" | "4f68bce3-e8cd-4db1-96e7-fbcaf984b709" => Role::Linux,
-            _ => Role::Unknown,
-        };
-    }
-    match mbr {
-        None => Role::Unknown,
-        Some(5 | 15) => Role::Extended,
-        Some(66) => Role::Dynamic,
-        Some(39) => Role::Recovery,
-        Some(131 | 130 | 142) => Role::Linux,
-        Some(239) => Role::Esp,
-        Some(_) => Role::Basic,
-    }
-}
-
 /// ConversionStatus 0 = fully decrypted. A suspended volume has ProtectionStatus 0 but is still encrypted.
 fn bitlocker_state(row: Option<&Value>) -> BitLocker {
     match row {
@@ -507,7 +456,7 @@ pub fn shape(raw: &Value) -> Listing {
                 size: num(&p["size"])?,
                 guid: text(&p["guid"]),
                 logical: false,
-                role: role(p["gptType"].as_str(), num(&p["mbrType"])),
+                role: Role::of(p["gptType"].as_str(), num(&p["mbrType"])),
                 letter: l,
                 is_boot: on(&p["isBoot"]),
                 is_system: on(&p["isSystem"]),
@@ -567,7 +516,7 @@ fn settle_bitlocker(d: &mut Disk, seen: &[(u64, String)]) {
 }
 
 /// Everything that identifies the disk and its layout: a plan is void as soon as this changes.
-fn fingerprint(d: &Disk) -> String {
+pub fn fingerprint(d: &Disk) -> String {
     let parts: Vec<_> = d.parts.iter().map(|p| (p.number, p.offset, p.size, &p.guid, p.letter, &p.fs, &p.label)).collect();
     format!("{:?}", (d.number, &d.name, &d.serial, &d.unique_id, &d.guid, d.size, &d.style, parts))
 }
@@ -687,10 +636,14 @@ fn app_letters() -> Vec<char> {
     [std::env::current_exe().ok(), Some(dh_core::settings::data_dir()), Some(disk::backup_dir("disk:0"))].into_iter().flatten().filter_map(|p| p.to_string_lossy().chars().next()).map(|c| c.to_ascii_uppercase()).filter(char::is_ascii_uppercase).collect()
 }
 
-/// Writes nothing. Fails with the code of `rescue.part.err.*` and the detail.
-pub fn plan(io: &dyn Io, req: Req) -> Result<Plan, (&'static str, String)> {
+/// Writes nothing. Fails with the code of `rescue.part.err.*` and the detail. `seen`: the disk that was on screen, by its
+/// `fingerprint`. The request only has numbers, and Windows gives the number of a disk that left to the next one.
+pub fn plan(io: &dyn Io, req: Req, seen: &str) -> Result<Plan, (&'static str, String)> {
     let req = req.valid().map_err(|e| ("bad_op", e.to_string()))?;
     let (d, c) = read(io, &req)?;
+    if fingerprint(&d) != seen {
+        return Err(("disk_changed", String::new()));
+    }
     Ok(Plan { verdict: evaluate(&req, &d, &c), after: predict(&req, &d), print: fingerprint(&d), before: d, req, expires: Instant::now() + PLAN_TTL })
 }
 
@@ -805,7 +758,7 @@ impl Io for Windows {
         self.limits_of(disk, part).ok()
     }
     fn busy(&self) -> bool {
-        disk::busy_with().is_some_and(|k| k != "partition")
+        disk::now().is_some_and(|j| j.kind != "partition")
     }
     fn backup(&self, n: u32) -> Result<String, String> {
         let target = format!("disk:{n}");
@@ -817,11 +770,10 @@ impl Io for Windows {
         const OPS: &str = include_str!("../../../../electron/services/recovery/partition-ops.ps1");
         let failed = |written: Value, e: String| json!({ "ok": false, "code": "failed", "written": written, "detail": e });
         let b64 = base64::engine::general_purpose::STANDARD.encode(payload.to_string());
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let mut c = dh_core::proc::hidden(format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"));
+        let mut c = dh_core::proc::powershell();
         // The script is ASCII and arrives through stdin: there is no file another program could change. The Storage
         // cmdlets only see the global preference: without it a failure goes on as an empty answer.
-        c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &format!("$global:ErrorActionPreference='Stop';& ([ScriptBlock]::Create([Console]::In.ReadToEnd())) -Payload '{b64}'")]);
+        c.args(["-Command", &format!("$global:ErrorActionPreference='Stop';& ([ScriptBlock]::Create([Console]::In.ReadToEnd())) -Payload '{b64}'")]);
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let mut child = match c.spawn() {
             Ok(c) => c,
@@ -1075,8 +1027,6 @@ mod tests {
         let mut unread = raw.clone();
         unread["encryptionRead"] = json!(false);
         assert_eq!(shape(&unread).disks[1].parts[0].bitlocker, BitLocker::Unknown);
-        assert_eq!(role(Some("{C12A7328-F81F-11D2-BA4B-00A0C93EC93B}"), None), Role::Esp);
-        assert_eq!((role(Some("{0}"), Some(7)), role(None, Some(7)), role(None, Some(15)), role(None, None)), (Role::Unknown, Role::Basic, Role::Extended, Role::Unknown));
         // it reads, and nothing else
         for verb in ["New-", "Remove-", "Resize-", "Format-", "Set-", "Clear-", "Initialize-", "Update-", "Add-"] {
             assert!(!LIST_SCRIPT.contains(verb));
@@ -1146,13 +1096,13 @@ mod tests {
     #[test]
     fn runs_only_what_was_previewed_and_confirmed() {
         let io = Fake::new(gone());
-        let o = apply(&io, plan(&io, del()).unwrap(), "USB Disk", true);
+        let o = apply(&io, plan(&io, del(), &fingerprint(&disk())).unwrap(), "USB Disk", true);
         assert_eq!(o, Outcome { backup: Some("x.dhbk".into()), ..Default::default() });
         let sent = io.sent.borrow();
         assert_eq!((sent.len(), sent[0]["op"].as_str(), sent[0]["partition"].as_u64(), sent[0]["disk"]["serial"].as_str(), sent[0]["layout"][0]["offset"].as_u64()), (1, Some("delete"), Some(1), Some("S1"), Some(MIB)));
 
         let refuse = |io: Fake, typed: &str, ack: bool, code: &str, mid: Option<Disk>| {
-            let p = plan(&io, del()).unwrap();
+            let p = plan(&io, del(), &fingerprint(&disk())).unwrap();
             if let Some(d) = mid {
                 *io.now.borrow_mut() = d;
             }
@@ -1167,7 +1117,11 @@ mod tests {
         refuse(Fake::new(gone()), "USB Disk", true, "blocked", Some(dd(|d| d.is_boot = true)));
         refuse(Fake { backup_fails: true, ..Fake::new(gone()) }, "USB Disk", true, "backup_failed", None);
         let io = Fake::new(gone());
-        let late = Plan { expires: Instant::now(), ..plan(&io, del()).unwrap() };
+        // another stick took the number while the page showed the first one
+        *io.now.borrow_mut() = dd(|d| d.serial = "S2".into());
+        assert_eq!(plan(&io, del(), &fingerprint(&disk())).err(), Some(("disk_changed", String::new())));
+        *io.now.borrow_mut() = disk();
+        let late = Plan { expires: Instant::now(), ..plan(&io, del(), &fingerprint(&disk())).unwrap() };
         assert_eq!(apply(&io, late, "USB Disk", true).error, Some("plan_expired"));
         assert!(io.sent.borrow().is_empty());
     }
@@ -1175,9 +1129,9 @@ mod tests {
     #[test]
     fn success_is_checked_on_the_disk() {
         let io = Fake { after: None, ..Fake::new(gone()) };
-        assert_eq!(apply(&io, plan(&io, del()).unwrap(), "USB Disk", true).error, Some("verify_failed"));
+        assert_eq!(apply(&io, plan(&io, del(), &fingerprint(&disk())).unwrap(), "USB Disk", true).error, Some("verify_failed"));
         let io = Fake { answer: json!({ "ok": false, "code": "system_disk", "written": false }), after: None, ..Fake::new(gone()) };
-        let o = apply(&io, plan(&io, del()).unwrap(), "USB Disk", true);
+        let o = apply(&io, plan(&io, del(), &fingerprint(&disk())).unwrap(), "USB Disk", true);
         assert_eq!((o.error, o.untouched), (Some("system_disk"), true));
     }
 
@@ -1199,8 +1153,12 @@ mod tests {
     fn ask(script: &str) -> String {
         dh_core::proc::ps(script, Duration::from_secs(240)).unwrap_or_else(|e| format!("ERR {e}")).trim().replace("\r\n", "\n")
     }
+    fn plan_now(disk: u32, op: Op) -> Plan {
+        let seen = fingerprint(Windows.list().unwrap().disks.iter().find(|d| d.number == disk).unwrap());
+        plan(&Windows, Req { disk, op }, &seen).unwrap()
+    }
     fn go(disk: u32, op: Op) -> Outcome {
-        let p = plan(&Windows, Req { disk, op: op.clone() }).unwrap();
+        let p = plan_now(disk, op.clone());
         let at = Instant::now();
         println!("{op:?} blockers {:?}", p.verdict.blockers);
         let name = p.before.name.clone();
@@ -1304,7 +1262,7 @@ mod tests {
         refused(n, new_part(align(read().free[0]).offset, 200, Fs::Ntfs, None), "mbr_full");
         let logical = read().parts.iter().find(|p| p.logical).unwrap().number.unwrap();
         done(n, Op::Format { part: logical, fs: Fs::Ntfs, label: String::new(), full: false });
-        assert!(plan(&Windows, Req { disk: n, op: Op::Delete { part: logical } }).unwrap().verdict.warnings.contains(&"logical_no_backup"));
+        assert!(plan_now(n, Op::Delete { part: logical }).verdict.warnings.contains(&"logical_no_backup"));
         done(n, Op::Delete { part: logical });
         println!("{}", ask(&format!("Get-Partition -DiskNumber {n} | ft -auto PartitionNumber,DriveLetter,Offset,Size,Type | Out-String")));
     }

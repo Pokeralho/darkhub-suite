@@ -2,7 +2,7 @@
 //! refuse system folders: this does. Nothing here deletes for good.
 use dh_core::i18n::I18n;
 use std::path::{Component, Path, PathBuf};
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR};
 
 /// Full path in lower case, without the `\\?\` prefix or a slash at the end.
 fn plain(p: &Path) -> String {
@@ -16,19 +16,21 @@ fn under(p: &str, root: &str) -> bool {
 
 /// Folders every account has: programs break, or everything personal goes at once, without them.
 const PROFILE: [&str; 9] = ["appdata", "documents", "desktop", "downloads", "pictures", "music", "videos", "saved games", "onedrive"];
-/// Where Windows keeps them now: they may have been moved to another drive or into OneDrive.
-fn known_folders() -> Vec<PathBuf> {
+/// Where Windows keeps one of its folders now: it may have been moved to another drive or into OneDrive.
+pub fn known(id: &GUID) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
-    [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos].iter().filter_map(|id| {
-        // SAFETY: Windows gives a text that ends in zero and is ours to free.
-        unsafe {
-            let p = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0.cast()));
-            s.map(Into::into)
-        }
-    }).collect()
+    use windows::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
+    // SAFETY: Windows gives a text that ends in zero and is ours to free.
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast()));
+        s.map(Into::into)
+    }
+}
+fn known_folders() -> Vec<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos};
+    [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_RoamingAppData, FOLDERID_Videos].iter().filter_map(known).collect()
 }
 
 /// Windows, programs and profiles: `trees` keep everything inside, `folders` only themselves (and what contains them).
@@ -137,11 +139,20 @@ fn refusal(g: &Guard, p: &Path, size: u64, t: &I18n) -> Option<String> {
         return Some(t.tx("Pasta do sistema, raiz de disco ou pasta de usuário: o DarkHub não apaga isso daqui.", "System folder, drive root or user folder: DarkHub does not delete it from here.").into());
     }
     match bin_place(p) {
-        Some(Bin::Folder) => return Some(t.tx("Esta é a pasta da Lixeira do Windows: esvazie a Lixeira pelo Explorador de Arquivos ou pela Limpeza do DarkHub.", "This is the folder of the Windows Recycle Bin: empty it in File Explorer or in DarkHub's Deep clean.").into()),
-        Some(Bin::Item { .. }) => return Some(t.tx("Este item já está na Lixeira. Para liberar o espaço, esvazie a Lixeira na Limpeza do DarkHub.", "This item is already in the Recycle Bin. To free the space, empty the bin in DarkHub's Deep clean.").into()),
+        Some(Bin::Folder) => return Some(t.tx("Esta é a pasta da Lixeira do Windows: esvazie a Lixeira pelo Explorador de Arquivos ou pela Limpeza do DarkHub.", "This is the folder of the Windows Recycle Bin: empty it in File Explorer or in DarkHub's Cleaner.").into()),
+        Some(Bin::Item { .. }) => return Some(t.tx("Este item já está na Lixeira. Para liberar o espaço, esvazie a Lixeira na Limpeza do DarkHub.", "This item is already in the Recycle Bin. To free the space, empty the bin in DarkHub's Cleaner.").into()),
         None => {}
     }
     verdict(volume(p).as_ref(), size).map(|k| t.t(&format!("diskmap.noRecycle.{k}")).into())
+}
+
+/// Nothing is in the bin of the drive of a path. False also when Windows does not say.
+pub fn empty(p: &Path) -> bool {
+    use windows::Win32::{Storage::FileSystem::GetVolumePathNameW, UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW}};
+    let mut root = [0u16; 1024];
+    let mut has = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: every buffer is local and passed with its size.
+    unsafe { GetVolumePathNameW(&HSTRING::from(p), &mut root).and_then(|()| SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut has)) }.is_ok() && has.i64NumItems == 0
 }
 
 /// To the Recycle Bin. `size`: of everything inside, to compare with the room of the bin.
@@ -150,6 +161,9 @@ pub fn recycle(p: &Path, size: u64, t: &I18n) -> Result<(), String> {
     g.folders.extend(known_folders().iter().map(|p| plain(p)));
     if let Some(why) = refusal(&g, p, size, t) {
         return Err(why);
+    }
+    if renamed(p) {
+        return Err(t.tx("Um nome neste caminho termina em ponto ou espaço, e o Windows o confundiria com outro item. Nada foi movido.", "A name in this path ends in a point or a space, and Windows would take it for another item. Nothing was moved.").into());
     }
     if gone(p) {
         return Err(t.tx("O DarkHub não encontrou este item: ele já foi apagado, ou o nome tem caracteres que só o Explorador de Arquivos aceita. Nada foi movido.", "DarkHub did not find this item: it was already deleted, or its name has characters only File Explorer accepts. Nothing was moved.").into());
@@ -161,6 +175,10 @@ pub fn recycle(p: &Path, size: u64, t: &I18n) -> Result<(), String> {
     }
     let e = r.err().map(|e| e.message()).unwrap_or_default();
     Err(format!("{} {e}", t.tx("O item continua no disco (em uso ou sem permissão). Parte dele pode ter ido para a Lixeira: analise de novo.", "The item is still on the disk (in use or without permission). Part of it may have gone to the Recycle Bin: scan again.")))
+}
+/// The map also shows names that end in a point or a space, but the bin is asked in the way of Windows that drops both: "a." would be "a".
+fn renamed(p: &Path) -> bool {
+    p.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().ends_with(['.', ' '])))
 }
 /// Not there. Being unable to look is not the same.
 fn gone(p: &Path) -> bool {
@@ -201,6 +219,9 @@ mod tests {
             assert!(!g.refuses(Path::new(p)), "{p}");
         }
         let t = I18n::new(Lang::En);
+        for (p, odd) in [("D:\\x\\a.", true), ("D:\\x \\a", true), ("D:\\x\\a b.c", false), ("D:\\", false)] {
+            assert_eq!(renamed(Path::new(p)), odd, "{p}");
+        }
         assert!(known_folders().len() > 5);
         let none = std::env::temp_dir().join("dh-no-such-item");
         assert!(recycle(&none, 0, &t).unwrap_err().contains("did not find") || volume(&none).is_none_or(|v| !v.fixed || v.off));

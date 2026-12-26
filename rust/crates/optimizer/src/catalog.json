@@ -1151,11 +1151,11 @@
   ],
   [
    "Microsoft.MicrosoftOfficeHub",
-   "Microsoft 365 (Office Hub)"
+   "Microsoft 365"
   ],
   [
    "Microsoft.OneDrive",
-   "Microsoft OneDrive (desinstalação)"
+   "Microsoft OneDrive"
   ],
   [
    "Microsoft.BingSearch",
@@ -1195,7 +1195,7 @@
   ],
   [
    "Microsoft.MixedReality.Portal",
-   "Portal de Realidade Misturada"
+   "Portal de Realidade Misturada (Mixed Reality Portal)"
   ],
   [
    "Microsoft.Office.OneNote",
@@ -1203,7 +1203,7 @@
   ],
   [
    "Microsoft.OutlookForWindows",
-   "Novo Outlook para Windows"
+   "Novo Outlook (New Outlook)"
   ],
   [
    "Microsoft.MSPaint",
@@ -1243,15 +1243,15 @@
   ],
   [
    "Microsoft.XboxApp",
-   "Xbox (app antigo)"
+   "Xbox antigo (Old Xbox app)"
   ],
   [
    "Microsoft.ZuneMusic",
-   "Groove Música / Media Player antigo"
+   "Música do Groove (Groove Music)"
   ],
   [
    "Microsoft.ZuneVideo",
-   "Filmes e TV"
+   "Filmes e TV (Movies & TV)"
   ],
   [
    "Microsoft.3DBuilder",

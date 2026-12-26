@@ -21,9 +21,8 @@ InstallDir "$PROGRAMFILES64\DarkHub"
 !define MUI_ICON "..\build\icon.ico"
 !define MUI_UNICON "..\build\icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "installer-side.bmp"
-; through Explorer: the program opens as the user, not as administrator like this installer
-!define MUI_FINISHPAGE_RUN "$WINDIR\explorer.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS '$\"$INSTDIR\DarkHub.exe$\"'
+; as administrator, like this installer: the program would only ask Windows again
+!define MUI_FINISHPAGE_RUN "$INSTDIR\DarkHub.exe"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !insertmacro MUI_PAGE_INSTFILES
@@ -60,12 +59,17 @@ Var Updating
   ClearErrors
 !macroend
 
-; The program holds this object while it does something that closing would cut (core/src/proc.rs). One that may not be
-; opened (error 5) exists too.
+; The program holds this object while it does something that closing would cut (core/src/proc.rs), also when another
+; person who is signed in opened it. One that may not be opened (error 5) exists too. The first alpha had it as Local.
 !macro WaitWork
   ${Do}
-    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\DarkHubNative.Busy") p.R8 ?e'
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Global\DarkHubNative.Busy") p.R8 ?e'
     Pop $R9
+    ${If} $R8 P= 0
+    ${AndIf} $R9 != 5
+      System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\DarkHubNative.Busy") p.R8 ?e'
+      Pop $R9
+    ${EndIf}
     ${If} $R8 P<> 0
       System::Call 'kernel32::CloseHandle(p R8)'
     ${ElseIf} $R9 != 5
@@ -196,7 +200,14 @@ Section
     ${EndIf}
     Sleep 1000
   ${Loop}
-  RMDir /r "$INSTDIR.old"
+  ; Windows may hold the old program for some seconds after it ended
+  ${For} $2 1 20
+    RMDir /r "$INSTDIR.old"
+    ${IfNot} ${FileExists} "$INSTDIR.old\*.*"
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+  ${Next}
 
   CreateShortcut "$SMPROGRAMS\DarkHub.lnk" "$INSTDIR\DarkHub.exe"
   ReadRegStr $0 HKLM "${KEY}" "DisplayVersion"
@@ -212,10 +223,12 @@ Section
   WriteRegStr HKLM "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKLM "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
-  ; darkhub:// links; per user because the Electron edition registered it there, where it would win
-  WriteRegStr HKCU "Software\Classes\darkhub" "" "URL:darkhub"
-  WriteRegStr HKCU "Software\Classes\darkhub" "URL Protocol" ""
-  WriteRegStr HKCU "Software\Classes\darkhub\shell\open\command" "" '"$INSTDIR\DarkHub.exe" "%1"'
+  ; darkhub:// links, where only administrators write: the program runs as one. The Electron edition registered it per
+  ; user, and that place would win
+  WriteRegStr HKLM "Software\Classes\darkhub" "" "URL:darkhub"
+  WriteRegStr HKLM "Software\Classes\darkhub" "URL Protocol" ""
+  WriteRegStr HKLM "Software\Classes\darkhub\shell\open\command" "" '"$INSTDIR\DarkHub.exe" "%1"'
+  DeleteRegKey HKCU "Software\Classes\darkhub"
   ; the old uninstaller can stop half way (somebody opened the program): its folder is gone, so its entry goes too
   ${If} $OldDir != ""
   ${AndIfNot} ${FileExists} "$OldExe"
@@ -229,7 +242,7 @@ SectionEnd
 Function .onInstSuccess
   !insertmacro Has "--force-run" $0
   ${If} $0 == 1
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\DarkHub.exe"'
+    Exec '"$INSTDIR\DarkHub.exe"'
   ${EndIf}
 FunctionEnd
 ; the program closed itself for the update: the version that stayed opens again
@@ -237,7 +250,7 @@ Function .onInstFailed
   !insertmacro Has "--force-run" $0
   ${If} $0 == 1
   ${AndIf} ${FileExists} "$INSTDIR\DarkHub.exe"
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\DarkHub.exe"'
+    Exec '"$INSTDIR\DarkHub.exe"'
   ${EndIf}
 FunctionEnd
 
@@ -253,14 +266,13 @@ Section Uninstall
   Delete "$DESKTOP\DarkHub.lnk"
   DeleteRegKey HKLM "${KEY}"
   DeleteRegValue HKCU "${RUN}" "DarkHub Native"
-  nsExec::Exec '$WINDIR\sysnative\schtasks.exe /Delete /TN "DarkHub Autostart" /F'
+  ; one for each account of the PC that asked for it (app/src/shell.rs)
+  nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-ScheduledTask -TaskName 'DarkHub Autostart*' | Unregister-ScheduledTask -Confirm:$$false"`
   Pop $0
-  ReadRegStr $0 HKCU "Software\Classes\darkhub\shell\open\command" ""
-  ${If} $0 == '"$INSTDIR\DarkHub.exe" "%1"'
-    DeleteRegKey HKCU "Software\Classes\darkhub"
-  ${EndIf}
+  DeleteRegKey HKLM "Software\Classes\darkhub"
   DeleteRegValue HKLM "SOFTWARE\Khronos\Vulkan\ImplicitLayers" "$PROGRAMFILES64\DarkHubVkLayer\VkLayer_KORTHOS_LowLatency.json"
   RMDir /r "$PROGRAMFILES64\DarkHubVkLayer"
   ; settings, vault and undo records in %APPDATA% stay
   RMDir /r "$INSTDIR"
+  RMDir /r "$INSTDIR.old"
 SectionEnd

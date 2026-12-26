@@ -2,7 +2,7 @@
 use dh_core::{proc, sys};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ pub type Live = Arc<[Mutex<Vec<u8>>; 2]>;
 
 /// Runs to the end or stops everything it started. `Err` is "cancelled", "timeout" or why it did not start.
 pub fn run_live(mut cmd: Command, input: Vec<u8>, limit: Duration, cancel: &AtomicBool, cap: usize, live: &Live) -> Result<Option<i32>, String> {
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let mut child = proc::start(&mut cmd).map_err(|e| e.to_string())?;
     let group = proc::Group::new(&child);
     let mut i = child.stdin.take().expect("piped");
     std::thread::spawn(move || i.write_all(&input)); // a program that exits early closes the pipe: not an error here
@@ -76,7 +76,7 @@ pub fn run_live(mut cmd: Command, input: Vec<u8>, limit: Duration, cancel: &Atom
     let t = Instant::now();
     let r = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break Ok(s.code()),
+            Ok(Some(c)) => break Ok(Some(c)),
             Err(e) => break Err(e.to_string()),
             Ok(None) if cancel.load(Relaxed) => break Err("cancelled".into()),
             Ok(None) if t.elapsed() > limit => break Err("timeout".into()),
@@ -85,7 +85,7 @@ pub fn run_live(mut cmd: Command, input: Vec<u8>, limit: Duration, cancel: &Atom
     };
     // ends what is left of the tree, so the pipes close
     drop(group);
-    let _ = child.kill();
+    child.kill();
     let _ = child.wait();
     for x in readers {
         let _ = x.join();
@@ -100,12 +100,42 @@ pub fn run(cmd: Command, input: Vec<u8>, limit: Duration, cancel: &AtomicBool) -
     Ok(Out { code, stdout: take(0), stderr: String::from_utf8_lossy(&take(1)).into_owned() })
 }
 
-/// A hidden command that leaves the PC usable (below-normal priority).
+/// A hidden command that leaves the PC usable (below-normal priority). It opens files that came from anywhere, so it does not have
+/// the administrator rights of DarkHub.
 pub fn gentle(exe: &Path) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut c = proc::hidden(exe);
-    c.creation_flags(0x0800_0000 | 0x4000);
+    let mut c = proc::for_user(exe);
+    proc::gentle(&mut c);
     c
+}
+/// Windows refused, in the words of any of the programs.
+pub fn denied(e: &str) -> bool {
+    ["(os error 5)", "ermission denied", "Acesso negado", "Access is denied"].iter().any(|d| e.contains(d))
+}
+/// Does `f` with the rights of the person at the desktop and not with the ones of DarkHub. `None`: nobody is there to ask.
+fn as_person<T>(f: impl FnOnce() -> T) -> Option<T> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_QUERY};
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            // a thread that stays somebody else would do everything after this with the wrong rights
+            unsafe { RevertToSelf() }.expect("the thread is DarkHub's again");
+        }
+    }
+    unsafe {
+        let own = |h: HANDLE| OwnedHandle::from_raw_handle(h.0);
+        let (mut pid, mut token) = (0, HANDLE::default());
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        let desktop = own(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        OpenProcessToken(HANDLE(desktop.as_raw_handle()), TOKEN_DUPLICATE | TOKEN_QUERY, &mut token).ok()?;
+        let token = own(token);
+        ImpersonateLoggedOnUser(HANDLE(token.as_raw_handle())).ok()?;
+    }
+    let _back = Back;
+    Some(f())
 }
 
 pub fn ext(p: &Path) -> String {
@@ -162,16 +192,20 @@ pub fn sweep() {
 pub struct Temp(pub PathBuf, Option<(std::fs::File, PathBuf)>);
 impl Temp {
     pub fn new() -> Result<Self, String> {
-        Self::make(&std::env::temp_dir(), false)
+        Self::make(&std::env::temp_dir(), false).map_err(|e| e.to_string())
     }
-    /// Inside the folder where the result goes: putting it in place is then a rename.
+    /// Inside the folder where the result goes: putting it in place is then a rename. Where only administrators write, the programs,
+    /// which are not, work in the temporary folder, and DarkHub brings the result.
     pub fn beside(dir: &Path) -> Result<Self, String> {
-        Self::make(dir, true)
+        match Self::make(dir, true) {
+            Err(e) if sys::elevated() && e.kind() == std::io::ErrorKind::PermissionDenied => Self::new(),
+            r => r.map_err(|e| e.to_string()),
+        }
     }
-    fn make(dir: &Path, note: bool) -> Result<Self, String> {
+    fn make(dir: &Path, note: bool) -> std::io::Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
         let mut r = [0; 8];
-        getrandom::fill(&mut r).map_err(|e| e.to_string())?;
+        getrandom::fill(&mut r).map_err(|e| std::io::Error::other(e.to_string()))?;
         let d = dir.join(format!(".darkhub-{:016x}", u64::from_le_bytes(r)));
         // without the note the work still goes on
         let note = note.then(|| {
@@ -182,7 +216,8 @@ impl Temp {
             Some((f, n))
         });
         let t = Self(d, note.flatten());
-        std::fs::create_dir(&t.0).map_err(|e| e.to_string())?;
+        let create = || std::fs::create_dir(&t.0);
+        if sys::elevated() { as_person(create).unwrap_or_else(create) } else { create() }?;
         Ok(t)
     }
 }
@@ -217,6 +252,18 @@ mod tests {
         let mut c = proc::hidden("ping.exe");
         c.args(["-n", "30", "127.0.0.1"]);
         assert_eq!(run(c, vec![], Duration::from_millis(200), &no).err().unwrap(), "timeout");
+    }
+    /// The programs of the converters are not administrators: they write where the person may, and nowhere else.
+    #[test]
+    fn the_person_writes_only_where_they_may() {
+        let t = Temp::new().unwrap();
+        assert!(as_person(|| std::fs::create_dir(t.0.join("a"))).unwrap().is_ok());
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let e = as_person(|| std::fs::write(system.join("darkhub-test"), "x")).unwrap().unwrap_err();
+        assert!(e.kind() == std::io::ErrorKind::PermissionDenied && denied(&e.to_string()) && !denied("No such file"));
+        let mut c = gentle(&system.join("cmd.exe"));
+        c.args(["/c", "more"]);
+        assert!(run(c, b"oi\r\n".to_vec(), Duration::from_secs(20), &AtomicBool::new(false)).unwrap().stdout.starts_with(b"oi"));
     }
     #[test]
     fn leftovers_go_and_the_rest_stays() {

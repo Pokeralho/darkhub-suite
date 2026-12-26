@@ -1,9 +1,11 @@
 //! Microsoft Update Catalog: Microsoft's public site with the same drivers as Windows Update. It gives the package and
 //! its SHA-256, and works when the update service of this PC cannot download.
 use super::plan::{Device, Found, cap, encode, https_host, is_guid, path_ends};
+use super::{CANCELLED, aside};
 use crate::re;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const SITE: &str = "https://www.catalog.update.microsoft.com";
@@ -17,7 +19,7 @@ fn text(html: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 /// "2/21/2024" to "2024-02-21".
-fn date(s: &str) -> String {
+pub fn date(s: &str) -> String {
     re!(r"^(\d{1,2})/(\d{1,2})/(\d{4})$").captures(s.trim()).map_or(String::new(), |c| format!("{}-{:0>2}-{:0>2}", &c[3], &c[1], &c[2]))
 }
 
@@ -139,20 +141,25 @@ fn queries(ids: &[String]) -> Vec<String> {
 }
 
 /// Connections drop on freshly installed PCs, where this matters most: up to three tries. A refusal is final.
-fn retry<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+fn retry<T: Send + 'static>(stop: &AtomicBool, f: impl Fn() -> Result<T, String> + Send + Clone + 'static) -> Result<T, String> {
     let mut n = 0;
     loop {
         n += 1;
-        match f() {
-            Err(e) if n < 3 && !e.contains("status: 4") => std::thread::sleep(Duration::from_millis(1500 * n)),
+        let f = f.clone();
+        match aside(stop, || {}, move |_| f()) {
+            Err(e) if n < 3 && e != CANCELLED && !e.contains("status: 4") => aside(stop, || {}, move |_| {
+                std::thread::sleep(Duration::from_millis(1500 * n));
+                Ok(())
+            })?,
             r => return r,
         }
     }
 }
 
 type Get<'a> = &'a (dyn Fn(&str) -> Result<String, String> + Sync);
-pub fn get(url: &str) -> Result<String, String> {
-    retry(|| dh_core::web::get_text(url))
+pub fn get(url: &str, stop: &AtomicBool) -> Result<String, String> {
+    let url = url.to_string();
+    retry(stop, move || dh_core::web::get_text(&url))
 }
 
 /// Pages already read, for one search.
@@ -214,16 +221,19 @@ impl<'a> Catalog<'a> {
         Ok(None)
     }
 
-    /// One entry per package: a chipset package often serves dozens of devices. The text says why some were not looked up.
-    pub fn for_devices(&self, devices: &[Device]) -> (Vec<Found>, Option<String>) {
+    /// One entry per package: a chipset package often serves dozens of devices. For a device that works, only packages from
+    /// the day of its driver on. The text says why some were not looked up. `at`: how many are done, of how many.
+    pub fn for_devices(&self, devices: &[Device], at: &(dyn Fn(usize, usize) + Sync)) -> (Vec<Found>, Option<String>) {
         let end = Instant::now() + Duration::from_secs(120);
-        let (next, out) = (std::sync::atomic::AtomicUsize::new(0), Mutex::new((Vec::<Found>::new(), None)));
+        let (next, done, out) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new((Vec::<Found>::new(), None)));
         let list: Vec<(&Device, Vec<String>)> = devices.iter().map(|d| (d, queries(&d.ids))).filter(|d| !d.1.is_empty()).take(DEVICES).collect();
+        at(0, list.len());
         std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
-                    while let Some((d, q)) = list.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        let r = if Instant::now() > end { Err("timeout".into()) } else { self.find(&d.ids, q, "", "") };
+                    while let Some((d, q)) = list.get(next.fetch_add(1, Relaxed)) {
+                        let r = if Instant::now() > end { Err("timeout".into()) } else { self.find(&d.ids, q, "", if d.needs() { "" } else { &d.date }) };
+                        at(done.fetch_add(1, Relaxed) + 1, list.len());
                         let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
                         match r {
                             Ok(Some(f)) => {
@@ -262,12 +272,12 @@ impl<'a> Catalog<'a> {
     }
 }
 
-pub fn files(id: &str) -> Result<Vec<Cab>, String> {
+pub fn files(id: &str, stop: &AtomicBool) -> Result<Vec<Cab>, String> {
     if !is_guid(id) {
         return Err("id".into());
     }
     let body = format!(r#"[{{"size":0,"languages":"","uidInfo":"{id}","updateID":"{id}"}}]"#);
-    let page = retry(|| dh_core::web::agent(Duration::from_secs(30)).post(format!("{SITE}/DownloadDialog.aspx")).send_form([("updateIDs", body.as_str())]).and_then(|mut r| r.body_mut().read_to_string()).map_err(|e| e.to_string()))?;
+    let page = retry(stop, move || dh_core::web::agent(Duration::from_secs(30)).post(format!("{SITE}/DownloadDialog.aspx")).send_form([("updateIDs", body.as_str())]).and_then(|mut r| r.body_mut().read_to_string()).map_err(|e| e.to_string()))?;
     let c = cabs(&page);
     if c.is_empty() { Err("Microsoft Update Catalog: no package".into()) } else { Ok(c) }
 }
@@ -357,22 +367,46 @@ mod tests {
         };
         let c = Catalog::new(26100, "AMD64", &site);
         let dev = |id: &str| Device { id: id.into(), ids: ids(&[r"PCI\VEN_8086&DEV_2F29"]), ..Default::default() };
-        let (f, e) = c.for_devices(&[dev("a"), dev("b"), Device::default()]);
+        let seen = Mutex::new(vec![]);
+        let (f, e) = c.for_devices(&[dev("a"), dev("b"), Device::default()], &|n, all| seen.lock().unwrap().push((n, all)));
         assert_eq!((f.len(), f[0].id.as_str(), f[0].fixes.len(), f[0].hardware.len(), e), (1, NEW, 2, 1, None));
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort();
+        assert_eq!(seen, [(0, 2), (1, 2), (2, 2)], "one without ids is not asked");
+        assert!(c.for_devices(&[Device { date: "2026-01-01".into(), ..dev("a") }], &|_, _| {}).0.is_empty(), "it works and has a newer one");
         let u = |title: &str, date: &str| super::super::plan::Update { hardware: r"pci\ven_8086&dev_2f29".into(), title: title.into(), date: date.into(), ..Default::default() };
         assert_eq!(c.for_update(&u(XEON, "2026-01-01"), false).unwrap().unwrap().id, NEW, "same title: the date does not matter");
         assert!(c.for_update(&u("Other", "2026-01-01"), false).unwrap().is_none(), "older than the one offered");
         assert!(c.for_update(&u("Other", "2026-01-01"), true).unwrap().is_some());
         let broken = |_: &str| Err("x".to_string());
-        assert_eq!(Catalog::new(26100, "AMD64", &broken).for_devices(&[dev("a")]), (vec![], Some("x".into())));
+        assert_eq!(Catalog::new(26100, "AMD64", &broken).for_devices(&[dev("a")], &|_, _| {}), (vec![], Some("x".into())));
+    }
+    #[test]
+    fn a_request_is_left_behind_when_the_person_stops() {
+        let (stop, t) = (AtomicBool::new(false), Instant::now());
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Relaxed);
+            });
+            retry(&stop, || {
+                std::thread::sleep(Duration::from_secs(20));
+                Ok(())
+            })
+        });
+        assert_eq!(r, Err(CANCELLED.into()));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert_eq!(retry(&AtomicBool::new(false), || Err::<(), _>("http status: 404".into())), Err("http status: 404".into()), "a refusal is final");
     }
     /// The real site.
     #[test]
     #[ignore = "network"]
     fn live() {
+        let go = AtomicBool::new(false);
+        let get = |u: &str| get(u, &go);
         let c = Catalog::new(26100, "AMD64", &get);
-        let (f, e) = c.for_devices(&[Device { id: "nic".into(), ids: ids(&[r"PCI\VEN_10EC&DEV_8168&SUBSYS_85AA1458&REV_15", r"PCI\VEN_10EC&DEV_8168&SUBSYS_85AA1458", r"PCI\VEN_10EC&DEV_8168"]), ..Default::default() }]);
-        println!("{f:?} {e:?} {:?}", files(&f[0].id));
-        assert!(!files(&f[0].id).unwrap().is_empty());
+        let (f, e) = c.for_devices(&[Device { id: "nic".into(), reason: Some(crate::driver::plan::Reason::NoDriver), ids: ids(&[r"PCI\VEN_10EC&DEV_8168&SUBSYS_85AA1458&REV_15", r"PCI\VEN_10EC&DEV_8168&SUBSYS_85AA1458", r"PCI\VEN_10EC&DEV_8168"]), ..Default::default() }], &|_, _| {});
+        println!("{f:?} {e:?} {:?}", files(&f[0].id, &go));
+        assert!(!files(&f[0].id, &go).unwrap().is_empty());
     }
 }

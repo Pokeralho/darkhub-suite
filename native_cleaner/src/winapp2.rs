@@ -2,7 +2,7 @@
 //! as data only: no command in it is ever run, registry keys (RegKey) are ignored, and every FileKey is
 //! expanded and checked by `safety::Env::check_rule` before it becomes a cleanable rule.
 //! The built-in targets are written in the same format, so one code path handles both.
-use crate::safety::{is_personal_rule, is_protected_pattern, norm, Env};
+use crate::safety::{depth_under, is_personal_rule, is_protected_pattern, norm, Env};
 use crate::util::{has_wild, wild_match};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ pub const BUILTIN: &str = r#"
 DhId=user-temp
 Section=Windows
 FileKey1=%Temp%|*.*|RECURSE
+FileKey2=%Tmp%|*.*|RECURSE
 
 [Temporários do Windows]
 DhId=windows-temp
@@ -123,12 +124,15 @@ pub struct Target {
 
 impl Target {
     pub fn excluded(&self, file: &Path) -> bool {
+        if self.excludes.is_empty() {
+            return false; // asked for every file, and nearly no target has any
+        }
         let f = norm(file);
         self.excludes.iter().any(|e| match &e.pattern {
             None => f == e.dir || f.starts_with(&format!("{}\\", e.dir)),
             Some(p) => {
                 let (dir, name) = f.rsplit_once('\\').unwrap_or(("", &f));
-                (dir == e.dir || dir.starts_with(&format!("{}\\", e.dir))) && wild_match(p, name)
+                (dir == e.dir || dir.starts_with(&format!("{}\\", e.dir))) && p.split(';').any(|p| wild_match(p.trim(), name))
             }
         })
     }
@@ -337,7 +341,9 @@ pub fn build(sec: &Section, env: &Env, source: &'static str, reg_exists: &dyn Fn
                 Err(why) => t.rejected.push((v.clone(), why)),
                 Ok(dirs) => {
                     for dir in dirs {
-                        if !dir.is_dir() {
+                        // twice the same files would be counted twice: TMP is nearly always TEMP
+                        let twice = |r: &Rule| r.patterns == patterns && r.remove_self == remove_self && depth_under(&norm(&dir), &norm(&r.dir)).is_some_and(|d| d == 0 && r.recurse == recurse || r.recurse);
+                        if !dir.is_dir() || t.rules.iter().any(twice) {
                             continue;
                         }
                         if let Err(why) = env.check_rule(&dir, &patterns, recurse).and_then(|_| crate::files::check_links(env, &dir)) {

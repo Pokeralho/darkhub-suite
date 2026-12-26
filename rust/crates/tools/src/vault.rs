@@ -3,10 +3,10 @@ use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use dh_core::settings::write_atomic;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value, json};
 use sha2::Digest;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -14,6 +14,8 @@ pub type Secret = Zeroizing<String>;
 type Key = Zeroizing<Vec<u8>>;
 
 pub const MIN_MASTER: usize = 8;
+/// Below this `strength` a password is called weak.
+pub const WEAK: u32 = 40;
 const BACKUPS: usize = 5;
 /// Same work as OWASP's 2^17/8/1, in 64 MiB, which the older Electron versions still open.
 const KDF: (u64, u32, u32) = (65536, 8, 2);
@@ -26,6 +28,10 @@ pub enum Fail {
     Short,
     Locked,
     NotAVault,
+    /// The file on the disk is not the one that was opened, nor a later one of the same vault.
+    Changed,
+    /// The entry is not in the vault any more.
+    Gone,
     Io(String),
 }
 impl From<std::io::Error> for Fail {
@@ -54,6 +60,10 @@ impl Entry {
         let mut s = |k: &str| if let Some(Value::String(s)) = m.shift_remove(k) { s } else { String::new() };
         let e = Self { id: s("id"), site: s("site"), username: s("username"), password: s("password").into(), notes: s("notes").into(), totp: s("totp").into(), rest: Map::new() };
         Some(Self { rest: m, ..e })
+    }
+    /// When it was last changed, or made: milliseconds since 1970, 0 when nobody wrote it down.
+    pub fn when(&self) -> i64 {
+        self.rest.get("updatedAt").or(self.rest.get("createdAt")).and_then(Value::as_i64).unwrap_or(0)
     }
 }
 
@@ -86,6 +96,8 @@ pub struct Draft {
 
 struct Open {
     key: Key,
+    /// The seal of the data in the file when it was last read or written here: every one is different.
+    seal: Value,
     entries: Vec<Entry>,
     /// What the form had when the vault locked. Its id is empty for a new entry.
     draft: Option<Entry>,
@@ -133,6 +145,8 @@ pub struct Copy {
 pub struct Vault {
     pub path: PathBuf,
     open: Option<Open>,
+    /// Another number whenever the entries may be others.
+    pub rev: u64,
 }
 
 fn now() -> i64 {
@@ -175,12 +189,12 @@ fn unseal(key: &[u8], c: &Value) -> R<Key> {
     aes.decrypt(iv.as_slice().into(), data.as_slice()).map(Zeroizing::new).map_err(|_| Fail::Password)
 }
 
-/// N, r, p and salt, within limits: a file from elsewhere must not be able to take all the memory.
+/// N, r, p and salt, within limits: a file from elsewhere must not be able to take all the memory (128 bytes x N x r, 1 GB).
 fn kdf(k: &Value) -> R<(u64, u32, u32, Vec<u8>)> {
     let n = |f: &str, d: u64| if k[f].is_null() { Some(d) } else { k[f].as_u64() };
     let salt = k["saltB64"].as_str().and_then(|s| B64.decode(s).ok()).filter(|s| s.len() >= 16);
     match (n("N", 16384), n("r", 8), n("p", 1), n("keyLen", 32), salt) {
-        (Some(nn), Some(r), Some(p), Some(32), Some(salt)) if nn.is_power_of_two() && (1024..=1 << 20).contains(&nn) && (1..=32).contains(&r) && (1..=16).contains(&p) => Ok((nn, r as u32, p as u32, salt)),
+        (Some(nn), Some(r), Some(p), Some(32), Some(salt)) if nn.is_power_of_two() && (1024..=1 << 20).contains(&nn) && (1..=32).contains(&r) && (1..=16).contains(&p) && nn * r <= 1 << 23 => Ok((nn, r as u32, p as u32, salt)),
         _ => Err(Fail::NotAVault),
     }
 }
@@ -231,6 +245,16 @@ fn new_words() -> Secret {
     w.join(" ").into()
 }
 
+/// The first word typed that is none of DarkHub's, and its place: a slip of the finger, seen before trying to open.
+pub fn odd_word(typed: &str) -> Option<(usize, &str)> {
+    let last = typed.split_whitespace().count();
+    typed.split_whitespace().enumerate().map(|(n, w)| (n + 1, w)).find(|(n, w)| {
+        let done = *n < last || w.len() >= 5 || typed.ends_with(char::is_whitespace); // all of them have five letters
+        let w = w.to_lowercase();
+        done && !w.get(..2).zip(w.get(2..)).is_some_and(|(a, b)| PREFIXES.contains(&a) && SUFFIXES.contains(&b))
+    })
+}
+
 fn seal_data(o: &Open) -> Value {
     // sized ahead: a buffer that grows leaves its old copy, with passwords, in memory
     let size: usize = o.entries.iter().chain(&o.draft).map(|e| 400 + 2 * (e.site.len() + e.username.len() + e.password.len() + e.notes.len() + e.totp.len())).sum();
@@ -239,7 +263,7 @@ fn seal_data(o: &Open) -> Value {
     json!({ "cipher": seal(&o.key, &b) })
 }
 
-fn read_file(path: &Path) -> R<Value> {
+pub fn read_file(path: &Path) -> R<Value> {
     if std::fs::metadata(path)?.len() > MAX_FILE {
         return Err(Fail::NotAVault);
     }
@@ -259,16 +283,35 @@ fn check(bytes: &[u8]) -> R<Value> {
 
 /// On disk before it replaces the old file: a power cut must not cost the vault.
 fn write_file(path: &Path, v: &Value) -> R<()> {
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+    Ok(write_atomic(path, &serde_json::to_vec_pretty(v).map_err(|e| Fail::Io(e.to_string()))?)?)
+}
+
+/// What is inside the data: the entries, the draft and what another version stores.
+fn read_data(key: &[u8], file: &Value) -> R<(Vec<Entry>, Option<Entry>, Map<String, Value>)> {
+    let plain = unseal(key, &file["data"]["cipher"])?;
+    let Ok(Value::Object(mut rest)) = serde_json::from_slice(&plain) else { return Err(Fail::NotAVault) };
+    let draft = rest.shift_remove("draft").and_then(Entry::read);
+    let entries = match rest.shift_remove("entries") {
+        Some(Value::Array(a)) => a.into_iter().map(Entry::read).collect::<Option<Vec<_>>>().ok_or(Fail::NotAVault)?,
+        None => vec![],
+        _ => return Err(Fail::NotAVault),
+    };
+    Ok((entries, draft, rest))
+}
+
+impl Open {
+    /// What another copy of DarkHub, or the person, put in the file since it was opened is what counts: a change is made over
+    /// it, never over what is remembered here. A vault with another key is not touched.
+    fn follow(&mut self, file: &Value) -> R<()> {
+        let seal = &file["data"]["cipher"]["tagB64"];
+        if *seal == self.seal {
+            return Ok(());
+        }
+        let (entries, draft, rest) = read_data(&self.key, file).map_err(|_| Fail::Changed)?;
+        (self.entries, self.rest, self.seal) = (entries, rest, seal.clone());
+        self.draft = self.draft.take().or(draft);
+        Ok(())
     }
-    let tmp = path.with_added_extension("tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(&serde_json::to_vec_pretty(v).map_err(|e| Fail::Io(e.to_string()))?)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(tmp, path)?;
-    Ok(())
 }
 
 fn work(k: &Value) -> u64 {
@@ -307,20 +350,14 @@ pub fn open_file(path: &Path, with: &With) -> R<Opened> {
             (key, up)
         }
     };
-    let plain = unseal(&key, &file["data"]["cipher"])?;
-    let Ok(Value::Object(mut rest)) = serde_json::from_slice(&plain) else { return Err(Fail::NotAVault) };
-    let draft = rest.shift_remove("draft").and_then(Entry::read);
-    let entries = match rest.shift_remove("entries") {
-        Some(Value::Array(a)) => a.into_iter().map(Entry::read).collect::<Option<Vec<_>>>().ok_or(Fail::NotAVault)?,
-        None => vec![],
-        _ => return Err(Fail::NotAVault),
-    };
-    Ok(Opened { open: Open { key, entries, draft, rest, via_recovery: matches!(with, With::Words(_)) }, wrapper })
+    let (entries, draft, rest) = read_data(&key, &file)?;
+    let seal = file["data"]["cipher"]["tagB64"].clone();
+    Ok(Opened { open: Open { key, seal, entries, draft, rest, via_recovery: matches!(with, With::Words(_)) }, wrapper })
 }
 
 impl Vault {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, open: None }
+        Self { path, open: None, rev: 0 }
     }
 
     /// New vault; returns the recovery words, which exist only here.
@@ -332,7 +369,7 @@ impl Vault {
             return Err(Fail::Io("vault.dhv".into()));
         }
         let words = new_words();
-        let open = Open { key: random(32).into(), entries: vec![], draft: None, rest: Map::from_iter([("version".into(), 1.into()), ("createdAt".into(), now().into())]), via_recovery: false };
+        let open = Open { key: random(32).into(), seal: Value::Null, entries: vec![], draft: None, rest: Map::from_iter([("version".into(), 1.into()), ("createdAt".into(), now().into())]), via_recovery: false };
         write_file(path, &json!({ "version": 1, "createdAt": now(), "wrappers": { "master": wrap(&open.key, master)?, "recovery": wrap_words(&open.key, &words)? }, "data": seal_data(&open) }))?;
         Ok(words)
     }
@@ -340,9 +377,13 @@ impl Vault {
     /// Puts an opened file in use and, when its protection was outdated, stores the stronger one after a backup.
     pub fn enter(&mut self, o: Opened) -> R<()> {
         self.open = Some(o.open);
+        self.rev += 1;
         if let Some((name, w)) = o.wrapper {
-            self.backup("kdf-upgrade")?;
             let mut f = read_file(&self.path)?;
+            if let Some(o) = &mut self.open {
+                o.follow(&f)?; // the new wrapper holds this key: it must be the one of the file
+            }
+            self.backup("kdf-upgrade")?;
             f["wrappers"][name] = w;
             write_file(&self.path, &f)?;
         }
@@ -351,6 +392,7 @@ impl Vault {
 
     pub fn lock(&mut self) {
         self.open = None; // the key and the passwords are zeroed on drop
+        self.rev += 1;
     }
     pub fn unlocked(&self) -> bool {
         self.open.is_some()
@@ -368,12 +410,13 @@ impl Vault {
     /// Applies a change and saves it. If saving fails, memory goes back to what the file has.
     fn change(&mut self, f: impl FnOnce(&mut Vec<Entry>)) -> R<()> {
         let o = self.open.as_mut().ok_or(Fail::Locked)?;
+        self.rev += 1;
+        let mut file = read_file(&self.path)?;
+        o.follow(&file)?;
         let before = o.entries.clone();
         f(&mut o.entries);
-        let done = read_file(&self.path).and_then(|mut file| {
-            file["data"] = seal_data(o);
-            write_file(&self.path, &file)
-        });
+        file["data"] = seal_data(o);
+        let done = write_file(&self.path, &file).map(|()| o.seal = file["data"]["cipher"]["tagB64"].take());
         if done.is_err() {
             o.entries = before;
         }
@@ -402,12 +445,15 @@ impl Vault {
     }
 
     fn edit(&mut self, id: &str, f: impl FnOnce(&mut Entry)) -> R<()> {
+        let mut found = false;
         self.change(|all| {
             if let Some(e) = all.iter_mut().find(|e| e.id == id) {
                 f(e);
                 e.rest.insert("updatedAt".into(), now().into());
+                found = true;
             }
-        })
+        })?;
+        if found { Ok(()) } else { Err(Fail::Gone) }
     }
 
     pub fn remove(&mut self, id: &str) -> R<()> {
@@ -453,6 +499,8 @@ impl Vault {
     fn rotate(&mut self, current: &str, new: &str) -> R<Renewed> {
         let o = self.open.as_mut().ok_or(Fail::Locked)?;
         let mut file = read_file(&self.path)?;
+        self.rev += 1;
+        o.follow(&file)?;
         if !o.via_recovery {
             unwrap(&file["wrappers"]["master"], current)?;
         }
@@ -467,6 +515,7 @@ impl Vault {
             o.key = old;
             return Err(e);
         }
+        o.seal = file["data"]["cipher"]["tagB64"].take();
         o.via_recovery = false;
         // the vault is already saved: from here on nothing may hide the new words
         let (mut kept, mut stuck) = (0, 0);
@@ -482,8 +531,8 @@ impl Vault {
 
     pub fn export(&self, to: &Path) -> R<()> {
         read_file(&self.path)?;
-        std::fs::copy(&self.path, to)?;
-        Ok(())
+        // in one step: a full USB drive must not cost the older copy that has this name
+        Ok(write_atomic(to, &std::fs::read(&self.path)?)?)
     }
 
     /// Takes the place of the current vault, which is kept as a backup. `from` is only read.
@@ -506,9 +555,8 @@ impl Vault {
     /// Entries of another vault that are missing here, or newer there. Nothing here is removed. Returns how many came.
     pub fn merge(&mut self, other: Opened) -> R<usize> {
         let mine = &self.open.as_ref().ok_or(Fail::Locked)?.entries;
-        let when = |e: &Entry| e.rest.get("updatedAt").or(e.rest.get("createdAt")).and_then(Value::as_i64).unwrap_or(0);
         let come: Vec<Entry> = other.open.entries.into_iter().filter(|o| match mine.iter().find(|e| e.id == o.id) {
-            Some(e) => when(o) > when(e),
+            Some(e) => o.when() > e.when(),
             // an import by file gave it a new id: the same login is not brought twice
             None => !mine.iter().any(|e| (&e.site, &e.username, &e.password) == (&o.site, &o.username, &o.password)),
         }).collect();
@@ -544,7 +592,7 @@ impl Vault {
     fn backup(&self, why: &str) -> R<()> {
         let to = self.path.with_added_extension(format!("bak-{why}-{}", chrono::Utc::now().format("%Y-%m-%dT%H-%M-%S-%3fZ")));
         // written, not copied: a copy keeps the old date and would be the first one cleaned up
-        std::fs::write(to, std::fs::read(&self.path)?)?;
+        write_atomic(&to, &std::fs::read(&self.path)?)?; // whole or not at all: half of one would push a good one out
         // each reason has its own limit: copies of the daily kinds must not push out one of another vault
         for c in self.backups().into_iter().filter(|c| c.path.to_string_lossy().contains(&format!(".bak-{why}-"))).skip(BACKUPS) {
             let _ = std::fs::remove_file(c.path); // one backup too many is harmless
@@ -558,6 +606,17 @@ pub fn strength(p: &str) -> u32 {
     let n = p.chars().count();
     let has = |f: fn(char) -> bool| p.chars().any(f);
     [(n >= 8, 20), (n >= 14, 20), (n >= 20, 15), (has(|c| c.is_ascii_lowercase()), 10), (has(|c| c.is_ascii_uppercase()), 10), (has(|c| c.is_ascii_digit()), 10), (has(|c| !c.is_ascii_alphanumeric()), 15)].iter().filter(|x| x.0).map(|x| x.1).sum()
+}
+
+/// The entries that have the same password: their places in `all`, group by group.
+pub fn repeated(all: &[Entry]) -> Vec<Vec<usize>> {
+    let mut by = std::collections::HashMap::<&str, Vec<usize>>::new(); // borrowed: no copy of a password is made
+    for (n, e) in all.iter().enumerate().filter(|x| !x.1.password.is_empty()) {
+        by.entry(&e.password).or_default().push(n);
+    }
+    let mut groups: Vec<_> = by.into_values().filter(|g| g.len() > 1).collect();
+    groups.sort();
+    groups
 }
 
 const SETS: [&str; 4] = ["abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789", "!@#$%^&*()-_=+[]{};:,.?"];
@@ -579,8 +638,8 @@ pub fn generate(len: usize, on: [bool; 4]) -> Secret {
     }
 }
 
-/// Code of an authenticator (RFC 6238) from a base32 key or an `otpauth://totp/` link: the code and the seconds left.
-pub fn totp(key: &str, unix: u64) -> Option<(String, u64)> {
+/// Code of an authenticator (RFC 6238) from a base32 key or an `otpauth://totp/` link: the code, the seconds left and out of how many.
+pub fn totp(key: &str, unix: u64) -> Option<(String, u64, u64)> {
     use hmac::{Hmac, Mac};
     let key = key.trim();
     let (mut secret, mut digits, mut period, mut alg) = (Secret::from(key.to_string()), 6u32, 30u64, "SHA1".to_string());
@@ -617,7 +676,7 @@ pub fn totp(key: &str, unix: u64) -> Option<(String, u64)> {
     };
     let at = (h[h.len() - 1] & 15) as usize;
     let n = u32::from_be_bytes(h[at..at + 4].try_into().ok()?) & 0x7fff_ffff;
-    Some((format!("{:0w$}", n % 10u32.pow(digits), w = digits as usize), period - unix % period))
+    Some((format!("{:0w$}", n % 10u32.pow(digits), w = digits as usize), period - unix % period, period))
 }
 
 const PREFIXES: [&str; 32] = ["ab", "ac", "ad", "al", "am", "an", "ar", "as", "be", "bi", "bo", "br", "ca", "ce", "ci", "co", "da", "de", "di", "do", "el", "en", "ex", "fa", "fi", "fo", "ga", "ge", "gi", "go", "ha", "he"];
@@ -719,7 +778,8 @@ pub mod tests {
         let p = d.0.join("vault.dhv");
         assert_eq!(Vault::create(&p, "curta").err(), Some(Fail::Short));
         let w = Vault::create(&p, PW).unwrap();
-        assert_eq!(w.split(' ').count(), 16);
+        assert_eq!((w.split(' ').count(), odd_word(&w.to_uppercase())), (16, None));
+        assert_eq!((odd_word("abbar acb"), odd_word("abbar acb "), odd_word("abbar é")), (None, Some((2, "acb")), None));
         assert!(Vault::create(&p, PW).is_err());
         let mut v = Vault::new(p);
         assert_eq!(v.add(Draft::default()), Err(Fail::Locked));
@@ -770,6 +830,50 @@ pub mod tests {
         v.import(&first).unwrap();
         assert_eq!(v.backups().len(), n);
     }
+    /// Two copies of DarkHub on the same file: what one saves is not undone by the other, and a new key is never mixed with the old one.
+    #[test]
+    fn two_copies_do_not_lose_what_the_other_saved() {
+        let d = Dir::new("two");
+        let mut a = fixture(&d, "vault-strong.json");
+        let mut b = Vault::new(a.path.clone());
+        open(&mut a, master(PW)).unwrap();
+        open(&mut b, master(PW)).unwrap();
+        let new = |site: &str| Draft { site: site.into(), password: "x".to_string().into(), ..Default::default() };
+        let gone = a.entries()[0].id.clone();
+        a.add(new("do-a")).unwrap();
+        a.remove(&gone).unwrap();
+        b.add(new("do-b")).unwrap();
+        let sites = |v: &Vault| v.entries().iter().map(|e| e.site.clone()).collect::<Vec<_>>();
+        assert!(sites(&b).ends_with(&["do-a".into(), "do-b".into()]) && b.entries().len() == 3 && b.get(&gone).is_none());
+        // what is not there any more cannot be said to be saved
+        assert_eq!(b.set_password(&gone, "y".to_string().into()), Err(Fail::Gone));
+        // the other changes the password with what was saved here
+        let words = a.change_master(PW, "outra senha 2").unwrap().words;
+        assert_eq!(a.entries().len(), 3);
+        let file = std::fs::read(&a.path).unwrap();
+        assert_eq!((b.add(new("tarde")), b.renew_words(PW)), (Err(Fail::Changed), Err(Fail::Changed)));
+        assert!(std::fs::read(&a.path).unwrap() == file && b.entries().len() == 3);
+        open(&mut b, With::Words(words)).unwrap();
+        b.add(new("tarde")).unwrap();
+        assert_eq!(b.entries().len(), 4);
+    }
+    /// A disk that refuses to write: what was there stays whole, and nothing half written is left.
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        let d = Dir::new("full");
+        let mut v = fixture(&d, "vault-strong.json");
+        open(&mut v, master(PW)).unwrap();
+        let (file, to) = (std::fs::read(&v.path).unwrap(), d.0.join("copy.dhv"));
+        std::fs::write(&to, "a mais velha").unwrap();
+        let hold = |p: &Path| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(p).unwrap();
+        let held = (hold(&v.path), hold(&to));
+        assert!(matches!(v.add(Draft { site: "a".into(), ..Default::default() }), Err(Fail::Io(_))) && v.export(&to).is_err());
+        drop(held);
+        assert!(std::fs::read(&v.path).unwrap() == file && std::fs::read(&to).unwrap() == b"a mais velha" && v.entries().len() == 2);
+        assert!(!std::fs::read_dir(&d.0).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "tmp")));
+        v.export(&to).unwrap();
+        assert!(open_file(&to, &master(PW)).is_ok());
+    }
     #[test]
     fn a_draft_survives_the_lock_encrypted() {
         let d = Dir::new("draft");
@@ -790,16 +894,29 @@ pub mod tests {
         let k = |n: u64, r: u64, salt: &str| kdf(&json!({ "saltB64": salt, "N": n, "r": r, "p": 1, "keyLen": 32 })).is_ok();
         let salt = "AAAAAAAAAAAAAAAAAAAAAA==";
         assert!(k(16384, 8, salt));
+        assert!(k(1 << 20, 8, salt) && !k(1 << 20, 32, salt), "1 GB is the limit");
         assert!(!k(1 << 30, 8, salt) && !k(1000, 8, salt) && !k(16384, 99, salt) && !k(16384, 8, "AAAA"));
     }
     #[test]
     fn codes_of_rfc_6238() {
         let k = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
         let link = format!("otpauth://totp/x:y?secret={k}&digits=8&period=30");
-        assert_eq!(totp(&link, 59).unwrap(), ("94287082".into(), 1));
+        assert_eq!(totp(&link, 59).unwrap(), ("94287082".into(), 1, 30));
         assert_eq!(totp(&link, 1111111109).unwrap().0, "07081804");
         assert_eq!(totp(&k.to_lowercase(), 59).unwrap().0, "287082");
         assert!(totp("não é base32!", 0).is_none() && totp("", 0).is_none() && totp("otpauth://hotp/x?secret=GEZDGNBV", 0).is_none());
+    }
+    #[test]
+    fn repeated_passwords_are_grouped() {
+        let d = Dir::new("same");
+        let mut v = fixture(&d, "vault-strong.json");
+        open(&mut v, master(PW)).unwrap();
+        assert!(repeated(v.entries()).is_empty());
+        let before = v.rev;
+        for (site, p) in [("a", "igual"), ("b", "outra"), ("c", "igual"), ("d", ""), ("e", "")] {
+            v.add(Draft { site: site.into(), password: p.to_string().into(), ..Default::default() }).unwrap();
+        }
+        assert!(repeated(v.entries()) == [[2, 4]] && v.rev > before && v.entries()[2].when() > 0);
     }
     #[test]
     fn generated_passwords() {

@@ -7,8 +7,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
-use dh_core::{Cx, proc, settings, sys};
-use eframe::egui::{self, RichText, Ui};
+use dh_core::{Background, Cx, proc, settings, sys};
+use eframe::egui::{self, Color32, FontId, Rect, RichText, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
@@ -18,10 +18,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SITE: &str = "https://susuya.darkhub.ink";
+/// How long "copied" and the like stay on screen.
+const NEWS: Duration = Duration::from_secs(8);
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Config {
+    /// The hotkeys work, with any program in front.
+    watch: bool,
     hotkey: String,
     region_hotkey: String,
     folder: PathBuf,
@@ -43,7 +47,7 @@ impl Default for Config {
     fn default() -> Self {
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
         let s = String::from;
-        Self { hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: home.join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
+        Self { watch: true, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: home.join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
     }
 }
 
@@ -82,27 +86,47 @@ struct Sending {
     total: u64,
     cancel: Arc<AtomicBool>,
 }
+/// A picture in the folder of captures; `at` in seconds since 1970.
+#[derive(Clone, PartialEq, Debug)]
+struct Shot {
+    file: PathBuf,
+    size: u64,
+    at: i64,
+}
 #[derive(Default)]
 struct State {
     d: Saved,
     sending: Vec<Sending>,
-    shots: Vec<(PathBuf, u64)>,
+    shots: Vec<Shot>,
     /// Pictures being enhanced, and how far.
     ai: Vec<(PathBuf, f32)>,
-    msg: Option<Result<Say, Say>>,
+    msg: Option<(Instant, Result<Say, Say>)>,
     keys: Option<Keys>,
     taking: bool,
     /// A hotkey is being recorded: pressing it must not take a picture.
     quiet: Option<Instant>,
 }
 
+impl State {
+    /// The hotkeys are being watched.
+    fn alive(&mut self) -> bool {
+        self.keys.as_mut().is_some_and(|k| matches!(k.child.try_wait(), Ok(None)))
+    }
+}
+
 struct Share {
     s: Mutex<State>,
     file: PathBuf,
+    /// One writer of the file at a time, and never with `s` held: the window needs that one in the next frame.
+    disk: Mutex<()>,
+    /// One change of hotkeys at a time, or two watchers would answer.
+    binding: Mutex<()>,
     /// The GPU does one picture at a time.
     gpu: Mutex<()>,
     wake: Box<dyn Fn() + Send + Sync>,
     pt: bool,
+    /// The file is there and another program keeps it: nothing is written over it.
+    unread: bool,
 }
 
 /// `DarkHub.HotkeyWatch.exe` only watches the keyboard: the game in front still gets the key.
@@ -300,6 +324,9 @@ impl Client {
         if r.as_ref().is_ok_and(|r| [404, 410].contains(&r.status().as_u16())) { Ok(()) } else { Self::answer(r).map(|_| ()) }
     }
 }
+fn held() -> Say {
+    say!("Outro programa está usando o arquivo com os ajustes e os links do Susuya. Para não apagar nada, o que mudar agora não fica salvo. Abra o DarkHub de novo.", "Another program is using the file with the Susuya settings and links. So that nothing is erased, what you change now is not saved. Open DarkHub again.")
+}
 fn cancelled() -> Say {
     say!("Envio cancelado.", "Upload cancelled.")
 }
@@ -349,18 +376,43 @@ fn mime(name: &str) -> &'static str {
 
 /// At most this many files at once: a whole folder dropped by mistake does not go out.
 const MANY: usize = 20;
-/// What can be sent, and why the rest stays.
-fn sendable(files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Say>) {
-    let (mut ok, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.is_file());
-    let mut bad = vec![];
-    if !other.is_empty() {
-        bad.push(say!("Pastas não são enviadas ({}). Compacte em .zip e envie o arquivo.", "Folders are not sent ({}). Zip them and send the file.", other.len()));
+/// A file waiting for the click on send.
+#[derive(Clone, PartialEq, Debug)]
+struct Chosen {
+    file: PathBuf,
+    size: u64,
+}
+/// The files that can be sent, and why the rest stays. Reads the disk: not for the thread of the window.
+fn stage(new: Vec<PathBuf>) -> (Vec<Chosen>, Vec<Say>) {
+    let (mut l, mut bad, mut folders) = (vec![], vec![], 0);
+    for f in new {
+        match f.metadata() {
+            Ok(m) if m.is_dir() => folders += 1,
+            Ok(m) => l.push(Chosen { file: f, size: m.len() }),
+            Err(e) => {
+                let n = f.file_name().unwrap_or_default().to_string_lossy();
+                bad.push(say!("{} não pôde ser lido: {}", "{} could not be read: {}", n, e));
+            }
+        }
     }
-    if ok.len() > MANY {
-        bad.push(say!("Só os primeiros {} arquivos foram enviados; {} ficaram de fora.", "Only the first {} files were sent; {} were left out.", MANY, ok.len() - MANY));
-        ok.truncate(MANY);
+    if folders > 0 {
+        bad.push(say!("Pastas não são enviadas ({}). Compacte em .zip e envie o arquivo.", "Folders are not sent ({}). Zip them and send the file.", folders));
     }
-    (ok, bad)
+    (l, bad)
+}
+/// Puts them after the ones that are there now: some may have been removed or sent while the new ones were looked at.
+fn join(l: &mut Vec<Chosen>, new: Vec<Chosen>) -> Option<Say> {
+    for f in new {
+        if !l.iter().any(|x| x.file == f.file) {
+            l.push(f);
+        }
+    }
+    let out = l.len().saturating_sub(MANY);
+    l.truncate(MANY);
+    (out > 0).then(|| say!("São no máximo {} arquivos de cada vez; {} ficaram de fora.", "At most {} files at a time; {} were left out.", MANY, out))
+}
+fn stopped(left: usize) -> Say {
+    if left == 1 { cancelled() } else { say!("Envio cancelado: {} arquivos não foram enviados.", "Upload cancelled: {} files were not sent.", left) }
 }
 /// One message for the whole batch: what went and everything that did not.
 fn sent_text(n: usize, bad: &[Say]) -> Result<Say, Say> {
@@ -390,6 +442,8 @@ fn plan(w: u32, h: u32, region: bool, max: bool, anime: bool) -> (&'static str, 
         _ => ("realesr-animevideov3-x2", 2, 2),
     }
 }
+/// End of the name of a picture that the AI is still making.
+const HALF: &str = "_ultra.tmp.png";
 fn percent(line: &str) -> Option<f32> {
     let end = line.find('%')?;
     let start = line[..end].rfind(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').map_or(0, |i| i + 1);
@@ -398,21 +452,26 @@ fn percent(line: &str) -> Option<f32> {
 
 impl Share {
     fn open(file: PathBuf, electron: &Path, pt: bool, wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        let mut msg = None;
+        let (mut msg, mut unread) = (None, false);
         let mut d = match settings::read(&file) {
             Ok(Some(b)) => serde_json::from_slice::<Saved>(&b).unwrap_or_else(|_| {
                 let kept = file.with_extension("damaged.json");
-                _ = std::fs::rename(&file, &kept); // kept to be looked at
-                msg = Some(Err(say!("Os ajustes e os links do Susuya estavam danificados e voltaram ao padrão. O arquivo antigo ficou em {}", "The Susuya settings and links were damaged and are back to the defaults. The old file is in {}", kept.display())));
+                unread = std::fs::rename(&file, &kept).is_err(); // kept to be looked at
+                msg = Some((Instant::now(), Err(say!("Os ajustes e os links do Susuya estavam danificados e voltaram ao padrão. O arquivo antigo ficou em {}", "The Susuya settings and links were damaged and are back to the defaults. The old file is in {}", kept.display()))));
                 Saved { imported: true, ..Default::default() }
             }),
-            _ => Saved::default(),
+            Ok(None) => Saved::default(),
+            Err(_) => {
+                unread = true;
+                msg = Some((Instant::now(), Err(held())));
+                Saved { imported: true, ..Default::default() }
+            }
         };
         if !d.imported {
             import(&mut d, electron);
             d.imported = true;
         }
-        let me = Arc::new(Self { s: Mutex::new(State { d, msg, ..Default::default() }), file, gpu: Mutex::new(()), wake: Box::new(wake), pt });
+        let me = Arc::new(Self { s: Mutex::new(State { d, msg, ..Default::default() }), file, disk: Mutex::new(()), binding: Mutex::new(()), gpu: Mutex::new(()), wake: Box::new(wake), pt, unread });
         me.look();
         me
     }
@@ -420,29 +479,59 @@ impl Share {
         if self.pt { &s.pt } else { &s.en }
     }
     fn tell(&self, m: Result<Say, Say>) {
-        lock(&self.s).msg = Some(m);
+        lock(&self.s).msg = Some((Instant::now(), m));
         (self.wake)();
     }
-    fn change(&self, f: impl FnOnce(&mut Saved)) {
-        let mut s = lock(&self.s);
-        f(&mut s.d);
-        let r = settings::write_atomic(&self.file, &serde_json::to_vec_pretty(&s.d).expect("plain data"));
-        if let Err(e) = r {
-            s.msg = Some(Err(say!("Não foi possível salvar: {}", "Could not save: {}", e)));
+    /// Counts at once, and is written by another thread.
+    fn change(self: &Arc<Self>, f: impl FnOnce(&mut Saved)) {
+        f(&mut lock(&self.s).d);
+        let me = self.clone();
+        std::thread::spawn(move || me.write());
+    }
+    /// Writes what there is now, whoever changed it.
+    fn write(&self) {
+        if self.unread {
+            return self.tell(Err(held())); // the links are in there, with what deletes them
+        }
+        let _one = lock(&self.disk);
+        let json = serde_json::to_vec_pretty(&lock(&self.s).d).expect("plain data");
+        if let Err(e) = settings::write_atomic(&self.file, &json) {
+            self.tell(Err(say!("Não foi possível salvar: {}", "Could not save: {}", e)));
+        }
+    }
+    /// Other settings, and what follows from them.
+    fn set(self: &Arc<Self>, c: Config) {
+        let was = std::mem::replace(&mut lock(&self.s).d.config, c.clone());
+        self.change(|_| {});
+        let me = self.clone();
+        if (&c.hotkey, &c.region_hotkey, c.watch) != (&was.hotkey, &was.region_hotkey, was.watch) {
+            std::thread::spawn(move || me.bind());
+        }
+        if c.folder != was.folder {
+            let me = self.clone();
+            std::thread::spawn(move || me.look());
         }
     }
     /// Reads the folder of pictures again.
     fn look(&self) {
         let dir = lock(&self.s).d.config.folder.clone();
-        let mut l: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))).filter_map(|e| e.metadata().ok().map(|m| (m.modified().ok(), e.path(), m.len()))).collect();
-        l.sort_by(|a, b| b.0.cmp(&a.0));
-        lock(&self.s).shots = l.into_iter().take(12).map(|x| (x.1, x.2)).collect();
+        let mut l: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) && !e.file_name().to_string_lossy().ends_with(HALF)).filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some(Shot { file: e.path(), size: m.len(), at: chrono::DateTime::<chrono::Utc>::from(m.modified().ok()?).timestamp() })
+        }).collect();
+        l.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.file.cmp(&a.file)));
+        l.truncate(12);
+        lock(&self.s).shots = l;
         (self.wake)();
     }
 
     fn bind(self: &Arc<Self>) {
-        lock(&self.s).keys = None;
-        let c = lock(&self.s).d.config.clone();
+        let _one = lock(&self.binding);
+        let (old, c) = { let mut s = lock(&self.s); (s.keys.take(), s.d.config.clone()) };
+        drop(old); // it waits for the program to end, so not with the lock
+        if !c.watch || c.hotkey.is_empty() && c.region_hotkey.is_empty() {
+            return (self.wake)();
+        }
         let go = || -> Option<Keys> {
             let mut child = proc::hidden(sys::bundled("electron/services/DarkHub.HotkeyWatch.exe")?).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().ok()?;
             let group = proc::Group::new(&child);
@@ -462,7 +551,7 @@ impl Share {
                         && let Some(me) = me.upgrade()
                         && lock(&me.s).quiet.is_none_or(|q| q < Instant::now())
                     {
-                        me.take(v["id"] == "shotRegion");
+                        me.take(v["id"] == "shotRegion", false);
                     }
                 }
             });
@@ -470,26 +559,29 @@ impl Share {
         };
         let k = go();
         lock(&self.s).keys = k;
+        (self.wake)();
     }
 
-    fn take(self: &Arc<Self>, region: bool) {
+    /// `click`: asked for on the page of DarkHub, which then stays out of the picture.
+    fn take(self: &Arc<Self>, region: bool, click: bool) {
         // the hotkey pressed twice opens one selection only
         if std::mem::replace(&mut lock(&self.s).taking, true) {
             return;
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            let r = me.picture(region);
+            let r = me.picture(region, click);
             lock(&me.s).taking = false;
+            (me.wake)();
             if let Err(e) = r {
                 notify("DarkHub", me.say(&e));
                 me.tell(Err(e));
             }
         });
     }
-    fn picture(self: &Arc<Self>, region: bool) -> Result<(), Say> {
+    fn picture(self: &Arc<Self>, region: bool, click: bool) -> Result<(), Say> {
         let c = lock(&self.s).d.config.clone();
-        let Some(i) = shot::take(if region { &c.region_monitor } else { &c.monitor }, region)? else { return Ok(()) };
+        let Some(i) = shot::take(if region { &c.region_monitor } else { &c.monitor }, region, if click { sys::window() } else { 0 })? else { return Ok(()) };
         let ai = upscaler().is_some() && (c.ai_enhance == "all" || c.ai_enhance == "region" && region);
         if c.sound {
             std::thread::spawn(shot::shutter);
@@ -498,7 +590,13 @@ impl Share {
         let i = shot::enlarge(i, n, c.upscale_method == "smooth");
         let f = shot::save(&c.folder, &i)?;
         let copies = matches!(c.clip.as_str(), "image" | "both") || c.clip == "link" && !c.auto_upload;
-        let stamp = if copies { Some(shot::clipboard(Some(&i), None)?) } else { None };
+        // the picture is saved by now: a busy clipboard is said at the end, and stops nothing
+        let (stamp, mut lost) = match copies.then(|| shot::clipboard(Some(&i), None)) {
+            Some(Ok(n)) => (Some(n), None),
+            Some(Err(e)) => (None, Some(e)),
+            None => (None, None),
+        };
+        let uncopied = |e: &Say| Say::new(format!("O print foi salvo, mas não foi copiado: {}", e.pt), format!("The screenshot was saved, but not copied: {}", e.en));
         let (w, h) = i.dimensions();
         let name = f.file_name().expect("has a name").to_string_lossy().into_owned();
         self.look();
@@ -507,8 +605,8 @@ impl Share {
             let (f, i, better) = match self.enhance(&f, region) {
                 Ok((f, i)) => {
                     // only if it is still the picture this put there
-                    if stamp == Some(shot::clipboard_now()) {
-                        shot::clipboard(Some(&i), None)?;
+                    if stamp.is_some() && stamp == Some(shot::clipboard_now()) {
+                        lost = shot::clipboard(Some(&i), None).err();
                     }
                     (f, i, true)
                 }
@@ -517,22 +615,28 @@ impl Share {
                     (f, i, false)
                 }
             };
-            return if c.auto_upload { self.post(&f, &i, &c) } else { notify(self.say(&if better { say!("Print aprimorado", "Screenshot enhanced") } else { say!("Print salvo sem aprimorar", "Screenshot saved, not enhanced") }), &f.file_name().unwrap_or_default().to_string_lossy()); Ok(()) };
+            return if c.auto_upload { self.post(&f, &i, &c, lost) } else if let Some(e) = &lost { Err(uncopied(e)) } else { notify(self.say(&if better { say!("Print aprimorado", "Screenshot enhanced") } else { say!("Print salvo sem aprimorar", "Screenshot saved, not enhanced") }), &f.file_name().unwrap_or_default().to_string_lossy()); Ok(()) };
         }
         if c.auto_upload {
-            return self.post(&f, &i, &c);
+            return self.post(&f, &i, &c, lost);
+        }
+        if let Some(e) = &lost {
+            return Err(uncopied(e));
         }
         self.tell(Ok(say!("Print {}x{} salvo.", "Screenshot {}x{} saved.", w, h)));
         notify(self.say(&say!("Print salvo", "Screenshot saved")), &format!("{w}x{h}  {name}"));
         Ok(())
     }
-    /// Sends a picture that was just taken and puts the link where the user chose.
-    fn post(self: &Arc<Self>, f: &Path, i: &image::RgbaImage, c: &Config) -> Result<(), Say> {
+    /// Sends a picture that was just taken and puts the link where the user chose. `lost`: why it was not copied before.
+    fn post(self: &Arc<Self>, f: &Path, i: &image::RgbaImage, c: &Config, lost: Option<Say>) -> Result<(), Say> {
         let l = self.upload(f)?;
-        match c.clip.as_str() {
-            "link" => _ = shot::clipboard(None, Some(&l.direct()))?,
-            "both" => _ = shot::clipboard(Some(i), Some(&l.direct()))?,
-            _ => {}
+        let lost = match c.clip.as_str() {
+            "link" => shot::clipboard(None, Some(&l.direct())).err(),
+            "both" => shot::clipboard(Some(i), Some(&l.direct())).err(),
+            _ => lost,
+        };
+        if let Some(e) = lost {
+            return Err(Say::new(format!("O print foi enviado e o link está na lista do Susuya, mas não foi copiado: {}", e.pt), format!("The screenshot was sent and the link is in the Susuya list, but it was not copied: {}", e.en)));
         }
         let copied = matches!(c.clip.as_str(), "link" | "both");
         let m = if copied { say!("Print enviado ao Susuya; link copiado.", "Screenshot sent to Susuya; link copied.") } else { say!("Print enviado ao Susuya.", "Screenshot sent to Susuya.") };
@@ -552,7 +656,7 @@ impl Share {
             s.d.config.ttl
         };
         (self.wake)();
-        let r = Client::new().send(f, ttl, &sent, &cancel);
+        let r = Client::new().send(f, ttl, &sent, &cancel).map_err(|e| if cancel.load(Relaxed) { cancelled() } else { e });
         lock(&self.s).sending.retain(|x| x.n != n);
         if let Ok(l) = &r {
             self.change(|d| {
@@ -568,11 +672,15 @@ impl Share {
     fn send(self: &Arc<Self>, files: Vec<PathBuf>) {
         let me = self.clone();
         std::thread::spawn(move || {
-            let (files, bad) = sendable(files);
-            let (mut links, mut bad) = (vec![], bad);
-            for f in &files {
+            let (mut links, mut bad) = (vec![], vec![]);
+            for (n, f) in files.iter().enumerate() {
                 match me.upload(f) {
                     Ok(l) => links.push(l.direct()),
+                    // the rest of the batch is not on the screen, so whoever cancels means all of it
+                    Err(e) if e == cancelled() => {
+                        bad.push(stopped(files.len() - n));
+                        break;
+                    }
                     Err(e) => {
                         let n = f.file_name().unwrap_or_default().to_string_lossy();
                         bad.push(Say::new(format!("{n}: {}", e.pt), format!("{n}: {}", e.en)));
@@ -599,7 +707,7 @@ impl Share {
             let (w, h) = image::image_dimensions(f).map_err(bad)?;
             let (model, scale, out) = plan(w, h, region, c.ai_quality == "max", c.ai_style == "anime");
             let stem = f.file_stem().unwrap_or_default().to_string_lossy();
-            let (tmp, end) = (f.with_file_name(format!("{stem}_ultra.tmp.png")), f.with_file_name(format!("{stem}_ultra.png")));
+            let (tmp, end) = (f.with_file_name(format!("{stem}{HALF}")), f.with_file_name(format!("{stem}_ultra.png")));
             let mut cmd = proc::hidden(&exe);
             std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000 | 0x4000); // hidden, and the game keeps the processor
             cmd.current_dir(exe.parent().expect("has a folder")).arg("-i").arg(f).arg("-o").arg(&tmp).args(["-n", model, "-s", &scale.to_string(), "-f", "png", "-m"]).arg(exe.with_file_name("models"));
@@ -644,23 +752,75 @@ pub struct Page {
     bind: bool,
     displays: Job<(Vec<shot::Display>, bool)>,
     screens: Option<(Vec<shot::Display>, bool)>,
+    /// The folder of captures was read again since the page opened.
+    looked: bool,
     rec: Recorder,
     pics: Pictures,
-    qr: Option<String>,
+    pick: ui::Ask<Vec<PathBuf>>,
+    folder: ui::Ask<PathBuf>,
+    /// Chosen or dropped, and still being looked at.
+    fresh: Vec<PathBuf>,
+    stage: Job<(Vec<Chosen>, Vec<Say>)>,
+    /// Waiting for a click on send.
+    files: Vec<Chosen>,
+    left_out: Vec<Say>,
+    options: bool,
+    qr: Option<Link>,
     remove: Option<Link>,
 }
 
-fn choice(ui: &mut Ui, label: &str, value: &mut String, list: &[(&str, &str)]) {
-    ui.horizontal(|ui| {
-        let now = list.iter().find(|x| x.0 == value).map_or("--", |x| x.1).to_string();
-        let r = dh_core::ui::combo(label).selected_text(now).width(230.0).show_ui(ui, |ui| {
-            for (k, n) in list {
-                dh_core::ui::choice(ui, value, k.to_string(), *n);
-            }
-        });
-        let l = ui.label(label);
-        r.response.labelled_by(l.id);
+/// A big thing to click: the icon over its name.
+fn big(ui: &mut Ui, icon: &'static str, title: &str, line: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("{title}. {line}")));
+    if ui.is_rect_visible(r) {
+        let tint = ui::here(ui.ctx()).tint;
+        let hot = ui::surface(ui, r, &resp, tint, false);
+        ui::glyph_at(ui, icon, tint, Rect::from_center_size(pos2(r.center().x, r.top() + 46.0), Vec2::splat(56.0)), hot);
+        let mut y = r.top() + 82.0;
+        for (s, font, c) in [(title, theme::semibold(14.0), P.strong), (line, FontId::proportional(12.0), ui::quiet(hot))] {
+            let g = ui::text_in(ui, s, font, c, r.width() - 20.0, 1);
+            let tall = g.size().y;
+            ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, y), g, c);
+            y += tall + 2.0;
+        }
+    }
+    resp
+}
+/// Icon and colour of a file, by what the site or its name says it is.
+fn look(kind: &str) -> (&'static str, Color32) {
+    match kind {
+        "image" => ("FileImage", P.teal),
+        "video" => ("Film", P.violet),
+        "audio" => ("Music", P.rose),
+        "text" => ("FileText", P.sky),
+        "archive" => ("FileArchive", P.peach),
+        _ => ("File", P.soft),
+    }
+}
+fn look_of(name: &str) -> (&'static str, Color32) {
+    let m = mime(name);
+    look(if m.contains("zip") || m.contains("rar") || m.contains("7z") { "archive" } else if m.contains("json") || m.contains("pdf") { "text" } else { m.split('/').next().unwrap_or_default() })
+}
+fn list(ui: &mut Ui, id: &str, value: &mut String, items: &[(&str, &str)]) {
+    let now = items.iter().find(|x| x.0 == value).map_or("--", |x| x.1).to_string();
+    ui::combo(id).selected_text(now).width(220.0).show_ui(ui, |ui| {
+        for (k, n) in items {
+            ui::choice(ui, value, k.to_string(), *n);
+        }
     });
+}
+/// Today only the hour is needed.
+fn moment(t: &I18n, at: i64, today: chrono::NaiveDate) -> String {
+    let Some(d) = chrono::DateTime::from_timestamp(at, 0).map(|d| d.with_timezone(&chrono::Local)) else { return "--".into() };
+    let hour = d.format("%H:%M");
+    if d.date_naive() == today { hour.to_string() } else { format!("{} {hour}", d.format(t.tx("%d/%m", "%b %d"))) }
+}
+fn left(t: &I18n, l: &Link, now: i64) -> (String, Color32) {
+    let min = ((l.expires_at - now) / 60_000).max(1);
+    let s = if min >= 60 { t.t("share.expiresH").replace("{n}", &(min / 60).to_string()) } else { t.t("share.expiresM").replace("{n}", &min.to_string()) };
+    (s, if min <= 15 { P.warn } else { P.soft })
 }
 
 impl Page {
@@ -669,7 +829,7 @@ impl Page {
         let pt = crate::lang() == dh_core::i18n::Lang::Pt;
         let bind = std::mem::take(&mut self.bind);
         self.load.start(ctx, move || {
-            let e = Share::open(settings::data_dir().join("share.json"), &settings::electron_dir(), pt, move || c.request_repaint());
+            let e = Share::open(settings::data_dir().join("share.json"), &settings::electron_dir(), pt, move || c.request_repaint_of(egui::ViewportId::ROOT));
             // here and not in `show`: the hotkeys work before this page is ever opened
             if bind {
                 e.bind();
@@ -678,93 +838,376 @@ impl Page {
         });
     }
 
-    fn links(&mut self, ui: &mut Ui, t: &I18n, e: &Arc<Share>, links: &[Link]) {
+    /// The two ways of taking a picture, with their hotkeys.
+    fn capture(&mut self, ui: &mut Ui, t: &I18n, e: &Arc<Share>, c: &mut Config, taking: bool, keys: bool) -> f32 {
         ui::card(ui, |ui| {
-            ui::section(ui, t.t("share.recent"));
-            if links.is_empty() {
-                ui::help(ui, t.t("share.none"));
+            ui::section(ui, t.tx("Capturar a tela", "Capture the screen"));
+            ui.add_space(2.0);
+            ui::grid(ui, 170.0, 2, |ui, n| {
+                let (icon, title, line, label) = if n == 0 { ("ScreenRegion", t.t("share.captureRegion"), t.tx("arraste sobre a tela", "drag over the screen"), "share.regionHotkey") } else { ("Monitor", t.t("share.captureNow"), t.tx("na resolução real", "in its real resolution"), "share.hotkey") };
+                if ui.add_enabled_ui(!taking, |ui| big(ui, icon, title, line)).inner.clicked() {
+                    e.take(n == 0, true);
+                }
+                let (now, other) = if n == 0 { (&mut c.region_hotkey, &c.hotkey) } else { (&mut c.hotkey, &c.region_hotkey) };
+                if let Some(k) = self.rec.field(ui, t, n, t.t(label), now) {
+                    if !k.is_empty() && k == *other {
+                        e.tell(Err(say!("Esse atalho já é do outro print.", "The other screenshot already uses that hotkey.")));
+                    } else if typing(&k) {
+                        e.tell(Err(say!("{} sozinho dispararia enquanto você digita. Junte Ctrl, Alt ou Win, ou use uma tecla F.", "{} alone would go off while you type. Add Ctrl, Alt or Win, or use an F key.", k)));
+                    } else {
+                        *now = k;
+                    }
+                }
+            });
+            if self.rec.on() {
+                lock(&e.s).quiet = Some(Instant::now() + Duration::from_millis(500));
             }
-            for l in links {
-                ui.horizontal_wrapped(|ui| {
-                    let icon = match l.kind.as_str() { "image" => "FileImage", "video" => "Film", "audio" => "Music", "text" => "FileText", "archive" => "FileArchive", _ => "Package" };
-                    self.pics.show(ui, (l.kind == "image").then(|| Pic::Web(format!("{SITE}/r/{}", l.id))), 40.0, icon);
-                    ui.label(RichText::new(&l.name).color(P.strong));
-                    let min = (l.expires_at - now()) / 60_000;
-                    let left = if min >= 60 { t.t("share.expiresH").replace("{n}", &(min / 60).to_string()) } else { t.t("share.expiresM").replace("{n}", &min.max(1).to_string()) };
-                    ui.label(RichText::new(format!("{}   {left}", t.bytes(l.size as f64))).color(P.muted));
+            if c.watch && !keys && !(c.hotkey.is_empty() && c.region_hotkey.is_empty()) {
+                ui.horizontal(|ui| {
+                    ui::icon(ui, "AlertTriangle", 15.0, P.warn);
+                    ui.label(RichText::new(t.tx("Os atalhos estão parados.", "The hotkeys stopped.")).color(P.warn));
+                    if ui::small(ui, t.tx("Religar", "Turn back on")).clicked() {
+                        let e = e.clone();
+                        std::thread::spawn(move || {
+                            e.bind();
+                            if lock(&e.s).keys.is_none() {
+                                e.tell(Err(say!("O vigia de atalhos do DarkHub não abriu. Um antivírus pode ter bloqueado; reinstalar o DarkHub traz o arquivo de volta.", "The DarkHub hotkey watcher did not open. An antivirus may have blocked it; reinstalling DarkHub brings the file back.")));
+                            }
+                            (e.wake)();
+                        });
+                    }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    for (k, url, done) in [("share.copyDirect", l.direct(), "share.linkCopied"), ("share.copyPage", l.page(), "share.pageCopied")] {
-                        if ui::button(ui, t.t(k), true).clicked() {
-                            ui.ctx().copy_text(url);
-                            lock(&e.s).msg = Some(Ok(t.t(done).to_string().into()));
+            }
+            ui.add_space(6.0);
+            ui::setting(ui, "Upload", t.tx("Enviar cada captura sozinho", "Send every capture by itself"), t.tx("Vai para o Susuya na hora. Quem tiver o link pode abrir.", "Goes to Susuya at once. Whoever has the link can open it."), |ui| {
+                if ui::switch(ui, &mut c.auto_upload, t.t("share.autoUpload")).changed() {
+                    c.clip = match (c.auto_upload, c.clip.as_str()) {
+                        (_, "none") => "none",
+                        (true, _) => "link",
+                        (false, _) => "image",
+                    }.into();
+                }
+            });
+            ui.min_rect().height()
+        })
+    }
+
+    /// Files to a link: chosen or dropped, then sent with one click.
+    /// `tall`: as the card beside it.
+    fn send(&mut self, ui: &mut Ui, t: &I18n, e: &Arc<Share>, c: &mut Config, tall: f32) {
+        ui::card(ui, |ui| {
+            ui.set_min_height(tall);
+            ui::section(ui, t.tx("Enviar arquivos", "Send files"));
+            ui.add_space(2.0);
+            let none = self.files.is_empty() && self.fresh.is_empty() && !self.stage.running();
+            if none {
+                if ui::drop_zone(ui, "UploadCloud", t.tx("Solte arquivos aqui", "Drop files here"), t.tx("ou clique para escolher", "or click to choose")).clicked() {
+                    self.choose(ui.ctx());
+                }
+            } else {
+                self.chosen(ui, t);
+            }
+            for m in &self.left_out {
+                ui.label(RichText::new(m.of(t)).size(12.0).color(P.warn));
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let total: u64 = self.files.iter().map(|f| f.size).sum();
+                if !none {
+                    ui::at_right(ui, |ui| {
+                        let what = if self.files.len() == 1 { t.tx("Enviar", "Send").to_string() } else { format!("{} ({})", t.tx("Enviar", "Send"), self.files.len()) };
+                        if ui::go(ui, "Upload", &what, !self.files.is_empty()).on_hover_text(t.bytes(total as f64)).clicked() {
+                            e.send(std::mem::take(&mut self.files).into_iter().map(|f| f.file).collect());
+                            self.left_out.clear();
                         }
+                        if ui::icon_button(ui, "Plus", t.tx("Escolher mais arquivos", "Choose more files")).clicked() {
+                            self.choose(ui.ctx());
+                        }
+                    });
+                }
+                ui::icon(ui, "Clock", 14.0, P.muted);
+                ui.label(RichText::new(t.tx("O link vale", "The link lasts")).size(12.5).color(P.soft));
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for h in [1, 6, 24] {
+                    ui::choice(ui, &mut c.ttl, h * 3600, format!("{h} h"));
+                }
+            });
+            ui::help(ui, t.tx("Vão para susuya.darkhub.ink. Quem tiver o link pode baixar.", "They go to susuya.darkhub.ink. Whoever has the link can download."));
+        });
+    }
+    fn choose(&mut self, ctx: &egui::Context) {
+        self.pick.open(ctx, |d| d.pick_files());
+    }
+    fn chosen(&mut self, ui: &mut Ui, t: &I18n) {
+        let mut out = None;
+        egui::ScrollArea::vertical().max_height(148.0).show(ui, |ui| {
+            for (n, f) in self.files.iter().enumerate() {
+                let name = f.file.file_name().unwrap_or_default().to_string_lossy();
+                ui.horizontal(|ui| {
+                    ui.set_height(32.0);
+                    ui::at_right(ui, |ui| {
+                        if ui::icon_button(ui, "X", &format!("{} {name}", t.tx("Tirar", "Remove"))).clicked() {
+                            out = Some(n);
+                        }
+                        ui.label(RichText::new(t.bytes(f.size as f64)).font(theme::mono(11.5)).color(P.muted));
+                    });
+                    let (icon, tint) = look_of(&name);
+                    ui::icon(ui, icon, 17.0, tint);
+                    ui::lines(ui, &name, "");
+                });
+            }
+            if self.stage.running() {
+                ui::skeleton(ui, vec2(ui.available_width(), 28.0));
+            }
+        });
+        if let Some(n) = out {
+            self.files.remove(n);
+            self.left_out.clear();
+        }
+    }
+
+    fn sending(&self, ui: &mut Ui, t: &I18n, e: &Share) {
+        let s = lock(&e.s);
+        if s.sending.is_empty() {
+            return;
+        }
+        ui::card(ui, |ui| {
+            for s in &s.sending {
+                let sent = s.sent.load(Relaxed);
+                ui.horizontal(|ui| {
+                    ui::at_right(ui, |ui| {
+                        if ui::act(ui, "X", t.t("share.cancel"), true).clicked() {
+                            s.cancel.store(true, Relaxed);
+                        }
+                        ui.label(RichText::new(format!("{}%", t.num((sent * 100 / s.total.max(1)).min(100) as f64, 0))).font(theme::mono(17.0)).color(P.strong));
+                    });
+                    ui::glyph(ui, "Upload", ui::here(ui.ctx()).tint, 36.0);
+                    ui::lines(ui, &s.name, &format!("{} {} {}", t.bytes(sent as f64), t.tx("de", "of"), t.bytes(s.total as f64)));
+                });
+                let wide = ui.available_width();
+                ui::bar(ui, sent as f32 / s.total.max(1) as f32, P.corona, wide);
+            }
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn links(&mut self, ui: &mut Ui, t: &I18n, e: &Arc<Share>, links: &[Link]) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui::section(ui, t.t("share.recent"));
+            ui::badge(ui, &links.len().to_string(), P.soft);
+        });
+        let now = now();
+        ui::card(ui, |ui| for l in links {
+            let (icon, tint) = look(&l.kind);
+            let r = ui::row(ui, &l.id, &format!("{}: {}", t.tx("Copiar o link", "Copy the link"), l.name), false, 58.0, |ui| {
+                ui::at_right(ui, |ui| {
+                    let more = ui::icon_button(ui, "MoreVertical", &format!("{}: {}", t.tx("Mais ações", "More actions"), l.name));
+                    egui::Popup::menu(&more).show(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if crate::menu_item(ui, "ExternalLink", t.tx("Abrir a página", "Open the page"), true) {
+                            sys::open_url(&l.page());
+                        }
+                        if crate::menu_item(ui, "Link2", t.tx("Copiar o link da página", "Copy the link of the page"), true) {
+                            ui.ctx().copy_text(l.page());
+                            e.tell(Ok(t.t("share.pageCopied").to_string().into()));
+                        }
+                        if crate::menu_item(ui, "Trash2", t.tx("Apagar do Susuya", "Delete from Susuya"), !l.token.is_empty()) {
+                            self.remove = Some(l.clone());
+                        }
+                    });
+                    if ui::icon_button(ui, "QrCode", &format!("QR code: {}", l.name)).clicked() {
+                        self.qr = Some(l.clone());
                     }
-                    if ui::button(ui, t.t("share.open"), true).clicked() {
-                        sys::open_url(&l.page());
+                    ui::icon(ui, "Copy", 15.0, P.soft);
+                    let (s, c) = left(t, l, now);
+                    ui::badge(ui, &s, c);
+                });
+                if l.kind == "image" {
+                    self.pics.show(ui, Some(Pic::Web(format!("{SITE}/r/{}", l.id))), 40.0, icon);
+                } else {
+                    ui::glyph(ui, icon, tint, 40.0);
+                }
+                ui.add_space(4.0);
+                ui::lines(ui, &l.name, &t.bytes(l.size as f64));
+            });
+            if r.on_hover_text(t.tx("Clique para copiar o link", "Click to copy the link")).clicked() {
+                ui.ctx().copy_text(l.direct());
+                e.tell(Ok(t.t("share.linkCopied").to_string().into()));
+            }
+        });
+        ui.ctx().request_repaint_after(Duration::from_secs(60));
+    }
+
+    fn shots(&mut self, ui: &mut Ui, t: &I18n, e: &Arc<Share>, c: &Config, shots: &[Shot], ai: &[(PathBuf, f32)]) {
+        ui.add_space(6.0);
+        ui::section(ui, t.tx("Últimas capturas", "Latest captures"));
+        if shots.is_empty() {
+            return ui::card(ui, |ui| ui::empty(ui, "Camera", t.t("share.noShots"), t.tx("Use o atalho em qualquer programa ou jogo. A imagem fica no PC até você enviar.", "Use the hotkey in any program or game. The picture stays on the PC until you send it."), |ui| if !c.region_hotkey.is_empty() {
+                ui::keys(ui, &c.region_hotkey);
+            }));
+        }
+        let today = chrono::Local::now().date_naive();
+        let better = self.screens.as_ref().is_some_and(|s| s.1);
+        let mut what = None;
+        ui::grid(ui, 210.0, shots.len(), |ui, n| {
+            let s = &shots[n];
+            let name = s.file.file_name().unwrap_or_default().to_string_lossy();
+            let wide = ui.available_width();
+            let (r, resp) = ui.allocate_exact_size(vec2(wide, (wide * 9.0 / 16.0).round() + 42.0), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} {name}", t.t("share.open"))));
+            if !ui.is_rect_visible(r) {
+                return;
+            }
+            ui::surface(ui, r, &resp, ui::here(ui.ctx()).tint, false);
+            let (at, foot) = r.shrink(5.0).split_top_bottom_at_y(r.bottom() - 38.0);
+            self.pics.paint(ui, at, Some(Pic::Shot(s.file.clone())), "FileImage");
+            let doing = ai.iter().find(|a| a.0 == s.file);
+            if let Some(a) = doing {
+                let b = Rect::from_min_max(pos2(at.left(), at.bottom() - 4.0), at.max);
+                ui.painter().rect_filled(b, 2.0, P.line);
+                ui.painter().rect_filled(b.with_max_x(b.left() + b.width() * a.1 / 100.0), 2.0, P.corona);
+            }
+            let done = name.ends_with("_ultra.png");
+            ui.scope_builder(egui::UiBuilder::new().max_rect(foot.shrink2(vec2(5.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                ui::at_right(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if ui::icon_button(ui, "Upload", &format!("{}: {name}", t.tx("Enviar ao Susuya e copiar o link", "Send to Susuya and copy the link"))).clicked() {
+                        what = Some((n, Do::Send));
                     }
-                    if ui::button(ui, t.t("share.qr"), true).clicked() {
-                        self.qr = if self.qr.as_ref() == Some(&l.id) { None } else { Some(l.id.clone()) };
-                    }
-                    if ui::button(ui, t.t("share.delete"), !l.token.is_empty()).clicked() {
-                        self.remove = Some(l.clone());
+                    if doing.is_some() {
+                        ui::spinner(ui);
+                    } else if better && !done && ui::icon_button(ui, "Sparkles", &format!("{}: {name}", t.t("share.aiEnhanceOne"))).clicked() {
+                        what = Some((n, Do::Enhance));
                     }
                 });
-                if self.qr.as_ref() == Some(&l.id) {
-                    crate::qr(ui, &l.page(), 180.0, t.t("share.qrAlt"));
-                    ui::help(ui, t.t("share.qrHelp"));
+                if done {
+                    ui::badge(ui, t.tx("IA", "AI"), P.violet);
+                }
+                ui.add(egui::Label::new(RichText::new(moment(t, s.at, today)).size(12.5).color(P.soft)).truncate());
+            });
+            if resp.clicked() {
+                what = Some((n, Do::Open));
+            }
+            let resp = resp.on_hover_text(format!("{name}\n{}", t.bytes(s.size as f64)));
+            resp.context_menu(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if crate::menu_item(ui, "Eye", t.t("share.open"), true) {
+                    what = Some((n, Do::Open));
+                }
+                if crate::menu_item(ui, "FolderOpen", t.t("downloads.showInFolder"), true) {
+                    sys::show_in_folder(&s.file);
+                }
+            });
+        });
+        let Some((n, what)) = what else { return };
+        let (e, f) = (e.clone(), shots[n].file.clone());
+        match what {
+            Do::Open => _ = sys::open_path(&f),
+            Do::Send => e.send(vec![f]),
+            Do::Enhance => _ = std::thread::spawn(move || {
+                let r = e.enhance(&f, false);
+                e.tell(r.map(|(_, i)| say!("Aprimorado: {}x{}", "Enhanced: {}x{}", i.width(), i.height())));
+            }),
+        }
+    }
+
+    fn options(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config) {
+        let (screens, ai) = self.screens.clone().unwrap_or_default();
+        if let Some(d) = self.folder.poll() {
+            c.folder = d;
+        }
+        let mut all: Vec<(String, String)> = vec![("cursor".into(), t.t("share.monitor.cursor").into()), ("primary".into(), t.t("share.monitor.primary").into()), ("all".into(), t.t("share.monitor.all").into())];
+        all.extend(screens.iter().enumerate().map(|(i, d)| (d.key.clone(), format!("{}. {}  {}x{}", i + 1, d.name, d.at.right - d.at.left, d.at.bottom - d.at.top))));
+        ui::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui::at_right(ui, |ui| if ui::icon_button(ui, "X", t.tx("Fechar os ajustes", "Close the settings")).clicked() {
+                    self.options = false;
+                });
+                ui::section(ui, t.tx("Ajustes da captura", "Capture settings"));
+            });
+            ui.spacing_mut().item_spacing.y = 12.0;
+            ui::setting(ui, "Keyboard", t.tx("Atalhos em qualquer programa", "Hotkeys in any program"), t.tx("Funcionam com o DarkHub na bandeja. O jogo em primeiro plano continua recebendo a tecla.", "They work with DarkHub in the notification area. The game in front still gets the key."), |ui| ui::switch(ui, &mut c.watch, t.tx("Atalhos em qualquer programa", "Hotkeys in any program")));
+            let mut clip = vec![("image", t.t("share.clip.image")), ("none", t.t("share.clip.none"))];
+            if c.auto_upload {
+                clip.extend([("link", t.t("share.clip.link")), ("both", t.t("share.clip.both"))]);
+            }
+            ui::setting(ui, "Clipboard", t.t("share.clip"), if c.clip == "both" { t.t("share.clip.bothHelp") } else { "" }, |ui| list(ui, "share-clip", &mut c.clip, &clip));
+            for (icon, label, v) in [("Monitor", "share.monitor", &mut c.monitor), ("ScreenRegion", "share.regionMonitor", &mut c.region_monitor)] {
+                let mut l: Vec<(&str, &str)> = all.iter().map(|x| (x.0.as_str(), x.1.as_str())).collect();
+                let old = v.clone();
+                if !l.iter().any(|x| x.0 == old) {
+                    l.push((&old, t.t("share.monitor.gone")));
+                }
+                ui::setting(ui, icon, t.t(label), "", |ui| list(ui, label, v, &l));
+            }
+            ui::setting(ui, "FolderOpen", t.tx("Pasta das capturas", "Folder of the captures"), &c.folder.display().to_string(), |ui| if ui::act(ui, "FolderOpen", t.t("downloads.choose"), !self.folder.running()).clicked() {
+                self.folder.open(ui.ctx(), |d| d.pick_folder());
+            });
+            ui::setting(ui, "Volume", t.t("share.sound"), "", |ui| ui::switch(ui, &mut c.sound, t.t("share.sound")));
+            if ai {
+                ui::setting(ui, "Sparkles", t.t("share.ai"), t.tx("Real-ESRGAN na sua placa de vídeo, sem internet. A captura sai na hora e a melhorada vem depois.", "Real-ESRGAN on your graphics card, without internet. The capture is ready at once and the better one comes later."), |ui| {
+                    list(ui, "share-ai", &mut c.ai_enhance, &[("region", t.t("share.ai.region")), ("all", t.t("share.ai.all")), ("off", t.t("share.ai.off"))]);
+                    ui::tip(ui, t.t("share.aiHelp"));
+                });
+                if c.ai_enhance != "off" {
+                    ui::setting(ui, "Image", t.t("share.aiStyle"), "", |ui| list(ui, "share-style", &mut c.ai_style, &[("photo", t.t("share.aiStyle.photo")), ("anime", t.t("share.aiStyle.anime"))]));
+                    ui::setting(ui, "Gauge", t.t("share.aiQuality"), "", |ui| list(ui, "share-quality", &mut c.ai_quality, &[("fast", t.t("share.aiQuality.fast")), ("max", t.t("share.aiQuality.max"))]));
+                }
+            } else if self.screens.is_some() {
+                ui::help(ui, t.tx("O aprimorador por IA (Real-ESRGAN) não veio nesta cópia do DarkHub.", "The AI enhancer (Real-ESRGAN) did not come with this copy of DarkHub."));
+            }
+            if !ai || c.ai_enhance == "off" {
+                ui::setting(ui, "Expand", t.t("share.upscale"), t.tx("Um recorte pequeno fica borrado quando o Discord o estica. Ampliado aqui, não.", "A small cut gets blurry when Discord stretches it. Enlarged here, it does not."), |ui| {
+                    list(ui, "share-upscale", &mut c.region_upscale, &[("auto", t.t("share.upscale.auto")), ("off", t.t("share.upscale.off")), ("2", "2x"), ("3", "3x"), ("4", "4x")]);
+                    ui::tip(ui, t.t("share.upscaleHelp"));
+                });
+                if c.region_upscale != "off" {
+                    ui::setting(ui, "Image", t.t("share.upscaleMethod"), "", |ui| list(ui, "share-method", &mut c.upscale_method, &[("sharp", t.t("share.upscaleMethod.sharp")), ("smooth", t.t("share.upscaleMethod.smooth"))]));
                 }
             }
         });
     }
 
-    fn options(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config) {
-        let (screens, ai) = self.screens.clone().unwrap_or_default();
-        let mut list: Vec<(String, String)> = vec![("cursor".into(), t.t("share.monitor.cursor").into()), ("primary".into(), t.t("share.monitor.primary").into()), ("all".into(), t.t("share.monitor.all").into())];
-        list.extend(screens.iter().enumerate().map(|(i, d)| (d.key.clone(), format!("{}. {}  {}x{}", i + 1, d.name, d.at.right - d.at.left, d.at.bottom - d.at.top))));
-        for (label, v) in [("share.monitor", &mut c.monitor), ("share.regionMonitor", &mut c.region_monitor)] {
-            let mut l: Vec<(&str, &str)> = list.iter().map(|x| (x.0.as_str(), x.1.as_str())).collect();
-            let old = v.clone();
-            if !l.iter().any(|x| x.0 == old) {
-                l.push((&old, t.t("share.monitor.gone")));
+    fn questions(&mut self, ui: &Ui, t: &I18n, e: &Arc<Share>) {
+        if let Some(l) = &self.qr {
+            let r = ui::modal(ui.ctx(), egui::Id::unique("share-qr")).show(ui.ctx(), |ui| {
+                ui.set_width(300.0);
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&l.name).font(theme::semibold(15.0)).color(P.strong)).truncate());
+                    ui.add_space(8.0);
+                    crate::qr(ui, &l.page(), 230.0, t.t("share.qrAlt"));
+                    ui.add_space(8.0);
+                    ui::help(ui, t.t("share.qrHelp"));
+                    ui.add_space(4.0);
+                    ui::button(ui, t.tx("Fechar", "Close"), true).clicked()
+                }).inner
+            });
+            if r.inner || r.should_close() {
+                self.qr = None;
             }
-            choice(ui, t.t(label), v, &l);
         }
-        let mut clip = vec![("image", t.t("share.clip.image")), ("none", t.t("share.clip.none"))];
-        if c.auto_upload {
-            clip.extend([("link", t.t("share.clip.link")), ("both", t.t("share.clip.both"))]);
-        }
-        choice(ui, t.t("share.clip"), &mut c.clip, &clip);
-        if c.clip == "both" {
-            ui::help(ui, t.t("share.clip.bothHelp"));
-        }
-        if dh_core::ui::check(ui, &mut c.auto_upload, t.t("share.autoUpload")).changed() && !c.auto_upload && c.clip != "none" {
-            c.clip = "image".into();
-        }
-        if c.auto_upload {
-            ui::help(ui, t.tx("Todo print vai para o Susuya sozinho. Quem tiver o link pode abrir até ele expirar.", "Every screenshot goes to Susuya by itself. Whoever has the link can open it until it expires."));
-        }
-        dh_core::ui::check(ui, &mut c.sound, t.t("share.sound"));
-        dh_core::ui::fold(t.tx("Qualidade", "Quality")).show(ui, |ui| {
-            if ai {
-                choice(ui, t.t("share.ai"), &mut c.ai_enhance, &[("region", t.t("share.ai.region")), ("all", t.t("share.ai.all")), ("off", t.t("share.ai.off"))]);
-                if c.ai_enhance != "off" {
-                    choice(ui, t.t("share.aiStyle"), &mut c.ai_style, &[("photo", t.t("share.aiStyle.photo")), ("anime", t.t("share.aiStyle.anime"))]);
-                    choice(ui, t.t("share.aiQuality"), &mut c.ai_quality, &[("fast", t.t("share.aiQuality.fast")), ("max", t.t("share.aiQuality.max"))]);
+        let Some(l) = &self.remove else { return };
+        let Some(yes) = ui::confirm(ui.ctx(), t, "share-delete", t.tx("Apagar do Susuya?", "Delete from Susuya?"), &format!("{}\n{}", l.name, t.tx("O link para de funcionar agora, para todo mundo. O arquivo no seu PC continua.", "The link stops working now, for everyone. The file on your PC stays.")), t.t("share.delete")) else { return };
+        let (e, l) = (e.clone(), l.clone());
+        self.remove = None;
+        if yes {
+            std::thread::spawn(move || {
+                let r = reveal(&l.token).ok_or_else(|| say!("A chave para apagar este arquivo não pôde ser aberta.", "The key to delete this file could not be opened.")).and_then(|k| Client::new().delete(&l.id, &k));
+                if r.is_ok() {
+                    e.change(|d| d.links.retain(|x| x.id != l.id));
                 }
-                ui::help(ui, t.t("share.aiHelp"));
-            } else {
-                ui::help(ui, t.tx("O aprimorador por IA (Real-ESRGAN) não veio nesta cópia do DarkHub.", "The AI enhancer (Real-ESRGAN) did not come with this copy of DarkHub."));
-            }
-            if !ai || c.ai_enhance == "off" {
-                choice(ui, t.t("share.upscale"), &mut c.region_upscale, &[("auto", t.t("share.upscale.auto")), ("off", t.t("share.upscale.off")), ("2", "2x"), ("3", "3x"), ("4", "4x")]);
-                if c.region_upscale != "off" {
-                    choice(ui, t.t("share.upscaleMethod"), &mut c.upscale_method, &[("sharp", t.t("share.upscaleMethod.sharp")), ("smooth", t.t("share.upscaleMethod.smooth"))]);
-                }
-                ui::help(ui, t.t("share.upscaleHelp"));
-            }
-        });
+                e.tell(r.map(|()| say!("Arquivo apagado do Susuya.", "File deleted from Susuya.")));
+            });
+        }
     }
+}
+
+/// What was clicked on a capture.
+enum Do {
+    Open,
+    Send,
+    Enhance,
 }
 
 impl dh_core::Page for Page {
@@ -775,14 +1218,14 @@ impl dh_core::Page for Page {
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::title(ui, t.t("share.title"), t.t("share.subtitle"));
+        match self.load.poll() {
+            Some(Ok(e)) => self.e = Some(e),
+            _ if self.e.is_none() && !self.load.running() => self.open(ui.ctx()),
+            _ => {}
+        }
         let Some(e) = self.e.clone() else {
-            match self.load.poll() {
-                Some(Ok(e)) => self.e = Some(e),
-                _ if !self.load.running() => self.open(ui.ctx()),
-                _ => _ = dh_core::ui::spinner(ui),
-            }
-            ui.ctx().request_repaint();
+            ui::head(ui, t, |_| {});
+            ui::grid(ui, 380.0, 2, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), 270.0)));
             return;
         };
         if self.screens.is_none() && !self.displays.running() {
@@ -791,145 +1234,91 @@ impl dh_core::Page for Page {
         if let Some(Ok(d)) = self.displays.poll() {
             self.screens = Some(d);
         }
+        if !std::mem::replace(&mut self.looked, true) {
+            let e = e.clone();
+            std::thread::spawn(move || e.look());
+        }
         let (mut c, links, shots, ai, msg, taking, keys) = {
             let mut s = lock(&e.s);
-            let alive = s.keys.as_mut().is_some_and(|k| matches!(k.child.try_wait(), Ok(None)));
-            (s.d.config.clone(), s.d.links.iter().filter(|l| l.expires_at > now()).cloned().collect::<Vec<_>>(), s.shots.clone(), s.ai.clone(), s.msg.clone(), s.taking, alive)
+            // good news goes away by itself; what went wrong stays until the next thing
+            if let Some((at, Ok(_))) = &s.msg {
+                let age = at.elapsed();
+                if age > NEWS { s.msg = None } else { ui.ctx().request_repaint_after(NEWS - age + Duration::from_millis(20)) }
+            }
+            let now = now();
+            (s.d.config.clone(), s.d.links.iter().filter(|l| l.expires_at > now).cloned().collect::<Vec<_>>(), s.shots.clone(), s.ai.clone(), s.msg.clone(), s.taking, s.alive() || e.binding.try_lock().is_err())
         };
         let before = c.clone();
+
+        self.fresh.extend(self.pick.poll().into_iter().flatten());
+        self.fresh.extend(ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
+        if !self.fresh.is_empty() && !self.stage.running() {
+            let new = std::mem::take(&mut self.fresh);
+            self.stage.start(ui.ctx(), move || stage(new));
+        }
+        if let Some(Ok((new, bad))) = self.stage.poll() {
+            self.left_out = bad;
+            self.left_out.extend(join(&mut self.files, new));
+        }
+
+        ui::head(ui, t, |ui| {
+            if ui::act(ui, "SlidersHorizontal", t.tx("Ajustes", "Settings"), true).clicked() {
+                self.options = !self.options;
+            }
+            if ui::act(ui, "FolderOpen", t.t("share.openFolder"), true).clicked() {
+                sys::open_folder(&c.folder);
+            }
+        });
         match &msg {
-            Some(Ok(m)) => ui::notice(ui, P.ok, m.of(t)),
-            Some(Err(m)) => ui::notice(ui, P.bad, m.of(t)),
+            Some((_, Ok(m))) => ui::notice(ui, P.ok, m.of(t)),
+            Some((_, Err(m))) => ui::notice(ui, P.bad, m.of(t)),
             None => {}
         }
-
-        ui::card(ui, |ui| {
-            ui::section(ui, t.t("share.shots"));
-            ui.horizontal(|ui| {
-                if ui::primary(ui, t.t("share.captureRegion"), !taking).on_hover_text(t.t("share.captureRegionHelp")).clicked() {
-                    e.take(true);
-                }
-                if ui::button(ui, t.t("share.captureNow"), !taking).clicked() {
-                    e.take(false);
-                }
-                if ui::button(ui, t.t("share.openFolder"), true).clicked() && std::fs::create_dir_all(&c.folder).is_ok() {
-                    sys::open_path(&c.folder);
-                }
-            });
-            for (i, label) in [(1, "share.regionHotkey"), (0, "share.hotkey")] {
-                ui.horizontal(|ui| {
-                    let (now, other) = if i == 0 { (&mut c.hotkey, &c.region_hotkey) } else { (&mut c.region_hotkey, &c.hotkey) };
-                    if let Some(k) = self.rec.row(ui, t, i, t.t(label), now) {
-                        if !k.is_empty() && k == *other {
-                            lock(&e.s).msg = Some(Err(say!("Esse atalho já é do outro print.", "The other screenshot already uses that hotkey.")));
-                        } else if typing(&k) {
-                            lock(&e.s).msg = Some(Err(say!("{} sozinho dispararia enquanto você digita. Junte Ctrl, Alt ou Win, ou use uma tecla F.", "{} alone would go off while you type. Add Ctrl, Alt or Win, or use an F key.", k)));
-                        } else {
-                            *now = k;
-                        }
-                    }
-                    if !keys && !now.is_empty() {
-                        ui.label(RichText::new(t.t("share.hotkeyOff")).color(P.warn));
-                        if dh_core::ui::small(ui, t.tx("Religar", "Turn back on")).clicked() {
-                            let e = e.clone();
-                            std::thread::spawn(move || {
-                                e.bind();
-                                if lock(&e.s).keys.is_none() {
-                                    e.tell(Err(say!("O vigia de atalhos do DarkHub não abriu. Um antivírus pode ter bloqueado; reinstalar o DarkHub traz o arquivo de volta.", "The DarkHub hotkey watcher did not open. An antivirus may have blocked it; reinstalling DarkHub brings the file back.")));
-                                }
-                                (e.wake)();
-                            });
-                        }
-                    }
-                });
-            }
-            if self.rec.on() {
-                lock(&e.s).quiet = Some(Instant::now() + Duration::from_millis(500));
-            }
-            ui::help(ui, t.tx("Clique no atalho e pressione a tecla, a combinação ou o botão lateral do mouse. Esc cancela. O jogo em primeiro plano continua recebendo a tecla.", "Click the hotkey and press the key, combination or side mouse button. Esc cancels. The game in front still gets the key."));
-            dh_core::ui::fold(t.tx("Opções do print", "Screenshot options")).show(ui, |ui| self.options(ui, t, &mut c));
-            for (f, size) in &shots {
-                ui.horizontal(|ui| {
-                    let name = f.file_name().unwrap_or_default().to_string_lossy();
-                    self.pics.show(ui, Some(Pic::File(f.clone())), 40.0, "FileImage");
-                    if ui.link(name.as_ref()).clicked() {
-                        sys::open_path(f);
-                    }
-                    ui.label(RichText::new(t.bytes(*size as f64)).font(theme::mono(11.5)).color(P.muted));
-                    if let Some(a) = ai.iter().find(|a| a.0 == *f) {
-                        ui::bar(ui, a.1 / 100.0, P.corona, 100.0);
-                    } else if self.screens.as_ref().is_some_and(|s| s.1) && !name.ends_with("_ultra.png") && dh_core::ui::small(ui, t.t("share.aiEnhanceOne")).clicked() {
-                        let (e, f) = (e.clone(), f.clone());
-                        std::thread::spawn(move || {
-                            let r = e.enhance(&f, false);
-                            e.tell(r.map(|(_, i)| say!("Aprimorado: {}x{}", "Enhanced: {}x{}", i.width(), i.height())));
-                        });
-                    }
-                    if dh_core::ui::small(ui, t.t("share.send")).clicked() {
-                        e.send(vec![f.clone()]);
-                    }
-                });
-            }
-            if shots.is_empty() {
-                ui::help(ui, t.t("share.noShots"));
+        if self.options {
+            self.options(ui, t, &mut c);
+        }
+        let (all, mut tall) = (ui.available_width(), 0.0);
+        ui::grid(ui, 380.0, 2, |ui, n| {
+            if n == 0 {
+                tall = self.capture(ui, t, &e, &mut c, taking, keys);
+            } else {
+                self.send(ui, t, &e, &mut c, if ui.available_width() < all * 0.6 { tall } else { 0.0 });
             }
         });
-
-        ui::card(ui, |ui| {
-            ui::section(ui, t.tx("Enviar arquivos", "Send files"));
-            ui.horizontal(|ui| {
-                if ui::button(ui, t.t("share.pick"), true).clicked()
-                    && let Some(f) = rfd::FileDialog::new().pick_files()
-                {
-                    e.send(f);
-                }
-                for h in [1, 6, 24] {
-                    dh_core::ui::choice(ui, &mut c.ttl, h * 3600, t.t("share.ttlH").replace("{n}", &h.to_string()));
-                }
-            });
-            ui::help(ui, t.tx("Ou solte arquivos nesta tela. Eles vão para susuya.darkhub.ink, e quem tiver o link pode baixar até ele expirar. Os links vão para a área de transferência.", "Or drop files on this screen. They go to susuya.darkhub.ink, and whoever has the link can download until it expires. The links go to the clipboard."));
-            for s in &lock(&e.s).sending {
-                ui.horizontal(|ui| {
-                    ui.label(&s.name);
-                    ui::bar(ui, s.sent.load(Relaxed) as f32 / s.total.max(1) as f32, P.corona, 220.0);
-                    ui.label(RichText::new(format!("{} / {}", t.bytes(s.sent.load(Relaxed) as f64), t.bytes(s.total as f64))).color(P.muted));
-                    if dh_core::ui::small(ui, t.t("share.cancel")).clicked() {
-                        s.cancel.store(true, Relaxed);
-                    }
-                });
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-            }
-        });
-        let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !dropped.is_empty() {
-            e.send(dropped);
+        self.sending(ui, t, &e);
+        if !links.is_empty() {
+            self.links(ui, t, &e, &links);
         }
-        self.links(ui, t, &e, &links);
-
-        if let Some(l) = &self.remove {
-            match ui::confirm(ui.ctx(), t, "share-delete", t.tx("Apagar do Susuya?", "Delete from Susuya?"), &format!("{}\n{}", l.name, t.tx("O link para de funcionar agora, para todo mundo. O arquivo no seu PC continua.", "The link stops working now, for everyone. The file on your PC stays.")), t.t("share.delete")) {
-                Some(true) => {
-                    let (e, l) = (e.clone(), l.clone());
-                    std::thread::spawn(move || {
-                        let r = reveal(&l.token).ok_or_else(|| say!("A chave para apagar este arquivo não pôde ser aberta.", "The key to delete this file could not be opened.")).and_then(|k| Client::new().delete(&l.id, &k));
-                        if r.is_ok() {
-                            e.change(|d| d.links.retain(|x| x.id != l.id));
-                        }
-                        e.tell(r.map(|()| say!("Arquivo apagado do Susuya.", "File deleted from Susuya.")));
-                    });
-                    self.remove = None;
-                }
-                Some(false) => self.remove = None,
-                None => {}
-            }
-        }
+        self.shots(ui, t, &e, &c, &shots, &ai);
+        self.questions(ui, t, &e);
         if c != before {
-            let rebind = c.hotkey != before.hotkey || c.region_hotkey != before.region_hotkey;
-            e.change(|d| d.config = c);
-            if rebind {
-                std::thread::spawn(move || e.bind());
-            }
+            e.set(c);
         }
+    }
+    fn hidden(&mut self, _cx: &mut Cx) {
+        (self.looked, self.rec) = (false, Recorder::default());
+    }
+    fn background(&self, t: &I18n) -> Option<Background> {
+        let mut s = lock(&self.e.as_ref()?.s);
+        let on = s.d.config.watch && s.alive();
+        let c = &s.d.config;
+        let keys = [&c.region_hotkey, &c.hotkey].into_iter().filter(|k| !k.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        let line = if keys.is_empty() { t.tx("Nenhum atalho escolhido em Susuya.", "No hotkey chosen in Susuya.").into() } else { format!("{}: {keys}", t.tx("Captura a tela por atalho em qualquer programa", "Captures the screen by hotkey in any program")) };
+        Some(Background { on, line })
+    }
+    fn set_background(&mut self, on: bool, _: &egui::Context) {
+        let Some(e) = self.e.clone() else { return };
+        let c = Config { watch: on, ..lock(&e.s).d.config.clone() };
+        e.set(c);
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        let s = self.e.as_ref()?.s.try_lock().ok()?;
+        (!s.sending.is_empty()).then(|| (t.tx("Enviando", "Sending").into(), P.corona))
+    }
+    /// What was changed a moment ago may still be on its way to the disk.
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let e = self.e.clone()?;
+        Some(Box::new(move || e.write()))
     }
 }
 
@@ -958,10 +1347,15 @@ mod tests {
             assert!(!typing(k), "{k}");
         }
         let me = std::env::current_exe().unwrap();
-        let (ok, bad) = sendable(vec![me.clone(), std::env::temp_dir()]);
-        assert_eq!((ok.len(), bad.len()), (1, 1));
-        let (ok, bad) = sendable(vec![me; 23]);
-        assert!(ok.len() == MANY && bad[0].en.contains("3 were left out"));
+        let (ok, bad) = stage(vec![me.clone(), std::env::temp_dir(), me.with_extension("none")]);
+        assert_eq!((ok.len(), bad.len()), (1, 2));
+        let mut l = ok.clone();
+        assert!(ok[0].size > 0 && join(&mut l, stage(vec![me]).0).is_none() && l == ok, "the same file twice is one");
+        let mut l: Vec<_> = (0..19).map(|n| Chosen { file: format!("{n}").into(), size: 1 }).collect();
+        let bad = join(&mut l, stage(vec![std::env::current_exe().unwrap(), std::env::var_os("ComSpec").unwrap().into()]).0);
+        let bad: Vec<Say> = bad.into_iter().collect();
+        assert!(l.len() == MANY && bad[0].en.contains("1 were left out"));
+        assert!(stopped(1) == cancelled() && stopped(3).en.contains("3 files"));
         assert!(sent_text(1, &[]).is_ok() && sent_text(3, &[]).unwrap().en.starts_with("3 "));
         let e = sent_text(2, &bad).unwrap_err();
         assert!(e.pt.starts_with("2 links") && e.pt.lines().count() == 2, "what went is said too");
@@ -974,13 +1368,63 @@ mod tests {
         std::fs::write(&f, "{broken").unwrap();
         let e = Share::open(f.clone(), Path::new("none"), true, || {});
         let kept = f.with_extension("damaged.json");
-        assert!(matches!(&lock(&e.s).msg, Some(Err(m)) if m.pt.contains("damaged.json")));
+        assert!(matches!(&lock(&e.s).msg, Some((_, Err(m))) if m.pt.contains("damaged.json")));
         assert_eq!(std::fs::read(&kept).unwrap(), b"{broken");
         std::fs::remove_file(kept).unwrap();
         // no hotkey is asked for, so nothing is taken from the user of this PC
         (lock(&e.s).d.config.hotkey, lock(&e.s).d.config.region_hotkey) = Default::default();
         e.bind();
-        assert_eq!(lock(&e.s).keys.is_some(), sys::bundled("electron/services/DarkHub.HotkeyWatch.exe").is_some());
+        assert!(lock(&e.s).keys.is_none(), "nothing to watch, no watcher");
+    }
+
+    /// The links have what deletes them: a file that another program holds is never replaced by an empty one.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::env::temp_dir().join(format!("dh-share-held-{}.json", std::process::id()));
+        std::fs::write(&f, r#"{"config":{"ttl":21600},"links":[],"imported":true}"#).unwrap();
+        let was = std::fs::read(&f).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let e = Share::open(f.clone(), Path::new("none"), true, || {});
+        drop(held);
+        assert!(matches!(&lock(&e.s).msg, Some((_, Err(_)))));
+        lock(&e.s).msg = None;
+        lock(&e.s).d.config.ttl = 3600;
+        e.write();
+        assert!(matches!(&lock(&e.s).msg, Some((_, Err(_)))) && std::fs::read(&f).unwrap() == was);
+        std::fs::remove_file(f).unwrap();
+    }
+
+    #[test]
+    fn it_is_drawn_again_only_while_something_is_sent() {
+        let f = std::env::temp_dir().join(format!("dh-share-pace-{}.json", std::process::id()));
+        let e = Share::open(f, Path::new("none"), true, || {});
+        (lock(&e.s).d.config.folder, lock(&e.s).d.config.watch) = ("none".into(), false);
+        let mut p = Page { e: Some(e.clone()), ..Default::default() };
+        assert!(crate::pace(&mut p) > Duration::from_secs(5), "nothing moves");
+        lock(&e.s).sending.push(Sending { n: 1, name: "a.zip".into(), sent: Default::default(), total: 9, cancel: Default::default() });
+        let d = crate::pace(&mut p);
+        assert!((Duration::from_millis(100)..Duration::from_secs(1)).contains(&d), "{d:?}");
+    }
+
+    #[test]
+    fn what_changes_is_written_and_how_long_a_link_lasts() {
+        let f = std::env::temp_dir().join(format!("dh-share-set-{}.json", std::process::id()));
+        let e = Share::open(f.clone(), Path::new("none"), true, || {});
+        let c = Config { ttl: 86400, watch: false, folder: std::env::temp_dir().join("none"), ..Default::default() };
+        e.set(c.clone());
+        assert_eq!(lock(&e.s).d.config, c, "it counts at once");
+        e.write();
+        let read: Saved = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!(read.config, c);
+        assert!(serde_json::from_str::<Saved>(r#"{"config":{"ttl":3600}}"#).unwrap().config.watch, "who had the hotkeys before the switch keeps them");
+        std::thread::sleep(Duration::from_millis(100)); // the writer of `set`
+        std::fs::remove_file(f).unwrap();
+
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        let l = |min: i64| left(&t, &Link { expires_at: min * 60_000, ..Default::default() }, 0);
+        assert_eq!((l(1439).0.as_str(), l(60).1, l(59).0.as_str(), l(5).1, l(0).0.as_str()), ("expira em 23 h", P.soft, "expira em 59 min", P.warn, "expira em 1 min"));
+        assert_eq!((look_of("a.ZIP").0, look_of("b.mp4").0, look_of("c").0, look_of("d.pdf").0), ("FileArchive", "Film", "File", "FileText"));
     }
 
     #[test]

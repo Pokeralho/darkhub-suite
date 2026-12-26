@@ -6,6 +6,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.2] - 2026-12-26
+
+Test version of the native edition. The Electron edition does not offer it as an update.
+
+### Added
+- **Icons and pictures drawn for DarkHub**, inspired by Tokyo Ghoul, in the menus and on every page.
+- **Disk map**: big cards to choose the disk or a folder, and blocks that appear and split while the disk is read.
+- **Overlay**: a panel over the game to change it, a button and a shortcut that always close it, and a sample that ends by
+  itself. It never takes the mouse from the game and closes with DarkHub.
+- **Driver Center** with everything of the Electron edition: missing and older drivers, every version, backup and restore,
+  repairs and tools of each maker.
+- Library: page of each game with cover, playing time, profile and tools.
+- Passwords warn when weak or repeated, and the hashes page shows the hash of any file.
+
+### Changed
+- **DarkHub always opens as administrator**, so sensors and disks work at once. Games, links and folders open as you.
+- Every page has less text and more pictures, one main action, and answers to the mouse in every control.
+- **Upscale** shows at once which games can improve and what is out of date, with one button for each.
+- DarkHub opens without freezing: the slow reading happens outside the window, and lists show what they already have.
+- Dashboard: the estimated junk shows the last known value at once, and charts glide.
+
+### Fixed
+- Cleaner: files sent to the Recycle Bin after the analysis are no longer deleted for good with it.
+- Disk Studio: a late check no longer accepts a source or target that was changed meanwhile, and partition changes check
+  again that it is the same disk.
+- Passwords: two open copies of DarkHub no longer lose what the other saved, and a backup is never left half written.
+- Upscale: taking OptiScaler or DLSS out also works after the game moved, and never puts an older file over a newer one.
+- Save backup: a restore no longer stops at a read-only file, and copies no longer include earlier copies.
+- Optimizer: a change that fails returns to what was there a moment before, and nothing changes without a record.
+- Ultra Low Latency: closing DarkHub with the game open no longer turns the changes on again.
+- Services: a list that cannot be read (Susuya, downloads, Kakugan, presets) is no longer replaced by an empty one.
+- PowerShell tools: opening another list no longer cuts a winget update half-way.
+- Start with Windows, when it was turned on in the first test version, shows as on and opens a single copy.
+- DarkHub ends as soon as its window closes, so opening it again right away always works.
+
 ## [1.0.0-alpha.1] - 2026-12-24
 
 Test version of the native edition. The Electron edition does not offer it as an update.

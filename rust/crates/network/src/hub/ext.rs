@@ -351,9 +351,6 @@ impl Hub {
         if let Some(why) = &p.not_for {
             return Some(json!({ "ok": false, "error": format!("Não é para este PC: {why}") }));
         }
-        if p.admin && !self.sys.elevated() {
-            return Some(json!({ "ok": false, "error": "Este pacote muda o sistema: abra o DarkHub como administrador antes." }));
-        }
         let n = model::text(&pkg["name"], lang);
         let yes = self.ask(who, say!("Instalar {}", "Install {}", n), Some(p));
         (!yes).then(|| json!({ "ok": false, "error": "O usuário não aprovou no DarkHub." }))

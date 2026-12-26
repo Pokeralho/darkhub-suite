@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 dh_core.workspace = true
 eframe.workspace = true
+egui_extras.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng = "0.10"
@@ -19,9 +20,8 @@ image.workspace = true
 rfd.workspace = true
 winreg.workspace = true
 nvml-wrapper.workspace = true
-windows = { workspace = true, features = ["Win32_Security_Authorization", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Globalization", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices"] }
+windows = { workspace = true, features = ["Win32_Security_Authorization", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Security_WinTrust", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_Etw", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices", "Win32_UI_Controls", "Win32_UI_HiDpi"] }
 
 [dev-dependencies]
 egui_kittest.workspace = true
-egui_extras.workspace = true
 gpubench_core = { package = "darkhub_gpubench", path = "../../../native_gpubench" }

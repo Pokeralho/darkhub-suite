@@ -15,8 +15,18 @@ fn strings(b: &[u16]) -> Vec<String> {
 
 /// Every device Windows remembers, or only one bus ("USB", "HID"...). Includes what is unplugged.
 pub fn ids(bus: Option<&str>) -> Vec<String> {
-    let (filter, flag) = (HSTRING::from(bus.unwrap_or("")), if bus.is_some() { CM_GETIDLIST_FILTER_ENUMERATOR } else { CM_GETIDLIST_FILTER_NONE });
-    let mut n = 0;
+    known(bus.unwrap_or(""), if bus.is_some() { CM_GETIDLIST_FILTER_ENUMERATOR } else { CM_GETIDLIST_FILTER_NONE })
+}
+/// Only what is plugged in now.
+pub fn present() -> Vec<String> {
+    known("", CM_GETIDLIST_FILTER_PRESENT)
+}
+/// The same for one bus.
+pub fn present_on(bus: &str) -> Vec<String> {
+    known(bus, CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT)
+}
+fn known(filter: &str, flag: u32) -> Vec<String> {
+    let (filter, mut n) = (HSTRING::from(filter), 0);
     unsafe {
         if CM_Get_Device_ID_List_SizeW(&mut n, &filter, flag) != CR_SUCCESS {
             return vec![];
@@ -38,14 +48,17 @@ pub fn node(id: &str, gone: bool) -> Option<Node> {
 
 impl Node {
     fn raw(&self, key: &DEVPROPKEY) -> Option<Vec<u8>> {
-        let (mut kind, mut n) = (DEVPROPTYPE::default(), 0u32);
-        unsafe {
-            CM_Get_DevNode_PropertyW(self.inst, key, &mut kind, None, &mut n, 0);
-            if n == 0 {
-                return None;
+        let mut b = vec![0u8; 1024];
+        loop {
+            let (mut kind, mut n) = (DEVPROPTYPE::default(), b.len() as u32);
+            match unsafe { CM_Get_DevNode_PropertyW(self.inst, key, &mut kind, Some(b.as_mut_ptr()), &mut n, 0) } {
+                CR_SUCCESS if n > 0 => {
+                    b.truncate(n as usize);
+                    return Some(b);
+                }
+                CR_BUFFER_SMALL if n as usize > b.len() => b.resize(n as usize, 0),
+                _ => return None,
             }
-            let mut b = vec![0u8; n as usize];
-            (CM_Get_DevNode_PropertyW(self.inst, key, &mut kind, Some(b.as_mut_ptr()), &mut n, 0) == CR_SUCCESS).then_some(b)
         }
     }
     /// Text or list of texts.
@@ -57,6 +70,10 @@ impl Node {
     }
     pub fn num(&self, key: &DEVPROPKEY) -> Option<u32> {
         Some(u32::from_le_bytes(self.raw(key)?.get(..4)?.try_into().ok()?))
+    }
+    /// A GUID, only to compare it with others.
+    pub fn guid(&self, key: &DEVPROPKEY) -> Option<u128> {
+        Some(u128::from_le_bytes(self.raw(key)?.get(..16)?.try_into().ok()?))
     }
     /// Unix ms.
     pub fn time(&self, key: &DEVPROPKEY) -> Option<i64> {

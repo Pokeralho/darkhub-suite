@@ -238,8 +238,62 @@ pub fn from_points(points: &[Point], curved: bool) -> Vec<Ev> {
     out
 }
 
+/// How long `from_points` takes to play, without making it: 500 points may be more than a million moves.
+pub fn round_ms(points: &[Point]) -> u64 {
+    let on = || points.iter().filter(|p| p.enabled);
+    let click = |p: &Point| if p.button == Button::Double { 2 * p.hold_ms + 45 } else { p.hold_ms };
+    let moves: u64 = if on().count() > 1 { on().map(|p| u64::from(p.move_ms)).sum() } else { 0 };
+    moves + on().map(|p| u64::from(click(p)) + u64::from(p.wait_ms)).sum::<u64>()
+}
+
 pub fn length_ms(e: &[Ev]) -> u32 {
     e.last().zip(e.first()).map_or(0, |(b, a)| b.ms.saturating_sub(a.ms))
+}
+
+/// What a macro looks like. Of the keys only when: a recording may have a password in it.
+#[derive(Default, Debug, PartialEq)]
+pub struct Trace {
+    pub ms: u32,
+    pub keys: usize,
+    pub clicks: usize,
+    pub moves: usize,
+    /// The way of the pointer, in as many steps as can be seen.
+    pub path: Vec<(i32, i32)>,
+    /// Where it clicked.
+    pub spots: Vec<(i32, i32)>,
+    /// When keys and buttons were pressed, 0..1 of the length.
+    pub key_at: Vec<f32>,
+    pub click_at: Vec<f32>,
+}
+pub fn trace(e: &[Ev]) -> Trace {
+    const STEPS: u64 = 600;
+    let (ms, from) = (length_ms(e), e.first().map_or(0, |x| x.ms));
+    let mut out = Trace { ms, ..Default::default() };
+    let mut last = [None; 3];
+    for x in e {
+        let step = u64::from(x.ms.saturating_sub(from)) * STEPS / u64::from(ms.max(1));
+        let at = (x.a as i32, x.b as i32);
+        let new = |n: usize, last: &mut [Option<u64>; 3]| last[n].replace(step) != Some(step);
+        if x.kind == MOVE {
+            out.moves += 1;
+            if new(0, &mut last) {
+                out.path.push(at);
+            }
+        } else if x.kind == KEY[1] {
+            out.keys += 1;
+            if new(1, &mut last) {
+                out.key_at.push(step as f32 / STEPS as f32);
+            }
+        } else if button_of(x.kind).is_some_and(|b| b.1) {
+            out.clicks += 1;
+            if new(2, &mut last) {
+                out.click_at.push(step as f32 / STEPS as f32);
+                out.spots.push(at);
+                out.path.push(at);
+            }
+        }
+    }
+    out
 }
 
 // ---- hotkeys ----
@@ -539,9 +593,14 @@ impl Engine {
         crate::bridge::lock(&self.run).as_ref().filter(|r| !r.thread.is_finished()).map(|r| (r.mode, r.since.elapsed()))
     }
 
+    /// A recording that reached its limit ended alone, and what it made was not taken yet.
+    pub fn full(&self) -> bool {
+        crate::bridge::lock(&self.run).as_ref().is_some_and(|r| r.mode == Mode::Record && r.thread.is_finished())
+    }
     /// Ends what is running and waits for it to let go of the keys.
     pub fn stop(&self) {
-        if let Some(r) = crate::bridge::lock(&self.run).take() {
+        let run = crate::bridge::lock(&self.run).take(); // the page asks for the mode while this waits
+        if let Some(r) = run {
             r.stop.store(true, Relaxed);
             let _ = r.thread.join();
         }
@@ -554,7 +613,10 @@ impl Engine {
         let (stop, io) = (Arc::new(AtomicBool::new(false)), self.io.clone());
         let s = stop.clone();
         let thread = std::thread::spawn(move || work(&*io, &s));
-        *crate::bridge::lock(&self.run) = Some(Run { mode, since: Instant::now(), stop, thread });
+        // the page and a hotkey at the same time: the one that lost the race would go on with nobody to stop it
+        if let Some(r) = crate::bridge::lock(&self.run).replace(Run { mode, since: Instant::now(), stop, thread }) {
+            r.stop.store(true, Relaxed);
+        }
     }
 
     /// `limit`: the test over DarkHub's own area, which ends alone.
@@ -567,8 +629,8 @@ impl Engine {
         });
     }
 
-    pub fn play(&self, ev: Vec<Ev>, r: Rate) {
-        let (count, killed) = (self.count.clone(), self.killed.clone());
+    pub fn play(&self, ev: impl Into<Arc<Vec<Ev>>>, r: Rate) {
+        let (count, killed, ev) = (self.count.clone(), self.killed.clone(), ev.into());
         self.begin(Mode::Play, move |io, stop| {
             let go_on = || !stop.load(Relaxed) && !panic_key(io, &killed);
             play(io, &ev, r, &go_on, &count);
@@ -695,6 +757,15 @@ pub mod tests {
     }
 
     #[test]
+    fn a_recording_that_ended_alone_is_still_taken() {
+        let e = Engine::new(Arc::new(Fake::default()));
+        *e.run.lock().unwrap() = Some(Run { mode: Mode::Record, since: Instant::now(), stop: Arc::default(), thread: std::thread::spawn(|| {}) });
+        until("ended", || e.full());
+        assert!(e.mode().is_none());
+        e.stop();
+        assert!(!e.full());
+    }
+    #[test]
     fn rec_files() {
         let e = vec![ev(MOVE, -5i32 as u32, 7, 0), ev(0x201, 1, 2, 10), ev(0x202, 1, 2, 20), ev(0x100, 0x1e41, 0x1e, 30), ev(0x101, 0x1e41, 0x1e, 40)];
         let b = encode(&e);
@@ -735,6 +806,21 @@ pub mod tests {
         assert!(from_points(&v, false).iter().all(|e| (f64::from(e.a as i32) * 4.0 / 3.0 + f64::from(e.b as i32)).abs() < 1.5));
         assert_eq!(from_points(&[Point { button: Button::Double, ..p(1, 1) }], true).iter().filter(|e| e.kind == 0x201).count(), 2);
         assert!(from_points(&[], true).is_empty());
+        let mixed = [p(0, 0), Point { button: Button::Double, hold_ms: 20, ..p(9, 9) }, Point { enabled: false, ..p(5, 5) }, Point { move_ms: 0, wait_ms: 900, ..p(50, 9) }];
+        for v in [&mixed[..], &mixed[..1], &v[..], &[]] {
+            assert_eq!(round_ms(v), u64::from(length_ms(&from_points(v, true))));
+        }
+    }
+    #[test]
+    fn a_macro_is_drawn_without_its_keys() {
+        let e = vec![ev(MOVE, 10, 20, 100), ev(0x100, 0x1e41, 0x1e, 200), ev(0x101, 0x1e41, 0x1e, 250), ev(MOVE, -5i32 as u32, 9, 600), ev(0x201, -5i32 as u32, 9, 700), ev(0x202, -5i32 as u32, 9, 1100)];
+        let t = trace(&e);
+        assert_eq!((t.ms, t.keys, t.clicks, t.moves), (1000, 1, 1, 2));
+        assert_eq!((t.path, t.spots, t.key_at, t.click_at), (vec![(10, 20), (-5, 9), (-5, 9)], vec![(-5, 9)], vec![0.1], vec![0.6]));
+        // as many steps as can be seen, however long it is
+        let long: Vec<Ev> = (0..100_000).map(|i| ev(MOVE, i, i, i)).collect();
+        assert!((500..=601).contains(&trace(&long).path.len()));
+        assert_eq!(trace(&[]), Trace::default());
     }
     #[test]
     fn hotkey_names() {

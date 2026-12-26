@@ -1,6 +1,6 @@
 //! Runs a program from the text editor with the tools installed on this PC, in a folder of its own, with a time limit.
 use crate::tool::{self, Live, Temp};
-use dh_core::{proc, sys};
+use dh_core::proc;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -41,10 +41,6 @@ fn find(exe: &str) -> Vec<PathBuf> {
         "powershell.exe" => return vec![sys32.join(r"WindowsPowerShell\v1.0").join(exe)],
         _ => {}
     }
-    // as in `sys::on_path`: when elevated, a folder of PATH could be written by anyone
-    if sys::elevated() {
-        return vec![];
-    }
     // the Store's python.exe opens the Store instead of running code
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute() && !p.to_string_lossy().to_lowercase().contains("windowsapps")).map(|p| p.join(exe)).filter(|p| p.is_file()).collect()
 }
@@ -55,7 +51,7 @@ fn major(s: &str) -> u32 {
 fn runtime(i: usize) -> Option<PathBuf> {
     let l = &LANGUAGES[i];
     let asks = |exe: &Path, arg: &str, min: u32| {
-        let mut c = proc::hidden(exe);
+        let mut c = proc::for_user(exe);
         c.arg(arg);
         tool::run(c, vec![], Duration::from_secs(8), &AtomicBool::new(false)).is_ok_and(|o| major(&format!("{}\n{}", String::from_utf8_lossy(&o.stdout), o.stderr)) >= min)
     };
@@ -102,7 +98,7 @@ fn go(i: usize, exe: &Path, code: &str, input: String, limit: Duration, cancel: 
     };
     std::fs::write(dir.0.join(&file), body).map_err(|e| e.to_string())?;
     let command = |exe: &Path, args: &[&str]| {
-        let mut c: Command = proc::hidden(exe);
+        let mut c: Command = proc::for_user(exe); // their code, or one they pasted: never as administrator
         c.args(args).current_dir(&dir.0).env("PYTHONIOENCODING", "utf-8").env("DOTNET_CLI_TELEMETRY_OPTOUT", "1").env("DOTNET_NOLOGO", "1");
         c
     };

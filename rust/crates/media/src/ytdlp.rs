@@ -322,6 +322,7 @@ pub fn classify(stderr: &str) -> Fail {
         ("drm", r"DRM"),
         ("unsupported", r"(?i)unsupported url|no video formats found|no suitable extractor"),
         ("format", r"(?i)requested format is not available"),
+        ("folder", r"(?i)unable to (create directory|open for writing)|WinError (3|5|21)\b"),
         ("disk", r"(?i)no space left|errno 28"),
         ("network", r"(?i)getaddrinfo|timed out|connection (reset|refused|aborted)|unable to connect|network is unreachable|failed to resolve"),
     ];
@@ -421,12 +422,13 @@ pub fn engine(tools: &Path, force: bool, cancel: &AtomicBool) -> R<PathBuf> {
 }
 
 pub fn version(exe: &Path) -> Option<String> {
-    let o = proc::hidden(exe).args(["--ignore-config", "--version"]).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    let mut c = proc::for_user(exe);
+    c.args(["--ignore-config", "--version"]);
+    proc::output(c, Duration::from_secs(60)).ok().map(|s| s.trim().to_string())
 }
 
 fn run(exe: &Path, args: &[String], silence: Duration, cancel: &AtomicBool, line: impl FnMut(String)) -> R<Ran> {
-    let mut c = proc::hidden(exe);
+    let mut c = proc::for_user(exe); // it sits in the folder of the person, and starts Node from PATH
     c.args(args);
     proc::run(c, None, silence, cancel, line).map_err(|e| match e {
         proc::Stop::Cancelled => Fail { code: "cancelled", detail: String::new() },

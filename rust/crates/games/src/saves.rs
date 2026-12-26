@@ -2,6 +2,7 @@
 //! plain folders in the Electron edition's format, stored by template so they also restore on another user or PC.
 use crate::discover::{self, Found};
 use crate::fsx::{self, Res, fail};
+use crate::library::{self, Game};
 use dh_core::{proc, settings, web};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -170,14 +171,18 @@ fn list(force: bool, stage: &dyn Fn(bool)) -> Res<Vec<Entry>> {
     let next = match new.as_mut() {
         Ok(Some((etag, body))) => {
             stage(true);
-            Index { etag: etag.take(), checked: fsx::now_ms(), games: index(body)? }
+            match index(body) {
+                Ok(games) => Index { etag: etag.take(), checked: fsx::now_ms(), games },
+                Err(_) if has => return Ok(old.games), // the one from before still works
+                Err(e) => return Err(e),
+            }
         }
         Ok(None) if has => Index { checked: fsx::now_ms(), ..old },
         Err(_) if has => return Ok(old.games),
         Ok(None) => return Err(fail("A lista de jogos não respondeu como esperado.", "The game list did not answer as expected.")),
         Err(e) => return Err(fail("Não foi possível baixar a lista de jogos:", "Could not download the game list:").with(e)),
     };
-    settings::save("saves-index", &next)?;
+    let _ = settings::save("saves-index", &next); // without it, the list is only asked for again
     Ok(next.games)
 }
 
@@ -243,7 +248,7 @@ pub fn resolve(template: &str, g: &Found) -> Option<String> {
             "<base>" => g.dir.display().to_string(),
             "<game>" => g.dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             // Steam keeps cloud saves in its main folder, whatever library the game is in
-            "<root>" if template.contains("userdata") => discover::steam_libraries().first().map(|p| p.display().to_string()).unwrap_or_default(),
+            "<root>" if template.contains("userdata") => crate::steam::root().map(|p| p.display().to_string()).unwrap_or_default(),
             "<root>" if g.store == "Steam" => g.dir.ancestors().nth(3).map(|p| p.display().to_string()).unwrap_or_default(),
             "<storeUserId>" => "*".into(),
             "<storeGameId>" => g.app_id.clone(),
@@ -309,7 +314,13 @@ pub fn expand(pattern: &str) -> (Vec<PathBuf>, bool) {
         }
     }
     let (mut out, mut cut) = (vec![], false);
-    walk(Path::new(""), &pattern.split('\\').filter(|s| !s.is_empty()).collect::<Vec<_>>(), 0, &mut out, &mut cut);
+    let parts: Vec<&str> = pattern.split('\\').filter(|s| !s.is_empty()).collect();
+    // a folder of the network starts at its computer and share
+    let (base, rest) = match &parts[..] {
+        [pc, share, rest @ ..] if pattern.starts_with(r"\\") => (PathBuf::from(format!(r"\\{pc}\{share}\")), rest),
+        all => (PathBuf::new(), all),
+    };
+    walk(&base, rest, 0, &mut out, &mut cut);
     let mut seen = HashSet::new();
     out.retain(|p| seen.insert(fsx::key(p)));
     (out, cut)
@@ -321,14 +332,18 @@ struct Source {
     rel: String,
 }
 /// The saves there are now, and whether there are too many to take them all.
-fn collect(m: &Match) -> (Vec<Source>, bool) {
+/// The files of the saves as they are now.
+fn collect(m: &Match, s: &Settings) -> (Vec<Source>, bool) {
+    // the copies may be inside a folder of saves, and saves inside the folder of the copies
+    let root = fsx::key(&s.backup_root);
+    let copy = |f: &Path| fsx::inside(f, Path::new(&s.backup_root)) && fsx::key(f)[root.len() + 1..].split('\\').nth(1).is_some_and(|v| is_id(v) || v == ".new");
     let (mut v, mut seen, mut short) = (vec![], HashSet::new(), false);
     for t in &m.entry.files {
         let Some(p) = resolve(t, &m.found) else { continue };
         let (mut real, mut tpl) = (prefix(&p), template_prefix(t));
         let (files, cut) = expand(&p);
         short |= cut;
-        for f in files {
+        for f in files.into_iter().filter(|f| !copy(f)) {
             if fsx::key(&f) == fsx::key(&real) {
                 // the template names one file: what is stored needs its name, so the folder is the prefix
                 real = real.rsplit_once('\\').map(|x| x.0.to_string()).unwrap_or(real);
@@ -417,7 +432,7 @@ pub fn backup(m: &Match, s: &Settings, label: &str) -> Res<Done> {
 }
 
 fn store(m: &Match, s: &Settings, label: &str) -> Res<Done> {
-    let (src, short) = collect(m);
+    let (src, short) = collect(m, s);
     if short {
         return Err(fail("Esta pasta tem arquivos demais para um save, e a cópia ficaria incompleta. Escolha só a pasta dos saves.", "This folder has too many files for a save, and the copy would be incomplete. Choose only the saves' folder."));
     }
@@ -488,7 +503,8 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
     if label != SAFETY {
         // copies made before a restore are never thrown away on their own, and automatic ones never push out the user's
         for v in versions(s, &m.entry.name).iter().filter(|v| v.info.label != SAFETY && (v.info.label == "auto") == (label == "auto")).skip(s.keep) {
-            std::fs::remove_dir_all(dir.join(&v.id))?;
+            // the new copy is there: an old one that stays another day is no failure
+            let _ = std::fs::remove_dir_all(dir.join(&v.id));
         }
     }
     Ok(Done::New { files: i.files.len(), bytes: i.bytes })
@@ -531,6 +547,13 @@ fn reg_text(f: &Path) -> std::io::Result<String> {
     Ok(if b.starts_with(&[0xff, 0xfe]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(&b).into_owned() })
 }
 
+/// Some games write their saves read-only, and then nothing goes over them.
+fn writable(f: &Path) {
+    if let Ok(mut p) = std::fs::metadata(f).map(|m| m.permissions()) && p.readonly() {
+        p.set_readonly(false);
+        let _ = std::fs::set_permissions(f, p);
+    }
+}
 /// Puts a version back. What is there now is saved first, so it can be undone; if that fails, nothing changes.
 /// Saves created since are taken out too, or the game would mix both. Returns (restored, skipped, taken out).
 pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> {
@@ -555,7 +578,7 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
         }
         regs.push(f);
     }
-    let (now, _) = collect(m);
+    let (now, _) = collect(m, s);
     if !now.is_empty() || !regs.is_empty() {
         match store(m, s, SAFETY) {
             Ok(_) => {}
@@ -565,6 +588,7 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
     let mut n = 0;
     for (src, to) in list.iter().filter_map(|t| Some((&t.0, t.1.as_ref()?))) {
         std::fs::create_dir_all(to.parent().expect("a file has a folder"))?;
+        writable(to);
         std::fs::copy(src, to).map_err(|e| fail("A restauração parou no meio. O estado anterior está guardado como \"antes de restaurar\".", "The restore stopped midway. The previous state is saved as \"before restore\".").with(format!("{}: {e}", to.display())))?;
         n += 1;
     }
@@ -573,6 +597,7 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
     if n > 0 && n == list.len() {
         let back: HashSet<String> = list.iter().filter_map(|t| Some(fsx::key(t.1.as_ref()?))).collect();
         for f in now.iter().filter(|f| info.groups.contains(&f.template) && !back.contains(&fsx::key(&f.file))) {
+            writable(&f.file);
             std::fs::remove_file(&f.file).map_err(|e| fail("O backup voltou, mas um save mais novo não pôde ser retirado:", "The backup is back, but a newer save could not be taken out:").with(format!("{}: {e}", f.file.display())))?;
             out += 1;
         }
@@ -597,13 +622,36 @@ pub fn remove(s: &Settings, name: &str, id: &str) -> Res<()> {
 #[derive(Clone, Default)]
 pub struct Row {
     pub m: Match,
+    /// The same game in the library, for its art and the name the person knows. Only these when it is not there.
+    pub game: Game,
     pub files: usize,
     pub bytes: f64,
+    /// The Windows registry has something of it.
+    pub registry: bool,
+    /// Folders with saves now.
+    pub places: Vec<PathBuf>,
+    /// Something was saved after the last copy.
+    pub changed: bool,
     pub versions: Vec<Version>,
 }
 pub fn row(m: Match, s: &Settings) -> Row {
-    let src = collect(&m).0;
-    Row { files: src.len(), bytes: src.iter().filter_map(|f| std::fs::metadata(&f.file).ok()).map(|m| m.len() as f64).sum(), versions: versions(s, &m.entry.name), m }
+    let src = collect(&m, s).0;
+    let versions = versions(s, &m.entry.name);
+    let (mut bytes, mut last, mut places) = (0.0, 0.0f64, vec![]);
+    for f in &src {
+        if let Ok(d) = std::fs::metadata(&f.file) {
+            bytes += d.len() as f64;
+            last = last.max(d.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_millis() as f64));
+        }
+        // the folder without the part that is under it
+        let top = f.file.ancestors().nth(Path::new(&f.rel).components().count()).map(PathBuf::from);
+        places.extend(top.filter(|p| !places.contains(p)));
+    }
+    // all of them are of this user
+    let registry = m.entry.registry.iter().filter_map(|k| k.split_once(['/', '\\'])).any(|k| winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(k.1.replace('/', "\\")).is_ok());
+    let same = |g: &&Game| fsx::inside(Path::new(&g.exe_path), &m.found.dir) || same_game(&g.name, &m.entry.name);
+    let game = library::get().ok().and_then(|l| l.games.iter().find(same).cloned()).unwrap_or_else(|| Game { name: m.entry.name.clone(), steam_app_id: m.entry.steam.map(|s| s.to_string()).unwrap_or_default(), store: m.found.store.into(), ..Default::default() });
+    Row { files: src.len(), bytes, registry, places, changed: versions.first().is_some_and(|v| last > v.info.at + 2000.0), versions, game, m }
 }
 /// Would share the same folder of backups, or is plainly the same game.
 pub fn same_game(a: &str, b: &str) -> bool {
@@ -620,30 +668,46 @@ fn with_custom(mut m: Vec<Match>, custom: &[Custom]) -> Vec<Match> {
     }
     m
 }
-/// Installed games with a known save place. Returns also how many games the list knows.
-pub fn scan(s: &Settings, force: bool, stage: &dyn Fn(bool)) -> Res<(Vec<Row>, usize)> {
-    let index = list(force, stage)?;
-    let m = with_custom(matches(&index, discover::known()), &s.custom);
-    let mut v: Vec<Row> = m.into_iter().map(|m| row(m, s)).collect();
-    v.sort_by(|a, b| (b.files > 0).cmp(&(a.files > 0)).then_with(|| a.m.entry.name.to_lowercase().cmp(&b.m.entry.name.to_lowercase())));
-    Ok((v, index.len()))
+/// Installed games with a known save place, each one as soon as it was looked at; `tell` says false to end early. Returns how
+/// many games the list knows. Without the list, the folders the person pointed to are still there.
+pub fn scan(s: &Settings, force: bool, stage: &dyn Fn(bool), tell: impl Fn(Row) -> bool) -> Res<usize> {
+    let index = list(force, stage);
+    let _ = with_custom(matches(index.as_deref().unwrap_or_default(), discover::known()), &s.custom).into_iter().all(|m| tell(row(m, s)));
+    index.map(|i| i.len())
 }
 
+/// The saves of one game of the library, when their place is known.
+fn of(name: &str, exe: &Path, s: &Settings, index: &[Entry]) -> Option<Match> {
+    // by the program first: the name in the library is the user's to change
+    let all = discover::known();
+    let one: Vec<Found> = all.iter().find(|f| fsx::inside(exe, &f.dir)).or_else(|| all.iter().find(|f| same_game(&f.name, name))).cloned().into_iter().collect();
+    let m = matches(index, one);
+    let own: Vec<Custom> = s.custom.iter().filter(|c| same_game(&c.name, name) || m.iter().any(|m| same_game(&c.name, &m.entry.name))).cloned().collect();
+    with_custom(m, &own).into_iter().next()
+}
 /// A game opened from the library closed.
 pub fn after_game(name: &str, exe: &Path) -> Res<Option<Done>> {
     let s = load();
     if !s.auto_on_exit {
         return Ok(None);
     }
-    // by the program first: the name in the library is the user's to change
-    let all = discover::known();
-    let one: Vec<Found> = all.iter().find(|f| fsx::inside(exe, &f.dir)).or_else(|| all.iter().find(|f| same_game(&f.name, name))).cloned().into_iter().collect();
-    let m = matches(&list(false, &|_| {})?, one);
-    let own: Vec<Custom> = s.custom.iter().filter(|c| same_game(&c.name, name) || m.iter().any(|m| same_game(&c.name, &m.entry.name))).cloned().collect();
-    match with_custom(m, &own).first() {
-        Some(m) => backup(m, &s, "auto").map(Some),
-        None => Ok(Some(Done::Nothing)),
+    let index = list(false, &|_| {});
+    match of(name, exe, &s, index.as_deref().unwrap_or_default()) {
+        Some(m) => {
+            let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner()); // nobody is there to try again: it waits for the one that is running
+            store(&m, &s, "auto").map(Some)
+        }
+        None => index.map(|_| Some(Done::Nothing)),
     }
+}
+/// The list of games was read on this PC: without it, not knowing where a game keeps its saves says nothing.
+pub fn listed() -> bool {
+    settings::data_dir().join("saves-index.json").is_file()
+}
+/// The saves of one game of the library as they are now. Nothing is downloaded. None: nobody knows where they are.
+pub fn one(name: &str, exe: &Path) -> Option<Row> {
+    let s = load();
+    Some(row(of(name, exe, &s, &settings::load::<Index>("saves-index").games)?, &s))
 }
 
 #[cfg(test)]
@@ -705,10 +769,28 @@ mod tests {
         let m = Match { entry: Entry { name: "My: Game".into(), files: vec![t(save.join("**").join("*.sav")), t(d.join("single.dat"))], ..Default::default() }, custom: true, ..Default::default() };
         let s = Settings { backup_root: d.join("out").display().to_string(), keep: 2, ..Default::default() };
         assert!(matches!(backup(&m, &s, "").unwrap(), Done::New { files: 2, .. }));
+        // a folder of saves with the copies inside: they are not saves, and a restore leaves them alone
+        let wide = Match { entry: Entry { name: "Wide".into(), files: vec![t(d.clone())], ..Default::default() }, custom: true, ..Default::default() };
+        assert!(matches!(backup(&wide, &s, "").unwrap(), Done::New { files: 2, .. }));
+        let one = versions(&s, "Wide")[0].id.clone();
+        std::fs::write(save.join(r"slot1\new.sav"), b"new").unwrap();
+        assert!(matches!(backup(&wide, &s, "").unwrap(), Done::New { files: 3, .. }));
+        assert_eq!(restore(&wide, &s, &one).unwrap(), (2, 0, 1));
+        assert!(!save.join(r"slot1\new.sav").exists() && versions(&s, "Wide").len() == 3 && versions(&s, "My: Game").len() == 1);
         let first = versions(&s, "My: Game")[0].id.clone();
         assert!(matches!(backup(&m, &s, "").unwrap(), Done::Same));
+        // the same folder by its address on the network, where this PC shares its disks with itself
+        let net = d.display().to_string().replacen(':', "$", 1);
+        if Path::new(&format!(r"\\localhost\{net}")).is_dir() {
+            let far = Match { entry: Entry { name: "Far".into(), files: vec![format!("//localhost/{}/save", net.replace('\\', "/"))], ..Default::default() }, custom: true, ..Default::default() };
+            assert!(matches!(backup(&far, &s, "").unwrap(), Done::New { files: 1, .. }));
+        }
         std::fs::write(save.join(r"slot1\a.sav"), b"two").unwrap();
         std::fs::write(d.join("single.dat"), b"changed").unwrap();
+        // some games write their saves read-only
+        let mut only = std::fs::metadata(d.join("single.dat")).unwrap().permissions();
+        only.set_readonly(true);
+        std::fs::set_permissions(d.join("single.dat"), only).unwrap();
         // back to the first version: single-file saves too, and the present one is kept
         std::fs::write(save.join(r"slot1\b.sav"), b"made later").unwrap();
         std::fs::write(save.join(r"slot1\b.txt"), b"not a save").unwrap();
@@ -788,7 +870,9 @@ mod tests {
         assert!(matches!(r, Some(Done::New { .. })), "automatic backup at exit");
         assert!(matches!(after_game("Terraria", &exe).unwrap(), Some(Done::Same)));
         s = load();
-        let (rows, known) = scan(&s, false, &|_| {}).unwrap();
+        let rows = Mutex::new(vec![]);
+        let known = scan(&s, false, &|_| {}, |r| { rows.lock().unwrap().push(r); true }).unwrap();
+        let rows = rows.into_inner().unwrap();
         let row = rows.iter().find(|r| r.m.entry.name == "Terraria").unwrap();
         println!("known={known} files={} versions={:?}", row.files, row.versions.iter().map(|v| (&v.id, &v.info.label)).collect::<Vec<_>>());
         std::fs::write(d.join("hero.plr"), b"corrupt").unwrap();

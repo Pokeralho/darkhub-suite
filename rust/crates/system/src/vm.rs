@@ -108,7 +108,7 @@ fn vm_realtime() {
         settings::save("security-rules", &r).unwrap();
     }
     e.start(&eframe::egui::Context::default());
-    e.set(|c| { c.protection.enabled = true; c.protection.clamav = with_clam; c.protection.auto_quarantine = true; c.protection.folders = vec![d.display().to_string()] }).unwrap();
+    e.set(|c| { c.protection.enabled = true; c.protection.clamav = with_clam; c.protection.auto_quarantine = true; c.protection.folders = vec![d.display().to_string()] });
     std::thread::sleep(Duration::from_secs(2));
     let f = d.join("bad.exe");
     std::fs::write(&f, &body).unwrap();
@@ -117,11 +117,11 @@ fn vm_realtime() {
     while f.exists() && t.elapsed() < Duration::from_secs(90) { std::thread::sleep(Duration::from_millis(300)) }
     std::thread::sleep(Duration::from_secs(1));
     println!("gone after {:?}; events {:?}; problem {:?}", t.elapsed(), e.log.lock().unwrap().iter().map(|x| (x.kind.clone(), x.vars.clone())).collect::<Vec<_>>(), e.problem.lock().unwrap());
-    e.set(|c| c.protection.enabled = false).unwrap();
+    e.set(|c| c.protection.enabled = false);
     assert!(d.join("good.exe").exists());
-    let l = quarantine::list(&quarantine::dir());
+    let l = quarantine::all();
     let it = l.iter().find(|i| i.original_path.ends_with("bad.exe")).expect("not in quarantine");
-    println!("back {:?}, same {}", quarantine::restore(&quarantine::dir(), it), std::fs::read(&f).is_ok_and(|b| b == body));
+    println!("back {:?}, same {}", quarantine::restore(it, None), std::fs::read(&f).is_ok_and(|b| b == body));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -161,7 +161,7 @@ fn vm_tools() {
     let old = std::env::temp_dir().join("dh-old.txt");
     std::fs::write(&old, "x").unwrap();
     std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(30 * 86400)).unwrap();
-    for x in pstools::TOOLS.iter().filter(|x| if step().is_empty() { !["sfc", "dism", "wingetUpgrade"].contains(&x.id.as_str()) } else { picked(&x.id) }) {
+    for x in pstools::TOOLS.iter().filter(|x| if step().is_empty() { !["sfc", "dism", "wingetUpgrade", "hosts"].contains(&x.id.as_str()) } else { picked(&x.id) }) {
         let mut v = x.defaults();
         if v.contains_key("folder") && x.id != "cleanOldFiles" { v.insert("folder".into(), json!(r"C:\Users")); v.insert("minSizeMB".into(), json!(1)); }
         if v.contains_key("outputPath") { v.insert("outputPath".into(), json!(r"C:\dh\report.html")); }
@@ -178,7 +178,7 @@ fn vm_tools() {
         println!("{} {:.1}s: {r}", x.id, t.elapsed().as_secs_f32());
     }
     println!("old file deleted {}", !old.exists());
-    println!("custom {:?}", pstools::custom("1+1; Write-Error 'x'; exit 3", None, &live()));
+    println!("custom {:?}", pstools::custom("1+1; Write-Error 'x'; exit 3", None, true, &live()));
 }
 
 #[test]

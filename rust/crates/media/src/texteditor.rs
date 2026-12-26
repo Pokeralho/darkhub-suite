@@ -1,16 +1,18 @@
 //! Text editor with tabs that keeps each file's encoding and line endings, and runs small programs.
 use crate::coderun::{self, End, LANGUAGES};
 use crate::examples;
-use crate::textfile::{self, ENCODINGS, EOLS, Encoding, Eol};
+use crate::textfile::{self, ENCODINGS, EOLS, Encoding, Eol, Text};
 use crate::tool::{Live, name};
-use dh_core::Cx;
+use crate::{colours, desk};
 use dh_core::i18n::{I18n, Lang};
 use dh_core::proc::Busy;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
+use dh_core::{Cx, motion, settings};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
-use eframe::egui::{self, Color32, Key, RichText, Ui};
+use eframe::egui::{self, Align, Color32, Id, Key, Layout, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +22,8 @@ use std::time::{Duration, SystemTime};
 // shortcut: the whole text is laid out at once, when bigger files matter it needs a layout by line
 const MAX: u64 = 5 << 20;
 const TEXT: &[&str] = &["txt", "md", "json", "log", "csv", "xml", "yaml", "yml", "ini", "cfg", "html", "css", "ts", "tsx", "toml", "srt", "reg"];
+/// Height of a line of code.
+const LINE: f32 = 20.0;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,10 +39,18 @@ struct Doc {
     modified: Option<SystemTime>,
     #[serde(skip)]
     id: u64,
+    /// What `look` found: a large text is not gone over in every frame.
+    #[serde(skip)]
+    dirty: bool,
+    #[serde(skip)]
+    lines: usize,
+    #[serde(skip)]
+    chars: usize,
 }
 impl Doc {
-    fn dirty(&self) -> bool {
-        self.text != self.saved || (self.path.is_some() && (self.encoding, self.eol) != self.disk)
+    fn look(&mut self) {
+        self.dirty = self.text != self.saved || (self.path.is_some() && (self.encoding, self.eol) != self.disk);
+        (self.lines, self.chars) = (self.text.matches('\n').count() + 1, self.text.chars().count());
     }
     fn title(&self, t: &I18n) -> String {
         self.path.as_deref().map_or_else(|| t.t("text.untitled").to_string(), name)
@@ -56,9 +68,11 @@ struct Find {
     with: String,
     case: bool,
     regex: bool,
-    /// For which text and options `hits` was computed.
-    key: (u64, u64),
+    /// For which tab, change and words `hits` was looked for.
+    key: (u64, u64, String, bool, bool),
     hits: Vec<Range<usize>>,
+    /// Which of `hits` the search is at.
+    here: Option<usize>,
     bad: bool,
 }
 fn pattern(what: &str, case: bool, regex: bool) -> Option<regex::Regex> {
@@ -71,22 +85,55 @@ fn replace(r: &regex::Regex, text: &str, with: &str, regex: bool) -> String {
 
 enum Ask {
     Close(usize),
-    Example(usize),
-    /// The file changed on the disk after it was opened.
-    Overwrite,
+    /// The program, and the tab (`Doc::id`) it was asked for.
+    Example(usize, u64),
+    /// The file changed on the disk after it was opened: the tab, by its `Doc::id`, and where it goes.
+    Overwrite(u64, PathBuf),
+}
+
+/// A file that was read.
+struct Opened {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    got: Result<Option<Text>, String>,
+}
+/// A tab that was written, or not.
+struct Saved {
+    id: u64,
+    path: PathBuf,
+    /// What is in the file now: the person may have gone on writing.
+    text: String,
+    form: (Encoding, Eol),
+    end: Wrote,
+}
+enum Wrote {
+    Done(Option<SystemTime>),
+    /// Another program wrote in it since it was opened.
+    Changed,
+    /// The encoding has no place for some character.
+    Lost,
+    Failed(String),
 }
 
 pub struct Page {
     docs: Vec<Doc>,
     now: usize,
     next: u64,
+    /// The tab that was brought into sight.
+    shown: u64,
     find: Find,
     ask: Option<Ask>,
     said: Option<(Color32, String)>,
+    /// A few words in the line at the bottom, and since when.
+    note: Option<(String, f64)>,
     go_to: Option<Range<usize>>,
     cursor: usize,
+    /// The colours of the code on the screen: for which text and language.
+    paint: (String, String, Vec<(Range<usize>, Color32)>),
     stdin: String,
     limit: u64,
+    /// The input of the program is on the screen.
+    feeding: bool,
     exes: Option<[Option<PathBuf>; 10]>,
     looking: Job<[Option<PathBuf>; 10]>,
     running: Job<(End, Duration)>,
@@ -95,48 +142,60 @@ pub struct Page {
     /// The tab (`Doc::id`) whose program ran last: its output is only shown there.
     of: u64,
     cancel: Arc<AtomicBool>,
-    /// Unsaved text on the disk: what was written and when it last changed.
+    choose: ui::Ask<Vec<PathBuf>>,
+    /// To open as soon as what is being opened has arrived.
+    to_open: Vec<PathBuf>,
+    opening: Job<Vec<Opened>>,
+    /// Where to save the tab with this id.
+    place: (u64, ui::Ask<PathBuf>),
+    saving: Job<Saved>,
+    /// Counts the changes, in any tab; `kept` is the one that is on the disk.
+    edits: u64,
     kept: u64,
     changed: Option<(u64, f64)>,
     keeping: Job<(u64, bool, Result<(), String>)>,
     /// Unsaved text could not be written: why, and closing asks first.
     unkept: Option<(String, Busy)>,
+    /// The unsaved text of the last time.
+    first: Job<Vec<Doc>>,
     loaded: bool,
-    /// Opened by `--shot`: nothing of the user is read or written.
-    demo: bool,
+    /// Nothing of the person is read or written: for tests.
+    apart: bool,
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { docs: vec![Doc::default()], now: 0, next: 1, find: Find::default(), ask: None, said: None, go_to: None, cursor: 0, stdin: String::new(), limit: 10, exes: None, looking: Job::default(), running: Job::default(), ran: None, live: Live::default(), of: 0, cancel: Arc::default(), kept: 0, changed: None, keeping: Job::default(), unkept: None, loaded: false, demo: false }
+        Self { docs: vec![Doc { lines: 1, ..Default::default() }], now: 0, next: 1, shown: 0, find: Find::default(), ask: None, said: None, note: None, go_to: None, cursor: 0, paint: Default::default(), stdin: String::new(), limit: 10, feeding: false, exes: None, looking: Job::default(), running: Job::default(), ran: None, live: Live::default(), of: u64::MAX, cancel: Arc::default(), choose: Default::default(), to_open: vec![], opening: Job::default(), place: Default::default(), saving: Job::default(), edits: 0, kept: 0, changed: None, keeping: Job::default(), unkept: None, first: Job::default(), loaded: false, apart: false }
     }
 }
 
-fn hash(x: impl std::hash::Hash) -> u64 {
-    use std::hash::{DefaultHasher, Hasher};
-    let mut h = DefaultHasher::new();
-    x.hash(&mut h);
-    h.finish()
-}
 fn char_at(s: &str, byte: usize) -> usize {
     s[..byte].chars().count()
 }
-
-/// The unsaved tabs, and what tells one state of them from another.
-fn unsaved(docs: &[Doc]) -> (Vec<&Doc>, u64) {
-    let list: Vec<&Doc> = docs.iter().filter(|d| d.dirty()).collect();
-    let h = hash(list.iter().map(|d| (&d.text, &d.path, d.encoding as u8, d.eol as u8)).collect::<Vec<_>>());
-    (list, h)
+fn byte_at(s: &str, n: usize) -> usize {
+    s.char_indices().nth(n).map_or(s.len(), |(i, _)| i)
 }
 /// Save, and save as. The second goes first: egui also sees Ctrl+S in Ctrl+Shift+S.
 fn save_keys(i: &mut egui::InputState) -> (bool, bool) {
     let new = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::S);
     (i.consume_key(egui::Modifiers::CTRL, Key::S), new)
 }
+fn modified(f: &Path) -> Option<SystemTime> {
+    std::fs::metadata(f).and_then(|m| m.modified()).ok()
+}
+/// The drawing of a language, by its place in `LANGUAGES`.
+const ICONS: [&str; 10] = ["Brackets", "Code", "Terminal", "Chip", "Chip", "FileCode", "Coffee", "Rocket", "Settings", "AppWindow"];
+const IDEAS: [(&str, &str); 3] = [("Send", "textx.ex.hello"), ("Keyboard", "textx.ex.input"), ("RefreshCw", "textx.ex.loop")];
 
 impl Page {
+    /// Something of a tab changed.
+    fn touch(&mut self, i: usize) {
+        self.docs[i].look();
+        self.edits += 1;
+    }
     fn add(&mut self, mut d: Doc) {
         d.id = self.next;
         self.next += 1;
+        d.look();
         // the first empty tab gives its place
         if self.docs.len() == 1 && self.docs[0].path.is_none() && self.docs[0].text.is_empty() {
             self.docs[0] = d;
@@ -145,66 +204,99 @@ impl Page {
         }
         self.now = self.docs.len() - 1;
     }
-    fn open(&mut self, f: &Path, t: &I18n) {
+    fn open(&mut self, files: Vec<PathBuf>) {
         self.said = None;
-        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(f)) {
-            self.now = i;
-            return;
-        }
-        match textfile::read(f, MAX) {
-            Ok(Some(x)) => {
-                if x.mixed {
-                    let eol = EOLS.iter().find(|e| e.0 == x.eol).map_or("", |e| e.1);
-                    self.said = Some((P.warn, t.tx("Este arquivo mistura finais de linha. Ao salvar, todos ficam {eol}.", "This file mixes line endings. Saving makes them all {eol}.").replace("{eol}", eol)));
-                }
-                self.add(Doc { path: Some(f.into()), saved: x.text.clone(), text: x.text, encoding: x.encoding, eol: x.eol, disk: (x.encoding, x.eol), lang: coderun::for_file(f).map(|i| LANGUAGES[i].id.into()), modified: std::fs::metadata(f).and_then(|m| m.modified()).ok(), id: 0 });
+        for f in files {
+            match self.docs.iter().position(|d| d.path.as_deref() == Some(&f)) {
+                Some(i) => self.now = i,
+                None => self.to_open.push(f),
             }
-            Ok(None) => self.said = Some((P.bad, format!("{}: {}", name(f), t.t("textx.notText")))),
-            Err(e) => self.said = Some((P.bad, format!("{}: {e}", name(f)))),
         }
     }
-    fn save(&mut self, t: &I18n, as_new: bool, force: bool) {
-        let d = &mut self.docs[self.now];
-        let mut path = d.path.clone();
-        if as_new || path.is_none() {
-            let exts = d.lang().map_or(TEXT, |i| LANGUAGES[i].exts);
-            let mut p = rfd::FileDialog::new().set_title(t.t("text.saveAsTitle")).add_filter(d.lang().map_or("Text", |i| LANGUAGES[i].label), exts).add_filter("*", &["*"]);
-            if let Some(f) = &path {
-                p = p.set_file_name(name(f));
-                if let Some(d) = f.parent() {
-                    p = p.set_directory(d);
-                }
+    fn opened(&mut self, o: Opened, t: &I18n) {
+        let f = &o.path;
+        self.said = match o.got {
+            Ok(Some(x)) => {
+                let said = x.mixed.then(|| {
+                    let eol = EOLS.iter().find(|e| e.0 == x.eol).map_or("", |e| e.1);
+                    (P.warn, t.tx("Este arquivo mistura finais de linha. Ao salvar, todos ficam {eol}.", "This file mixes line endings. Saving makes them all {eol}.").replace("{eol}", eol))
+                });
+                self.add(Doc { path: Some(f.clone()), saved: x.text.clone(), text: x.text, encoding: x.encoding, eol: x.eol, disk: (x.encoding, x.eol), lang: coderun::for_file(f).map(|i| LANGUAGES[i].id.into()), modified: o.modified, ..Default::default() });
+                said
             }
-            path = p.save_file();
-        } else if !force && path.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).is_some_and(|m| d.modified.is_some_and(|o| o != m)) {
-            self.ask = Some(Ask::Overwrite);
-            return;
-        }
-        let Some(path) = path else { return };
-        let Some(b) = textfile::encode(&d.text, d.encoding, d.eol) else {
-            self.said = Some((P.bad, t.tx("O texto tem caracteres que não existem em Windows-1252. Troque a codificação para UTF-8 no rodapé e salve de novo.", "The text has characters that Windows-1252 lacks. Change the encoding to UTF-8 below and save again.").into()));
-            return;
+            Ok(None) => Some((P.bad, format!("{}: {}", name(f), t.t("textx.notText")))),
+            Err(e) => Some((P.bad, format!("{}: {e}", name(f)))),
         };
-        self.said = Some(match write(&path, &b) {
-            Ok(()) => {
-                d.modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                (d.saved, d.disk) = (d.text.clone(), (d.encoding, d.eol));
-                if d.lang.is_none() {
-                    d.lang = coderun::for_file(&path).map(|i| LANGUAGES[i].id.into());
-                }
-                d.path = Some(path);
-                (P.ok, t.t("text.saved").into())
+    }
+    fn save(&mut self, ctx: &egui::Context, t: &I18n, as_new: bool) {
+        let d = &self.docs[self.now];
+        match d.path.clone() {
+            Some(p) if !as_new => self.write(ctx, d.id, p, false),
+            path if !self.place.1.running() => {
+                let (title, kind, exts) = (t.t("text.saveAsTitle").to_string(), d.lang().map_or(t.t("textx.plain"), |i| LANGUAGES[i].label).to_string(), d.lang().map_or(TEXT, |i| LANGUAGES[i].exts));
+                self.place.0 = d.id;
+                self.place.1.open(ctx, move |mut w| {
+                    if let Some(f) = &path {
+                        w = w.set_file_name(name(f));
+                        if let Some(d) = f.parent() {
+                            w = w.set_directory(d);
+                        }
+                    }
+                    w.set_title(title).add_filter(kind, exts).add_filter("*", &["*"]).save_file()
+                });
             }
-            Err(e) => (P.bad, format!("{}: {e}", name(&path))),
+            _ => {}
+        }
+    }
+    fn write(&mut self, ctx: &egui::Context, id: u64, path: PathBuf, force: bool) {
+        let Some(d) = self.docs.iter().find(|d| d.id == id).filter(|_| !self.saving.running()) else { return };
+        let (text, form, known) = (d.text.clone(), (d.encoding, d.eol), d.modified.filter(|_| !force && d.path.as_ref() == Some(&path)));
+        self.saving.start(ctx, move || {
+            let end = if known.is_some() && modified(&path).is_some_and(|m| Some(m) != known) {
+                Wrote::Changed
+            } else if let Some(b) = textfile::encode(&text, form.0, form.1) {
+                match write(&path, &b) {
+                    Ok(()) => Wrote::Done(modified(&path)),
+                    Err(e) => Wrote::Failed(e),
+                }
+            } else {
+                Wrote::Lost
+            };
+            Saved { id, path, text, form, end }
         });
     }
-    fn close(&mut self, i: usize) {
+    fn saved(&mut self, s: Saved, now: f64, t: &I18n) {
+        let i = self.docs.iter().position(|d| d.id == s.id);
+        self.said = match s.end {
+            Wrote::Done(when) => {
+                if let Some(i) = i {
+                    let d = &mut self.docs[i];
+                    (d.saved, d.disk, d.modified) = (s.text, s.form, when);
+                    if d.lang.is_none() {
+                        d.lang = coderun::for_file(&s.path).map(|i| LANGUAGES[i].id.into());
+                    }
+                    d.path = Some(s.path);
+                    self.touch(i);
+                }
+                self.note = Some((t.tx("Salvo", "Saved").into(), now));
+                None
+            }
+            Wrote::Changed => {
+                self.ask = i.map(|_| Ask::Overwrite(s.id, s.path));
+                None
+            }
+            Wrote::Lost => Some((P.bad, t.tx("O texto tem caracteres que não existem em Windows-1252. Troque a codificação para UTF-8 no rodapé e salve de novo.", "The text has characters that Windows-1252 lacks. Change the encoding to UTF-8 below and save again.").into())),
+            Wrote::Failed(e) => Some((P.bad, format!("{}: {e}", name(&s.path)))),
+        };
+    }
+    fn close_tab(&mut self, i: usize) {
         self.docs.remove(i);
         if self.docs.is_empty() {
             self.add(Doc::default());
         }
         self.now = if self.now > i { self.now - 1 } else { self.now }.min(self.docs.len() - 1);
         self.said = None;
+        self.edits += 1;
     }
     fn run(&mut self, ctx: &egui::Context) {
         let d = &self.docs[self.now];
@@ -221,17 +313,21 @@ impl Page {
         let d = &mut self.docs[self.now];
         let Some(i) = d.lang() else { return };
         d.text = examples::text(i, n, english);
-        if n == 1 && self.stdin.is_empty() {
-            self.stdin = if LANGUAGES[i].id == "c" { "2 3".into() } else { "Maria".into() };
+        if n == 1 {
+            self.feeding = true;
+            if self.stdin.is_empty() {
+                self.stdin = if LANGUAGES[i].id == "c" { "2 3".into() } else { "Maria".into() };
+            }
         }
         if self.of == d.id {
             self.ran = None;
         }
+        self.touch(self.now);
     }
     /// Only what is on the disk counts as kept.
-    fn stored(&mut self, h: u64, any: bool, r: Result<(), String>) {
+    fn stored(&mut self, edit: u64, any: bool, r: Result<(), String>) {
         match r {
-            Ok(()) => (self.kept, self.unkept) = (h, None),
+            Ok(()) => (self.kept, self.unkept) = (edit, None),
             Err(e) if any => {
                 let busy = self.unkept.take().map_or_else(|| Busy::new("o texto não salvo do Editor de Texto, que não pôde ser guardado", "the unsaved text of the Text Editor, which could not be kept"), |x| x.1);
                 self.unkept = Some((e, busy));
@@ -239,29 +335,32 @@ impl Page {
             Err(_) => self.unkept = None,
         }
     }
+    fn unsaved(&self) -> Vec<&Doc> {
+        self.docs.iter().filter(|d| d.dirty).collect()
+    }
     fn keep_now(&mut self) {
-        if !self.loaded || self.demo {
+        // before the first text was read there is nothing here that is not on the disk
+        if !self.loaded || self.apart {
             return;
         }
         while self.keeping.running() {
             let _ = self.keeping.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
-        let (list, h) = unsaved(&self.docs);
-        if h != self.kept {
-            let (any, r) = (!list.is_empty(), dh_core::settings::save("texteditor", &list).map_err(|e| e.to_string()));
-            self.stored(h, any, r);
+        if self.edits != self.kept {
+            let list = self.unsaved();
+            let (any, r) = (!list.is_empty(), settings::save("texteditor", &list).map_err(|e| e.to_string()));
+            self.stored(self.edits, any, r);
         }
     }
     /// Unsaved text survives the app closing: it is written two seconds after the last change, or at once when the
     /// window closes, because in the tray no more frames are drawn.
     fn keep(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.keeping.poll() {
-            let (h, any, r) = r.unwrap_or((0, true, Err("--".into())));
-            self.stored(h, any, r);
+            let (edit, any, r) = r.unwrap_or((0, true, Err("--".into())));
+            self.stored(edit, any, r);
         }
-        let (list, h) = unsaved(&self.docs);
-        if h == self.kept || self.demo {
+        if self.edits == self.kept || self.apart || !self.loaded {
             (self.changed, self.unkept) = (None, None);
             return;
         }
@@ -279,35 +378,134 @@ impl Page {
             return;
         }
         let since = match self.changed {
-            Some((k, at)) if k == h => at,
+            Some((k, at)) if k == self.edits => at,
             _ => {
-                self.changed = Some((h, time));
+                self.changed = Some((self.edits, time));
                 time
             }
         };
         // after a failure, less often
         if time - since > if self.unkept.is_some() { 10.0 } else { 2.0 } {
-            let list: Vec<Doc> = list.into_iter().cloned().collect();
+            let (edit, list): (u64, Vec<Doc>) = (self.edits, self.unsaved().into_iter().cloned().collect());
             self.changed = None;
-            self.keeping.start(ctx, move || (h, !list.is_empty(), dh_core::settings::save("texteditor", &list).map_err(|e| e.to_string())));
+            self.keeping.start(ctx, move || (edit, !list.is_empty(), settings::save("texteditor", &list).map_err(|e| e.to_string())));
         } else {
             ctx.request_repaint_after(Duration::from_millis(2100));
         }
     }
-    fn step(&mut self, back: bool) {
+    /// Everything that other threads found or finished.
+    fn arrive(&mut self, ctx: &egui::Context, t: &I18n) {
+        if !self.loaded && !self.first.running() {
+            if self.apart {
+                self.loaded = true;
+            } else {
+                self.first.start(ctx, || settings::load::<Vec<Doc>>("texteditor"));
+            }
+            self.looking.start(ctx, coderun::runtimes);
+        }
+        if let Some(r) = self.first.poll() {
+            r.unwrap_or_default().into_iter().for_each(|d| self.add(d));
+            self.loaded = true;
+        }
+        if let Some(Ok(r)) = self.looking.poll() {
+            self.exes = Some(r);
+        }
+        if let Some(r) = self.running.poll() {
+            let (e, d) = r.unwrap_or((End::Error("?".into()), Duration::ZERO));
+            self.ran = self.docs.iter().find(|x| x.id == self.of).and_then(Doc::lang).map(|i| (i, e, d));
+        }
+        if self.running.running() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let new: Vec<PathBuf> = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)).iter().map(|f| f.path().to_path_buf()).chain(self.choose.poll().unwrap_or_default()).collect();
+        if !new.is_empty() {
+            self.open(new);
+        }
+        match self.opening.poll() {
+            Some(Ok(l)) => l.into_iter().for_each(|o| self.opened(o, t)),
+            Some(Err(())) => self.said = Some((P.bad, t.tx("A leitura do arquivo parou por um erro interno.", "Reading the file stopped on an internal error.").into())),
+            None => {}
+        }
+        if self.loaded && !self.to_open.is_empty() && !self.opening.running() {
+            let list = std::mem::take(&mut self.to_open);
+            self.opening.start(ctx, move || list.into_iter().map(|path| Opened { modified: modified(&path), got: textfile::read(&path, MAX), path }).collect());
+        }
+        // while another file is being written the answer waits: `write` would drop it
+        if !self.saving.running() && let Some(p) = self.place.1.poll() {
+            self.write(ctx, self.place.0, p, true); // Windows has already asked about a file that is there
+        }
+        match self.saving.poll() {
+            Some(Ok(s)) => self.saved(s, ctx.input(|i| i.time), t),
+            Some(Err(())) => self.said = Some((P.bad, t.tx("O arquivo não foi salvo por um erro interno.", "The file was not saved: internal error.").into())),
+            None => {}
+        }
+    }
+    /// What is searched for, in the text as it is now. The text and the tab may have changed since the last frame.
+    fn look_for(&mut self) {
         let d = &self.docs[self.now];
-        let at = self.cursor;
+        if !self.find.open || self.find.what.is_empty() {
+            self.find.hits.clear();
+            (self.find.key, self.find.bad) = (Default::default(), false);
+        } else if (self.find.key.0, self.find.key.1, self.find.key.2.as_str(), self.find.key.3, self.find.key.4) != (d.id + 1, self.edits, &self.find.what, self.find.case, self.find.regex) {
+            let r = pattern(&self.find.what, self.find.case, self.find.regex);
+            self.find.bad = r.is_none();
+            self.find.hits = r.map(|r| r.find_iter(&d.text).map(|m| m.range()).filter(|r| !r.is_empty()).collect()).unwrap_or_default();
+            self.find.key = (d.id + 1, self.edits, self.find.what.clone(), self.find.case, self.find.regex);
+        }
+    }
+    fn step(&mut self, back: bool) {
+        self.look_for();
+        let d = &self.docs[self.now];
+        let at = byte_at(&d.text, self.cursor);
         let h = &self.find.hits;
-        let hit = if back { h.iter().rev().find(|r| char_at(&d.text, r.end) < at).or(h.last()) } else { h.iter().find(|r| char_at(&d.text, r.start) >= at).or(h.first()) };
+        let hit = if back { h.iter().rev().find(|r| r.end < at).or(h.last()) } else { h.iter().find(|r| r.start >= at).or(h.first()) };
         self.go_to = hit.map(|r| char_at(&d.text, r.start)..char_at(&d.text, r.end));
     }
 
+    /// The tabs in the first line of the panel.
+    fn tabs(&mut self, ui: &mut Ui, t: &I18n) {
+        let mut find = false;
+        ui::at_right(ui, |ui| find = ui::icon_button(ui, "Search", t.tx("Localizar (Ctrl+F)", "Find (Ctrl+F)")).clicked());
+        if find {
+            (self.find.open, self.find.focus) = (!self.find.open, !self.find.open);
+        }
+        let (mut close, mut new) = (None, false);
+        ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for i in 0..self.docs.len() {
+                let d = &self.docs[i];
+                let (r, x) = tab(ui, &d.title(t), d.path.as_deref(), i == self.now, d.dirty, t);
+                if i == self.now && self.shown != d.id {
+                    self.shown = d.id;
+                    r.scroll_to_me(None);
+                }
+                if r.clicked() && i != self.now {
+                    (self.now, self.said) = (i, None);
+                }
+                if x || r.middle_clicked() {
+                    close = Some(i);
+                }
+            }
+            new = ui::icon_button(ui, "Plus", t.tx("Nova aba (Ctrl+N)", "New tab (Ctrl+N)")).clicked();
+            if self.opening.running() {
+                ui::spinner(ui);
+            }
+        }));
+        if let Some(i) = close {
+            self.ask = Some(Ask::Close(i));
+        }
+        if new {
+            self.add(Doc::default());
+        }
+    }
+
     fn find_bar(&mut self, ui: &mut Ui, t: &I18n) {
-        let mut all = false;
-        let mut one = false;
-        let mut step = None;
-        ui.horizontal_wrapped(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.find.what).hint_text(t.tx("Localizar", "Find")).desired_width(210.0).margin(7));
+        let (mut one, mut all, mut step) = (false, false, None);
+        let n = self.find.hits.len();
+        ui.add_space(8.0);
+        let wide = (ui.available_width() - 250.0).clamp(90.0, 330.0);
+        ui.horizontal(|ui| {
+            let r = ui::search(ui, &mut self.find.what, t.tx("Localizar", "Find"), wide - 42.0);
             if std::mem::take(&mut self.find.focus) {
                 r.request_focus();
             }
@@ -315,36 +513,43 @@ impl Page {
                 step = Some(ui.input(|i| i.modifiers.shift));
                 r.request_focus();
             }
-            let n = self.find.hits.len();
             for (icon, back, hint) in [("ChevronUp", true, t.tx("Anterior (Shift+F3)", "Previous (Shift+F3)")), ("ChevronDown", false, t.tx("Próximo (F3)", "Next (F3)"))] {
-                let b = ui.add_enabled(n > 0, egui::Button::image(ui::icon_image(icon, 14.0, P.text))).on_hover_text(hint);
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, n > 0, hint));
-                if b.clicked() {
+                if ui.add_enabled_ui(n > 0, |ui| ui::icon_button(ui, icon, hint)).inner.clicked() {
                     step = Some(back);
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut self.find.with).hint_text(t.tx("Substituir por", "Replace with")).desired_width(180.0).margin(7));
-            one = ui::button(ui, t.tx("Substituir", "Replace"), n > 0).clicked();
-            all = ui::button(ui, t.tx("Todos", "All"), n > 0).clicked();
-            dh_core::ui::check(ui, &mut self.find.case, t.tx("Maiúsculas", "Case"));
-            dh_core::ui::check(ui, &mut self.find.regex, "Regex");
-            let (c, s) = if self.find.bad { (P.bad, t.tx("Expressão inválida", "Invalid expression").to_string()) } else { (P.muted, t.tx("{n} encontrados", "{n} found").replace("{n}", &n.to_string())) };
             if !self.find.what.is_empty() {
+                let (c, s) = if self.find.bad { (P.bad, t.tx("Expressão inválida", "Invalid expression").to_string()) } else if let Some(i) = self.find.here.filter(|i| *i < n) { (P.muted, t.tx("{i} de {n}", "{i} of {n}").replace("{i}", &(i + 1).to_string()).replace("{n}", &n.to_string())) } else { (P.muted, t.tx("{n} encontrados", "{n} found").replace("{n}", &n.to_string())) };
                 ui.label(RichText::new(s).size(12.0).color(c));
             }
+            ui::at_right(ui, |ui| if ui::icon_button(ui, "X", t.tx("Fechar a busca (Esc)", "Close the search (Esc)")).clicked() {
+                self.find.open = false;
+            });
         });
+        ui.horizontal(|ui| {
+            let name = t.tx("Substituir por", "Replace with");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.find.with).hint_text(name).desired_width(wide - 20.0).margin(egui::Margin { left: 12, right: 8, top: 7, bottom: 7 }));
+            r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
+            one = ui::small(ui, t.tx("Trocar", "Replace")).clicked() && n > 0;
+            all = ui::small(ui, t.tx("Todos", "All")).clicked() && n > 0;
+            ui::pick(ui, self.find.case, "Aa").on_hover_text(t.tx("Diferenciar maiúsculas", "Match case")).clicked().then(|| self.find.case = !self.find.case);
+            ui::pick(ui, self.find.regex, ".*").on_hover_text(t.tx("Expressão regular", "Regular expression")).clicked().then(|| self.find.regex = !self.find.regex);
+        });
+        ui.add_space(4.0);
         if let Some(b) = step {
             self.step(b);
         }
         if let (true, Some(r)) = (one || all, pattern(&self.find.what, self.find.case, self.find.regex)) {
+            self.look_for();
+            let n = self.find.hits.len();
             let d = &mut self.docs[self.now];
             if all {
-                let n = self.find.hits.len();
                 d.text = replace(&r, &d.text, &self.find.with, self.find.regex);
-                self.said = Some((P.ok, t.tx("{n} substituições. Ctrl+Z desfaz.", "{n} replaced. Ctrl+Z undoes it.").replace("{n}", &n.to_string())));
+                self.note = Some((t.tx("{n} trocados. Ctrl+Z desfaz", "{n} replaced. Ctrl+Z undoes it").replace("{n}", &n.to_string()), ui.input(|i| i.time)));
             } else {
                 // the selected occurrence, else the next one
-                let hit = self.find.hits.iter().find(|r| char_at(&d.text, r.end) >= self.cursor).or(self.find.hits.first()).cloned();
+                let at = byte_at(&d.text, self.cursor);
+                let hit = self.find.hits.iter().find(|r| r.end >= at).or(self.find.hits.first()).cloned();
                 if let Some(h) = hit {
                     let new = r.captures_at(&d.text, h.start).map_or_else(|| self.find.with.clone(), |c| {
                         let mut s = String::new();
@@ -356,25 +561,19 @@ impl Page {
                     self.go_to = Some(at..at + new.chars().count());
                 }
             }
+            self.touch(self.now);
         }
     }
 
     fn editor(&mut self, ui: &mut Ui, t: &I18n) {
-        let running = self.docs[self.now].lang.is_some();
+        self.look_for();
         let d = &mut self.docs[self.now];
-        let key = (hash(&d.text), hash((&self.find.what, self.find.case, self.find.regex)));
-        if !self.find.open || self.find.what.is_empty() {
-            self.find.hits.clear();
-            self.find.key = (0, 0);
-            self.find.bad = false;
-        } else if self.find.key != key {
-            let r = pattern(&self.find.what, self.find.case, self.find.regex);
-            self.find.bad = r.is_none();
-            self.find.hits = r.map(|r| r.find_iter(&d.text).map(|m| m.range()).filter(|r| !r.is_empty()).collect()).unwrap_or_default();
-            self.find.key = key;
-        }
-        let hits = self.find.hits.clone();
-        let id = egui::Id::unique(("texteditor", d.id));
+        let hits = &self.find.hits;
+        // the one the search is at
+        let here = (!hits.is_empty()).then(|| byte_at(&d.text, self.cursor)).and_then(|b| hits.iter().position(|h| h.end == b));
+        self.find.here = here;
+        let here = here.map(|i| hits[i].start);
+        let id = Id::unique(("texteditor", d.id));
         if ui.memory(|m| m.has_focus(id)) {
             ui.input_mut(|i| {
                 for e in &mut i.events {
@@ -384,108 +583,345 @@ impl Page {
                 }
             });
         }
-        let font = theme::mono(13.0);
+        let font = theme::mono(13.5);
+        let tint = ui::here(ui.ctx()).tint;
+        let (lang, paint) = (d.lang.clone().unwrap_or_default(), &mut self.paint);
         let mut layout = |ui: &Ui, s: &dyn egui::TextBuffer, _: f32| {
             let s = s.as_str();
-            let f = |bg| TextFormat { font_id: font.clone(), color: P.text, background: bg, line_height: Some(19.0), ..Default::default() };
+            if paint.0 != s || paint.1 != lang {
+                *paint = (s.into(), lang.clone(), colours::of(s, &lang, tint));
+            }
             let mut j = LayoutJob::default();
             j.wrap.max_width = f32::INFINITY;
-            let mut at = 0;
+            let mut add = |r: Range<usize>, color, back| if !r.is_empty() {
+                j.append(&s[r], 0.0, TextFormat { font_id: font.clone(), color, background: back, line_height: Some(LINE), ..Default::default() });
+            };
             // the text may have changed since the search
-            for h in hits.iter().take(3000).filter(|h| s.is_char_boundary(h.start.min(s.len())) && s.is_char_boundary(h.end.min(s.len())) && h.end <= s.len()) {
-                j.append(&s[at..h.start], 0.0, f(Color32::TRANSPARENT));
-                j.append(&s[h.clone()], 0.0, f(P.corona.gamma_multiply(0.35)));
-                at = h.end;
+            let mut found = hits.iter().take(3000).filter(|h| s.is_char_boundary(h.start) && s.is_char_boundary(h.end)).peekable();
+            let mut put = |r: Range<usize>, color: Color32| {
+                let mut at = r.start;
+                while let Some(h) = found.peek().filter(|h| h.start < r.end) {
+                    let (a, b) = (h.start.max(at), h.end.min(r.end));
+                    add(at..a, color, Color32::TRANSPARENT);
+                    add(a..b, P.strong, P.corona.gamma_multiply(if here == Some(h.start) { 0.7 } else { 0.28 }));
+                    at = b;
+                    if h.end > r.end {
+                        break;
+                    }
+                    found.next();
+                }
+                add(at..r.end, color, Color32::TRANSPARENT);
+            };
+            let mut at = 0;
+            for (r, c) in &paint.2 {
+                put(at..r.start, P.text);
+                put(r.clone(), *c);
+                at = r.end;
             }
-            j.append(&s[at..], 0.0, f(Color32::TRANSPARENT));
-            ui.fonts_mut(|f| f.layout_job(j))
+            put(at..s.len(), P.text);
+            if s.is_empty() {
+                add(0..0, P.text, Color32::TRANSPARENT);
+            }
+            ui.painter().layout_job(j)
         };
-        let height = if running { 330.0 } else { 520.0 };
-        egui::Frame::new().fill(P.bg).stroke(egui::Stroke::new(1.0, P.line)).corner_radius(10).inner_margin(8).show(ui, |ui| {
-            egui::ScrollArea::both().id_salt(("scroll", d.id)).max_height(height).min_scrolled_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    let lines = d.text.matches('\n').count() + 1;
-                    let digits = lines.to_string().len();
-                    let w = 9.0 * digits as f32 + 6.0;
-                    let (gutter, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
-                    let o = egui::TextEdit::multiline(&mut d.text).id(id).font(font.clone()).lock_focus(true).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(f32::INFINITY).min_size(egui::vec2(ui.available_width(), height - 8.0)).layouter(&mut layout).show(ui);
-                    o.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, t.t("text.title")));
-                    // only the numbers on screen
-                    let clip = ui.clip_rect();
-                    let first = ((clip.top() - o.galley_pos.y) / 19.0).floor().max(0.0) as usize;
-                    let last = (((clip.bottom() - o.galley_pos.y) / 19.0).ceil().max(0.0) as usize).min(lines);
-                    for n in first..last {
-                        ui.painter().text(egui::pos2(gutter.right(), o.galley_pos.y + 19.0 * n as f32 + 2.0), egui::Align2::RIGHT_TOP, n + 1, theme::mono(12.0), P.faint);
+        let tall = ui.available_height();
+        let mut changed = false;
+        ScrollArea::both().id_salt(("scroll", d.id)).max_height(tall).min_scrolled_height(tall).auto_shrink(false).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let w = 8.5 * d.lines.to_string().len().max(2) as f32 + 4.0;
+                let (gutter, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                let light = ui.painter().add(egui::Shape::Noop);
+                let hint = RichText::new(t.tx("Escreva ou cole aqui", "Write or paste here")).font(font.clone()).color(P.muted);
+                let frame = egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 12, top: 10, bottom: 12 });
+                let o = egui::TextEdit::multiline(&mut d.text).id(id).font(font.clone()).hint_text(hint).lock_focus(true).frame(frame).desired_width(f32::INFINITY).min_size(vec2(ui.available_width(), tall)).layouter(&mut layout).show(ui);
+                o.response.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, t.t("text.title")));
+                changed = o.response.changed();
+                if let Some(c) = o.cursor_range {
+                    self.cursor = c.primary.index.max(c.secondary.index).into();
+                }
+                // only the numbers on screen, and a light on the line that is being written
+                let clip = ui.clip_rect();
+                let mine = o.response.has_focus().then(|| (o.galley.pos_from_cursor(CCursor::new(self.cursor)).top() / LINE).round() as usize);
+                let first = ((clip.top() - o.galley_pos.y) / LINE).floor().max(0.0) as usize;
+                let last = (((clip.bottom() - o.galley_pos.y) / LINE).ceil().max(0.0) as usize).min(o.galley.rows.len().max(1));
+                for n in first..last {
+                    let y = o.galley_pos.y + LINE * n as f32;
+                    let on = mine == Some(n);
+                    if on {
+                        ui.painter().set(light, egui::Shape::rect_filled(Rect::from_min_max(pos2(gutter.left() - 14.0, y), pos2(clip.right(), y + LINE)), 0.0, P.raised.gamma_multiply(0.45)));
                     }
-                    if let Some(c) = o.cursor_range {
-                        self.cursor = c.primary.index.max(c.secondary.index).into();
-                    }
-                    if let Some(r) = self.go_to.take() {
-                        let mut s = o.state;
-                        let range = CCursorRange::two(CCursor::new(r.start), CCursor::new(r.end));
-                        self.cursor = r.end;
-                        s.cursor.set_char_range(Some(range));
-                        s.store(ui.ctx(), id);
-                        let at = o.galley.pos_from_cursor(CCursor::new(r.start)).translate(o.galley_pos.to_vec2());
-                        ui.scroll_to_rect(at.expand(40.0), None);
-                        ui.ctx().request_repaint();
-                    }
-                });
+                    ui.painter().text(pos2(gutter.right(), y + LINE / 2.0), egui::Align2::RIGHT_CENTER, n + 1, theme::mono(11.5), if on { P.text } else { P.faint });
+                }
+                if let Some(r) = self.go_to.take() {
+                    let mut s = o.state;
+                    self.cursor = r.end;
+                    s.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(r.start), CCursor::new(r.end))));
+                    s.store(ui.ctx(), id);
+                    let at = o.galley.pos_from_cursor(CCursor::new(r.start)).translate(o.galley_pos.to_vec2());
+                    ui.scroll_to_rect(at.expand(40.0), None);
+                    ui.ctx().request_repaint();
+                }
             });
         });
+        if changed {
+            self.said = None;
+            self.touch(self.now);
+        }
     }
 
-    fn runner(&mut self, ui: &mut Ui, t: &I18n, i: usize) {
-        let mine = self.of == self.docs[self.now].id;
-        ui.horizontal_top(|ui| {
-            let w = ui.available_width();
-            ui.vertical(|ui| {
-                ui.set_width(w * 0.32);
-                let l = ui.label(RichText::new(t.t("textx.stdin")).size(12.0).color(P.muted));
-                egui::ScrollArea::vertical().id_salt("stdin").max_height(120.0).show(ui, |ui| ui.add(egui::TextEdit::multiline(&mut self.stdin).font(theme::mono(12.5)).hint_text(t.t("textx.stdinPh")).desired_rows(6).desired_width(f32::INFINITY)).labelled_by(l.id));
+    /// An empty tab: programs to begin with, over the place where one also just writes.
+    fn begin(&mut self, ui: &mut Ui, t: &I18n) {
+        let all = ui.max_rect();
+        let lang = self.docs[self.now].lang();
+        let count = if lang.is_some() { 3 } else { LANGUAGES.len() };
+        let cols = if lang.is_some() { (all.width() / 190.0) as usize } else { (all.width() / 172.0) as usize }.clamp(1, if lang.is_some() { 3 } else { 5 });
+        let rows = count.div_ceil(cols);
+        let tall = 44.0 + rows as f32 * 66.0;
+        let top = (all.center().y - tall / 2.0).max(all.top() + 44.0);
+        if top + tall > all.bottom() {
+            return; // no room: the lists have the same
+        }
+        let r = Rect::from_min_size(pos2(all.left(), top), vec2(all.width(), tall));
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("begin").max_rect(r).layout(Layout::top_down(Align::Min)));
+        ui.vertical_centered(|ui| ui.label(RichText::new(if lang.is_some() { t.tx("Ou comece por um exemplo", "Or start from an example") } else { t.tx("Ou comece um programa", "Or start a program") }).font(theme::display(15.0)).color(P.strong)));
+        ui.add_space(8.0);
+        let (from, w) = (ui.cursor().top(), ((r.width() - 8.0 * (cols as f32 - 1.0)) / cols as f32).min(230.0));
+        let left = r.center().x - (w * cols as f32 + 8.0 * (cols as f32 - 1.0)) / 2.0;
+        for n in 0..count {
+            let at = Rect::from_min_size(pos2(left + (w + 8.0) * (n % cols) as f32, from + 66.0 * (n / cols) as f32), vec2(w, 58.0));
+            let (icon, title, line) = if lang.is_some() {
+                (IDEAS[n].0, t.t(IDEAS[n].1), "")
+            } else {
+                (ICONS[n], LANGUAGES[n].label, match &self.exes {
+                    Some(e) if e[n].is_none() => t.t("textx.notInstalled"),
+                    Some(_) => t.tx("pronto para rodar", "ready to run"),
+                    None => "",
+                })
+            };
+            let resp = ui.interact(at, ui.scope_id().with(title), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}. {line}")));
+            let tint = ui::here(ui.ctx()).tint;
+            let hot = ui::surface(&ui, at, &resp, tint, false);
+            ui::glyph_at(&ui, icon, tint, Rect::from_center_size(pos2(at.left() + 29.0, at.center().y), Vec2::splat(34.0)), hot);
+            let a = ui::text_in(&ui, title, theme::medium(13.0), P.strong, w - 64.0, 1);
+            let b = ui::text_in(&ui, line, egui::FontId::proportional(11.5), ui::quiet(hot), w - 64.0, 1);
+            let y = at.center().y - if line.is_empty() { a.size().y / 2.0 } else { (a.size().y + b.size().y + 1.0) / 2.0 };
+            let under = pos2(at.left() + 54.0, y + a.size().y + 1.0);
+            ui.painter().galley(pos2(at.left() + 54.0, y), a, P.strong);
+            ui.painter().galley(under, b, P.muted);
+            if resp.clicked() {
+                if lang.is_none() {
+                    self.docs[self.now].lang = Some(LANGUAGES[n].id.into());
+                }
+                self.example(if lang.is_some() { n } else { 0 }, t.lang == Lang::En);
+            }
+        }
+    }
+
+    /// The line at the bottom of the panel: what it is, how it is saved, how big.
+    fn status(&mut self, ui: &mut Ui, t: &I18n) {
+        let d = &mut self.docs[self.now];
+        let was = (d.encoding, d.eol, d.lang.clone());
+        let named = |ui: &mut Ui, name: &str, wide: f32, now: &str, add: &mut dyn FnMut(&mut Ui)| {
+            let r = ui.name_inputs(name, |ui| ui::combo(name.to_string()).selected_text(RichText::new(now).size(12.0)).width(wide).truncate().show_ui(ui, |ui| add(ui)));
+            r.response.on_hover_text(name);
+        };
+        ui::at_right(ui, |ui| {
+            named(ui, t.tx("Final de linha usado ao salvar", "Line ending used when saving"), 58.0, EOLS.iter().find(|x| x.0 == d.eol).map_or("", |x| x.1), &mut |ui| for (e, s) in EOLS {
+                ui::choice(ui, &mut d.eol, e, s);
             });
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t.t("textx.output")).size(12.0).color(P.muted));
-                    if self.running.running() && mine {
-                        dh_core::ui::spinner(ui);
-                    } else if self.running.running() {
-                        ui.label(RichText::new(t.tx("O programa de outra aba está rodando.", "The program of another tab is running.")).size(12.0).color(P.muted));
-                    }
-                    if let Some((lang, end, took)) = self.ran.as_ref().filter(|_| mine) {
-                        let ms = took.as_millis().to_string();
-                        let (c, s) = match end {
-                            End::Exit(0) => (P.ok, t.t("textx.ok").replace("{ms}", &ms)),
-                            End::Exit(c) => (P.bad, t.t("textx.exit").replace("{c}", &c.to_string()).replace("{ms}", &ms)),
-                            End::Compile => (P.bad, t.t("textx.compileError").into()),
-                            End::Cancelled => (P.muted, t.t("textx.cancelled").into()),
-                            End::Timeout => (P.warn, t.t("textx.timeout").replace("{n}", &self.limit.to_string())),
-                            End::Error(e) => (P.bad, e.clone()),
-                        };
-                        if *lang == i {
-                            ui.label(RichText::new(s).size(12.0).color(c));
-                        }
-                    }
-                });
-                egui::Frame::new().fill(P.bg).stroke(egui::Stroke::new(1.0, P.line)).corner_radius(8).inner_margin(8).show(ui, |ui| {
-                    ui.set_min_size(egui::vec2(ui.available_width(), 104.0));
-                    egui::ScrollArea::vertical().id_salt("out").max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
-                        let mut none = true;
-                        for (n, c) in [(0, P.text), (1, P.bad)].into_iter().filter(|_| mine) {
-                            let s = String::from_utf8_lossy(&self.live[n].lock().unwrap_or_else(|e| e.into_inner())).into_owned();
-                            if !s.is_empty() {
-                                none = false;
-                                ui.add(egui::Label::new(RichText::new(s).font(theme::mono(12.5)).color(c)).selectable(true).wrap());
-                            }
-                        }
-                        if none && !(mine && (self.running.running() || self.ran.is_some())) {
-                            ui::help(ui, t.t("textx.outputPh"));
-                        }
-                    });
-                });
+            named(ui, t.tx("Codificação usada ao salvar", "Encoding used when saving"), 96.0, ENCODINGS.iter().find(|x| x.0 == d.encoding).map_or("", |x| x.1), &mut |ui| for (e, s) in ENCODINGS {
+                ui::choice(ui, &mut d.encoding, e, s);
             });
         });
+        let now = d.lang();
+        named(ui, t.t("textx.language"), 142.0, now.map_or(t.t("textx.plain"), |i| LANGUAGES[i].label), &mut |ui| {
+            ui.set_min_width(210.0);
+            ui::choice(ui, &mut d.lang, None, t.t("textx.plain"));
+            for (i, l) in LANGUAGES.iter().enumerate() {
+                let missing = self.exes.as_ref().is_some_and(|e| e[i].is_none());
+                ui::choice(ui, &mut d.lang, Some(l.id.into()), if missing { format!("{} ({})", l.label, t.t("textx.notInstalled")) } else { l.label.into() });
+            }
+        });
+        let time = ui.input(|i| i.time);
+        let line = match &self.note {
+            Some((s, at)) if time - at < 4.0 => {
+                ui.ctx().request_repaint_after_secs((4.0 - (time - at)) as f32);
+                ui::icon(ui, "Check", 13.0, P.ok);
+                s.clone()
+            }
+            _ => format!("{} {}, {} {}", t.num(if d.chars == 0 { 0.0 } else { d.lines as f64 }, 0), t.t("text.lines"), t.num(d.chars as f64, 0), t.t("text.chars")),
+        };
+        ui.add(egui::Label::new(RichText::new(line).size(12.0).color(P.muted)).truncate());
+        if was != (d.encoding, d.eol, d.lang.clone()) {
+            self.touch(self.now);
+        }
     }
+
+    /// What the program says, and what it reads.
+    fn runner(&mut self, ui: &mut Ui, t: &I18n, i: usize) {
+        let mine = self.of == self.docs[self.now].id;
+        let running = self.running.running();
+        if self.exes.as_ref().is_some_and(|e| e[i].is_none()) {
+            let l = &LANGUAGES[i];
+            ui.add_space(((ui.available_height() - 290.0) / 2.0).max(0.0));
+            ui::empty(ui, "Download", &t.t("textx.missing").replace("{lang}", l.label), "", |ui| {
+                desk::copy(ui, t, t.tx("Copiar o comando", "Copy the command"), true, true, || l.install.into());
+                if ui::act(ui, "RefreshCw", t.t("textx.recheck"), !self.looking.running()).clicked() {
+                    self.looking.start(ui.ctx(), coderun::runtimes);
+                }
+            });
+            ui.vertical_centered(|ui| {
+                ui::help(ui, t.tx("Cole este comando no Terminal do Windows:", "Paste this command in the Windows Terminal:"));
+                ui.add(egui::Label::new(RichText::new(l.install).font(theme::mono(12.0)).color(P.text)).selectable(true).wrap());
+            });
+            return;
+        }
+        // from the bottom: the line of options, the input, and the output in the rest
+        let r = ui.max_rect();
+        let foot = r.with_min_y(r.bottom() - 30.0);
+        let feed = Rect::from_min_max(pos2(r.left(), foot.top() - if self.feeding { 104.0 } else { 0.0 }), pos2(r.right(), foot.top() - 6.0));
+        ui.painter().hline(r.x_range().expand(13.0), foot.top() - 6.0, Stroke::new(1.0, P.line));
+        let mut line = ui.new_child(UiBuilder::new().id_salt("foot").max_rect(foot).layout(Layout::left_to_right(Align::Center)));
+        let help = t.t("textx.stdinPh");
+        ui::pick(&mut line, self.feeding, t.tx("Entrada", "Input")).on_hover_text(help).clicked().then(|| self.feeding = !self.feeding);
+        let r2 = line.name_inputs(t.t("textx.examples"), |ui| ui::combo("ex").selected_text(t.t("textx.examples")).width(96.0).show_ui(ui, |ui| for (n, (_, k)) in IDEAS.iter().enumerate() {
+            if ui::pick(ui, false, t.t(k)).clicked() {
+                self.ask = Some(Ask::Example(n, self.docs[self.now].id));
+            }
+        }));
+        r2.response.on_hover_text(t.tx("A mesma ideia em cada linguagem", "The same idea in every language"));
+        ui::at_right(&mut line, |ui| {
+            let s = t.tx("Tempo máximo do programa, em segundos", "How long the program may take, in seconds");
+            ui.add(egui::DragValue::new(&mut self.limit).range(1..=120).suffix(" s")).on_hover_text(s).widget_info(|| WidgetInfo::labeled(Role::SpinButton, true, s));
+            ui::icon(ui, "Timer", 14.0, P.muted);
+        });
+        if self.feeding {
+            ui.painter().hline(r.x_range().expand(13.0), feed.top(), Stroke::new(1.0, P.line));
+            let mut c = ui.new_child(UiBuilder::new().id_salt("feed").max_rect(feed).layout(Layout::top_down(Align::Min)));
+            ScrollArea::vertical().id_salt("stdin").auto_shrink(false).show(&mut c, |ui| {
+                let e = egui::TextEdit::multiline(&mut self.stdin).font(theme::mono(12.5)).hint_text(help).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 8))).desired_width(f32::INFINITY).min_size(vec2(0.0, feed.height() - 2.0));
+                let e = ui.add(e);
+                e.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, t.t("textx.stdin")));
+            });
+        }
+        let out = Rect::from_min_max(r.min, pos2(r.right(), feed.top() - 1.0));
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("output").max_rect(out).layout(Layout::top_down(Align::Min)));
+        ScrollArea::vertical().id_salt("out").auto_shrink(false).stick_to_bottom(true).show(&mut ui, |ui| {
+            ui.add_space(10.0);
+            let mut none = true;
+            for (n, c) in [(0, P.text), (1, P.bad)].into_iter().filter(|_| mine) {
+                let s = String::from_utf8_lossy(&self.live[n].lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+                if !s.is_empty() {
+                    none = false;
+                    ui.add(egui::Label::new(RichText::new(s).font(theme::mono(12.5)).color(c)).selectable(true).wrap());
+                }
+            }
+            if let Some((_, end, _)) = self.ran.as_ref().filter(|r| mine && r.0 == i) {
+                let s = match end {
+                    End::Compile => t.t("textx.compileError").to_string(),
+                    End::Timeout => t.t("textx.timeout").replace("{n}", &self.limit.to_string()),
+                    End::Error(e) => e.clone(),
+                    End::Exit(0) if none => t.tx("O programa terminou e não escreveu nada.", "The program ended and wrote nothing.").into(),
+                    _ => return,
+                };
+                ui.add_space(if none { 0.0 } else { 8.0 });
+                ui.add(egui::Label::new(RichText::new(s).size(12.0).color(P.muted)).wrap());
+            } else if none && !(mine && running) {
+                ui::help(ui, if running { t.tx("O programa de outra aba está rodando.", "The program of another tab is running.") } else { t.tx("O que o programa escrever aparece aqui.", "What the program writes appears here.") });
+            }
+        });
+    }
+    fn runner_head(&mut self, ui: &mut Ui, t: &I18n, i: usize) -> bool {
+        let mine = self.of == self.docs[self.now].id;
+        let mut go = false;
+        let ready = self.exes.as_ref().is_none_or(|e| e[i].is_some());
+        ui::at_right(ui, |ui| if self.running.running() {
+            if ui::risk(ui, "StopFill", t.t("textx.stop"), true).clicked() {
+                self.cancel.store(true, Relaxed);
+            }
+        } else if ready {
+            go = ui::go(ui, "PlayFill", t.tx("Rodar", "Run"), self.exes.is_some() && !self.docs[self.now].text.trim().is_empty()).on_hover_text("Ctrl+Enter, F5").clicked();
+        });
+        ui::section(ui, t.t("textx.output"));
+        if self.running.running() && mine {
+            ui::spinner(ui);
+        }
+        if let Some((_, end, took)) = self.ran.as_ref().filter(|r| mine && r.0 == i) {
+            let ms = took.as_millis().to_string();
+            let (c, s, more) = match end {
+                End::Exit(0) => (P.ok, format!("{ms} ms"), t.t("textx.ok").replace("{ms}", &ms)),
+                End::Exit(c) => (P.bad, t.tx("Erro {c}", "Error {c}").replace("{c}", &c.to_string()), t.t("textx.exit").replace("{c}", &c.to_string()).replace("{ms}", &ms)),
+                End::Compile => (P.bad, t.tx("Não compilou", "Not compiled").into(), t.t("textx.compileError").into()),
+                End::Cancelled => (P.muted, t.tx("Parado", "Stopped").into(), t.t("textx.cancelled").into()),
+                End::Timeout => (P.warn, t.tx("Tempo esgotado", "Out of time").into(), t.t("textx.timeout").replace("{n}", &self.limit.to_string())),
+                End::Error(e) => (P.bad, t.tx("Não abriu", "Did not start").into(), e.clone()),
+            };
+            ui::badge(ui, &s, c).on_hover_text(more);
+        }
+        go
+    }
+    fn questions(&mut self, ctx: &egui::Context, t: &I18n) {
+        let d = &self.docs[self.now];
+        let answer = match &self.ask {
+            None => None,
+            Some(Ask::Close(i)) if !self.docs[*i].dirty => Some(true),
+            // a file that finished opening came to the front: the question was about the other tab
+            Some(Ask::Example(_, id)) if *id != d.id => Some(false),
+            Some(Ask::Example(..)) if d.text.trim().is_empty() || d.lang().is_some_and(|i| examples::untouched(i, &d.text)) => Some(true),
+            Some(Ask::Close(i)) => ui::confirm(ctx, t, "te-close", t.tx("Fechar sem salvar?", "Close without saving?"), &t.tx("As alterações de {f} se perdem.", "The changes in {f} are lost.").replace("{f}", &self.docs[*i].title(t)), t.tx("Descartar", "Discard")),
+            Some(Ask::Example(..)) => ui::confirm(ctx, t, "te-ex", t.t("textx.replaceConfirm"), t.tx("Ctrl+Z no texto traz o anterior de volta.", "Ctrl+Z in the text brings the previous one back."), t.tx("Substituir", "Replace")),
+            Some(Ask::Overwrite(..)) => ui::confirm(ctx, t, "te-over", t.tx("O arquivo mudou no disco", "The file changed on disk"), t.tx("Outro programa alterou este arquivo depois que ele foi aberto aqui. Salvar agora apaga essa alteração.", "Another program changed this file after it was opened here. Saving now erases that change."), t.tx("Salvar mesmo assim", "Save anyway")),
+        };
+        if let Some(yes) = answer {
+            match (self.ask.take(), yes) {
+                (Some(Ask::Close(i)), true) => self.close_tab(i),
+                (Some(Ask::Example(n, id)), true) if self.docs[self.now].id == id => self.example(n, t.lang == Lang::En),
+                (Some(Ask::Overwrite(id, p)), true) => self.write(ctx, id, p, true),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// One tab: its name, and at its end a dot while it is not saved, or what closes it.
+fn tab(ui: &mut Ui, title: &str, path: Option<&Path>, on: bool, dirty: bool, t: &I18n) -> (egui::Response, bool) {
+    let g = ui::text_in(ui, title, theme::medium(12.5), Color32::PLACEHOLDER, 170.0, 1);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 46.0, 34.0), Sense::click());
+    let words = if dirty { format!("{title}, {}", t.tx("não salvo", "not saved")) } else { title.to_string() };
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, &words));
+    let x = ui.interact(Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), Vec2::splat(22.0)), resp.id.with("x"), Sense::click());
+    let close = t.tx("Fechar aba", "Close tab");
+    x.widget_info(|| WidgetInfo::labeled(Role::Button, true, close));
+    let over = resp.contains_pointer() || x.has_focus();
+    let hot = motion::on(ui.ctx(), resp.id.with("hot"), over || resp.has_focus(), motion::FAST);
+    let p = ui.painter();
+    if on {
+        p.rect(r, 8.0, P.raised.lerp_to_gamma(P.line_strong, 0.5 * hot), Stroke::new(1.0, P.line_strong), StrokeKind::Inside);
+        p.hline(r.x_range().shrink(12.0), r.bottom() - 1.5, Stroke::new(2.0, ui::here(ui.ctx()).tint));
+    } else {
+        p.rect_filled(r, 8.0, P.raised.gamma_multiply(0.7 * hot));
+    }
+    if resp.has_focus() {
+        p.rect_stroke(r, 8.0, Stroke::new(1.0, P.corona), StrokeKind::Inside);
+    }
+    let c = if on { P.strong } else { P.soft.lerp_to_gamma(P.strong, hot) };
+    p.galley_with_override_text_color(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, c);
+    if x.hovered() || x.has_focus() {
+        p.rect_filled(x.rect, 6.0, P.line_strong);
+    }
+    if dirty && !over {
+        p.circle_filled(x.rect.center(), 3.5, P.corona);
+    } else if on || over {
+        ui::icon_at(ui, "X", x.rect.center(), 11.0, if x.hovered() || x.has_focus() { P.strong } else { P.soft });
+    }
+    let shut = x.on_hover_text(close).clicked();
+    let resp = match path {
+        Some(f) => resp.on_hover_text(f.display().to_string()),
+        None => resp,
+    };
+    (resp, shut)
 }
 
 /// The new content is complete on the disk before it takes the place of the old one.
@@ -501,29 +937,14 @@ fn write(f: &Path, b: &[u8]) -> Result<(), String> {
 impl dh_core::Page for Page {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        if !std::mem::replace(&mut self.loaded, true) {
-            for mut d in if self.demo { vec![] } else { dh_core::settings::load::<Vec<Doc>>("texteditor") } {
-                d.id = 0;
-                self.add(d);
-            }
-            self.looking.start(ui.ctx(), coderun::runtimes);
-        }
-        if let Some(Ok(r)) = self.looking.poll() {
-            self.exes = Some(r);
-        }
-        if let Some(r) = self.running.poll() {
-            let (e, d) = r.unwrap_or((End::Error("?".into()), Duration::ZERO));
-            self.ran = self.docs.iter().find(|x| x.id == self.of).and_then(Doc::lang).map(|i| (i, e, d));
-        }
-        if self.running.running() {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
-        }
-        for f in ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)) {
-            self.open(f.path(), t);
-        }
+        let ctx = ui.ctx().clone();
+        self.arrive(&ctx, t);
         let (mut save, mut save_as) = ui.input_mut(save_keys);
         let ctrl = |ui: &mut Ui, k| ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, k));
-        let (mut open, mut new) = (ctrl(ui, Key::O), ctrl(ui, Key::N));
+        let mut open = ctrl(ui, Key::O);
+        if ctrl(ui, Key::N) {
+            self.add(Doc::default());
+        }
         if ctrl(ui, Key::W) {
             self.ask = Some(Ask::Close(self.now));
         }
@@ -538,54 +959,20 @@ impl dh_core::Page for Page {
         }
         let mut go = ctrl(ui, Key::Enter) || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5));
 
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width() - 460.0);
-                ui::title(ui, t.t("text.title"), t.t("textx.subtitle"));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                save |= ui::primary(ui, t.t("text.save"), self.docs[self.now].dirty() || self.docs[self.now].path.is_none()).on_hover_text("Ctrl+S").clicked();
-                save_as |= ui::button(ui, t.tx("Salvar como", "Save as"), true).on_hover_text("Ctrl+Shift+S").clicked();
-                open |= ui::button(ui, t.t("text.open"), true).on_hover_text("Ctrl+O").clicked();
-                new |= ui::button(ui, t.t("text.new"), true).on_hover_text("Ctrl+N").clicked();
-                let on = self.find.open;
-                if ui.add(egui::Button::new(t.tx("Localizar", "Find")).selected(on).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Ctrl+F").clicked() {
-                    (self.find.open, self.find.focus) = (!on, !on);
-                }
-            });
+        ui::head(ui, t, |ui| {
+            let d = &self.docs[self.now];
+            // where a program can run, running it is what the page is for
+            let can = !self.saving.running() && (d.dirty || d.path.is_none() && d.chars > 0);
+            let r = if d.lang.is_some() { ui::act(ui, "Save", t.t("text.save"), can) } else { ui::go(ui, "Save", t.t("text.save"), can) };
+            save |= r.on_hover_text("Ctrl+S").clicked();
+            save_as |= ui::act(ui, "FileOutput", t.tx("Salvar como", "Save as"), d.path.is_some() || d.chars > 0).on_hover_text("Ctrl+Shift+S").clicked();
+            open |= ui::act(ui, "FolderOpen", t.t("text.open"), true).on_hover_text("Ctrl+O").clicked();
         });
-        if new {
-            self.add(Doc::default());
-        }
         if open {
             let all: Vec<&str> = TEXT.iter().chain(LANGUAGES.iter().flat_map(|l| l.exts)).copied().collect();
-            for f in rfd::FileDialog::new().set_title(t.t("text.openTitle")).add_filter(t.t("textx.filter.all"), &all).add_filter(t.t("textx.filter.any"), &["*"]).pick_files().unwrap_or_default() {
-                self.open(&f, t);
-            }
+            let (title, kind, any) = (t.t("text.openTitle").to_string(), t.t("textx.filter.all").to_string(), t.t("textx.filter.any").to_string());
+            self.choose.open(&ctx, move |d| d.set_title(title).add_filter(kind, &all).add_filter(any, &["*"]).pick_files());
         }
-        let of = self.docs[self.now].id;
-
-        // tabs
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for i in 0..self.docs.len() {
-                let d = &self.docs[i];
-                let label = format!("{}{}", if d.dirty() { "● " } else { "" }, d.title(t));
-                let on = i == self.now;
-                let r = ui.add(egui::Button::new(RichText::new(label).color(if on { P.strong } else { P.soft })).fill(if on { P.raised } else { Color32::TRANSPARENT }));
-                let r = if let Some(p) = &d.path { r.on_hover_text(p.display().to_string()) } else { r };
-                if r.clicked() && !on {
-                    self.now = i;
-                }
-                let close = t.tx("Fechar aba", "Close tab");
-                let x = ui.add(egui::Button::image(ui::icon_image("X", 11.0, P.muted)).frame(false)).on_hover_text(close);
-                x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, close));
-                if x.clicked() || r.middle_clicked() {
-                    self.ask = Some(Ask::Close(i));
-                }
-                ui.add_space(6.0);
-            }
-        });
         if let Some((e, _)) = &self.unkept {
             ui::notice(ui, P.bad, &format!("{} {e}", t.tx("O texto não salvo não pôde ser guardado e se perde se o DarkHub fechar. Salve-o em um arquivo.", "The unsaved text could not be kept and is lost if DarkHub closes. Save it to a file.")));
         }
@@ -593,109 +980,56 @@ impl dh_core::Page for Page {
             ui::notice(ui, *c, s);
         }
 
-        // language and run
-        ui.horizontal_wrapped(|ui| {
-            let d = &mut self.docs[self.now];
-            let now = d.lang();
-            let missing = |i: usize| self.exes.as_ref().is_some_and(|e| e[i].is_none());
-            dh_core::ui::combo("lang").selected_text(now.map_or(t.t("textx.plain"), |i| LANGUAGES[i].label)).width(170.0).show_ui(ui, |ui| {
-                dh_core::ui::choice(ui, &mut d.lang, None, t.t("textx.plain"));
-                for (i, l) in LANGUAGES.iter().enumerate() {
-                    let s = if missing(i) { format!("{} ({})", l.label, t.t("textx.notInstalled")) } else { l.label.into() };
-                    dh_core::ui::choice(ui, &mut d.lang, Some(l.id.into()), s);
-                }
-            }).response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t.t("textx.language")));
-            let Some(i) = d.lang() else { return };
-            let empty = d.text.trim().is_empty();
-            dh_core::ui::combo("ex").selected_text(t.t("textx.examples")).show_ui(ui, |ui| {
-                for (n, k) in ["textx.ex.hello", "textx.ex.input", "textx.ex.loop"].into_iter().enumerate() {
-                    if dh_core::ui::pick(ui, false, t.t(k)).clicked() {
-                        self.ask = Some(Ask::Example(n));
-                    }
-                }
-            }).response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t.t("textx.examples")));
-            if self.running.running() {
-                if ui::danger(ui, t.t("textx.stop"), true).clicked() {
-                    self.cancel.store(true, Relaxed);
-                }
-            } else if ui::button(ui, t.t("textx.run"), !empty && self.exes.is_some() && !missing(i)).on_hover_text("Ctrl+Enter / F5").clicked() {
-                go = true;
+        let all = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), desk::room(ui, 0.0)));
+        let lang = self.docs[self.now].lang();
+        let (code, out) = match lang {
+            None => (all, None),
+            Some(_) if all.width() > 820.0 => {
+                let (a, b) = desk::split(all, 0.64);
+                (a, Some(b))
             }
-            let l = ui.label(t.t("textx.limit"));
-            ui.add(egui::DragValue::new(&mut self.limit).range(1..=120).suffix(" s")).labelled_by(l.id);
-            if missing(i) {
-                if dh_core::sys::elevated() {
-                    ui.label(RichText::new(t.tx("Como administrador, o DarkHub não roda programas do PATH. Abra sem administrador para executar.", "As administrator, DarkHub does not run programs from PATH. Open it without administrator to run code.")).size(12.0).color(P.warn));
-                } else {
-                    ui.label(RichText::new(t.t("textx.install")).size(12.0).color(P.warn));
-                    ui.add(egui::Label::new(RichText::new(LANGUAGES[i].install).font(theme::mono(12.0))).selectable(true));
-                }
-                if ui.add_enabled(!self.looking.running(), egui::Button::new(t.t("textx.recheck"))).clicked() {
-                    self.looking.start(ui.ctx(), coderun::runtimes);
-                }
+            Some(_) => {
+                let y = all.bottom() - (all.height() * 0.4).max(190.0);
+                (all.with_max_y(y - 10.0), Some(all.with_min_y(y)))
             }
+        };
+        let of = self.docs[self.now].id;
+        let me = RefCell::new(&mut *self);
+        desk::panel(ui, "code", code, |ui| me.borrow_mut().tabs(ui, t), |ui| {
+            let mut p = me.borrow_mut();
+            if p.find.open {
+                p.find_bar(ui, t);
+            }
+            let r = ui.available_rect_before_wrap();
+            let foot = Rect::from_min_max(pos2(r.left(), r.bottom() - 30.0), r.max);
+            ui.painter().hline(r.x_range().expand(13.0), foot.top() - 6.0, Stroke::new(1.0, P.line));
+            let body = r.with_max_y(foot.top() - 7.0);
+            p.editor(&mut ui.new_child(UiBuilder::new().id_salt("editor").max_rect(body).layout(Layout::top_down(Align::Min))), t);
+            if p.docs[p.now].text.is_empty() && p.docs[p.now].path.is_none() && !p.find.open {
+                p.begin(&mut ui.new_child(UiBuilder::new().id_salt("begin").max_rect(body)), t);
+            }
+            p.status(&mut ui.new_child(UiBuilder::new().id_salt("status").max_rect(foot).layout(Layout::left_to_right(Align::Center))), t);
         });
-        if self.find.open {
-            self.find_bar(ui, t);
+        if let (Some(r), Some(i)) = (out, lang) {
+            desk::panel(ui, "run", r, |ui| go |= me.borrow_mut().runner_head(ui, t, i), |ui| me.borrow_mut().runner(ui, t, i));
         }
-        self.editor(ui, t);
+        ui.allocate_rect(all, Sense::hover());
         // after the editor: the last letters may arrive in the same frame as the shortcut
         if (save || save_as) && self.docs[self.now].id == of {
-            self.save(t, save_as, false);
+            self.save(&ctx, t, save_as);
         }
         if go {
-            self.run(ui.ctx());
+            self.run(&ctx);
         }
-
-        // footer: where, how it is saved, how big
-        ui.horizontal_wrapped(|ui| {
-            let d = &mut self.docs[self.now];
-            let label = |e: &[(Encoding, &'static str)], v: Encoding| e.iter().find(|x| x.0 == v).map_or("", |x| x.1);
-            dh_core::ui::combo("enc").selected_text(label(&ENCODINGS, d.encoding)).width(110.0).show_ui(ui, |ui| {
-                for (e, s) in ENCODINGS {
-                    dh_core::ui::choice(ui, &mut d.encoding, e, s);
-                }
-            }).response.on_hover_text(t.tx("Codificação usada ao salvar", "Encoding used when saving")).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t.tx("Codificação usada ao salvar", "Encoding used when saving")));
-            dh_core::ui::combo("eol").selected_text(EOLS.iter().find(|x| x.0 == d.eol).map_or("", |x| x.1)).width(60.0).show_ui(ui, |ui| {
-                for (e, s) in EOLS {
-                    dh_core::ui::choice(ui, &mut d.eol, e, s);
-                }
-            }).response.on_hover_text(t.tx("Final de linha usado ao salvar", "Line ending used when saving")).widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t.tx("Final de linha usado ao salvar", "Line ending used when saving")));
-            let lines = if d.text.is_empty() { 0 } else { d.text.matches('\n').count() + 1 };
-            ui::help(ui, &format!("{} {}, {} {}", t.num(lines as f64, 0), t.t("text.lines"), t.num(d.text.chars().count() as f64, 0), t.t("text.chars")));
-            if let Some(p) = &d.path {
-                ui.label(RichText::new(p.display().to_string()).font(theme::mono(11.5)).color(P.faint));
-            }
-        });
-        if let Some(i) = self.docs[self.now].lang() {
-            self.runner(ui, t, i);
-        }
-
-        let answer = match &self.ask {
-            None => None,
-            Some(Ask::Close(i)) if !self.docs[*i].dirty() => Some(true),
-            Some(Ask::Example(_)) if self.docs[self.now].text.trim().is_empty() || self.docs[self.now].lang().is_some_and(|i| examples::untouched(i, &self.docs[self.now].text)) => Some(true),
-            Some(Ask::Close(i)) => ui::confirm(ui.ctx(), t, "te-close", t.t("textx.discardConfirm"), &self.docs[*i].title(t), t.tx("Descartar", "Discard")),
-            Some(Ask::Example(_)) => ui::confirm(ui.ctx(), t, "te-ex", t.t("textx.replaceConfirm"), t.tx("Ctrl+Z no texto traz o anterior de volta.", "Ctrl+Z in the text brings the previous one back."), t.tx("Substituir", "Replace")),
-            Some(Ask::Overwrite) => ui::confirm(ui.ctx(), t, "te-over", t.tx("O arquivo mudou no disco", "The file changed on disk"), t.tx("Outro programa alterou este arquivo depois que ele foi aberto aqui. Salvar agora apaga essa alteração.", "Another program changed this file after it was opened here. Saving now erases that change."), t.tx("Salvar mesmo assim", "Save anyway")),
-        };
-        if let Some(yes) = answer {
-            match (self.ask.take(), yes) {
-                (Some(Ask::Close(i)), true) => self.close(i),
-                (Some(Ask::Example(n)), true) => self.example(n, t.lang == Lang::En),
-                (Some(Ask::Overwrite), true) => self.save(t, false, true),
-                _ => {}
-            }
-        }
-        self.keep(&ui.ctx().clone());
+        self.questions(&ctx, t);
+        self.keep(&ctx);
     }
     fn hidden(&mut self, _cx: &mut Cx) {
         self.keep_now();
     }
+    /// A path, alone or as `file:<path>`, opens in a tab.
     fn open_tab(&mut self, tab: &str) {
-        self.demo = true;
-        self.docs[0].lang = LANGUAGES.iter().find(|l| l.id == tab).map(|l| l.id.into());
-        self.example(1, false);
+        self.open(desk::handed(tab).into_iter().collect());
     }
 }
 
@@ -710,35 +1044,63 @@ impl Drop for Page {
 mod tests {
     use super::*;
     use crate::tool::Temp;
+    fn page() -> Page {
+        let mut p = Page::default();
+        p.apart = true;
+        p
+    }
+    /// Until what was asked is done.
+    fn settle(p: &mut Page, t: &I18n) {
+        let ctx = egui::Context::default();
+        for _ in 0..2000 {
+            p.arrive(&ctx, t);
+            if p.loaded && !p.opening.running() && p.to_open.is_empty() && !p.saving.running() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("it never ended");
+    }
 
     #[test]
     fn open_edit_save_keeps_the_bytes() {
-        let t = I18n::new(Lang::Pt);
+        let (t, ctx) = (I18n::new(Lang::Pt), egui::Context::default());
         let d = Temp::new().unwrap();
         let f = d.0.join("a.bat");
         std::fs::write(&f, b"echo a\xe7\xe3o\r\n").unwrap();
-        let mut p = Page::default();
-        p.open(&f, &t);
-        p.open(&f, &t);
-        assert_eq!((p.docs.len(), p.docs[0].lang(), p.docs[0].dirty()), (1, Some(9), false));
-        p.docs[0].text.push_str("pause\n");
-        assert!(p.docs[0].dirty());
-        p.save(&t, false, false);
+        let mut p = page();
+        for _ in 0..2 {
+            p.open(vec![f.clone()]);
+            settle(&mut p, &t);
+        }
+        assert_eq!((p.docs.len(), p.docs[0].lang(), p.docs[0].dirty), (1, Some(9), false));
+        let edit = |p: &mut Page, s: &str| {
+            p.docs[0].text = s.into();
+            p.touch(0);
+        };
+        edit(&mut p, "echo ação\npause\n");
+        assert!(p.docs[0].dirty);
+        p.save(&ctx, &t, false);
+        // what is written meanwhile is not taken as saved
+        edit(&mut p, "echo ação\npause\nx");
+        settle(&mut p, &t);
         assert_eq!(std::fs::read(&f).unwrap(), b"echo a\xe7\xe3o\r\npause\r\n");
-        assert!(!p.docs[0].dirty());
+        assert!(p.docs[0].dirty);
         // not representable: refused, the file stays
-        p.docs[0].text.push('日');
-        p.save(&t, false, false);
-        assert!(p.docs[0].dirty() && std::fs::read(&f).unwrap().len() == 18);
+        edit(&mut p, "日");
+        p.save(&ctx, &t, false);
+        settle(&mut p, &t);
+        assert!(p.docs[0].dirty && p.said.is_some() && std::fs::read(&f).unwrap().len() == 18);
         // changed by another program: asks
-        p.docs[0].text.pop();
-        p.docs[0].text.push('x');
+        edit(&mut p, "x");
         p.docs[0].modified = Some(SystemTime::UNIX_EPOCH);
-        p.save(&t, false, false);
-        assert!(matches!(p.ask, Some(Ask::Overwrite)));
-        p.save(&t, false, true);
-        assert!(std::fs::read(&f).unwrap().ends_with(b"\r\nx"));
-        p.close(0);
+        p.save(&ctx, &t, false);
+        settle(&mut p, &t);
+        let Some(Ask::Overwrite(id, to)) = p.ask.take() else { panic!() };
+        p.write(&ctx, id, to, true);
+        settle(&mut p, &t);
+        assert!(std::fs::read(&f).unwrap() == b"x" && !p.docs[0].dirty);
+        p.close_tab(0);
         assert!(p.docs.len() == 1 && p.docs[0].text.is_empty());
     }
     #[test]
@@ -746,10 +1108,10 @@ mod tests {
         let d = Temp::new().unwrap();
         let f = d.0.join("a.txt");
         std::fs::write(&f, "abc").unwrap();
-        let mut p = Page::default();
-        p.demo = true;
-        p.open(&f, &I18n::new(Lang::Pt));
-        let id = egui::Id::unique(("texteditor", p.docs[p.now].id));
+        let mut p = page();
+        p.open(vec![f.clone()]);
+        settle(&mut p, &I18n::new(Lang::Pt));
+        let id = Id::unique(("texteditor", p.docs[p.now].id));
         let mut h = crate::harness(p, I18n::new(Lang::Pt));
         h.run_steps(2);
         h.ctx.memory_mut(|m| m.request_focus(id));
@@ -759,9 +1121,15 @@ mod tests {
             egui::Event::Text("x".into()),
             egui::Event::Key { key: Key::S, physical_key: None, pressed: true, repeat: false, modifiers: ctrl },
         ]);
-        h.run_steps(2);
+        for _ in 0..400 {
+            h.run_steps(1);
+            if !h.state().saving.running() && !h.state().docs[0].dirty {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(std::fs::read_to_string(&f).unwrap().len(), 4);
-        assert!(!h.state().docs[h.state().now].dirty());
+        assert!(!h.state().docs[h.state().now].dirty);
     }
     #[test]
     fn save_as_is_not_save() {
@@ -774,31 +1142,31 @@ mod tests {
     }
     #[test]
     fn text_that_could_not_be_kept_makes_closing_ask() {
-        let mut p = Page::default();
+        let mut p = page();
         p.docs[0].text = "a".into();
-        let (list, h) = unsaved(&p.docs);
-        assert!(list.len() == 1 && h != p.kept);
+        p.touch(0);
+        let n = p.edits;
+        assert!(p.unsaved().len() == 1 && n != p.kept);
         let asks = || dh_core::proc::busy().iter().any(|b| b.1.contains("Text Editor"));
-        p.stored(h, true, Err("in use".into()));
-        assert!(asks() && p.kept != h);
-        p.stored(h, true, Ok(()));
-        assert!(!asks() && p.kept == h);
+        p.stored(n, true, Err("in use".into()));
+        assert!(asks() && p.kept != n);
+        p.stored(n, true, Ok(()));
+        assert!(!asks() && p.kept == n);
         // nothing unsaved is nothing to lose
         p.stored(1, false, Err("in use".into()));
         assert!(!asks());
     }
-    /// Pictures' mode: nothing of the user is read or written, and no dialog opens.
     #[test]
-    fn output_stays_in_its_tab() {
+    fn tabs_close_and_each_one_keeps_its_output() {
         use egui_kittest::kittest::Queryable;
-        let mut p = Page::default();
-        p.demo = true;
+        let mut p = page();
         p.docs[0].lang = Some("python".into());
         p.add(Doc { lang: Some("python".into()), text: "x".into(), ..Default::default() });
         p.add(Doc { lang: Some("python".into()), text: "y".into(), ..Default::default() });
         p.of = p.docs[p.now].id;
         p.ran = Some((1, End::Exit(0), Duration::from_millis(5)));
         p.live[0].lock().unwrap().extend(b"saida da aba y");
+        p.exes = Some(std::array::from_fn(|_| Some(PathBuf::from("x"))));
         let mut h = crate::harness(p, I18n::new(Lang::Pt));
         h.run_steps(3);
         h.get_by_label("saida da aba y");
@@ -809,6 +1177,23 @@ mod tests {
         h.state_mut().now = 1;
         h.run_steps(3);
         h.get_by_label("saida da aba y");
+        // one that is not saved asks first
+        h.get_all_by_label("Fechar aba").next().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(h.state().docs.len(), 2);
+        h.get_by_label("Descartar").click();
+        h.run_steps(3);
+        assert_eq!((h.state().docs.len(), h.state().docs[0].text.as_str()), (1, "y"));
+    }
+    #[test]
+    fn an_empty_tab_offers_programs() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = crate::harness(page(), I18n::new(Lang::Pt));
+        h.run_steps(3);
+        h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Python. "))).click();
+        h.run_steps(3);
+        let d = &h.state().docs[0];
+        assert!(d.lang() == Some(1) && d.text.contains("print(") && d.dirty);
     }
     #[test]
     fn find_and_replace() {
@@ -819,7 +1204,7 @@ mod tests {
         assert!(pattern("(", false, true).is_none() && pattern("(", false, false).is_some());
         let mut p = Page::default();
         p.docs[0].text = "çé um\nçé dois".into();
-        p.find.hits = vec![0..4, 8..12];
+        (p.find.open, p.find.what) = (true, "çé".into());
         p.step(false);
         assert_eq!(p.go_to, Some(0..2));
         p.cursor = 2;
@@ -827,5 +1212,10 @@ mod tests {
         assert_eq!(p.go_to, Some(6..8));
         p.step(true);
         assert_eq!(p.go_to, Some(6..8));
+        // the text got shorter and the key came before the next frame
+        p.docs[0].text = "ç çé".into();
+        p.touch(0);
+        p.step(false);
+        assert_eq!(p.go_to, Some(2..4));
     }
 }

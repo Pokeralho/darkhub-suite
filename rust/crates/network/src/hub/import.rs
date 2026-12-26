@@ -293,6 +293,9 @@ fn undo(hub: &Hub, dir: &Path, r: &Value) -> (Vec<Undo>, Vec<String>) {
 impl Hub {
     /// Brings what is new in the Electron edition's list. Returns the packages that only the Hub's signature can admit.
     pub(super) fn import(&self, electron: &Path) -> Vec<Value> {
+        if self.unread {
+            return vec![];
+        }
         let old = read(&electron.join("hub/installed.json"));
         let mut wait = vec![];
         for (id, r) in old["packages"].as_object().into_iter().flatten() {
@@ -345,6 +348,9 @@ impl Hub {
         let source = if official || r["source"]["tier"] != "official" { r["source"].clone() } else { json!({}) };
         let rec = Record { pkg: r["pkg"].clone(), risk, at: r["installedAt"].as_str().unwrap_or_default().into(), source, undo, problem: (r["status"] == "partial").then(|| why.join("; ")), lost };
         let mut d = lock(&self.data);
+        if d.packages.contains_key(id) {
+            return; // installed here while the Hub was asked: its own way back stays
+        }
         d.packages.insert(id.into(), rec);
         d.seen.insert(mark(id, r));
         _ = self.write(&d); // not saved: read again next time
@@ -356,7 +362,7 @@ fn mark(id: &str, r: &Value) -> String {
 /// What removing the package leaves as it is.
 pub(super) fn lost_note(lost: &[String]) -> Option<Say> {
     let l = lost.join("; ");
-    (!lost.is_empty()).then(|| say!("Isto não volta sozinho, porque a edição Electron não guardou o valor anterior: {}", "This does not go back by itself, because the Electron edition did not keep the previous value: {}", l))
+    (!lost.is_empty()).then(|| say!("Isto não volta sozinho, porque falta um registro confiável do valor anterior: {}", "This does not go back by itself, because there is no record of the previous value to trust: {}", l))
 }
 
 #[cfg(test)]
@@ -472,7 +478,7 @@ mod tests {
         win.write(&on, Some(&Val::Text("4|0".into()))).unwrap();
         let name = on.to_string().replace("service:", "");
         let dir = std::env::temp_dir().join("dh-vm-import");
-        let h = Hub::open(dir.join("rust"), Box::new(dh_optimizer::win::Win), dh_optimizer::engine::engine);
+        let h = Hub::open(dir.join("rust"), dir.join("rust"), Box::new(dh_optimizer::win::Win), dh_optimizer::engine::engine);
         let pkg = model::test_pkg(json!([{ "service": { "name": name, "startType": "disabled" } }]));
         write(&dir, json!({ "eu.teste": { "pkg": pkg, "installedAt": "x", "changeSet": {} } }), json!({ "hub:eu.teste": { "entries": [{ "key": format!("{SERVICES}{name}"), "name": "Start", "existed": true, "type": "REG_DWORD", "data": "3" }] } }));
         h.import(&dir);

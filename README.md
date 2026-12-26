@@ -115,10 +115,12 @@ Full list of changes: [CHANGELOG.md](./CHANGELOG.md).
 A tool that changes Windows settings has to be trusted. This section explains, in plain terms, the parts that usually
 worry people. Everything here can be checked in the source code linked below.
 
-**Administrator rights.** The installed app asks for them when it starts (`requireAdministrator` in the Windows
-manifest). Most of what DarkHub does writes to places only an administrator can change: system registry keys
-(`HKLM`), Windows services, power plans, drivers, the firewall and the `hosts` file. If you start it without admin, it
-offers to reopen through the normal Windows UAC prompt, or to continue without admin with those features off
+**Administrator rights.** Most of what DarkHub does writes to places only an administrator can change: system registry
+keys (`HKLM`), Windows services, power plans, drivers, the firewall and the `hosts` file. The native edition (1.0) only
+opens as administrator: Windows asks each time, unless you turned on "Start with Windows", which opens it already
+allowed (`elevate` in [rust/app/src/shell.rs](./rust/app/src/shell.rs)). The games, links, folders and programs it opens
+for you run as you, without administrator ([rust/core/src/user.rs](./rust/core/src/user.rs)). The Electron edition (0.9)
+asks too, and offers to continue without admin with those features off
 ([electron/services/ensureElevated.js](./electron/services/ensureElevated.js)).
 
 **DLL injector.** A developer and modding tool: it loads a `.dll` file you choose into a running process you name

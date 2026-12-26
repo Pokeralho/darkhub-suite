@@ -8,6 +8,7 @@ use cbc::cipher::block_padding::Pkcs7;
 use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use hmac::{Mac, SimpleHmac};
 use sha2::Digest;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Bad {
@@ -443,6 +444,56 @@ pub fn identify(s: &str) -> Vec<Guess> {
     ].into_iter().filter(|x| x.0).map(|x| x.1).collect()
 }
 
+/// What a text is, the likeliest first, each with what comes out of it when no password is needed. What decodes to
+/// something that can be read goes before what only decodes to bytes.
+pub fn read(s: &str) -> Vec<(Guess, Option<R<String>>)> {
+    let mut all: Vec<_> = identify(s).into_iter().map(|g| {
+        let out = match g {
+            Guess::Mode(m) if m != "jwt" => Some(transform(m, s.trim(), false, "")),
+            _ => None,
+        };
+        (g, out)
+    }).collect();
+    all.retain(|x| x.1 != Some(Err(Bad::Format))); // it has the letters of that format and is not it
+    if all.iter().any(|x| !matches!(x.1, Some(Err(_)))) {
+        all.retain(|x| !matches!(x.1, Some(Err(_)))); // a sure one needs no weak ones beside it
+    }
+    all.sort_by_key(|x| match &x.1 {
+        Some(Ok(s)) => s.chars().any(|c| c.is_control() && !c.is_whitespace()),
+        o => o.is_some(),
+    });
+    all
+}
+
+/// The hashes that sites publish of their files. `done` counts the bytes; with `stop` it ends in an error.
+pub fn file_hashes(file: &std::path::Path, done: &AtomicU64, stop: &AtomicBool) -> std::io::Result<Vec<(&'static str, String)>> {
+    let mut f = std::fs::File::open(file)?;
+    let (mut a, mut b, mut c, mut d) = (md5::Md5::new(), sha1::Sha1::new(), sha2::Sha256::new(), sha2::Sha512::new());
+    let mut part = vec![0; 1 << 20];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut part)?;
+        if stop.load(Relaxed) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if n == 0 {
+            return Ok(vec![("MD5", hex(&a.finalize())), ("SHA-1", hex(&b.finalize())), ("SHA-256", hex(&c.finalize())), ("SHA-512", hex(&d.finalize()))]);
+        }
+        let p = &part[..n];
+        std::thread::scope(|s| {
+            s.spawn(|| d.update(p));
+            s.spawn(|| c.update(p));
+            a.update(p);
+            b.update(p);
+        });
+        done.fetch_add(n as u64, Relaxed);
+    }
+}
+
+/// The hash inside what a site publishes ("sha256:9f86...", "9F86...  file.iso"): its longest run of hexadecimal.
+pub fn published(s: &str) -> Option<String> {
+    s.split(|c: char| !c.is_ascii_hexdigit()).filter(|w| w.len() >= 32).max_by_key(|w| w.len()).map(str::to_lowercase)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +555,29 @@ mod tests {
         assert_eq!(identify("01000001"), [Mode("binary"), Mode("hex"), Mode("base64")]);
         assert_eq!(identify("a%20b &amp; c"), [Mode("url"), Mode("html")]);
         assert!(identify("  ").is_empty() && identify("olá mundo").is_empty());
+    }
+    #[test]
+    fn what_can_be_read_comes_first() {
+        use Guess::*;
+        assert_eq!(read("T2zDoSwgbXVuZG8h"), [(Mode("base64"), Some(Ok("Olá, mundo!".into())))]);
+        // "48656c6c6f212121" has the letters of base64 too, and only as hexadecimal is it a text
+        let all = read("48656c6c6f212121");
+        assert_eq!(all, [(Mode("hex"), Some(Ok("Hello!!!".into())))]);
+        // a plain word is only a weak guess, and what is not of a format is not offered
+        assert!(matches!(read("senha123")[0].1, Some(Err(Bad::Binary(_)))) && read("oi, tudo bem?").is_empty());
+        assert_eq!(read("5f4dcc3b5aa765d61d8327deb882cf99")[0], (Hash("MD5 / NTLM"), None));
+    }
+    #[test]
+    fn files_are_hashed_and_compared() {
+        let d = crate::vault::tests::Dir::new("hashes");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let (f, done) = (d.0.join("a.bin"), AtomicU64::new(0));
+        std::fs::write(&f, vec![7u8; (1 << 20) + 5]).unwrap();
+        let all = file_hashes(&f, &done, &AtomicBool::new(false)).unwrap();
+        assert_eq!((done.into_inner(), &all[2].1), ((1 << 20) + 5, &dh_core::web::sha256_file(&f).unwrap()));
+        assert!(all.iter().all(|(n, h)| hashes(&std::fs::read(&f).unwrap(), b"").contains(&(n, h.clone()))));
+        assert!(file_hashes(&f, &AtomicU64::new(0), &AtomicBool::new(true)).is_err());
+        let line = format!("SHA256: {}  a.bin", all[2].1.to_uppercase());
+        assert_eq!((published(&line), published("abc")), (Some(all[2].1.clone()), None));
     }
 }

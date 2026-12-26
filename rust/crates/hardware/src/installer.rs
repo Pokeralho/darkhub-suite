@@ -57,9 +57,17 @@ fn sweep(root: &Path, age: Duration) {
 
 /// Who signed each file, in order. Fails unless Windows considers every signature valid.
 pub fn signers(files: &[PathBuf]) -> Result<Vec<String>, String> {
+    let l = signatures(files)?;
+    match l.iter().zip(files).find(|(s, _)| s.is_err()) {
+        Some((Err(e), f)) => Err(format!("Authenticode: {e} {}", f.file_name().unwrap_or_default().to_string_lossy())),
+        _ => Ok(l.into_iter().flatten().collect()),
+    }
+}
+/// The signature of each file, in order; `Err`: what is wrong with it.
+pub fn signatures(files: &[PathBuf]) -> Result<Vec<Result<String, String>>, String> {
     let q = files.iter().map(|f| dh_core::proc::ps_quote(&f.display().to_string())).collect::<Vec<_>>().join(",");
-    let s = dh_core::proc::ps(&format!("foreach ($f in @({q})) {{\n$s = Get-AuthenticodeSignature -LiteralPath $f\nif ($s.Status -ne 'Valid' -or -not $s.SignerCertificate.Subject) {{ throw ('Authenticode: ' + $s.Status + ' ' + (Split-Path -Leaf $f)) }}\n$s.SignerCertificate.Subject }}"), Duration::from_secs(300))?;
-    let l: Vec<String> = s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let s = dh_core::proc::ps(&format!("foreach ($f in @({q})) {{\n$s = Get-AuthenticodeSignature -LiteralPath $f\n[string]$s.Status + '|' + $s.SignerCertificate.Subject }}"), Duration::from_secs(300))?;
+    let l: Vec<_> = s.lines().filter_map(|l| l.trim().split_once('|')).map(|(s, who)| if s == "Valid" && !who.is_empty() { Ok(who.to_string()) } else { Err(s.to_string()) }).collect();
     if l.len() == files.len() { Ok(l) } else { Err("Authenticode".into()) }
 }
 pub fn signer(file: &Path) -> Result<String, String> {
@@ -74,9 +82,6 @@ fn pawnio_service() -> bool {
 pub fn install_pawnio(cancel: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
     const URL: &str = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe";
     const SHA256: &str = "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032";
-    if !dh_core::sys::elevated() {
-        return Err("administrator".into());
-    }
     let dir = AdminDir::new()?;
     let file = dir.0.join("PawnIO_setup.exe");
     dh_core::web::download(URL, &file, Some(SHA256), 64 << 20, cancel, |_, _| {}).map_err(|e| e.to_string())?;
@@ -118,9 +123,12 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn signatures() {
+    fn who_signed() {
         let ps = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let me = std::env::current_exe().unwrap();
         assert!(signer(ps).unwrap().contains("Microsoft"));
-        assert!(signer(&std::env::current_exe().unwrap()).is_err());
+        assert!(signer(&me).unwrap_err().contains("NotSigned"));
+        let l = signatures(&[me, ps.into()]).unwrap();
+        assert!(l[0].is_err() && l[1].is_ok(), "in order: {l:?}");
     }
 }

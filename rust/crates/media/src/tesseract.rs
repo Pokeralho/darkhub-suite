@@ -1,7 +1,8 @@
 //! The Tesseract recognizer: more languages than Windows has installed, and how sure it is of what it read. It runs on this
 //! PC; only its language files come from the internet, once each.
+use crate::recognize::{Found, Word, place};
 use crate::tool;
-use dh_core::{i18n::I18n, settings, web};
+use dh_core::{i18n::I18n, proc, settings, web};
 use image::GrayImage;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -124,17 +125,26 @@ fn fetch(d: &Data, cancel: &AtomicBool, progress: &mut dyn FnMut(&str, u64, u64)
     if same(&file) { Ok(()) } else { Err(Fail::Download("SHA-256".into())) }
 }
 
-/// Mean of how sure it was of each word, 0 to 100.
-fn confidence(tsv: &str) -> Option<u8> {
-    let v: Vec<f32> = tsv.lines().filter_map(|l| {
+/// The words it saw, where, and how sure it was of each one.
+fn words(tsv: &str) -> Vec<Word> {
+    tsv.lines().filter_map(|l| {
         let c: Vec<&str> = l.split('\t').collect();
-        (c.len() == 12 && c[0] == "5" && !c[11].trim().is_empty()).then(|| c[10].parse::<f32>().ok()).flatten()
-    }).filter(|c| (0.0..=100.0).contains(c)).collect();
+        if c.len() != 12 || c[0] != "5" || c[11].trim().is_empty() {
+            return None;
+        }
+        let n = |i: usize| c[i].parse::<f32>().ok();
+        let sure = n(10).filter(|c| (0.0..=100.0).contains(c)).map(|c| c.round() as u8);
+        Some(Word::new(c[11].trim().into(), (n(6)?, n(7)?, n(8)?, n(9)?), sure))
+    }).collect()
+}
+/// Mean of how sure it was of each word, 0 to 100.
+fn confidence(words: &[Word]) -> Option<u8> {
+    let v: Vec<f32> = words.iter().filter_map(|w| w.sure).map(f32::from).collect();
     (!v.is_empty()).then(|| (v.iter().sum::<f32>() / v.len() as f32).round() as u8)
 }
 
 /// The text and how sure it is of it; no figure when there is no text.
-pub fn read(image: &GrayImage, langs: &str, layout: u8, cancel: &AtomicBool, mut progress: impl FnMut(&str, u64, u64)) -> Result<(String, Option<u8>), Fail> {
+pub fn read(image: &GrayImage, langs: &str, layout: u8, cancel: &AtomicBool, mut progress: impl FnMut(&str, u64, u64)) -> Result<Found, Fail> {
     let other = |e: &dyn std::fmt::Display| Fail::Other(e.to_string());
     let exe = find().ok_or(Fail::Missing)?;
     check(&exe)?;
@@ -147,7 +157,9 @@ pub fn read(image: &GrayImage, langs: &str, layout: u8, cancel: &AtomicBool, mut
     let tmp = tool::Temp::beside(&dir).map_err(|e| other(&e))?;
     // paths go relative: the program does not open every accented name
     let out = format!("{}/out", tool::name(&tmp.0));
-    let mut c = tool::gentle(&exe);
+    // it opens a picture that came from anywhere: not with the rights of DarkHub
+    let mut c = proc::for_user(&exe);
+    proc::gentle(&mut c);
     c.current_dir(&dir).env_remove("TESSDATA_PREFIX").args(["stdin", &out, "-l", langs, "--tessdata-dir", ".", "--psm", &layout.to_string(), "--oem", "1"]);
     c.args(["-c", "preserve_interword_spaces=1", "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1"]);
     let r = tool::run(c, png.into_inner(), Duration::from_secs(180), cancel).map_err(|e| match e.as_str() {
@@ -159,7 +171,10 @@ pub fn read(image: &GrayImage, langs: &str, layout: u8, cancel: &AtomicBool, mut
         return Err(Fail::Other(r.why()));
     }
     let file = |e: &str| std::fs::read(tmp.0.join(format!("out.{e}"))).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| other(&e));
-    Ok((file("txt")?.trim_matches(['\n', '\r', '\x0c', ' ']).replace("\r\n", "\n"), confidence(&file("tsv")?)))
+    let text = file("txt")?.trim_matches(['\n', '\r', '\x0c', ' ']).replace("\r\n", "\n");
+    let mut words = words(&file("tsv")?);
+    place(&mut words, &text);
+    Ok(Found { sure: confidence(&words), text, words })
 }
 
 #[cfg(test)]
@@ -181,10 +196,12 @@ mod tests {
     }
     #[test]
     fn confidence_counts_words_only() {
-        let row = |level: &str, conf: &str, text: &str| format!("{level}\t1\t1\t1\t1\t1\t0\t0\t1\t1\t{conf}\t{text}\n");
+        let row = |level: &str, conf: &str, text: &str| format!("{level}\t1\t1\t1\t1\t1\t7\t8\t20\t10\t{conf}\t{text}\n");
         let tsv = format!("level\tpage_num\n{}{}{}{}", row("4", "-1", ""), row("5", "90.4", "a"), row("5", "70", "b"), row("5", "95", " "));
-        assert_eq!(confidence(&tsv), Some(80));
-        assert_eq!(confidence("nope\n5\t1"), None);
+        let w = words(&tsv);
+        assert_eq!((w.len(), w[0].text.as_str(), w[0].sure, confidence(&w)), (2, "a", Some(90), Some(80)));
+        assert_eq!((w[0].r.min, w[0].r.max), (eframe::egui::pos2(7.0, 8.0), eframe::egui::pos2(27.0, 18.0)));
+        assert!(words("nope\n5\t1").is_empty() && confidence(&[]).is_none());
     }
     #[test]
     fn a_changed_file_never_runs() {

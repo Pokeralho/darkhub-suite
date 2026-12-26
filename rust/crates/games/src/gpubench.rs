@@ -7,8 +7,10 @@ use dh_core::i18n::I18n;
 use dh_core::sensors::Sensors;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
-use dh_core::{Cx, proc, settings};
-use eframe::egui::{self, RichText, Sense, Stroke, Ui, pos2, vec2};
+use dh_core::chart::{self, Line, Look};
+use dh_core::history::Metric;
+use dh_core::{Cx, motion, proc, settings};
+use eframe::egui::{self, Align2, Color32, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
@@ -379,12 +381,14 @@ pub struct Page {
     /// The running job is the stress test.
     hot: bool,
     link: Option<Link>,
+    /// The result whose details are open, of each kind.
+    open: [String; 2],
     delete: Option<(usize, String)>,
     say: Say,
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { tab: 0, lists: None, load: Job::default(), label: String::new(), quick: false, minutes: 10, kind: "alternate", limit: 95.0, work: Job::default(), hot: false, link: None, delete: None, say: Say::default() }
+        Self { tab: 0, lists: None, load: Job::default(), label: String::new(), quick: false, minutes: 10, kind: "alternate", limit: 95.0, work: Job::default(), hot: false, link: None, open: Default::default(), delete: None, say: Say::default() }
     }
 }
 
@@ -392,33 +396,49 @@ impl dh_core::Page for Page {
     fn open_tab(&mut self, id: &str) {
         self.tab = (id == "stress") as u8;
     }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        self.work.running().then(|| (t.tx("Testando", "Testing").into(), P.ok))
+    }
+    /// A result that arrived while another page was on the screen is not on the disk yet.
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let Some(Ok(Ok(v))) = self.work.poll() else { return None };
+        let k = self.hot as usize;
+        let mut l = std::mem::take(&mut self.lists.as_mut()?[k]);
+        l.insert(0, v);
+        l.truncate([50, 20][k]);
+        Some(Box::new(move || drop(settings::save(["gpubench", "gpubench-stress"][k], &l))))
+    }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::title(ui, t.t("nav.gpubench"), t.t("gpubench.subtitle"));
+        ui::head(ui, t, |_| {});
         if self.lists.is_none() && !self.load.running() {
             self.load.start(ui.ctx(), || [stored("gpubench"), stored("gpubench-stress")]);
         }
         if let Some(r) = self.load.poll() {
             self.lists = Some(r.unwrap_or_default());
+            self.newest();
         }
         if let Some(r) = self.work.poll() {
+            let asked = self.link.take().is_some_and(|l| l.stop.load(Relaxed));
             match settle(r) {
                 Ok(v) => {
                     let k = self.hot as usize;
                     let l = &mut self.lists.get_or_insert_default()[k];
                     l.insert(0, v);
                     l.truncate([50, 20][k]);
+                    self.label.clear();
+                    self.newest();
                     self.save(t, k);
                 }
+                Err(_) if asked => {} // the person stopped it: nothing to tell
                 Err(e) => self.say.bad(t, &e),
             }
-            self.link = None;
         }
         let busy = self.work.running();
-        ui.add_enabled_ui(!busy, |ui| ui::tabs(ui, &mut self.tab, &[(0, "Benchmark"), (1, t.t("stress.title"))]));
+        ui.add_enabled_ui(!busy, |ui| ui::tabs_with(ui, &mut self.tab, &[(0, "Gauge", "Benchmark"), (1, "Flame", t.t("stress.title"))]));
         self.say.show(ui);
         if busy {
-            self.running(ui, t);
+            self.running(ui, cx);
         } else if self.tab == 0 {
             self.bench(ui, cx);
         } else {
@@ -441,6 +461,9 @@ impl dh_core::Page for Page {
 fn n(t: &I18n, v: &Value, digits: usize, unit: &str) -> String {
     v.as_f64().map_or("--".into(), |x| format!("{}{unit}", t.num(x, digits)))
 }
+fn opt(t: &I18n, v: Option<f32>, unit: &str) -> String {
+    v.map_or("--".into(), |x| format!("{}{unit}", t.num(f64::from(x), 0)))
+}
 fn test_name<'a>(t: &'a I18n, id: &str) -> &'a str {
     t.t(if id == "rt" { "gpubench.rt" } else { "gpubench.raster" })
 }
@@ -454,8 +477,23 @@ fn driver_text(t: &I18n, v: &Value) -> Option<String> {
     }
     Some(format!("{}: {}", t.t("gpubench.driver.changed"), l.iter().map(|x| x.trim_start_matches("driver_").replace('_', " ")).collect::<Vec<_>>().join(", ")))
 }
+/// The points of a result, and whether they are of rasterization alone: those are never compared with whole ones.
+fn points(r: &Value) -> (f64, bool) {
+    let total = r["score"]["total"].as_f64();
+    (total.or(r["score"]["raster"].as_f64()).unwrap_or(0.0), total.is_none())
+}
+/// How each result stands next to the best one of its kind, 0..1, in the order of the list.
+fn shares(l: &[Value]) -> Vec<f64> {
+    let best = |only: bool| l.iter().map(points).filter(|p| p.1 == only).map(|p| p.0).fold(0.0, f64::max);
+    l.iter().map(|r| { let (p, only) = points(r); if best(only) > 0.0 { p / best(only) } else { 0.0 } }).collect()
+}
 
 impl Page {
+    /// The last result of each kind is the one that is open.
+    fn newest(&mut self) {
+        let l = self.lists.as_ref();
+        self.open = [0, 1].map(|k| l.and_then(|l| l[k].first()).and_then(|r| r["id"].as_str()).unwrap_or("").into());
+    }
     fn save(&mut self, t: &I18n, k: usize) {
         let Some(l) = &self.lists else { return };
         if let Err(e) = settings::save(["gpubench", "gpubench-stress"][k], &l[k]) {
@@ -468,204 +506,385 @@ impl Page {
         let link = Link { live: Arc::default(), stop: Arc::default(), ctx: ui.ctx().clone() };
         self.link = Some(link.clone());
         let (s, quick, label, m, k, lim) = (cx.sensors.clone(), self.quick, self.label.trim().to_string(), self.minutes, self.kind, self.limit);
-        self.work.start(ui.ctx(), move || if hot { stress(link, s, m, k, lim) } else { bench(link, s, quick, label) });
+        self.work.start(ui.ctx(), move || {
+            let _busy = proc::Busy::new("o teste da placa de vídeo", "the graphics card test");
+            if hot { stress(link, s, m, k, lim) } else { bench(link, s, quick, label) }
+        });
     }
-    fn running(&mut self, ui: &mut Ui, t: &I18n) {
+    fn running(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let t = cx.t;
         let Some(k) = &self.link else { return };
         let l = k.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        ui::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                dh_core::ui::spinner(ui);
-                ui.label(match (l.phase, self.hot) {
-                    ("", _) => t.t("gpubench.preparing").to_string(),
-                    ("warm", true) => t.t("stress.warming").to_string(),
-                    ("warm", false) => format!("{}: {}", t.t("gpubench.phase.warm"), test_name(t, l.test)),
-                    (_, true) => format!("{} · {}", fill(t.t("stress.loop"), &[("a", &l.at.to_string()), ("b", &l.of.to_string())]), test_name(t, l.test)),
-                    _ => format!("{} {}/{}", test_name(t, l.test), l.at, l.of),
-                });
-                if ui::danger(ui, t.t(if self.hot { "stress.stop" } else { "gpubench.cancel" }), !k.stop.load(Relaxed)).clicked() {
-                    k.stop.store(true, Relaxed);
-                }
-            });
-            let v = |x: Option<f32>, u: &str| x.map_or("--".into(), |x| format!("{} {u}", t.num(x as f64, 0)));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 34.0;
-                ui::stat(ui, "FPS", &l.fps.map_or("--".into(), |f| t.num(f, 0)), P.strong);
-                ui::stat(ui, "°C", &v(l.now.temp, "°C"), if self.hot && l.now.temp.is_some_and(|x| x >= self.limit - 5.0) { P.bad } else { P.strong });
-                ui::stat(ui, "MHz", &v(l.now.clock, "MHz"), P.strong);
-                ui::stat(ui, "W", &v(l.now.power, "W"), P.strong);
-            });
-            ui::help(ui, t.tx("O teste aparece em uma janela própria. Fechar aquela janela cancela.", "The test shows in its own window. Closing that window cancels it."));
-            if self.hot {
-                chart(ui, t, &l.loops, l.of);
+        let done = if l.phase == "run" && l.of > 0 { (l.at.saturating_sub(1)) as f32 / l.of as f32 } else { 0.0 };
+        let fps = l.fps.map_or("--".into(), |f| t.num(f, 0));
+        stage(ui, 268.0, &fps, "FPS", done, true, |ui| {
+            let phase = match (l.phase, self.hot) {
+                ("", _) => t.t("gpubench.preparing").to_string(),
+                ("warm", true) => t.t("stress.warming").to_string(),
+                ("warm", false) => t.t("gpubench.phase.warm").to_string(),
+                (_, true) => fill(t.t("stress.loop"), &[("a", &l.at.to_string()), ("b", &l.of.to_string())]),
+                _ => format!("{} {} {} {}", t.tx("Trecho", "Part"), l.at, t.tx("de", "of"), l.of),
+            };
+            ui.label(RichText::new(phase).font(theme::display(20.0)).color(P.strong));
+            ui.label(RichText::new(if l.test.is_empty() { "" } else { test_name(t, l.test) }).color(P.soft));
+            ui.add_space(6.0);
+            let hot = self.hot && l.now.temp.is_some_and(|x| x >= self.limit - 5.0);
+            numbers(ui, &[
+                ("Thermometer", opt(t, l.now.temp, " °C"), t.tx("Temperatura", "Temperature"), if hot { P.bad } else { P.strong }),
+                ("Activity", opt(t, l.now.clock, " MHz"), "Clock", P.strong),
+                ("Zap", opt(t, l.now.power, " W"), t.tx("Consumo", "Power"), P.strong),
+            ]);
+            ui.add_space(8.0);
+            if ui::danger(ui, t.t(if self.hot { "stress.stop" } else { "gpubench.cancel" }), !k.stop.load(Relaxed)).clicked() {
+                k.stop.store(true, Relaxed);
             }
+            ui::help(ui, t.tx("O teste aparece em uma janela própria. Fechar aquela janela cancela.", "The test shows in its own window. Closing that window cancels it."));
         });
+        let limit = self.hot.then_some(self.limit);
+        ui.add_space(2.0);
+        ui::card(ui, |ui| {
+            ui::section(ui, t.tx("Temperatura da placa", "Card temperature"));
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
+            let seconds = if self.hot { 600.0 } else { 120.0 };
+            let now = cx.sensors.now();
+            let samples = cx.sensors.shared.lock().unwrap_or_else(|e| e.into_inner()).1.window(Metric::GpuTemp, now - seconds - 2.0);
+            chart::paint(ui, r, &resp, t, &Look { now, seconds, least: Some(80.0), limit, axis: seconds > 120.0, say: &|v| opt(t, Some(v), " °C") }, &[Line { samples, tint: theme::part::heat() }]);
+        });
+        if self.hot && !l.loops.is_empty() {
+            ui::card(ui, |ui| cycles(ui, t, &l.loops, l.of));
+        }
     }
     fn bench(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.label).hint_text(t.t("bench.labelPh")).char_limit(80).desired_width(260.0));
-                dh_core::ui::check(ui, &mut self.quick, t.t("gpubench.quick"));
-            });
-            if ui::primary(ui, t.t("gpubench.runLocal"), self.lists.is_some()).clicked() {
-                self.begin(ui, cx, false);
-            }
-            ui::help(ui, t.tx("Feche jogos e navegadores antes: tudo que usa a placa de vídeo reduz a pontuação.", "Close games and browsers first: anything using the graphics card lowers the score."));
+        let ready = self.lists.is_some();
+        let list = self.lists.as_ref().map(|l| l[0].clone()).unwrap_or_default();
+        let shares = shares(&list);
+        let last = list.first();
+        let (text, line) = last.map_or(("--".into(), t.tx("nenhum teste ainda", "no test yet")), |r| {
+            let (p, only) = points(r);
+            (t.num(p, 0), if only { t.tx("só rasterização", "rasterization only") } else { t.tx("pontos", "points") })
         });
-        ui::notice(ui, P.muted, t.tx("O ranking online ainda não está no ar: o servidor dele não foi publicado. O teste local funciona inteiro sem ele, e nada é enviado.", "The online ranking is not up yet: its server has not been published. The local test works fully without it, and nothing is sent."));
-        let Some(l) = self.lists.as_ref().map(|l| l[0].clone()) else { return };
-        if let Some(r) = l.first() {
-            ui::card(ui, |ui| {
-                ui::section(ui, t.t("gpubench.latest"));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 34.0;
-                    let whole = !r["score"]["total"].is_null();
-                    if whole {
-                        ui::stat(ui, t.t("gpubench.total"), &n(t, &r["score"]["total"], 0, ""), P.corona);
-                    }
-                    ui::stat(ui, t.t("gpubench.raster"), &n(t, &r["score"]["raster"], 0, ""), if whole { P.strong } else { P.corona });
-                    ui::stat(ui, t.t("gpubench.rt"), &n(t, &r["score"]["rt"], 0, ""), P.strong);
-                });
-                if r["score"]["total"].is_null() {
-                    ui::help(ui, t.tx("Esta placa não faz ray tracing, então a pontuação é só a de rasterização.", "This card does not do ray tracing, so the score is the rasterization one only."));
-                }
-                details(ui, t, r);
+        let mut go = false;
+        stage(ui, 268.0, &text, line, shares.first().map_or(0.0, |s| *s as f32), false, |ui| {
+            let s = cx.sensors.snapshot();
+            let card = s.main_gpu().map(|g| g.name.clone()).unwrap_or_default();
+            ui.add(egui::Label::new(RichText::new(if card.is_empty() { t.tx("Sua placa de vídeo", "Your graphics card") } else { &card }).font(theme::display(20.0)).color(P.strong)).truncate());
+            ui.label(RichText::new(t.tx("Rasterização e ray tracing em 2560×1440, a mesma carga em qualquer PC", "Rasterization and ray tracing at 2560×1440, the same load on any PC")).size(12.5).color(P.muted));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui::choice(ui, &mut self.quick, false, (ui::icon_image("Layers", 15.0, P.soft), t.tx("Completo", "Full"))).on_hover_text(t.tx("Três trechos de cada teste, cerca de 1 minuto", "Three parts of each test, about 1 minute"));
+                ui::choice(ui, &mut self.quick, true, (ui::icon_image("Zap", 15.0, P.soft), t.tx("Rápido", "Quick"))).on_hover_text(t.t("gpubench.quick"));
+                ui.add_space(6.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.label).hint_text(t.t("bench.labelPh")).char_limit(80).desired_width(ui.available_width().min(250.0)));
+                r.ctx.accesskit_node_builder(r.id, |n| n.set_label(t.tx("Nome do teste", "Name of the test")));
             });
+            ui.add_space(6.0);
+            go = ui::play(ui, t.tx("Iniciar teste", "Start the test"), ready).clicked();
+            ui.add_space(2.0);
+            ui::help(ui, t.tx("Abre em janela própria. Feche jogos e navegadores antes: tudo que usa a placa reduz a pontuação.", "Opens in its own window. Close games and browsers first: anything using the card lowers the score."));
+        });
+        if go {
+            self.begin(ui, cx, false);
         }
-        ui::section(ui, t.t("gpubench.history"));
-        if l.is_empty() {
-            ui::help(ui, t.t("gpubench.empty"));
+        if !ready {
+            return drop(ui::skeleton(ui, vec2(ui.available_width(), 160.0)));
         }
-        for r in &l {
-            ui.push_id(r["id"].as_str(), |ui| {
-                let s = &r["score"];
-                let points = if s["total"].is_null() { &s["raster"] } else { &s["total"] };
-                let only = if s["total"].is_null() { format!(" ({})", t.t("gpubench.raster")) } else { String::new() };
-                let mut head = format!("{}{only} · {} · {}", n(t, points, 0, ""), r["gpu"]["name"].as_str().unwrap_or("--"), fsx::when(t, r["at"].as_i64().unwrap_or(0)));
-                if let Some(x) = r["label"].as_str().filter(|x| !x.is_empty()) {
-                    head = format!("{x} · {head}");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui::section(ui, t.t("gpubench.history"));
+            ui::at_right(ui, |ui| ui::help(ui, t.tx("Nada é enviado: o ranking online ainda não está no ar.", "Nothing is sent: the online ranking is not up yet.")));
+        });
+        if list.is_empty() {
+            return ui::card(ui, |ui| ui::empty(ui, "Gauge", t.t("gpubench.empty"), t.tx("O primeiro resultado vira a régua dos próximos.", "The first result becomes the yardstick of the next ones."), |_| {}));
+        }
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for (r, share) in list.iter().zip(shares) {
+                let id = r["id"].as_str().unwrap_or("");
+                let on = self.open[0] == id;
+                let many = list.iter().filter(|x| points(x).1 == points(r).1).count() > 1;
+                let hit = self.result(ui, t, r, share, on, many);
+                if hit {
+                    self.open[0] = if on { String::new() } else { id.into() };
                 }
-                if r["quick"] == true {
-                    head += &format!(" · {}", t.t("bench.quickShort"));
+                if on {
+                    ui.push_id(id, |ui| details(ui, t, r));
                 }
-                dh_core::ui::fold(head).show(ui, |ui| {
-                    details(ui, t, r);
-                    if ui::danger(ui, t.t("gpubench.delete"), true).clicked() {
-                        self.delete = Some((0, r["id"].as_str().unwrap_or("").into()));
-                    }
-                });
+            }
+        });
+    }
+    /// One result on the scale of the best one. `many`: there are others of its kind. True: clicked.
+    fn result(&mut self, ui: &mut Ui, t: &I18n, r: &Value, share: f64, on: bool, many: bool) -> bool {
+        let id = r["id"].as_str().unwrap_or("");
+        let (points, only) = points(r);
+        let when = fsx::when(t, r["at"].as_i64().unwrap_or(0));
+        let label = r["label"].as_str().filter(|x| !x.is_empty());
+        let title = label.unwrap_or(&when).to_string();
+        let line = [label.map(|_| when.as_str()), r["gpu"]["name"].as_str(), (r["quick"] == true).then(|| t.t("bench.quickShort"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let tint = ui::here(ui.ctx()).tint;
+        ui::row(ui, id, &format!("{} {title}. {line}", t.num(points, 0)), on, 58.0, |ui| {
+            ui::at_right(ui, |ui| {
+                let c = ui.cursor().right_center() - vec2(8.0, 0.0);
+                ui::chevron(ui, c, if on { 1.0 } else { 0.0 }, P.soft);
+                ui.add_space(24.0);
+                if ui::icon_button(ui, "Trash2", t.t("gpubench.delete")).clicked() {
+                    self.delete = Some((0, id.into()));
+                }
+                if only {
+                    ui::badge(ui, t.t("gpubench.raster"), P.soft);
+                }
+                if many && share >= 1.0 {
+                    ui::badge(ui, t.tx("recorde", "best"), P.ok);
+                } else if many {
+                    ui.label(RichText::new(format!("{} %", t.num((share - 1.0) * 100.0, 1))).size(12.5).color(P.soft)).on_hover_text(t.tx("Em relação ao melhor resultado", "Next to the best result"));
+                }
             });
-        }
+            let (p, _) = ui.allocate_exact_size(vec2(84.0, 40.0), Sense::hover());
+            ui.painter().text(p.left_center(), Align2::LEFT_CENTER, t.num(points, 0), theme::display(21.0), if on { P.strong } else { P.text });
+            let (b, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+            let g = ui::text_in(ui, &title, theme::medium(13.0), P.text, b.width(), 1);
+            let title_wide = g.size().x;
+            ui.painter().galley(b.min + vec2(0.0, 5.0), g, P.text);
+            if b.width() - title_wide > 80.0 {
+                let g = ui::text_in(ui, &line, egui::FontId::proportional(12.0), P.muted, b.width() - title_wide - 12.0, 1);
+                ui.painter().galley(b.min + vec2(title_wide + 12.0, 6.0), g, P.muted);
+            }
+            let track = egui::Rect::from_min_size(b.min + vec2(0.0, 31.0), vec2(b.width(), 7.0));
+            ui.painter().rect_filled(track, 4, P.line);
+            let grown = motion::grow(ui.ctx(), ui.scope_id().with(("bar", id)), motion::SLOW);
+            ui.painter().rect_filled(track.with_max_x(track.left() + (track.width() * share as f32 * grown).max(7.0)), 4, tint.gamma_multiply(if on { 1.0 } else { 0.55 }));
+        }).clicked()
     }
     fn stress(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::card(ui, |ui| {
-            ui::help(ui, t.t("stress.help"));
+        let ready = self.lists.is_some();
+        let list = self.lists.as_ref().map(|l| l[1].clone()).unwrap_or_default();
+        let sensors = cx.sensors.snapshot();
+        let gpu = sensors.main_gpu();
+        let temp = gpu.and_then(|g| g.temp);
+        let mut go = false;
+        stage(ui, 306.0, &opt(t, temp, "°"), t.tx("a placa agora", "the card now"), temp.map_or(0.0, |x| x / 100.0), false, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
             ui.horizontal(|ui| {
-                ui.label(t.t("stress.duration"));
-                for m in [5, 10, 20, 60] {
-                    dh_core::ui::choice(ui, &mut self.minutes, m, fill(t.t("stress.minutes"), &[("n", &m.to_string())]));
-                }
+                ui.label(RichText::new(t.tx("Ela aguenta carga total?", "Does it hold under full load?")).font(theme::display(20.0)).color(P.strong));
+                ui::tip(ui, t.t("stress.help"));
             });
-            ui.horizontal(|ui| {
-                ui.label(t.t("stress.load"));
-                for (k, l) in [("alternate", "stress.load.alternate"), ("raster", "stress.load.raster"), ("rt", "stress.load.rt")] {
-                    dh_core::ui::choice(ui, &mut self.kind, k, t.t(l));
-                }
+            line(ui, t.t("stress.duration"), |ui| for m in [5, 10, 20, 60] {
+                ui::choice(ui, &mut self.minutes, m, fill(t.t("stress.minutes"), &[("n", &m.to_string())]));
             });
-            ui.horizontal(|ui| {
-                ui.label(t.t("stress.limit"));
-                for d in [80.0, 85.0, 90.0, 95.0] {
-                    dh_core::ui::choice(ui, &mut self.limit, d, format!("{d} °C"));
-                }
+            line(ui, t.t("stress.load"), |ui| for (k, l) in [("alternate", "stress.load.alternate"), ("raster", "stress.load.raster"), ("rt", "stress.load.rt")] {
+                ui::choice(ui, &mut self.kind, k, t.t(l));
             });
-            if cx.sensors.snapshot().main_gpu().is_some_and(|g| g.temp.is_none()) {
-                ui::notice(ui, P.warn, t.t("stress.noTemp"));
-            }
-            ui::notice(ui, P.warn, t.t("stress.warn"));
-            if ui::primary(ui, t.t("stress.start"), self.lists.is_some()).clicked() {
-                self.begin(ui, cx, true);
-            }
+            line(ui, t.t("stress.limit"), |ui| for d in [80.0, 85.0, 90.0, 95.0] {
+                ui::choice(ui, &mut self.limit, d, format!("{d} °C"));
+            });
+            ui.add_space(3.0);
+            go = ui::play(ui, t.t("stress.start"), ready).clicked();
+            ui.horizontal_top(|ui| {
+                ui::icon(ui, "AlertTriangle", 15.0, P.warn);
+                ui.add(egui::Label::new(RichText::new(t.t("stress.warn")).size(12.5).color(P.warn)).wrap());
+            });
         });
-        let Some(l) = self.lists.as_ref().map(|l| l[1].clone()) else { return };
-        for (i, r) in l.iter().enumerate() {
-            if i == 1 {
-                ui::section(ui, t.t("stress.history"));
-            }
-            let s = &r["summary"];
-            let v = s["verdict"].as_str().unwrap_or("cancelled");
-            let color = match v {
-                "pass" => P.ok,
-                "fail" => P.bad,
-                "inconclusive" | "stopped" => P.warn,
-                _ => P.muted,
-            };
-            ui.push_id(r["id"].as_str(), |ui| {
-                ui::card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(t.t(&format!("stress.verdict.{v}"))).font(theme::semibold(15.0)).color(color));
-                        ui.label(RichText::new(format!("{} · {} · {}", r["gpu"]["name"].as_str().unwrap_or("--"), fill(t.t("stress.minutes"), &[("n", &r["minutes"].to_string())]), fsx::when(t, r["at"].as_i64().unwrap_or(0)))).color(P.muted));
-                        if ui::danger(ui, t.t("gpubench.delete"), true).clicked() {
-                            self.delete = Some((1, r["id"].as_str().unwrap_or("").into()));
-                        }
-                    });
-                    for w in s["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        ui.label(fill(t.t(&format!("stress.reason.{w}")), &[("n", &s["errors"].to_string())]));
-                    }
-                    if v == "inconclusive" {
-                        ui.label(t.t("stress.inconclusive"));
-                    }
-                    if s["throttled"] == true {
-                        ui.label(fill(t.t("stress.throttled"), &[("n", &n(t, &s["clockDrop"], 1, ""))]));
-                    }
-                    if s["noTempSensor"] == true {
-                        ui::notice(ui, P.warn, t.t("stress.noTemp"));
-                    }
-                    ui::facts(ui, "stress", &[(t.t("stress.stability").into(), n(t, &s["stability"], 1, " %")), (t.t("stress.errors").into(), n(t, &s["errors"], 0, "")), (t.t("stress.tempMax").into(), n(t, &s["tempMax"], 0, " °C")), (t.t("stress.clockDrop").into(), n(t, &s["clockDrop"], 1, " %"))]);
-                    if i == 0 {
-                        let loops = r["loops"].as_array().cloned().unwrap_or_default();
-                        chart(ui, t, &loops, loops.len());
+        if gpu.is_some_and(|g| g.temp.is_none()) {
+            ui::notice(ui, P.warn, t.tx("Sem leitura de temperatura nesta placa: o limite de parada não funciona. Acompanhe por outro programa.", "This card's temperature cannot be read: the stop limit does not work. Watch it with another program."));
+        }
+        if go {
+            self.begin(ui, cx, true);
+        }
+        if !ready {
+            return drop(ui::skeleton(ui, vec2(ui.available_width(), 160.0)));
+        }
+        if list.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui::section(ui, t.tx("Testes neste PC", "Tests on this PC"));
+        for r in &list {
+            self.outcome(ui, t, r);
+        }
+    }
+    /// One stress test: the verdict first, and what it is made of when it is open.
+    fn outcome(&mut self, ui: &mut Ui, t: &I18n, r: &Value) {
+        let (id, s) = (r["id"].as_str().unwrap_or(""), &r["summary"]);
+        let on = self.open[1] == id;
+        let v = s["verdict"].as_str().unwrap_or("cancelled");
+        let (icon, color) = match v {
+            "pass" => ("ShieldCheck", P.ok),
+            "fail" => ("XCircle", P.bad),
+            "inconclusive" | "stopped" => ("AlertTriangle", P.warn),
+            _ => ("Ban", P.muted),
+        };
+        ui::card(ui, |ui| {
+            let title = t.t(&format!("stress.verdict.{v}")).to_string();
+            let line = format!("{} · {} · {}", fsx::when(t, r["at"].as_i64().unwrap_or(0)), fill(t.t("stress.minutes"), &[("n", &r["minutes"].to_string())]), r["gpu"]["name"].as_str().unwrap_or("--"));
+            let hit = ui::row(ui, id, &title, false, 46.0, |ui| {
+                ui::at_right(ui, |ui| {
+                    let c = ui.cursor().right_center() - vec2(8.0, 0.0);
+                    ui::chevron(ui, c, if on { 1.0 } else { 0.0 }, P.soft);
+                    ui.add_space(24.0);
+                    if ui::icon_button(ui, "Trash2", t.t("gpubench.delete")).clicked() {
+                        self.delete = Some((1, id.into()));
                     }
                 });
+                ui::icon(ui, icon, 24.0, color);
+                ui.add_space(4.0);
+                ui::lines(ui, &title, &line);
             });
-        }
+            if hit.clicked() {
+                self.open[1] = if on { String::new() } else { id.into() };
+            }
+            if !on {
+                return;
+            }
+            let mut say = |s: &str| _ = ui.add(egui::Label::new(RichText::new(s).color(P.text)).wrap());
+            for w in s["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                say(&fill(t.t(&format!("stress.reason.{w}")), &[("n", &s["errors"].to_string())]));
+            }
+            if v == "inconclusive" {
+                say(t.t("stress.inconclusive"));
+            }
+            if s["throttled"] == true {
+                say(&fill(t.t("stress.throttled"), &[("n", &n(t, &s["clockDrop"], 1, ""))]));
+            }
+            if s["noTempSensor"] == true {
+                ui::notice(ui, P.warn, t.t("stress.noTemp"));
+            }
+            ui.add_space(4.0);
+            numbers(ui, &[
+                ("Gauge", n(t, &s["stability"], 1, " %"), t.t("stress.stability"), P.strong),
+                ("Bug", n(t, &s["errors"], 0, ""), t.t("stress.errors"), if s["errors"].as_f64().unwrap_or(0.0) > 0.0 { P.bad } else { P.strong }),
+                ("Thermometer", n(t, &s["tempMax"], 0, " °C"), t.t("stress.tempMax"), P.strong),
+                ("TrendingDown", n(t, &s["clockDrop"], 1, " %"), t.t("stress.clockDrop"), P.strong),
+            ]);
+            ui.add_space(6.0);
+            let loops = r["loops"].as_array().cloned().unwrap_or_default();
+            cycles(ui, t, &loops, loops.len());
+        });
     }
 }
 
+/// The top of the page: a dial with one large number at the left, what can be done at the right. `share` lights the needles, 0..1.
+fn stage(ui: &mut Ui, tall: f32, text: &str, line: &str, share: f32, live: bool, add: impl FnOnce(&mut Ui)) {
+    const DISC: f32 = 84.0;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    let (ctx, id, tint) = (ui.ctx().clone(), ui.scope_id().with("stage"), ui::here(ui.ctx()).tint);
+    ui.painter().add(ui::plate(r, P.card, P.line));
+    let left = r.with_max_x(r.left() + 300.0);
+    let c = left.center();
+    ui::glow(ui, r.shrink(1.0), c, 220.0, tint, if live { 0.18 } else { 0.10 });
+    let share = motion::to(&ctx, id, share.clamp(0.0, 1.0), motion::SLOW);
+    ui::engraving(ui.painter(), c, DISC + 5.0, DISC + 24.0, 130, tint.gamma_multiply(0.7), |at| {
+        let turn = ((at - c).angle() + std::f32::consts::FRAC_PI_2).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+        if turn <= share { 1.0 } else { 0.16 }
+    });
+    let p = ui.painter();
+    p.circle_filled(c, DISC, P.bg);
+    ui::crescent(p, c, DISC, 4.5, -2.2, P.corona);
+    p.circle_filled(c + (DISC - 1.0) * egui::Vec2::angled(0.9), 3.6, if live { P.iris } else { P.faint });
+    let g = ui::text_in(ui, text, theme::display(if text.chars().count() > 5 { 32.0 } else { 42.0 }), P.strong, 2.0 * DISC - 16.0, 1);
+    let l = ui::text_in(ui, line, egui::FontId::proportional(12.0), P.muted, 2.0 * DISC - 30.0, 1);
+    let top = c.y - (g.size().y + l.size().y) / 2.0;
+    ui.painter().galley(pos2(c.x - g.size().x / 2.0, top), g.clone(), P.strong);
+    ui.painter().galley(pos2(c.x - l.size().x / 2.0, top + g.size().y - 2.0), l, P.muted);
+    // the controls in the middle of the height they need
+    let need = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(tall - 40.0);
+    let at = egui::Rect::from_min_max(pos2(left.right() + 6.0, r.top() + ((tall - need) / 2.0).max(14.0)), r.max - vec2(22.0, 8.0));
+    let mut side = ui.new_child(UiBuilder::new().max_rect(at));
+    add(&mut side);
+    let used = side.min_rect().height();
+    if (used - need).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ctx.request_discard("a height was measured");
+    }
+}
+/// Readings next to each other: icon, value, what it is.
+fn numbers(ui: &mut Ui, all: &[(&'static str, String, &str, Color32)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+        for (icon, v, what, color) in all {
+            let (r, resp) = ui.allocate_exact_size(vec2(128.0, 38.0), Sense::hover());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{what}: {v}")));
+            ui::icon_at(ui, icon, r.left_center() + vec2(11.0, 0.0), 19.0, ui::here(ui.ctx()).tint);
+            ui.painter().text(r.min + vec2(32.0, 0.0), Align2::LEFT_TOP, v, theme::display(16.0), *color);
+            let g = ui::text_in(ui, what, egui::FontId::proportional(11.5), P.muted, r.width() - 32.0, 1);
+            ui.painter().galley(r.min + vec2(32.0, 22.0), g, P.muted);
+        }
+    });
+}
+/// A line of choices, with its name at the left.
+fn line(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let (r, _) = ui.allocate_exact_size(vec2(76.0, 28.0), Sense::hover());
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, theme::medium(13.0), P.soft);
+        add(ui);
+    });
+}
 fn details(ui: &mut Ui, t: &I18n, r: &Value) {
-    let mut v = vec![(t.t("dlss5.gpu").to_string(), format!("{} · driver {}", r["gpu"]["name"].as_str().unwrap_or("--"), r["gpu"]["driver"].as_str().unwrap_or("--")))];
-    for k in ["raster", "rt"] {
-        let s = &r["stats"][k];
-        v.push((test_name(t, k).into(), if s.is_object() { format!("{} FPS · 1% low {} · {} ms", n(t, &s["fps"], 1, ""), n(t, &s["low1"], 1, ""), n(t, &s["avgMs"], 2, "")) } else { t.t("gpubench.noDxr").into() }));
-    }
-    let s = &r["sensors"];
-    v.push((t.tx("Média da placa", "Card average").into(), format!("{} · {} · {} ({} {})", n(t, &s["gpuClockAvg"], 0, " MHz"), n(t, &s["gpuPowerAvg"], 0, " W"), n(t, &s["gpuTempAvg"], 0, " °C"), t.t("gpubench.max"), n(t, &s["gpuTempMax"], 0, " °C"))));
-    ui::facts(ui, "gpu-details", &v);
-    if let Some(d) = driver_text(t, &r["driver"]) {
-        ui::help(ui, &d);
-    }
+    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 12 }).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui::grid(ui, 300.0, 2, |ui, i| {
+            let k = ["raster", "rt"][i];
+            let s = &r["stats"][k];
+            let (a, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+            ui.painter().rect(a, 10, P.bg, Stroke::new(1.0, P.line), egui::StrokeKind::Inside);
+            let p = ui.painter();
+            let at = a.min + vec2(14.0, 11.0);
+            p.text(at, Align2::LEFT_TOP, test_name(t, k), theme::medium(12.5), P.soft);
+            if !s.is_object() {
+                p.text(at + vec2(0.0, 24.0), Align2::LEFT_TOP, t.t("gpubench.noDxr"), egui::FontId::proportional(12.5), P.muted);
+                return;
+            }
+            let g = p.layout_no_wrap(format!("{} FPS", n(t, &s["fps"], 1, "")), theme::display(20.0), P.strong);
+            let wide = g.size().x;
+            p.galley(at + vec2(0.0, 21.0), g, P.strong);
+            p.text(at + vec2(wide + 12.0, 29.0), Align2::LEFT_TOP, format!("1% low {}  ·  {} ms", n(t, &s["low1"], 1, ""), n(t, &s["avgMs"], 2, "")), egui::FontId::proportional(12.0), P.muted);
+            p.text(pos2(a.right() - 14.0, at.y), Align2::RIGHT_TOP, format!("{} {}", n(t, &r["score"][k], 0, ""), t.tx("pontos", "points")), theme::medium(12.5), P.text);
+        });
+        let s = &r["sensors"];
+        numbers(ui, &[
+            ("Activity", n(t, &s["gpuClockAvg"], 0, " MHz"), t.tx("Clock médio", "Average clock"), P.strong),
+            ("Zap", n(t, &s["gpuPowerAvg"], 0, " W"), t.tx("Consumo médio", "Average power"), P.strong),
+            ("Thermometer", n(t, &s["gpuTempMax"], 0, " °C"), t.t("stress.tempMax"), P.strong),
+        ]);
+        ui::help(ui, &format!("Driver {}", r["gpu"]["driver"].as_str().unwrap_or("--")));
+        if let Some(d) = driver_text(t, &r["driver"]) {
+            ui::help(ui, &d);
+        }
+    });
 }
 
 /// Each loop as a share of the best loop of its test; a loop with a wrong frame is marked.
-fn chart(ui: &mut Ui, t: &I18n, loops: &[Value], total: usize) {
+fn cycles(ui: &mut Ui, t: &I18n, loops: &[Value], total: usize) {
     if loops.is_empty() {
         return;
     }
-    ui::help(ui, t.t("stress.chart"));
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
+    ui.label(RichText::new(t.t("stress.chart")).font(theme::medium(12.5)).color(P.soft));
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
     let best = |test: &Value| loops.iter().filter(|l| l["test"] == *test).filter_map(|l| l["fps"].as_f64()).fold(0.0, f64::max);
     let pct: Vec<f64> = loops.iter().map(|l| if best(&l["test"]) > 0.0 { l["fps"].as_f64().unwrap_or(0.0) / best(&l["test"]) * 100.0 } else { 0.0 }).collect();
     let low = pct.iter().copied().fold(90.0, f64::min).floor();
     let y = |p: f64| r.bottom() - ((p - low) / (100.0 - low).max(1.0)) as f32 * r.height();
+    let tint = ui::here(ui.ctx()).tint;
     let p = ui.painter();
-    p.rect_filled(r, 6.0, P.bg);
-    p.hline(r.x_range(), y(STABLE), Stroke::new(1.0, P.warn.gamma_multiply(0.6)));
+    p.rect(r, 8, P.bg, Stroke::new(1.0, P.line), egui::StrokeKind::Outside);
     let w = r.width() / total.max(loops.len()) as f32;
     for (i, (l, v)) in loops.iter().zip(&pct).enumerate() {
-        let bar = egui::Rect::from_min_max(pos2(r.left() + i as f32 * w + 0.5, y(*v)), pos2(r.left() + (i + 1) as f32 * w - 0.5, r.bottom()));
-        p.rect_filled(bar, 1.0, if !l["error"].is_null() { P.bad } else if *v < STABLE { P.warn } else { P.ok.gamma_multiply(0.75) });
+        let gap = (w * 0.14).min(4.0);
+        let bar = egui::Rect::from_min_max(pos2(r.left() + i as f32 * w + gap, y(*v) + 5.0), pos2(r.left() + (i + 1) as f32 * w - gap, r.bottom()));
+        let color = if !l["error"].is_null() { P.bad } else if *v < STABLE { P.warn } else { tint };
+        // a line at the height that counts, over a body that fades
+        let mut body = egui::Mesh::default();
+        for (at, light) in [(bar.left_top(), 0.42), (bar.right_top(), 0.42), (bar.right_bottom(), 0.06), (bar.left_bottom(), 0.06)] {
+            body.colored_vertex(at, color.gamma_multiply(light));
+        }
+        body.add_triangle(0, 1, 2);
+        body.add_triangle(0, 2, 3);
+        p.add(egui::Shape::mesh(body));
+        p.rect_filled(bar.with_max_y(bar.top() + 3.0), 1, color);
     }
+    // below this line the card did not hold
+    p.extend(egui::Shape::dashed_line(&[pos2(r.left(), y(STABLE) + 5.0), pos2(r.right(), y(STABLE) + 5.0)], Stroke::new(1.0, P.soft), 5.0, 4.0));
     let worst = pct.iter().copied().fold(100.0, f64::min);
     let text = format!("{}: {} · {} {} %", t.t("stress.chart"), loops.len(), t.tx("pior", "worst"), t.num(worst, 1));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, text.clone()));
@@ -691,6 +910,23 @@ mod tests {
         let d = json!({"ok":true,"settings":{"vsync":{"state":"set","value":1,"default":0},"aniso":{"state":"set","value":0,"default":0},"x":{"state":"unset"}}});
         assert_eq!(driver_flags(&d), ["driver_vsync"]);
         assert_eq!(driver_flags(&Value::Null), ["driver_unaudited"]);
+    }
+    #[test]
+    fn results_stand_next_to_the_best_of_their_kind() {
+        let r = |raster: f64, rt| json!({ "score": score(raster, rt) });
+        let l = [r(100.0, Some(25.0)), r(400.0, None), r(100.0, Some(100.0)), r(300.0, None)];
+        assert_eq!(shares(&l), [0.5, 1.0, 1.0, 0.75]); // without ray tracing there is no total, however many the points
+        assert_eq!(points(&l[1]), (4000.0, true));
+        assert_eq!(shares(&[json!({})]), [0.0]);
+    }
+    #[test]
+    fn a_result_not_shown_yet_is_kept_on_closing() {
+        let mut p = Page { lists: Some(Default::default()), ..Default::default() };
+        assert!(dh_core::Page::close(&mut p).is_none());
+        p.work.start(&egui::Context::default(), || Ok(json!({})));
+        // the answer comes from another thread; `close` asks once
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(dh_core::Page::close(&mut p).is_some()); // not run: it writes the real history
     }
     fn l(fps: f64, clock: Option<f64>, error: Option<&str>) -> Value {
         json!({ "test": "raster", "fps": fps, "clock": clock, "tempMax": 70, "power": 200, "error": error })

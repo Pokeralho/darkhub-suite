@@ -1,6 +1,8 @@
-//! The menu: same sections, names and search words as the Electron edition.
+//! The menu: sections, tools and search words.
 use crate::i18n::{I18n, Lang};
-use std::sync::{OnceLock, RwLock};
+use crate::theme::P;
+use eframe::egui::Color32;
+use std::sync::{Mutex, OnceLock, RwLock};
 
 pub struct Item {
     pub id: &'static str,
@@ -10,71 +12,290 @@ pub struct Item {
 }
 pub struct Section {
     pub id: &'static str,
-    pub key: &'static str,
+    pub icon: &'static str,
     pub items: &'static [Item],
+}
+impl Section {
+    /// Short: it goes under the icon in the menu.
+    pub fn name<'a>(&self, t: &'a I18n) -> &'a str {
+        match self.id {
+            "overview" => t.tx("Início", "Home"),
+            "gaming" => t.tx("Jogos", "Games"),
+            "hardware" => t.tx("Hardware", "Hardware"),
+            "system" => t.tx("Sistema", "System"),
+            "utilities" => t.tx("Ferramentas", "Tools"),
+            _ => t.tx("Online", "Online"),
+        }
+    }
+    pub fn about<'a>(&self, t: &'a I18n) -> &'a str {
+        match self.id {
+            "gaming" => t.tx("Biblioteca, overlay e mais FPS", "Library, overlay and more FPS"),
+            "hardware" => t.tx("Sensores, drivers, discos e USB", "Sensors, drivers, drives and USB"),
+            "system" => t.tx("Windows leve, limpo e seguro", "A light, clean and safe Windows"),
+            "utilities" => t.tx("Arquivos, vídeo, imagem e texto", "Files, video, pictures and text"),
+            _ => t.tx("Rede, servidores e nossos serviços", "Network, servers and our services"),
+        }
+    }
+    pub fn tint(&self) -> Color32 {
+        match self.id {
+            "gaming" => P.violet,
+            "hardware" => P.sky,
+            "system" => P.teal,
+            "utilities" => P.peach,
+            "services" => P.rose,
+            _ => P.corona,
+        }
+    }
 }
 
 const fn i(id: &'static str, key: &'static str, icon: &'static str, words: &'static str) -> Item {
     Item { id, key, icon, words }
 }
 
-pub const SECTIONS: &[Section] = &[
-    Section { id: "overview", key: "nav.cat.overview", items: &[
+pub static SECTIONS: &[Section] = &[
+    Section { id: "overview", icon: "Home", items: &[
         i("home", "nav.home", "Home", ""),
-        i("dashboard", "nav.dashboard", "LayoutGrid", "resumo status saude health summary"),
-        i("presets", "nav.presets", "Package", "extensoes plugins tema extensions"),
-        i("realtime", "nav.realtime", "Gauge", "protecao antivirus virus prioridade regras protection rules"),
+        i("dashboard", "nav.dashboard", "Gauge", "resumo status saude health summary"),
+        i("presets", "nav.presets", "Puzzle", "extensoes plugins tema extensions"),
+    ] },
+    Section { id: "gaming", icon: "Gamepad2", items: &[
+        i("library", "nav.library", "LibraryBig", "jogos biblioteca games steam"),
+        i("overlay", "nav.overlay", "Overlay", "fps na tela contador osd counter"),
+        i("darkpacer", "nav.darkpacer", "Activity", "limitar fps cap limiter frame pacing"),
+        i("optiscaler", "nav.optiscaler", "Expand", "upscale upscaling manager fsr xess dlss dlss5 nvidia frame generation gerar quadros"),
+        i("ultra-latency", "nav.ultralatency", "Flame", "latencia timer input lag baixa latency"),
+        i("gpubench", "nav.gpubench", "Gpu", "placa de video teste graphics card stress"),
+        i("benchmark", "nav.benchmark", "Scale", "comparar fps teste compare test"),
+        i("savebackup", "nav.savebackup", "Archive", "salvar jogos progresso saves"),
+        i("dll-injector", "nav.dllinjector", "Crosshair", "injetar dll"),
+    ] },
+    Section { id: "hardware", icon: "Chip", items: &[
+        i("monitor", "nav.monitor", "Thermometer", "sensores temperatura cpu gpu ram memoria memory ventoinha hardware processos sensors temperature fan"),
+        i("driver", "nav.driver", "Board", "placa de video nvidia amd intel atualizar update chipset rede wifi audio bluetooth webcam camera backup restaurar versao antiga ddu graphics network"),
+        i("disk-rescue", "nav.diskrescue", "HardDrive", "disco saude health particao recuperar arquivos apagados formatar clonar ssd hd smart partition recover deleted files clone"),
+        i("spacesniffer", "nav.diskmap", "Treemap", "espaco em disco pastas grandes space folders"),
+        i("usb", "nav.usb", "Usb", "pendrive portas flash drive"),
+    ] },
+    Section { id: "system", icon: "AppWindow", items: &[
+        i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria telemetry debloat registro registry privacy windows defender desinstalar uninstall ponto de restauracao restore point energia power plan plano"),
+        i("cleaner", "nav.cleaner", "Eraser", "limpar lixo lixeira temporarios cache clean junk recycle bin"),
+        i("startup", "nav.startup", "Rocket", "inicializacao iniciar boot servicos services tarefas tasks"),
+        i("setuphub", "nav.setuphub", "Package", "instalar programas programs apps winget formatar install"),
+        i("security", "nav.security", "ShieldAlert", "virus antivirus firewall malware scan verificar"),
+        i("realtime", "nav.realtime", "ShieldCheck", "protecao antivirus virus prioridade regras protection rules"),
+        i("maintenance", "nav.maintenance", "Clock", "agendar limpeza automatica schedule"),
+        i("powershell", "nav.powershell", "Terminal", "terminal script comandos commands reparar repair"),
         i("darkos", "nav.darkos", "LifeBuoy", "recuperacao recovery mods"),
     ] },
-    Section { id: "gaming", key: "nav.cat.gaming", items: &[
-        i("darkpacer", "nav.darkpacer", "Activity", "limitar fps cap limiter frame pacing"),
-        i("optiscaler", "nav.optiscaler", "Cpu", "upscaling fsr xess dlss"),
-        i("dlss5", "nav.dlss5", "Sparkles", "dlss nvidia upscaling frame generation"),
-        i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria debloat registro registry privacy services"),
-        i("ultra-latency", "nav.ultralatency", "Flame", "latencia timer input lag baixa latency"),
-        i("dll-injector", "nav.dllinjector", "Crosshair", "injetar dll"),
-        i("benchmark", "nav.benchmark", "Gauge", "comparar fps teste compare test"),
-        i("gpubench", "nav.gpubench", "Gauge", "placa de video teste graphics card stress"),
-        i("overlay", "nav.overlay", "Layers", "fps na tela contador osd counter"),
-        i("savebackup", "nav.savebackup", "Archive", "salvar jogos progresso saves"),
-    ] },
-    Section { id: "diagnostics", key: "nav.cat.diagnostics", items: &[
-        i("monitor", "nav.monitor", "Monitor", "sensores temperatura cpu gpu ram ventoinha hardware processos sensors temperature fan"),
-        i("driver", "nav.driver", "MonitorCog", "placa de video nvidia amd intel atualizar update"),
-        i("networktools", "nav.networktools", "Network", "internet ping dns wifi velocidade speed ip"),
-        i("ssh", "nav.ssh", "Terminal", "servidor terminal remoto sftp server remote"),
-        i("setuphub", "nav.setuphub", "Zap", "instalar programas apps winget formatar install"),
-        i("maintenance", "nav.maintenance", "History", "agendar limpeza automatica schedule"),
-        i("usb", "nav.usb", "Usb", "pendrive portas flash drive"),
-        i("startup", "nav.startup", "Rocket", "inicializacao iniciar boot"),
-    ] },
-    Section { id: "utilities", key: "nav.cat.utilities", items: &[
-        i("spacesniffer", "nav.diskmap", "LayoutGrid", "espaco em disco pastas grandes space folders"),
-        i("disk-rescue", "nav.diskrescue", "HardDrive", "particao recuperar arquivos formatar partition recover"),
-        i("cleaner", "nav.cleaner", "Eraser", "limpar lixo temporarios cache clean junk"),
-        i("library", "nav.library", "LibraryBig", "jogos biblioteca games steam"),
-        i("security", "nav.security", "ShieldAlert", "virus malware scan verificar"),
+    Section { id: "utilities", icon: "Wrench", items: &[
+        i("converter", "nav.converter", "ArrowRightLeft", "converter imagem video audio pdf convert"),
         i("passwords", "nav.passwords", "Lock", "senhas cofre vault"),
-        i("decryption", "nav.decryption", "Fingerprint", "cifra hash base64 cipher"),
-        i("converter", "nav.converter", "FileText", "converter imagem video audio pdf convert"),
-        i("downloads", "nav.downloads", "Download", "baixar arquivos files"),
-        i("youtube", "nav.youtube", "PlaySquare", "baixar video musica mp3 playlist youtube music"),
         i("ocr", "nav.ocr", "ScanText", "texto da imagem text"),
-        i("metadata", "nav.metadata", "Image", "exif foto metadados photo"),
+        i("metadata", "nav.metadata", "Tag", "exif foto metadados photo"),
         i("texteditor", "nav.texteditor", "Edit3", "codigo bloco de notas code notes"),
-        i("summarizer", "nav.summarizer", "Sparkles", "resumir texto summary"),
+        i("summarizer", "nav.summarizer", "FileText", "resumir texto summary"),
         i("autoclicker", "nav.autoclicker", "MousePointerClick", "clique macro mouse click"),
         i("devtools", "nav.devtools", "Code", "json regex cor programador color hash base64 jwt uuid"),
-        i("powershell", "nav.powershell", "Terminal", "terminal script comandos commands"),
+        i("decryption", "nav.decryption", "Hash", "cifra hash base64 cipher"),
     ] },
-    Section { id: "services", key: "nav.cat.services", items: &[
-        i("kakugan", "nav.kakugan", "Eye", "steam farm horas cartas asf hours cards idle"),
+    Section { id: "services", icon: "Globe", items: &[
+        i("networktools", "nav.networktools", "Network", "internet ping dns wifi velocidade speed ip"),
+        i("downloads", "nav.downloads", "Download", "baixar arquivos files"),
+        i("youtube", "nav.youtube", "PlaySquare", "baixar video musica mp3 playlist youtube music"),
+        i("ssh", "nav.ssh", "Server", "servidor terminal remoto sftp server remote"),
         i("share", "nav.share", "UploadCloud", "enviar compartilhar print captura upload screenshot"),
+        i("kakugan", "nav.kakugan", "Mask", "steam farm horas cartas asf hours cards idle"),
+        i("anteiku", "nav.anteiku", "Coffee", "bot discord hospedagem hosting servidor nodejs python"),
         i("luluflix", "nav.luluflix", "Film", "filmes series movies"),
-        i("juuzou", "nav.juuzou", "Download", "baixar download torrent magnet jogos games"),
-        i("anteiku", "nav.anteiku", "Server", "bot discord hospedagem hosting servidor nodejs python"),
+        i("juuzou", "nav.juuzou", "Clips", "baixar download torrent magnet jogos games"),
     ] },
 ];
+
+/// The section a tool is in.
+pub fn section(id: &str) -> Option<&'static Section> {
+    SECTIONS.iter().find(|s| s.id == id || s.items.iter().any(|i| i.id == id))
+}
+
+/// What a tool is called everywhere: menu, tile and header. Short, so that the menu shows it whole.
+pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
+    match id {
+        "presets" => t.tx("Presets e extensões", "Presets and extensions"),
+        "darkpacer" => "DarkPacer",
+        "optiscaler" => "Upscale",
+        "ultra-latency" => "Ultra Low Latency",
+        "benchmark" => t.tx("Antes e depois", "Before and after"),
+        "dll-injector" => t.tx("Injetor de DLL", "DLL injector"),
+        "monitor" => "Monitor",
+        "driver" => t.tx("Central de drivers", "Driver center"),
+        "disk-rescue" => "Disk Studio",
+        "optimizer" => t.tx("Otimizador", "Optimizer"),
+        "cleaner" => t.tx("Limpeza", "Cleaner"),
+        "startup" => t.tx("Inicialização", "Startup"),
+        "security" => t.tx("Segurança", "Security"),
+        "realtime" => t.tx("Tempo real", "Real-time"),
+        "maintenance" => t.tx("Manutenção", "Maintenance"),
+        "powershell" => "PowerShell",
+        "converter" => t.tx("Conversor", "Converter"),
+        "passwords" => t.tx("Senhas", "Passwords"),
+        "ocr" => t.tx("Texto de imagem", "Text from pictures"),
+        "metadata" => t.tx("Metadados", "Metadata"),
+        "decryption" => t.tx("Cifras e hashes", "Ciphers and hashes"),
+        "networktools" => t.tx("Rede", "Network"),
+        "downloads" => "Downloads",
+        "youtube" => t.tx("Vídeos e músicas", "Videos and music"),
+        "ssh" => "SSH",
+        "settings" => t.tx("Opções", "Settings"),
+        _ => find(id).map(|i| t.t(i.key)).or_else(|| section(id).map(|s| s.name(t))).unwrap_or_default(),
+    }
+}
+
+/// Asked once: this text is drawn on every frame, and the answer is on the disk.
+static DARKOS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(crate::sys::is_darkos);
+
+/// What a tool is for, in a few words: its tile in the section and the line under its name.
+pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
+    match id {
+        "home" => t.tx("Tudo do seu PC, em um lugar só", "Everything about your PC, in one place"),
+        "dashboard" => t.tx("Saúde do PC, lixo, segurança e ações rápidas", "PC health, junk, security and quick actions"),
+        "presets" => t.tx("Perfis prontos e extensões", "Ready profiles and extensions"),
+        "library" => t.tx("Seus jogos de todas as lojas, com capas", "Your games from every store, with covers"),
+        "overlay" => t.tx("FPS, temperaturas e uso por cima do jogo", "FPS, temperatures and usage over the game"),
+        "darkpacer" => t.tx("Trava o FPS e deixa os quadros estáveis", "Locks the FPS and evens out the frames"),
+        "optiscaler" => t.tx("DLSS, FSR e XeSS em dia em cada jogo", "DLSS, FSR and XeSS up to date in each game"),
+        "ultra-latency" => t.tx("Prepara o Windows para o jogo e depois desfaz", "Readies Windows for the game, then undoes it"),
+        "gpubench" => t.tx("Testa a placa de vídeo com uma cena 3D", "Tests the graphics card with a 3D scene"),
+        "benchmark" => t.tx("Mede CPU, memória e disco, antes e depois", "Measures CPU, memory and disk, before and after"),
+        "savebackup" => t.tx("Cópias dos saves, de volta quando precisar", "Copies of your saves, back when you need them"),
+        "dll-injector" => t.tx("Carrega DLLs em programas seus", "Loads DLLs into your own programs"),
+        "monitor" => t.tx("Sensores ao vivo de cada peça do PC", "Live sensors of every part of the PC"),
+        "driver" => t.tx("Placa de vídeo e todos os drivers do PC", "The graphics card and every driver of the PC"),
+        "disk-rescue" => t.tx("Saúde, partições e arquivos apagados", "Health, partitions and deleted files"),
+        "spacesniffer" => t.tx("Veja em blocos o que ocupa o disco", "See in blocks what takes up the disk"),
+        "usb" => t.tx("O que está em cada porta, e regras de pendrive", "What is in each port, and flash drive rules"),
+        "optimizer" => t.tx("Ajustes do Windows, conferidos um a um", "Windows tweaks, each one checked"),
+        "cleaner" => t.tx("Acha o lixo e só apaga com o seu sim", "Finds the junk and deletes only with your yes"),
+        "startup" => t.tx("O que abre com o Windows e quanto pesa", "What opens with Windows, and how heavy it is"),
+        "setuphub" => t.tx("Instala os seus programas de uma vez", "Installs your programs in one go"),
+        "security" => t.tx("Blinda o Windows e confere links e programas", "Hardens Windows and checks links and programs"),
+        "realtime" => t.tx("Vigia arquivos novos e prioriza programas", "Watches new files and prioritises programs"),
+        "maintenance" => t.tx("Limpeza e cuidados em dia marcado", "Cleaning and care on a schedule"),
+        "darkos" if *DARKOS => t.tx("Recuperação e recursos do DarkOS", "Recovery and features of DarkOS"),
+        "darkos" => t.tx("Ajustes do DarkOS, um a um, no seu Windows", "DarkOS tweaks for your Windows, one by one"),
+        "converter" => t.tx("Imagem, vídeo, áudio, PDF e documentos", "Picture, video, audio, PDF and documents"),
+        "downloads" => t.tx("Baixa em partes e retoma de onde parou", "Downloads in parts and resumes where it stopped"),
+        "youtube" => t.tx("Vídeos, músicas e playlists", "Videos, music and playlists"),
+        "passwords" => t.tx("Cofre criptografado, com senha mestra", "An encrypted vault, with a master password"),
+        "ocr" => t.tx("Tira o texto de imagens e da tela", "Takes the text out of pictures and the screen"),
+        "metadata" => t.tx("Dados escondidos de fotos, músicas, PDF e Office", "Hidden data in photos, music, PDF and Office"),
+        "texteditor" => t.tx("Código e notas, em abas", "Code and notes, in tabs"),
+        "summarizer" => t.tx("Resume textos longos no próprio PC", "Sums up long texts on the PC itself"),
+        "autoclicker" => t.tx("Cliques e macros no seu ritmo", "Clicks and macros at your pace"),
+        "devtools" => t.tx("JSON, regex, JWT, cores, hashes e mais", "JSON, regex, JWT, colours, hashes and more"),
+        "decryption" => t.tx("Cifras, hashes e codificações", "Ciphers, hashes and encodings"),
+        "powershell" => t.tx("Relatórios, scripts e reparos prontos", "Ready reports, scripts and repairs"),
+        "networktools" => t.tx("Ping, DNS, velocidade e rota da internet", "Ping, DNS, speed and route of the internet"),
+        "ssh" => t.tx("Terminal e arquivos dos seus servidores", "Terminal and files of your servers"),
+        "share" => t.tx("Envie arquivos e capturas por link", "Send files and captures with a link"),
+        "kakugan" => t.tx("Horas e cartas da Steam, no automático", "Steam hours and cards, by themselves"),
+        "anteiku" => t.tx("Seu bot do Discord no ar 24 horas por dia", "Your Discord bot online around the clock"),
+        "luluflix" => t.tx("Filmes e séries", "Movies and series"),
+        "juuzou" => t.tx("Busca torrents de jogos e programas", "Finds torrents of games and programs"),
+        "settings" => t.tx("Idioma, início com o Windows e atualizações", "Language, start with Windows and updates"),
+        _ => section(id).filter(|s| s.id == id).map_or("", |s| s.about(t)),
+    }
+}
+
+/// Opens another page, there on `tab` (a name that its `open_tab` knows).
+pub fn go_to(cx: &mut crate::Cx, page: &'static str, tab: &str) {
+    *TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some((page, tab.into()));
+    *cx.go = Some(page);
+}
+/// The same from any thread, with no page at hand (a notification, a shortcut, a window over a game): DarkHub comes to
+/// the front there.
+pub fn call(page: &'static str, tab: &str) {
+    *CALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some((page, tab.into()));
+    if let Some(f) = ON_CALL.get() {
+        f();
+    }
+}
+/// Set by the app: shows the window.
+pub static ON_CALL: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static CALLED: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
+/// The page that was called, once; its tab waits for it.
+pub fn called() -> Option<&'static str> {
+    let (page, tab) = CALLED.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    *TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some((page, tab));
+    Some(page)
+}
+/// The tab that waits for this page, once.
+pub fn take_tab(page: &str) -> Option<String> {
+    TAB.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|x| x.0 == page).map(|x| x.1)
+}
+static TAB: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
+
+type Switches = Vec<(&'static str, bool)>;
+/// What the pages keep working in the background, as the app saw it in this frame, and what was asked of them.
+static SWITCHES: Mutex<(Switches, Switches)> = Mutex::new((vec![], vec![]));
+/// The switch of what another page keeps working (`Page::background`). None: it has none.
+pub fn switch(page: &str) -> Option<bool> {
+    SWITCHES.lock().unwrap_or_else(|e| e.into_inner()).0.iter().find(|s| s.0 == page).map(|s| s.1)
+}
+/// Turns it on or off, as on its own page.
+pub fn set_switch(page: &'static str, on: bool) {
+    SWITCHES.lock().unwrap_or_else(|e| e.into_inner()).1.push((page, on));
+}
+/// For the app, once per frame: says how they are and takes what was asked.
+pub fn switches(now: Switches) -> Switches {
+    let mut s = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+    s.0 = now;
+    std::mem::take(&mut s.1)
+}
+
+/// Something that asks for the user, posted by any area at any time. The home page shows it; a click opens `page` on `tab`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Note {
+    /// One of each: posting it again replaces the text.
+    pub id: &'static str,
+    pub icon: &'static str,
+    /// Portuguese and English.
+    pub text: [String; 2],
+    pub page: &'static str,
+    pub tab: String,
+    /// Urgent: red instead of amber.
+    pub bad: bool,
+}
+impl Note {
+    pub fn text(&self, t: &I18n) -> &str {
+        &self.text[usize::from(t.lang == Lang::En)]
+    }
+}
+static NOTES: RwLock<Vec<Note>> = RwLock::new(vec![]);
+pub fn note(n: Note) {
+    let mut l = NOTES.write().unwrap_or_else(|e| e.into_inner());
+    match l.iter_mut().find(|x| x.id == n.id) {
+        Some(x) => *x = n,
+        None => l.push(n),
+    }
+}
+/// It was solved, or the user said that it is fine.
+pub fn unnote(id: &str) {
+    NOTES.write().unwrap_or_else(|e| e.into_inner()).retain(|x| x.id != id);
+}
+/// The urgent ones first.
+pub fn notes() -> Vec<Note> {
+    let mut l = NOTES.read().unwrap_or_else(|e| e.into_inner()).clone();
+    l.sort_by_key(|n| !n.bad);
+    l
+}
+/// All that asks for the user, as the home page counts it: the notes, full drives and what the tiles of the tools say. The app
+/// leaves it here for the dashboard, so that the two pages never disagree.
+static ASKS: Mutex<Vec<Note>> = Mutex::new(vec![]);
+pub fn asks() -> Vec<Note> {
+    ASKS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+pub fn set_asks(l: Vec<Note>) {
+    *ASKS.lock().unwrap_or_else(|e| e.into_inner()) = l;
+}
 
 /// At the foot of the menu, outside the sections; the search finds it too.
 pub const SETTINGS: Item = i("settings", "nav.settings", "Settings", "idioma lingua traducao iniciar com o windows inicializacao bandeja atualizar atualizacao versao administrador pasta de dados language translation startup tray update version administrator data folder");
@@ -125,6 +346,7 @@ pub fn host(id: &'static str) -> &'static str {
 }
 /// The id of a tool or of an extension screen that is in the menu.
 pub fn id(name: &str) -> Option<&'static str> {
+    let name = if name == "dlss5" { "optiscaler" } else { name }; // a page of its own until 1.0.0-alpha.1
     find(name).map(|i| i.id).or_else(|| EXTRA.read().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.id == name).map(|x| x.id))
 }
 
@@ -154,10 +376,38 @@ pub fn plain(s: &str) -> String {
     }).collect()
 }
 
-/// Every word of the query appears in the name, the section or the related words.
-pub fn matches(query: &str, label: &str, section: &str, item: &Item) -> bool {
-    let hay = plain(&format!("{label} {section} {} {}", item.id, item.words));
-    plain(query).split_whitespace().all(|w| hay.contains(w))
+/// The tools that answer to what was typed, the best one first; the settings are among them. The beginning of a word
+/// wins over its middle ("ram" is not in "ferramentas"), and one wrong letter is forgiven when nothing else fits.
+pub fn find_tools(t: &I18n, query: &str) -> Vec<&'static str> {
+    let query = plain(query);
+    let typed: Vec<&str> = query.split_whitespace().collect();
+    if typed.is_empty() {
+        return vec![];
+    }
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).map(String::from).collect::<Vec<_>>();
+    let mut l: Vec<(u8, &'static str)> = SECTIONS.iter().flat_map(|s| s.items.iter().map(move |i| (s.name(t), i))).chain([("", &SETTINGS)]).filter_map(|(section, i)| {
+        let own = plain(&format!("{} {}", name(t, i.id), t.t(i.key))); // the longer name it had is still found
+        let all = plain(&format!("{own} {section} {} {}", i.id, i.words));
+        let (mine, any) = (words(&own), words(&all));
+        let starts = |l: &[String], w: &str| l.iter().any(|k| k.starts_with(w));
+        let rank = [typed.iter().all(|w| starts(&mine, w)), typed.iter().all(|w| starts(&any, w)), typed.iter().all(|w| all.contains(w)), typed.iter().all(|w| starts(&any, w) || any.iter().any(|k| one_off(k, w)))];
+        Some((rank.iter().position(|x| *x)? as u8, i.id))
+    }).collect();
+    l.sort_by_key(|x| x.0);
+    let good = l.first().map_or(0, |x| x.0.max(1));
+    l.into_iter().filter(|x| x.0 <= good).map(|x| x.1).collect()
+}
+/// `word` begins with what was typed but for one letter that is wrong, missing, too many or in the place of the next.
+fn one_off(word: &str, typed: &str) -> bool {
+    let (k, w): (Vec<char>, Vec<char>) = (word.chars().collect(), typed.chars().collect());
+    if w.len() < 5 {
+        return false; // too short: anything would do
+    }
+    (w.len() - 1..=w.len() + 1).filter_map(|n| k.get(..n)).any(|k| {
+        let same = k.iter().zip(&w).take_while(|(a, b)| a == b).count();
+        let (k, w) = (&k[same..], &w[same..]);
+        k.get(1..) == w.get(1..) || k.get(1..) == Some(w) || Some(k) == w.get(1..) || matches!((k, w), ([a, b, x @ ..], [c, d, y @ ..]) if (a, b) == (d, c) && x == y)
+    })
 }
 
 #[cfg(test)]
@@ -166,14 +416,41 @@ mod tests {
     use crate::i18n::{I18n, Lang};
     #[test]
     fn names_and_icons_exist() {
-        let t = I18n::new(Lang::Pt);
-        for s in SECTIONS {
-            assert_ne!(t.t(s.key), s.key);
-            for i in s.items {
-                assert_ne!(t.t(i.key), i.key, "{}", i.id);
-                assert!(crate::ui::has_icon(i.icon), "{}", i.icon);
+        let mut icons = std::collections::HashSet::new();
+        for t in [I18n::new(Lang::Pt), I18n::new(Lang::En)] {
+            icons.clear();
+            for s in SECTIONS {
+                assert!(crate::ui::has_icon(s.icon), "{}", s.icon);
+                assert!(s.items.len() <= 10, "{} is long", s.id);
+                for i in s.items {
+                    assert_ne!(t.t(i.key), i.key, "{}", i.id);
+                    assert!((2..=22).contains(&name(&t, i.id).chars().count()), "{}", i.id);
+                    assert!(crate::ui::has_icon(i.icon), "{}", i.icon);
+                    assert!(icons.insert(i.icon), "{} is on two tools", i.icon);
+                    assert!((5..=48).contains(&about(&t, i.id).chars().count()), "{}", i.id);
+                    assert!(std::ptr::eq(section(i.id).unwrap(), s), "{} is in two places", i.id);
+                }
             }
         }
+    }
+    #[test]
+    fn notes_are_replaced_and_the_urgent_ones_come_first() {
+        let n = |id, bad, text: &str| Note { id, icon: "Bell", text: [text.into(), text.into()], page: "driver", tab: String::new(), bad };
+        note(n("test-a", false, "1"));
+        note(n("test-b", true, "2"));
+        note(n("test-a", false, "3"));
+        let l: Vec<_> = notes().into_iter().filter(|n| n.id.starts_with("test-")).map(|n| (n.id, n.text[0].clone())).collect();
+        assert_eq!(l, [("test-b", "2".to_string()), ("test-a", "3".to_string())]);
+        unnote("test-a");
+        unnote("test-b");
+        assert!(!notes().iter().any(|n| n.id.starts_with("test-")));
+    }
+    #[test]
+    fn a_tab_waits_only_for_its_page() {
+        *TAB.lock().unwrap() = Some(("monitor", "gpu".into()));
+        assert_eq!((take_tab("monitor").as_deref(), take_tab("monitor")), (Some("gpu"), None));
+        *TAB.lock().unwrap() = Some(("monitor", "gpu".into()));
+        assert_eq!((take_tab("driver"), take_tab("monitor")), (None, None));
     }
     #[test]
     fn extensions_in_the_menu() {
@@ -186,8 +463,21 @@ mod tests {
     }
     #[test]
     fn search_ignores_accents() {
-        assert!(matches("espaço disco", "Mapa de disco", "Utilitários", find("spacesniffer").unwrap()));
-        assert!(matches("tradução", "Configurações", "", &SETTINGS) && matches("tray", "Settings", "", &SETTINGS));
-        assert!(!matches("xyz", "Mapa de disco", "", find("spacesniffer").unwrap()));
+        let t = I18n::new(Lang::Pt);
+        let found = |q, id| find_tools(&t, q).contains(&id);
+        assert!(found("espaço disco", "spacesniffer") && !found("xyz", "spacesniffer") && find_tools(&t, " ").is_empty());
+        assert!(found("cofre", "passwords") && found("senhas", "passwords"), "the name it had is still found");
+        assert!(found("disco", "disk-rescue") && found("lixeira", "cleaner") && found("antivirus", "security"), "what people call it");
+        assert!(found("tradução", "settings") && found("configuracoes", "settings"));
+    }
+    #[test]
+    fn enter_opens_what_was_meant() {
+        let first = |lang, q| find_tools(&I18n::new(lang), q).first().copied();
+        for (q, id) in [("ram", "monitor"), ("ip", "networktools"), ("tema", "presets"), ("pacer", "darkpacer"), ("disco", "spacesniffer"), ("defender", "optimizer"), ("memória", "monitor"), ("desinstalar", "optimizer"), ("ponto de restauração", "optimizer"), ("arquivos apagados", "disk-rescue"), ("otmizador", "optimizer"), ("limpesa", "cleaner"), ("dirver", "driver"), ("bibliotecaa", "library")] {
+            assert_eq!(first(Lang::Pt, q), Some(id), "{q}");
+        }
+        for (q, id) in [("ram", "monitor"), ("script", "powershell"), ("uninstall", "optimizer"), ("restore point", "optimizer"), ("power plan", "optimizer"), ("deleted files", "disk-rescue"), ("optmizer", "optimizer"), ("lib", "library")] {
+            assert_eq!(first(Lang::En, q), Some(id), "{q}");
+        }
     }
 }

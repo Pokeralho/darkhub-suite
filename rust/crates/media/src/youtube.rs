@@ -1,114 +1,199 @@
-use dh_core::Cx;
+//! Videos and music from a link: a large field that searches by itself, the quality as tiles, and a queue that goes on alone.
+use crate::converter::{option, thumb};
 use crate::ytlogin::{self, Login};
 use crate::ytdlp::{self, AUDIO, BROWSERS, CLIENTS, CONTAINERS, Done, Fail, Info, Options, Progress, SPONSOR};
-use dh_core::theme::{self, P};
-use dh_core::ui::{self, Job};
-use eframe::egui::{self, RichText, Ui};
+use dh_core::{Cx, i18n::I18n, proc, settings, sys, theme::{self, P}, ui::{self, Ask, Job}, work::Stream};
+use eframe::egui::{self, Color32, ColorImage, Context, FontId, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+enum How {
+    Waiting,
+    Running,
+    Done(Done),
+    Failed(Fail),
+}
+/// One download of the list, with the choices as they were when it was asked for.
+struct Task {
+    id: u32,
+    url: String,
+    title: String,
+    /// What it will be: "1080p · MP4".
+    what: String,
+    picture: Option<TextureHandle>,
+    o: Options,
+    how: How,
+}
+/// What the thread of the downloads and the screen share: the queue goes on with another page on the screen or none.
+#[derive(Default)]
+struct Line {
+    waiting: Mutex<VecDeque<(u32, String, Options)>>,
+    /// The one being downloaded (0: none), and what stops it.
+    now: Mutex<(u32, Arc<AtomicBool>)>,
+    progress: Mutex<Progress>,
+}
+impl Line {
+    fn stop(&self, id: u32) {
+        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        if now.0 == id {
+            now.1.store(true, Relaxed);
+        }
+    }
+    fn stopping(&self, id: u32) -> bool {
+        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        now.0 == id && now.1.load(Relaxed)
+    }
+}
+/// The analysed address: that is what gets downloaded, even if the field changes afterwards.
+struct Found {
+    url: String,
+    info: Info,
+    picture: Option<TextureHandle>,
+}
+/// What this PC has: the login, the engine, ffmpeg and Node.
+struct Tools {
+    signed: bool,
+    engine: bool,
+    ffmpeg: bool,
+    node: bool,
+}
 
 pub struct Page {
     url: String,
+    /// Search as soon as the page is drawn: a link was pasted or came from another page.
+    now: bool,
+    focused: bool,
     o: Options,
     /// The choices as they are on the disk.
     saved: Option<Options>,
     /// An error that a login may solve opens that section once.
     login: bool,
-    /// The analysed address: that is what gets downloaded, even if the field changes afterwards.
-    info: Option<(String, Info)>,
-    look: Job<Result<Info, Fail>>,
+    found: Option<Found>,
+    look: Job<Result<(Info, Option<ColorImage>), Fail>>,
     looking: String,
-    /// The first search also downloads yt-dlp.
-    installing: bool,
-    down: Job<Result<Done, Fail>>,
-    cancel: Arc<AtomicBool>,
-    progress: Arc<Mutex<Progress>>,
-    done: Option<Done>,
+    cancel_look: Arc<AtomicBool>,
     error: Option<Fail>,
+    tasks: Vec<Task>,
+    last: u32,
+    /// Which one began, and later how it ended.
+    down: Stream<(u32, Option<Result<Done, Fail>>)>,
+    line: Arc<Line>,
     /// The risk of signing in is on screen.
     ask: bool,
+    ask_dir: Ask<PathBuf>,
+    ask_cookies: Ask<PathBuf>,
     sign: Option<Login>,
-    signed: bool,
+    has: Option<Tools>,
+    has_job: Job<Tools>,
     engine: Option<String>,
     engine_job: Job<Result<Option<String>, Fail>>,
 }
-
 impl Default for Page {
     fn default() -> Self {
-        Self {
-            url: String::new(),
-            o: Options::default(),
-            saved: None,
-            login: false,
-            info: None,
-            look: Job::default(),
-            looking: String::new(),
-            installing: false,
-            down: Job::default(),
-            cancel: Arc::default(),
-            progress: Arc::default(),
-            done: None,
-            error: None,
-            ask: false,
-            sign: None,
-            signed: false,
-            engine: None,
-            engine_job: Job::default(),
-        }
+        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
     }
 }
 
 fn tools() -> PathBuf {
-    dh_core::settings::data_dir().join("tools")
+    settings::data_dir().join("tools")
 }
-
 fn clock(s: f64) -> String {
     let s = s as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
+/// A whole address that came in at once, and not letter by letter.
+fn pasted(before: usize, now: &str) -> bool {
+    now.len() > before + 8 && now.trim().starts_with("http") && ytdlp::clean_url(now).is_some_and(|u| u.split("://").nth(1).is_some_and(|r| r.split_once('/').is_some_and(|x| !x.1.is_empty())))
+}
+fn says(t: &I18n, f: &Fail) -> String {
+    if f.code == "folder" {
+        return t.tx("Não foi possível gravar nesta pasta. Escolha outra e tente de novo.", "It was not possible to write in this folder. Choose another and try again.").into();
+    }
+    let (k, h) = (format!("youtube.err.{}", f.code), format!("youtube.errHint.{}", f.code));
+    let hint = if t.t(&h) == h { "" } else { t.t(&h) };
+    format!("{} {hint}", t.t(&k)).trim().into()
+}
+/// The large cards: icon, name, line, short name, only sound, height or format.
+fn ideas(t: &I18n) -> [(&'static str, &str, &str, &'static str, bool, u32); 6] {
+    [
+        ("Trophy", t.tx("Melhor qualidade", "Best quality"), t.tx("A maior que o vídeo tiver", "The largest the video has"), "MAX", false, 0),
+        ("Monitor", "4K", t.tx("Para telas grandes", "For large screens"), "2160p", false, 2160),
+        ("PlayCircle", "Full HD", t.tx("Boa em qualquer tela", "Good on any screen"), "1080p", false, 1080),
+        ("Zap", t.tx("Leve", "Light"), t.tx("Baixa rápido, ocupa pouco", "Quick, takes little space"), "720p", false, 720),
+        ("Music", t.tx("Só o som", "Only the sound"), t.tx("Toca em qualquer aparelho", "Plays on any device"), "MP3", true, 0),
+        ("Headphones", t.tx("Som original", "Original sound"), t.tx("Como o site guarda", "As the site keeps it"), "OPUS", true, 0),
+    ]
+}
+fn names(o: &Options) -> String {
+    let q = if o.audio { o.sound.to_uppercase() } else if !o.format.is_empty() { o.format.clone() } else if o.height == 0 { "MAX".into() } else { format!("{}p", o.height) };
+    if o.audio { q } else { format!("{q} · {}", o.container.to_uppercase()) }
+}
+fn pills(ui: &mut Ui, now: &mut String, list: &[(&str, &str)]) {
+    // the control of a line is laid out from the right
+    for (v, name) in list.iter().rev() {
+        ui::choice(ui, now, (*v).into(), *name);
+    }
+}
+fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str, width: f32) {
+    let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width).margin(6));
+    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
+}
 
-fn more(ui: &mut Ui, t: &dh_core::i18n::I18n, o: &mut Options, info: &Info) {
-    let field = |ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f32| {
-        let l = ui.label(label);
-        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width).margin(6)).labelled_by(l.id)
-    };
-    if !o.audio {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(t.t("ytx.codec"));
-            for c in ["best", "h264", "av1"] {
-                ui.add_enabled_ui(!(c == "h264" && o.container == "webm"), |ui| dh_core::ui::choice(ui, &mut o.codec, c.into(), t.t(&format!("ytx.codec.{c}"))));
-            }
+/// Everything that is rarely changed.
+fn more(ui: &mut Ui, t: &I18n, o: &mut Options, info: Option<&Info>) {
+    let switch = |ui: &mut Ui, icon, name: &str, help: &str, on: &mut bool| drop(ui::setting(ui, icon, name, help, |ui| ui::switch(ui, on, name)));
+    if o.audio {
+        let note = match o.sound.as_str() { "mp3" => "youtube.mp3Note", "flac" | "wav" => "youtube.losslessNote", _ => "youtube.nativeNote" };
+        ui::setting(ui, "Music", t.tx("Formato do som", "Sound format"), t.t(note), |ui| for x in AUDIO.into_iter().rev() { ui::choice(ui, &mut o.sound, x.into(), x.to_uppercase()); });
+    } else {
+        ui::setting(ui, "Expand", t.tx("Resolução", "Resolution"), t.t("youtube.videoNote"), |ui| {
+            let name = |v: u32| if v == 0 { t.tx("Melhor", "Best").to_string() } else { format!("{v}p") };
+            ui.add_enabled_ui(o.format.is_empty(), |ui| ui::combo("yt-res").selected_text(name(o.height)).show_ui(ui, |ui| {
+                for v in [0, 2160, 1440, 1080, 720, 480] {
+                    ui::choice(ui, &mut o.height, v, name(v));
+                }
+            }));
         });
-        if !info.formats.is_empty() {
-            ui.horizontal(|ui| {
-                let l = ui.label(t.t("youtube.customFormatOption"));
+        ui::setting(ui, "Film", t.tx("Tipo de arquivo", "Kind of file"), "", |ui| for c in CONTAINERS.into_iter().rev() { ui::choice(ui, &mut o.container, c.into(), c.to_uppercase()); });
+        ui::setting(ui, "Cpu", t.t("ytx.codec"), "", |ui| for c in ["av1", "h264", "best"] {
+            ui.add_enabled_ui(!(c == "h264" && o.container == "webm"), |ui| ui::choice(ui, &mut o.codec, c.into(), t.t(&format!("ytx.codec.{c}"))));
+        });
+        if let Some(info) = info.filter(|i| !i.formats.is_empty()) {
+            ui::setting(ui, "Sliders", t.t("youtube.customFormatOption"), "", |ui| {
                 let name = |f: &ytdlp::Format| if f.bytes > 0.0 { format!("{} · {} · {}", f.id, f.text, t.bytes(f.bytes)) } else { format!("{} · {}", f.id, f.text) };
                 let now = info.formats.iter().find(|f| f.id == o.format).map_or_else(|| t.t("youtube.browserDisabled").to_string(), name);
-                dh_core::ui::combo("yt-format").selected_text(now).width(330.0).show_ui(ui, |ui| {
-                    dh_core::ui::choice(ui, &mut o.format, String::new(), t.t("youtube.browserDisabled"));
+                ui::combo("yt-format").selected_text(now).width(300.0).show_ui(ui, |ui| {
+                    ui::choice(ui, &mut o.format, String::new(), t.t("youtube.browserDisabled"));
                     for f in &info.formats {
-                        dh_core::ui::choice(ui, &mut o.format, f.id.clone(), name(f));
+                        ui::choice(ui, &mut o.format, f.id.clone(), name(f));
                     }
-                }).response.labelled_by(l.id);
+                });
             });
         }
-        ui.add_enabled_ui(o.subtitles, |ui| ui.horizontal(|ui| {
-            dh_core::ui::check(ui, &mut o.auto_subtitles, t.t("ytx.autoSubs"));
-            field(ui, t.t("ytx.subLangsHelp"), &mut o.languages, "pt.*,en.*", 130.0);
-        }));
-    }
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t.t("ytx.chapters"));
-        for (v, k) in [("", "ytx.chapters.none"), ("embed", "ytx.chapters.embed"), ("split", "ytx.chapters.split")] {
-            dh_core::ui::choice(ui, &mut o.chapters, v.into(), t.t(k));
+        if o.subtitles {
+            switch(ui, "Languages", t.t("ytx.autoSubs"), "", &mut o.auto_subtitles);
+            ui::setting(ui, "Type", t.tx("Idiomas das legendas", "Languages of the subtitles"), "", |ui| field(ui, t.t("ytx.subLangsHelp"), &mut o.languages, "pt.*,en.*", 150.0));
         }
+    }
+    if info.is_some_and(|i| !i.playlist) {
+        ui::setting(ui, "Target", t.t("ytx.trim"), t.tx("Do minuto ao minuto, como 1:30 e 2:45", "From minute to minute, such as 1:30 and 2:45"), |ui| {
+            field(ui, t.t("ytx.trimEnd"), &mut o.to, t.t("ytx.trimEndPh"), 60.0);
+            ui.label("→");
+            field(ui, t.t("ytx.trimStart"), &mut o.from, "0:00", 60.0);
+        });
+    }
+    ui::setting(ui, "List", t.t("ytx.chapters"), "", |ui| pills(ui, &mut o.chapters, &[("", t.t("ytx.chapters.none")), ("embed", t.t("ytx.chapters.embed")), ("split", t.t("ytx.chapters.split"))]));
+    ui::setting(ui, "Eraser", "SponsorBlock", t.tx("Partes que outras pessoas marcaram", "Parts that other people marked"), |ui| if !o.sponsor.is_empty() {
+        ui::choice(ui, &mut o.sponsor_mark, true, t.t("ytx.sb.mark"));
+        ui::choice(ui, &mut o.sponsor_mark, false, t.t("ytx.sb.remove"));
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label("SponsorBlock");
         for c in SPONSOR {
             let mut on = o.sponsor.iter().any(|x| x == c);
-            if dh_core::ui::check(ui, &mut on, t.t(&format!("ytx.sb.{c}"))).changed() {
+            if ui::check(ui, &mut on, t.t(&format!("ytx.sb.{c}"))).changed() {
                 o.sponsor.retain(|x| x != c);
                 if on {
                     o.sponsor.push(c.into());
@@ -116,55 +201,40 @@ fn more(ui: &mut Ui, t: &dh_core::i18n::I18n, o: &mut Options, info: &Info) {
             }
         }
     });
-    if !o.sponsor.is_empty() {
-        ui.horizontal(|ui| {
-            dh_core::ui::radio(ui, &mut o.sponsor_mark, false, t.t("ytx.sb.remove"));
-            dh_core::ui::radio(ui, &mut o.sponsor_mark, true, t.t("ytx.sb.mark"));
-        });
-    }
-    if !info.playlist {
-        ui.horizontal(|ui| {
-            ui.label(t.t("ytx.trim"));
-            field(ui, t.t("ytx.trimStart"), &mut o.from, "0:00", 60.0);
-            field(ui, t.t("ytx.trimEnd"), &mut o.to, t.t("ytx.trimEndPh"), 60.0);
-        });
-    }
-    ui.horizontal(|ui| {
-        field(ui, t.t("ytx.rate"), &mut o.rate, t.t("ytx.ratePh"), 80.0).on_hover_text(t.t("ytx.rateHelp"));
-        ui::help(ui, t.t("ytx.rateHelp"));
-    });
-    ui.horizontal_wrapped(|ui| {
-        dh_core::ui::check(ui, &mut o.skip_done, t.t("ytx.skip")).on_hover_text(t.t("ytx.skipHelp"));
-        dh_core::ui::check(ui, &mut o.cover_file, t.t("ytx.thumbFile"));
-        dh_core::ui::check(ui, &mut o.description, t.t("ytx.desc"));
-    });
+    ui::setting(ui, "Gauge", t.t("ytx.rate"), t.t("ytx.rateHelp"), |ui| field(ui, t.t("ytx.rate"), &mut o.rate, t.t("ytx.ratePh"), 90.0));
+    switch(ui, "CheckCheck", t.t("ytx.skip"), t.t("ytx.skipHelp"), &mut o.skip_done);
+    switch(ui, "FileImage", t.t("ytx.thumbFile"), "", &mut o.cover_file);
+    switch(ui, "FileText", t.t("ytx.desc"), "", &mut o.description);
 }
 
 impl Page {
     /// Google's page in place of the downloader.
-    fn signing(&mut self, ui: &mut Ui, t: &dh_core::i18n::I18n) {
+    fn signing(&mut self, ui: &mut Ui, t: &I18n) {
         let Some(l) = &mut self.sign else { return };
         let mut close = false;
         ui.horizontal(|ui| {
-            close = ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked();
+            close = ui::act(ui, "ArrowLeft", t.tx("Voltar", "Back"), true).clicked();
             if l.web.loading() {
-                dh_core::ui::spinner(ui);
+                ui::spinner(ui);
             }
             ui::icon(ui, "Lock", 14.0, P.muted);
             ui.label(RichText::new(l.site()).font(theme::mono(12.0)).color(P.soft));
         });
         if let Some(e) = l.web.failed() {
             ui::notice(ui, P.bad, &e);
-            if ui::primary(ui, t.t("common.retry"), true).clicked() {
+            if ui::go(ui, "RefreshCw", t.t("common.retry"), true).clicked() {
                 l.web.reload();
             }
         }
-        let size = egui::vec2(ui.available_width(), (ui.clip_rect().bottom() - ui.cursor().top() - 24.0).max(320.0));
-        let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let size = vec2(ui.available_width(), (ui.clip_rect().bottom() - ui.cursor().top() - 24.0).max(320.0));
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
         l.web.place(ui.ctx(), r);
         match l.done(ui.ctx(), &tools()) {
             Ok(true) => {
-                (self.signed, close) = (true, true);
+                if let Some(h) = &mut self.has {
+                    h.signed = true;
+                }
+                close = true;
                 (self.o.cookies_browser, self.o.cookies_file) = (None, None);
             }
             Ok(false) => {}
@@ -177,163 +247,165 @@ impl Page {
             self.sign = None;
         }
     }
-}
 
-impl dh_core::Page for Page {
-    fn start(&mut self, _: &egui::Context) {
-        ytlogin::sweep(&tools());
-    }
-    /// Google's page is a window of its own: it would stay on top of the other pages.
-    fn hidden(&mut self, _: &mut Cx) {
-        self.sign = None;
-    }
-    fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let t = cx.t;
-        ui::title(ui, t.t("nav.youtube"), t.t("youtube.subtitle"));
-        if self.saved.is_none() {
-            self.o = dh_core::settings::load("youtube");
-            self.saved = Some(self.o.clone());
-            ytlogin::sweep(&tools());
-            self.signed = ytlogin::signed(&tools());
+    fn search(&mut self, ctx: &Context) {
+        (self.error, self.found) = (None, None);
+        match ytdlp::clean_url(&self.url) {
+            None => self.error = Some(Fail { code: "bad-url", detail: String::new() }),
+            Some(u) => {
+                self.looking = u.clone();
+                self.cancel_look = Arc::default();
+                let (o, c) = (self.o.clone(), self.cancel_look.clone());
+                self.look.start(ctx, move || {
+                    let mut i = ytdlp::lookup(&tools(), &u, &o, &c)?;
+                    let p = i.picture.take().and_then(|b| image::load_from_memory(&b).ok()).map(|p| p.to_rgba8());
+                    Ok((i, p.map(|p| ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], &p))))
+                });
+            }
         }
-        if self.sign.is_some() {
-            return self.signing(ui, t);
+    }
+    fn add(&mut self) {
+        let Some(f) = self.found.take() else { return };
+        self.last += 1;
+        self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((self.last, f.url.clone(), self.o.clone()));
+        self.tasks.push(Task { id: self.last, url: f.url, title: f.info.title, what: names(&self.o), picture: f.picture, o: self.o.clone(), how: How::Waiting });
+        self.url.clear();
+        self.focused = false;
+    }
+    /// Starts the thread that downloads the whole list, one after the other, when there is something and it is not at it.
+    fn next(&mut self, ctx: &Context) {
+        if self.down.running() || self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return;
         }
+        let line = self.line.clone();
+        self.down.start(ctx, move |out| {
+            let _busy = proc::Busy::new("o download de vídeos", "the video download");
+            loop {
+                let (id, u, o, cancel) = {
+                    // the two locks together: what left the queue can already be stopped
+                    let mut now = line.now.lock().unwrap_or_else(|e| e.into_inner());
+                    *now = Default::default();
+                    let Some((id, u, o)) = line.waiting.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
+                    now.0 = id;
+                    (id, u, o, now.1.clone())
+                };
+                *line.progress.lock().unwrap_or_else(|e| e.into_inner()) = Progress::default();
+                out.send((id, None));
+                out.send((id, Some(ytdlp::download(&tools(), &u, &o, &cancel, &line.progress))));
+            }
+        });
+    }
+    fn answers(&mut self, ctx: &Context) {
+        let broke = || Fail { code: "unknown", detail: String::new() };
         if let Some(r) = self.look.poll() {
-            match r {
-                Ok(Ok(i)) => {
+            match r.unwrap_or_else(|()| Err(broke())) {
+                Ok((i, picture)) => {
+                    if let Some(h) = &mut self.has {
+                        h.engine = true;
+                    }
                     self.o.playlist = i.playlist && !ytdlp::one_video(&self.looking);
-                    self.o.items.clear();
-                    self.o.from.clear();
-                    self.o.to.clear();
-                    self.o.format.clear();
-                    self.info = Some((std::mem::take(&mut self.looking), i));
+                    [&mut self.o.items, &mut self.o.from, &mut self.o.to, &mut self.o.format].into_iter().for_each(String::clear);
+                    self.found = Some(Found { url: std::mem::take(&mut self.looking), info: i, picture: picture.map(|p| ctx.load_texture("yt-found", p, Default::default())) });
                 }
-                Ok(Err(f)) => self.error = Some(f),
-                Err(()) => self.error = Some(Fail { code: "unknown", detail: String::new() }),
+                Err(f) => self.error = Some(f),
             }
         }
-        if let Some(r) = self.down.poll() {
-            match r {
-                Ok(Ok(d)) => self.done = Some(d),
-                Ok(Err(f)) => self.error = Some(f),
-                Err(()) => self.error = Some(Fail { code: "unknown", detail: String::new() }),
+        for (id, r) in self.down.poll() {
+            if let Some(Err(f)) = &r {
+                self.login |= wants_login(f);
             }
+            if let Some(k) = self.tasks.iter_mut().find(|k| k.id == id) {
+                k.how = r.map_or(How::Running, |r| r.map_or_else(How::Failed, How::Done));
+            }
+        }
+        if !self.down.running() && self.down.died() {
+            *self.line.now.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            self.tasks.iter_mut().filter(|k| matches!(k.how, How::Running)).for_each(|k| k.how = How::Failed(broke()));
         }
         if let Some(r) = self.engine_job.poll() {
-            match r {
-                Ok(Ok(v)) => self.engine = v,
-                Ok(Err(f)) => self.error = Some(f),
-                Err(()) => {}
+            match r.unwrap_or_else(|()| Err(broke())) {
+                Ok(v) => self.engine = v,
+                Err(f) => self.error = Some(f),
             }
+        }
+        if let Some(Ok(h)) = self.has_job.poll() {
+            self.has = Some(h);
+        }
+        if let Some(d) = self.ask_dir.poll() {
+            self.o.dir = d;
+        }
+        if let Some(f) = self.ask_cookies.poll() {
+            self.o.cookies_file = Some(f);
         }
         if let Some(f) = &self.error {
-            self.login |= ["bot", "age", "private", "cookies-browser", "cookies-missing"].contains(&f.code);
+            self.login |= wants_login(f);
         }
-        let busy = self.look.running() || self.down.running();
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 116.0;
-            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.url).hint_text(t.t("youtube.placeholder")).desired_width(w).margin(9));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let main = self.info.is_none();
-            let text = t.t(if self.look.running() { "youtube.analyzing" } else { "youtube.search" });
-            let can = !busy && !self.url.trim().is_empty();
-            if self.look.running() {
-                let stopping = self.cancel.load(Relaxed);
-                if ui::button(ui, t.t(if stopping { "conv.cancelling" } else { "common.cancel" }), !stopping).clicked() {
-                    self.cancel.store(true, Relaxed);
+    }
+
+    /// The field, which is the page while there is nothing else.
+    fn link(&mut self, ui: &mut Ui, t: &I18n) {
+        let ctx = ui.ctx().clone();
+        let looking = self.look.running();
+        const TALL: f32 = 74.0;
+        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL), Sense::hover());
+        let id = egui::Id::unique("yt-link");
+        let lit = ui.memory(|m| m.has_focus(id));
+        let tint = ui::here(&ctx).tint;
+        ui.painter().add(ui::plate(all, P.card, if lit { P.corona.gamma_multiply(0.7) } else { P.line_strong }));
+        ui::glow(ui, all.shrink(1.0), pos2(all.left() + 40.0, all.center().y), 260.0, tint, 0.10);
+        ui::glyph_at(ui, "Link", tint, Rect::from_center_size(pos2(all.left() + 38.0, all.center().y), vec2(44.0, 44.0)), 0.0);
+        let inside = Rect::from_min_max(pos2(all.left() + 70.0, all.top()), pos2(all.right() - 18.0, all.bottom()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("yt-field").max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let mut hit = false;
+        ui::at_right(&mut ui, |ui| {
+            if looking {
+                let stopping = self.cancel_look.load(Relaxed);
+                if ui::act(ui, "X", t.t(if stopping { "conv.cancelling" } else { "common.cancel" }), !stopping).clicked() {
+                    self.cancel_look.store(true, Relaxed);
                 }
-                dh_core::ui::spinner(ui).on_hover_text(text);
-                return;
-            }
-            let hit = if main { ui::primary(ui, text, can) } else { ui::button(ui, text, can) }.clicked();
-            if (hit || enter) && can {
-                self.error = None;
-                self.done = None;
-                self.info = None;
-                match ytdlp::clean_url(&self.url) {
-                    None => self.error = Some(Fail { code: "bad-url", detail: String::new() }),
-                    Some(u) => {
-                        self.looking = u.clone();
-                        self.cancel = Arc::default();
-                        self.installing = !ytdlp::installed(&tools());
-                        let (o, c) = (self.o.clone(), self.cancel.clone());
-                        self.look.start(ui.ctx(), move || ytdlp::lookup(&tools(), &u, &o, &c));
-                    }
+                ui::spinner(ui);
+            } else if self.url.trim().is_empty() {
+                if ui::go(ui, "Clipboard", t.tx("Colar link", "Paste link"), true).clicked() {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
+            } else {
+                let text = t.t("youtube.search");
+                hit = if self.found.is_none() { ui::go(ui, "Search", text, true) } else { ui::act(ui, "Search", text, true) }.clicked();
+                if ui::icon_button(ui, "X", t.t("youtube.clear")).clicked() {
+                    self.url.clear();
+                    (self.found, self.error) = (None, None);
+                    ui.memory_mut(|m| m.request_focus(id));
                 }
             }
         });
-        if self.look.running() && self.installing {
-            ui::help(ui, t.tx("Primeiro uso: baixando também o motor de download (yt-dlp).", "First use: also downloading the download engine (yt-dlp)."));
+        let before = self.url.len();
+        let e = egui::TextEdit::singleline(&mut self.url).id(id).font(FontId::proportional(17.0)).hint_text(RichText::new(t.t("youtube.placeholder")).size(17.0)).frame(egui::Frame::NONE).desired_width(ui.available_width());
+        let r = ui.add_enabled(!looking, e);
+        r.ctx.accesskit_node_builder(r.id, |n| n.set_label(t.t("youtube.placeholder")));
+        if !std::mem::replace(&mut self.focused, true) {
+            r.request_focus();
         }
-        if let Some(f) = &self.error {
-            let key = |p: &str| format!("youtube.{p}.{}", f.code);
-            if f.code == "cancelled" {
-                ui::notice(ui, P.muted, &if self.info.is_some() { format!("{} {}", t.t("youtube.cancelled"), t.tx("O que já baixou ficou na pasta em arquivos .part: baixe de novo para continuar, ou apague-os.", "What was already downloaded stayed in the folder as .part files: download again to go on, or delete them.")) } else { t.tx("Análise cancelada.", "Search cancelled.").to_string() });
-            } else {
-                let (k, h) = (key("err"), key("errHint"));
-                let mut s = t.t(&k).to_string();
-                if t.t(&h) != h {
-                    s = format!("{s} {}", t.t(&h));
-                }
-                ui::notice(ui, P.bad, &s);
-                if !f.detail.is_empty() {
-                    dh_core::ui::fold(t.t("youtube.errDetail")).show(ui, |ui| ui.label(RichText::new(&f.detail).font(theme::mono(12.0)).color(P.soft)));
-                }
-            }
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let link = r.changed() && pasted(before, &self.url);
+        if (hit || enter || link || std::mem::take(&mut self.now)) && !looking && !self.url.trim().is_empty() {
+            self.search(&ctx);
         }
-        if let Some(d) = &self.done {
-            let n = d.files.len();
-            let none = d.failed == 0 && n == 0 && d.there == 0;
-            let text = if none { t.tx("Nada foi baixado: nenhum item corresponde ao que você escolheu.", "Nothing was downloaded: no item matches what you chose.").to_string() } else if d.failed > 0 { t.t("youtube.partial").replace("{count}", &n.to_string()).replace("{failed}", &d.failed.to_string()) } else if n == 0 { t.t(if d.there > 1 || self.o.skip_done { "youtube.nothingNew" } else { "youtube.alreadyThere" }).to_string() } else if n == 1 { t.t("youtube.savedOne").to_string() } else { t.t("youtube.savedMany").replace("{count}", &n.to_string()) };
-            ui::notice(ui, if d.failed > 0 || none { P.warn } else { P.ok }, &text);
-            if !d.why.is_empty() {
-                dh_core::ui::fold(t.t("youtube.errDetail")).id_salt("yt-failed").show(ui, |ui| d.why.iter().for_each(|w| drop(ui.label(RichText::new(w).font(theme::mono(12.0)).color(P.soft)))));
-            }
-            if let Some(f) = d.files.last() {
-                if ui::button(ui, t.t("youtube.showInFolder"), true).clicked() {
-                    dh_core::sys::show_in_folder(f);
-                }
-            }
-        }
-        if self.down.running() {
-            let p = self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            ui::card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(t.t(&format!("youtube.stage.{}", if p.stage.is_empty() { "preparing" } else { p.stage })));
-                    if p.items > 1 {
-                        ui.label(RichText::new(format!("{} / {}", p.item, p.items)).color(P.muted));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{:.0}%", p.percent)).font(theme::mono(14.0)).color(P.strong));
-                        if let Some(s) = p.speed {
-                            ui.label(RichText::new(format!("{}/s", t.bytes(s))).font(theme::mono(12.0)));
-                        }
-                        if let Some(e) = p.eta {
-                            ui.label(RichText::new(format!("{} {}", t.t("youtube.remaining"), clock(e))).size(12.0).color(P.muted));
-                        }
-                    });
-                });
-                let w = ui.available_width();
-                ui::bar(ui, p.percent as f32 / 100.0, P.corona, w);
-                if !self.o.from.trim().is_empty() || !self.o.to.trim().is_empty() {
-                    ui::help(ui, t.tx("Só um trecho: a barra anda apenas no fim.", "Only a part: the bar moves just at the end."));
-                }
-                ui.add_space(4.0);
-                if ui::danger(ui, t.t("youtube.cancelDownload"), true).clicked() {
-                    self.cancel.store(true, Relaxed);
-                }
-            });
-        }
-        if let Some((url, info)) = &self.info {
-            ui::card(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                if let Some(b) = &info.picture {
-                    ui.add(egui::Image::from_bytes(format!("bytes://yt-{:x}", egui::Id::unique(url).value()), b.clone()).fit_to_exact_size(egui::vec2(160.0, 90.0)).corner_radius(8));
-                }
-                ui.vertical(|ui| {
-                ui::section(ui, &info.title);
+    }
+
+    fn found(&mut self, ui: &mut Ui, t: &I18n) {
+        let Some(f) = &self.found else { return };
+        let info = &f.info;
+        ui::card(ui, |ui| ui.horizontal_top(|ui| {
+            thumb(ui, f.picture.as_ref(), "Film", vec2(208.0, 117.0));
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                let wide = ui.available_width();
+                let g = ui::text_in(ui, &info.title, theme::display(18.0), P.strong, wide, 2);
+                let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &info.title));
+                ui.painter().galley(r.min, g, P.strong);
                 let mut line = vec![info.author.clone()];
                 if info.playlist {
                     line.push(format!("{} {}", info.count, t.t("youtube.songsVideos")));
@@ -347,165 +419,417 @@ impl dh_core::Page for Page {
                 }
                 line.retain(|x| !x.is_empty());
                 ui::help(ui, &line.join(" · "));
-                });
-                });
-                ui.add_space(8.0);
-                ui.add_enabled_ui(!busy, |ui| {
-                    let o = &mut self.o;
-                    ui::tabs(ui, &mut o.audio, &[(false, t.t("youtube.video")), (true, t.t("youtube.audio"))]);
-                    ui.horizontal_wrapped(|ui| {
-                        if o.audio {
-                            for x in AUDIO {
-                                dh_core::ui::choice(ui, &mut o.sound, x.into(), x.to_uppercase());
-                            }
-                            return;
-                        }
-                        ui.add_enabled_ui(o.format.is_empty(), |ui| {
-                            for v in [0, 2160, 1440, 1080, 720, 480] {
-                                let name = if v == 0 { t.tx("Melhor", "Best").to_string() } else { format!("{v}p") };
-                                let ok = info.playlist || info.max_height == 0 || v <= info.max_height;
-                                ui.add_enabled_ui(ok, |ui| dh_core::ui::choice(ui, &mut o.height, v, name).on_disabled_hover_text(t.t("youtube.overMax")));
-                            }
-                        });
-                        ui.add_space(12.0);
-                        for c in CONTAINERS {
-                            dh_core::ui::choice(ui, &mut o.container, c.into(), c.to_uppercase());
-                        }
-                    });
-                    let note = if !o.audio { "youtube.videoNote" } else { match o.sound.as_str() { "mp3" => "youtube.mp3Note", "flac" | "wav" => "youtube.losslessNote", _ => "youtube.nativeNote" } };
-                    ui::help(ui, t.t(note));
-                    ui.horizontal_wrapped(|ui| {
-                        dh_core::ui::check(ui, &mut o.cover, t.t("youtube.embedThumbnail"));
-                        dh_core::ui::check(ui, &mut o.tags, t.t("youtube.embedMetadata"));
-                        if !o.audio {
-                            dh_core::ui::check(ui, &mut o.subtitles, t.t("ytx.subs"));
-                        }
-                    });
-                    if info.playlist {
-                        ui.horizontal_wrapped(|ui| {
-                            dh_core::ui::radio(ui, &mut o.playlist, true, t.t("youtube.downloadEntirePlaylist"));
-                            dh_core::ui::radio(ui, &mut o.playlist, false, if ytdlp::one_video(url) { t.tx("Só este vídeo", "This video only") } else { t.t("youtube.downloadFirstOnly") });
-                            if o.playlist {
-                                let l = ui.label(t.t("ytx.items"));
-                                ui.add(egui::TextEdit::singleline(&mut o.items).hint_text("1-10,15,20-").desired_width(120.0).margin(6)).labelled_by(l.id);
-                            }
-                        });
-                    }
-                    dh_core::ui::fold(t.t("ytx.more")).show(ui, |ui| more(ui, t, o, info));
-                    ui.horizontal(|ui| {
-                        if ui::button(ui, t.t("youtube.selectFolder"), true).clicked() {
-                            if let Some(d) = rfd::FileDialog::new().set_directory(&o.dir).pick_folder() {
-                                o.dir = d;
-                            }
-                        }
-                        ui.label(RichText::new(o.dir.display().to_string()).font(theme::mono(12.0)).color(P.soft));
-                    });
-                    if ui::primary(ui, t.t(if self.o.playlist { "youtube.downloadPlaylistBtn" } else { "youtube.downloadNow" }), !busy).clicked() {
-                        self.error = None;
-                        self.done = None;
-                        self.cancel = Arc::default();
-                        self.progress = Arc::default();
-                        let (u, o, c, p) = (url.clone(), self.o.clone(), self.cancel.clone(), self.progress.clone());
-                        self.down.start(ui.ctx(), move || {
-                            let _busy = dh_core::proc::Busy::new("o download do YouTube", "the YouTube download");
-                            ytdlp::download(&tools(), &u, &o, &c, &p)
-                        });
-                    }
-                });
                 if info.playlist {
-                    dh_core::ui::fold(t.t("youtube.playlistTracksList")).show(ui, |ui| {
-                        for (i, (e, s)) in info.entries.iter().enumerate() {
-                            let time = if *s > 0.0 { clock(*s) } else { "--".into() };
-                            ui.label(RichText::new(format!("{:>3}  {e}  {time}", i + 1)).size(12.0).color(P.soft));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui::choice(ui, &mut self.o.playlist, true, t.t("youtube.downloadEntirePlaylist"));
+                        ui::choice(ui, &mut self.o.playlist, false, if ytdlp::one_video(&f.url) { t.tx("Só este vídeo", "This video only") } else { t.t("youtube.downloadFirstOnly") });
+                        if self.o.playlist {
+                            field(ui, t.t("ytx.items"), &mut self.o.items, "1-10,15,20-", 110.0);
+                            ui::tip(ui, t.tx("Vazio baixa todos. 1-10 baixa os dez primeiros; 20- do vigésimo em diante.", "Empty downloads all. 1-10 downloads the first ten; 20- from the twentieth on."));
                         }
                     });
                 }
             });
+        }));
+        if info.playlist {
+            ui::fold(t.t("youtube.playlistTracksList")).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("yt-list").max_height(260.0).auto_shrink([false, true]).show_rows(ui, 18.0, info.entries.len(), |ui, rows| {
+                    for i in rows {
+                        let (e, s) = &info.entries[i];
+                        let time = if *s > 0.0 { clock(*s) } else { "--".into() };
+                        ui.add(egui::Label::new(RichText::new(format!("{:>3}  {e}  {time}", i + 1)).size(12.0).color(P.soft)).truncate());
+                    }
+                });
+            });
         }
-        ui.add_space(6.0);
-        dh_core::ui::fold(t.t("youtube.configureCookies")).open(std::mem::take(&mut self.login).then_some(true)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let used = self.o.cookies_browser.is_none() && self.o.cookies_file.is_none();
-                if self.signed {
-                    let (c, s) = if used { (P.ok, t.tx("Conta do Google conectada.", "Google account connected.")) } else { (P.muted, t.tx("Conta do Google conectada, mas a opção abaixo está em uso.", "Google account connected, but the option below is in use.")) };
-                    ui.label(RichText::new(s).color(c));
-                    if ui::button(ui, t.tx("Sair da conta", "Sign out"), !busy).clicked() {
-                        match ytlogin::forget(&tools()) {
-                            Ok(()) => self.signed = false,
-                            Err(e) => self.error = Some(Fail { code: "unknown", detail: e.to_string() }),
+    }
+
+    fn quality(&mut self, ui: &mut Ui, t: &I18n) {
+        let o = &mut self.o;
+        let info = self.found.as_ref().map(|f| &f.info);
+        let max = info.filter(|i| !i.playlist).map_or(0, |i| i.max_height);
+        let all = ideas(t);
+        ui::grid(ui, 250.0, all.len(), |ui, n| {
+            let (icon, title, line, mark, audio, height) = all[n];
+            let on = if audio { o.audio && o.sound.eq_ignore_ascii_case(mark) } else { !o.audio && o.format.is_empty() && (if max > 0 && o.height > max { 0 } else { o.height }) == height };
+            // the best of a video says how much that is
+            let best = format!("{max}p");
+            let mark = if n == 0 && max > 0 { &best } else { mark };
+            let there = audio || height == 0 || max == 0 || height <= max;
+            ui.add_enabled_ui(there, |ui| if option(ui, icon, title, line, mark, on).on_disabled_hover_text(t.t("youtube.overMax")).clicked() {
+                o.audio = audio;
+                if audio { o.sound = mark.to_lowercase() } else { (o.height, o.format) = (height, String::new()) }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui::check(ui, &mut o.cover, t.t("youtube.embedThumbnail"));
+            ui.add_space(8.0);
+            ui::check(ui, &mut o.tags, t.t("youtube.embedMetadata"));
+            if !o.audio {
+                ui.add_space(8.0);
+                ui::check(ui, &mut o.subtitles, t.t("ytx.subs"));
+            }
+        });
+        let shown = if o.audio { ["mp3", "opus"].contains(&o.sound.as_str()) } else { o.format.is_empty() && [0, 2160, 1080, 720].contains(&o.height) };
+        let title = t.tx("Mais opções", "More options");
+        ui::fold(if shown { title.to_string() } else { format!("{title}: {}", names(o)) }).id_salt("yt-more").show(ui, |ui| more(ui, t, o, info));
+    }
+
+    fn list(&mut self, ui: &mut Ui, t: &I18n) {
+        if self.tasks.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui::section(ui, t.tx("Downloads", "Downloads"));
+            if self.tasks.iter().any(|k| matches!(k.how, How::Done(_) | How::Failed(_))) {
+                ui::at_right(ui, |ui| if ui::small(ui, t.tx("Limpar os terminados", "Clear the finished ones")).clicked() {
+                    self.tasks.retain(|k| matches!(k.how, How::Waiting | How::Running));
+                });
+            }
+        });
+        let p = self.line.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.down.running() {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+        let (mut gone, mut again) = (None, None);
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for k in &self.tasks {
+                let (line, color, detail) = match &k.how {
+                    How::Waiting => (k.what.clone(), P.muted, String::new()),
+                    How::Running if self.line.stopping(k.id) => (t.t("conv.cancelling").into(), P.muted, String::new()),
+                    How::Running => {
+                        let part = [&k.o.from, &k.o.to].iter().any(|x| !x.trim().is_empty());
+                        let l = [
+                            t.t(&format!("youtube.stage.{}", if p.stage.is_empty() { "preparing" } else { p.stage })).to_string(),
+                            if p.items > 1 { format!("{} / {}", p.item, p.items) } else { String::new() },
+                            p.speed.map_or(String::new(), |s| format!("{}/s", t.bytes(s))),
+                            p.eta.map_or(String::new(), |e| format!("{} {}", t.t("youtube.remaining"), clock(e))),
+                            if part { t.tx("só um trecho: a barra anda no fim", "only a part: the bar moves at the end").into() } else { String::new() },
+                        ];
+                        (l.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), P.muted, String::new())
+                    }
+                    How::Failed(f) if f.code == "cancelled" => (t.tx("Cancelado. O que já baixou ficou na pasta em arquivos .part: tente de novo para continuar.", "Cancelled. What was already downloaded stayed in the folder as .part files: try again to go on.").into(), P.muted, String::new()),
+                    How::Failed(f) => (says(t, f), P.bad, f.detail.clone()),
+                    How::Done(d) => {
+                        let n = d.files.len();
+                        if d.failed > 0 {
+                            (t.t("youtube.partial").replace("{count}", &n.to_string()).replace("{failed}", &d.failed.to_string()), P.warn, d.why.join("\n"))
+                        } else if n == 0 && d.there == 0 {
+                            (t.tx("Nenhum item corresponde ao que você escolheu.", "No item matches what you chose.").into(), P.warn, String::new())
+                        } else if n == 0 {
+                            (t.t(if d.there > 1 || k.o.skip_done { "youtube.nothingNew" } else { "youtube.alreadyThere" }).into(), P.muted, String::new())
+                        } else {
+                            (format!("{} · {}", k.what, if n == 1 { d.files[0].parent().unwrap_or(&k.o.dir).display().to_string() } else { t.t("youtube.savedMany").replace("{count}", &n.to_string()) }), P.muted, String::new())
                         }
                     }
-                } else if ui::button(ui, t.tx("Entrar com o Google", "Sign in with Google"), !busy).clicked() {
-                    self.ask = true;
+                };
+                let r = ui::row(ui, k.id, &format!("{}. {line}", k.title), false, 62.0, |ui| {
+                    ui::at_right(ui, |ui| match &k.how {
+                        How::Running => {
+                            if ui::icon_button(ui, "X", t.t("youtube.cancelDownload")).clicked() {
+                                self.line.stop(k.id);
+                            }
+                            ui::ring(ui, 44.0, Some(p.percent as f32 / 100.0), ui::here(ui.ctx()).tint, &k.title, &format!("{:.0}%", p.percent));
+                        }
+                        How::Waiting => {
+                            if ui::icon_button(ui, "X", t.t("conv.remove")).clicked() {
+                                gone = Some(k.id);
+                            }
+                            ui::badge(ui, t.tx("Na fila", "Waiting"), P.muted);
+                        }
+                        How::Failed(f) => {
+                            if ui::icon_button(ui, "X", t.t("conv.remove")).clicked() {
+                                gone = Some(k.id);
+                            }
+                            if ui::act(ui, "RotateCcw", t.tx("Tentar de novo", "Try again"), true).clicked() {
+                                again = Some(k.id);
+                            }
+                            if f.code == "folder" && ui::act(ui, "Folder", t.tx("Trocar pasta", "Change folder"), true).clicked() {
+                                self.ask_dir.open(ui.ctx(), |d| d.pick_folder());
+                            } else if f.code != "cancelled" && f.code != "folder" {
+                                ui::badge(ui, t.t("conv.error"), P.bad);
+                            }
+                        }
+                        How::Done(d) => {
+                            if let Some(f) = d.files.last() && ui::icon_button(ui, "FolderOpen", t.t("youtube.showInFolder")).clicked() {
+                                sys::show_in_folder(f);
+                            }
+                            ui::badge(ui, t.tx("Pronto", "Done"), if d.failed > 0 { P.warn } else { P.ok });
+                        }
+                    });
+                    thumb(ui, k.picture.as_ref(), if k.o.audio { "Music" } else { "Film" }, vec2(80.0, 45.0));
+                    ui.add_space(4.0);
+                    let wide = ui.available_width();
+                    let (a, b) = (ui::text_in(ui, &k.title, theme::medium(13.0), P.text, wide, 1), ui::text_in(ui, &line, FontId::proportional(12.0), color, wide, 2));
+                    let (r, _) = ui.allocate_exact_size(vec2(wide, a.size().y + b.size().y + 3.0), Sense::hover());
+                    let y = r.top() + a.size().y + 3.0;
+                    ui.painter().galley(r.min, a, P.text);
+                    ui.painter().galley(pos2(r.left(), y), b, color);
+                });
+                if r.clicked() && let How::Done(Done { files, .. }) = &k.how && let Some(f) = files.last() {
+                    sys::open_path(f);
                 }
-            });
-            ui::help(ui, t.t("youtube.browserCookiesDesc"));
-            ui.horizontal(|ui| {
-                dh_core::ui::choice(ui, &mut self.o.cookies_browser, None, t.t("youtube.browserDisabled"));
-                for b in BROWSERS {
-                    dh_core::ui::choice(ui, &mut self.o.cookies_browser, Some(b.into()), b);
+                if !detail.is_empty() {
+                    ui::fold(t.t("youtube.errDetail")).id_salt(("yt-why", k.id)).show(ui, |ui| ui.add(egui::Label::new(RichText::new(&detail).font(theme::mono(12.0)).color(P.soft)).wrap()));
                 }
-            });
-            ui.horizontal(|ui| {
-                if ui::button(ui, t.t("youtube.importCookieBtn"), !busy).clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("cookies.txt", &["txt"]).pick_file() {
-                        self.o.cookies_file = Some(f);
-                    }
-                }
-                if let Some(f) = self.o.cookies_file.clone() {
-                    ui.label(RichText::new(f.display().to_string()).font(theme::mono(12.0)));
-                    if ui::button(ui, t.t("youtube.clear"), true).clicked() {
-                        self.o.cookies_file = None;
-                    }
-                }
-            });
-            ui::help(ui, t.t("youtube.clientDelayDesc"));
-            ui.horizontal_wrapped(|ui| {
-                for c in CLIENTS {
-                    let name = match c {
-                        "" => t.t("youtube.clientAuto"),
-                        "tv" => "TV",
-                        "mweb" => t.t("youtube.clientMweb"),
-                        "web_safari" => "Safari",
-                        _ => t.t("youtube.clientEmbedded"),
-                    };
-                    dh_core::ui::choice(ui, &mut self.o.client, c.into(), name);
-                }
-                let l = ui.label(t.t("youtube.delayPlaceholder"));
-                ui.add(egui::DragValue::new(&mut self.o.interval).range(0..=60).suffix(" s")).labelled_by(l.id).on_hover_text(t.t("youtube.delayTooltip"));
-            });
-        });
-        ui.horizontal(|ui| {
-            ui::help(ui, &format!("{} {}", t.t("youtube.engine"), self.engine.as_deref().unwrap_or("")));
-            if ui.add_enabled(!busy && !self.engine_job.running(), egui::Button::new(RichText::new(t.t(if self.engine_job.running() { "youtube.engineChecking" } else { "youtube.engineUpdate" })).size(12.0))).clicked() {
-                self.engine_job.start(ui.ctx(), || ytdlp::engine(&tools(), true, &AtomicBool::new(false)).map(|e| ytdlp::version(&e)));
             }
         });
-        if self.ask {
-            let text = t.tx("A página do Google abre aqui dentro. O DarkHub não lê nem guarda a sua senha: guarda só a sessão do YouTube, criptografada neste PC, e a usa nos downloads.\n\nO YouTube pode limitar ou suspender uma conta usada para baixar vídeos. Prefira uma conta secundária.", "Google's page opens in here. DarkHub does not read or keep your password: it keeps only the YouTube session, encrypted on this PC, and uses it for downloads.\n\nYouTube may limit or suspend an account used to download videos. Prefer a secondary account.");
-            if let Some(yes) = ui::confirm(ui.ctx(), t, "yt-login", t.tx("Entrar no YouTube com a sua conta?", "Sign in to YouTube with your account?"), text, t.tx("Entrar", "Sign in")) {
-                self.ask = false;
-                if yes {
-                    match Login::open(ui.ctx()) {
-                        Ok(l) => (self.sign, self.error) = (Some(l), None),
-                        Err(e) => self.error = Some(Fail { code: "unknown", detail: e }),
+        if let Some(id) = gone {
+            self.tasks.retain(|k| k.id != id);
+            self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| w.0 != id);
+            self.line.stop(id); // it may have begun in this very moment
+        }
+        if let Some(k) = self.tasks.iter_mut().find(|k| Some(k.id) == again) {
+            // with the login and the folder as they are now
+            k.o.dir.clone_from(&self.o.dir);
+            (k.o.cookies_browser, k.o.cookies_file, k.o.client) = (self.o.cookies_browser.clone(), self.o.cookies_file.clone(), self.o.client.clone());
+            k.how = How::Waiting;
+            self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((k.id, k.url.clone(), k.o.clone()));
+        }
+    }
+
+    fn account(&mut self, ui: &mut Ui, t: &I18n) {
+        let ctx = ui.ctx().clone();
+        let busy = self.look.running() || self.down.running();
+        let title = format!("{}: {}", t.t("youtube.configureCookies"), t.tx("alguns vídeos pedem a sua conta", "some videos ask for your account"));
+        ui::fold(title).id_salt("yt-login").open(std::mem::take(&mut self.login).then_some(true)).show(ui, |ui| {
+            let signed = self.has.as_ref().is_some_and(|h| h.signed);
+            let used = self.o.cookies_browser.is_none() && self.o.cookies_file.is_none();
+            let line = match (signed, used) {
+                (true, true) => t.tx("Conectada", "Connected"),
+                (true, false) => t.tx("Conectada, mas a opção abaixo está em uso", "Connected, but the option below is in use"),
+                _ => t.tx("A sua senha não é lida nem guardada. Prefira uma conta secundária", "Your password is not read or kept. Prefer a secondary account"),
+            };
+            ui::setting(ui, "User", t.tx("Conta do Google", "Google account"), line, |ui| if signed {
+                if ui::act(ui, "LogOut", t.tx("Sair", "Sign out"), !busy).clicked() {
+                    match ytlogin::forget(&tools()) {
+                        Ok(()) => if let Some(h) = &mut self.has { h.signed = false },
+                        Err(e) => self.error = Some(Fail { code: "unknown", detail: e.to_string() }),
                     }
+                }
+            } else if ui::act(ui, "Key", t.tx("Entrar", "Sign in"), !busy).clicked() {
+                self.ask = true;
+            });
+            ui::setting(ui, "Globe", t.t("youtube.browserCookiesTitle"), t.tx("O Firefox funciona melhor: Chrome, Edge e Brave bloqueiam", "Firefox works best: Chrome, Edge and Brave block it"), |ui| {
+                let none = t.t("youtube.browserDisabled");
+                let name = |b: &str| b[..1].to_uppercase() + &b[1..];
+                ui::combo("yt-browser").selected_text(self.o.cookies_browser.as_deref().map_or_else(|| none.to_string(), name)).show_ui(ui, |ui| {
+                    ui::choice(ui, &mut self.o.cookies_browser, None, none);
+                    for b in BROWSERS {
+                        ui::choice(ui, &mut self.o.cookies_browser, Some(b.into()), name(b));
+                    }
+                });
+            });
+            let file = self.o.cookies_file.as_ref().map_or_else(|| t.tx("Exportado do navegador", "Exported from the browser").to_string(), |f| f.display().to_string());
+            ui::setting(ui, "Cookie", t.t("youtube.cookieFileTitle"), &file, |ui| {
+                if self.o.cookies_file.is_some() && ui::icon_button(ui, "X", t.t("youtube.clear")).clicked() {
+                    self.o.cookies_file = None;
+                }
+                if ui::act(ui, "FolderOpen", t.tx("Escolher", "Choose"), true).clicked() {
+                    self.ask_cookies.open(&ctx, |d| d.add_filter("cookies.txt", &["txt"]).pick_file());
+                }
+            });
+            ui::setting(ui, "Mask", t.tx("Como se apresenta ao YouTube", "How it introduces itself to YouTube"), "", |ui| {
+                let name = |c: &str| match c {
+                    "tv" => "TV".to_string(),
+                    "mweb" => t.t("youtube.clientMweb").into(),
+                    "web_safari" => "Safari".into(),
+                    "web_embedded" => t.t("youtube.clientEmbedded").into(),
+                    _ => t.t("youtube.clientAuto").into(),
+                };
+                ui::combo("yt-client").selected_text(name(&self.o.client)).width(200.0).show_ui(ui, |ui| for c in CLIENTS { ui::choice(ui, &mut self.o.client, c.into(), name(c)); });
+            });
+            ui::setting(ui, "Timer", t.t("youtube.delayPlaceholder"), t.t("youtube.delayTooltip"), |ui| ui.add(egui::DragValue::new(&mut self.o.interval).range(0..=60).suffix(" s")));
+            let engine = self.engine.clone().unwrap_or_else(|| t.tx("Atualiza sozinho quando é usado", "Updates by itself when it is used").into());
+            ui::setting(ui, "Package", t.t("youtube.engine"), &engine, |ui| {
+                let run = self.engine_job.running();
+                if ui::act(ui, "RefreshCw", t.t(if run { "youtube.engineChecking" } else { "youtube.engineUpdate" }), !busy && !run).clicked() {
+                    self.engine_job.start(&ctx, || ytdlp::engine(&tools(), true, &AtomicBool::new(false)).map(|e| ytdlp::version(&e)));
+                }
+            });
+        });
+    }
+    fn login(&mut self, ctx: &Context, t: &I18n) {
+        if !self.ask {
+            return;
+        }
+        let text = t.tx("A página do Google abre aqui dentro. O DarkHub não lê nem guarda a sua senha: guarda só a sessão do YouTube, criptografada neste PC, e a usa nos downloads.\n\nO YouTube pode limitar ou suspender uma conta usada para baixar vídeos. Prefira uma conta secundária.", "Google's page opens in here. DarkHub does not read or keep your password: it keeps only the YouTube session, encrypted on this PC, and uses it for downloads.\n\nYouTube may limit or suspend an account used to download videos. Prefer a secondary account.");
+        if let Some(yes) = ui::confirm(ctx, t, "yt-login", t.tx("Entrar no YouTube com a sua conta?", "Sign in to YouTube with your account?"), text, t.tx("Entrar", "Sign in")) {
+            self.ask = false;
+            if yes {
+                match Login::open(ctx) {
+                    Ok(l) => (self.sign, self.error) = (Some(l), None),
+                    Err(e) => self.error = Some(Fail { code: "unknown", detail: e }),
                 }
             }
         }
-        // written when a change is finished, not at every letter
-        if self.saved.as_ref() != Some(&self.o) && !ui.input(|i| i.pointer.any_down()) && ui.memory(|m| m.focused().is_none()) {
-            let keep = Options { playlist: false, format: String::new(), from: String::new(), to: String::new(), items: String::new(), ..self.o.clone() };
-            if self.saved.as_ref().is_none_or(|s| Options { playlist: false, format: String::new(), from: String::new(), to: String::new(), items: String::new(), ..s.clone() } != keep) {
-                let _ = dh_core::settings::save("youtube", &keep);
+    }
+    /// Written when a change is finished, not at every letter; what is of one video only stays out.
+    fn keep(&mut self, ui: &Ui) {
+        if self.saved.as_ref() != Some(&self.o) && !ui.input(|i| i.pointer.any_down()) && ui.memory(|m| m.focused().is_none_or(|f| f == egui::Id::unique("yt-link"))) {
+            let clean = |o: &Options| Options { playlist: false, format: String::new(), from: String::new(), to: String::new(), items: String::new(), ..o.clone() };
+            let now = clean(&self.o);
+            if self.saved.as_ref().is_none_or(|s| clean(s) != now) {
+                if !cfg!(test) {
+                    settings::save_later("youtube", &now);
+                }
             }
             self.saved = Some(self.o.clone());
         }
-        if ytdlp::ffmpeg().is_none() {
+    }
+}
+fn wants_login(f: &Fail) -> bool {
+    ["bot", "age", "private", "cookies-browser", "cookies-missing"].contains(&f.code)
+}
+
+impl dh_core::Page for Page {
+    fn start(&mut self, _: &Context) {
+        std::thread::spawn(|| ytlogin::sweep(&tools()));
+    }
+    /// Google's page is a window of its own: it would stay on top of the other pages.
+    fn hidden(&mut self, _: &mut Cx) {
+        self.sign = None;
+        self.focused = false;
+    }
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let t = cx.t;
+        let ctx = ui.ctx().clone();
+        if self.saved.is_none() {
+            self.o = settings::load("youtube");
+            self.saved = Some(self.o.clone());
+            self.has_job.start(&ctx, || Tools { signed: ytlogin::signed(&tools()), engine: ytdlp::installed(&tools()), ffmpeg: ytdlp::ffmpeg().is_some(), node: ytdlp::node().is_some() });
+        }
+        ui::head(ui, t, |_| {});
+        if self.sign.is_some() {
+            return self.signing(ui, t);
+        }
+        self.answers(&ctx);
+        self.next(&ctx);
+        self.link(ui, t);
+        ui.add_space(4.0);
+        if self.look.running() {
+            if self.has.as_ref().is_some_and(|h| !h.engine) {
+                ui::help(ui, t.tx("Primeiro uso: baixando também o motor de download (yt-dlp).", "First use: also downloading the download engine (yt-dlp)."));
+            }
+            ui::skeleton(ui, vec2(ui.available_width(), 151.0));
+        }
+        if let Some(f) = &self.error {
+            if f.code == "cancelled" {
+                ui::help(ui, t.tx("Busca cancelada.", "Search cancelled."));
+            } else {
+                ui::notice(ui, P.bad, &says(t, f));
+                if !f.detail.is_empty() {
+                    ui::fold(t.t("youtube.errDetail")).id_salt("yt-error").show(ui, |ui| ui.add(egui::Label::new(RichText::new(&f.detail).font(theme::mono(12.0)).color(P.soft)).wrap()));
+                }
+            }
+        }
+        self.found(ui, t);
+        ui.add_space(4.0);
+        self.quality(ui, t);
+        self.list(ui, t);
+        self.account(ui, t);
+        self.login(&ctx, t);
+        if self.has.as_ref().is_some_and(|h| !h.ffmpeg) {
             ui::notice(ui, P.warn, t.tx("O ffmpeg não foi encontrado: converter para MP3 e juntar vídeo com áudio não vai funcionar.", "ffmpeg was not found: converting to MP3 and joining video with audio will not work."));
         }
-        if ytdlp::node().is_none() {
+        if self.has.as_ref().is_some_and(|h| !h.node) {
             ui::help(ui, t.tx("Sem o Node.js instalado, alguns formatos do YouTube podem não aparecer.", "Without Node.js installed, some YouTube formats may be missing."));
         }
+        if self.found.is_some() {
+            ui::dock(ui, "yt", |ui| {
+                let mut go = false;
+                ui::at_right(ui, |ui| go = ui::go(ui, "Download", t.t(if self.o.playlist { "youtube.downloadPlaylistBtn" } else { "youtube.downloadNow" }), true).clicked());
+                if ui::act(ui, "Folder", t.tx("Salvar em", "Save in"), true).clicked() {
+                    let at = self.o.dir.clone();
+                    self.ask_dir.open(&ctx, move |d| d.set_directory(at).pick_folder());
+                }
+                ui.add(egui::Label::new(RichText::new(self.o.dir.display().to_string()).size(12.5).color(P.soft)).truncate());
+                if go {
+                    self.add();
+                }
+            });
+        }
+        self.keep(ui);
+    }
+    /// A link is searched at once.
+    fn open_tab(&mut self, tab: &str) {
+        if tab.starts_with("https://") || tab.starts_with("http://") {
+            self.url = tab.into();
+            self.now = true;
+        }
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        let n = usize::from(self.line.now.lock().unwrap_or_else(|e| e.into_inner()).0 != 0) + self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).len();
+        (n > 0).then(|| (format!("{n} {}", t.tx("em andamento", "in progress")), P.ok))
+    }
+    /// yt-dlp and what it started end; the parts stay for the next time.
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.line.now.lock().unwrap_or_else(|e| e.into_inner()).1.store(true, Relaxed);
+        self.cancel_look.store(true, Relaxed);
+        let (mut a, mut b) = (std::mem::take(&mut self.down), std::mem::take(&mut self.look));
+        (a.running() || b.running()).then(|| Box::new(move || {
+            for _ in 0..400 {
+                let _ = (a.poll(), b.poll());
+                if !a.running() && !b.running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }) as Box<dyn FnOnce() + Send>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dh_core::i18n::Lang;
+
+    #[test]
+    fn only_a_pasted_link_searches_by_itself() {
+        assert!(pasted(0, "https://youtu.be/dQw4w9WgXcQ") && pasted(3, "https://www.youtube.com/watch?v=a"));
+        for (before, now) in [(27, "https://youtu.be/dQw4w9WgXcQ"), (0, "https://youtube.com"), (0, "receita de bolo de cenoura"), (0, "https://a b/c d e f")] {
+            assert!(!pasted(before, now), "{now}");
+        }
+    }
+    #[test]
+    fn the_cards_say_what_is_downloaded() {
+        for l in [Lang::Pt, Lang::En] {
+            assert!(ideas(&I18n::new(l)).iter().all(|i| ui::has_icon(i.0) && (!i.4 || AUDIO.contains(&i.3.to_lowercase().as_str()))));
+        }
+        let mut o = Options::default();
+        assert_eq!(names(&o), "1080p · MP4");
+        o.format = "137".into();
+        assert_eq!(names(&o), "137 · MP4");
+        o.audio = true;
+        assert_eq!(names(&o), "MP3");
+        let t = I18n::new(Lang::Pt);
+        assert!(says(&t, &ytdlp::classify("ERROR: unable to create directory [WinError 3] Q:")).contains("pasta"));
+        assert!(says(&t, &Fail { code: "bot", detail: String::new() }).contains("Login e conexão") && !says(&t, &Fail { code: "geo", detail: String::new() }).contains("errHint"));
+    }
+    /// The screen without the network: a found video goes to the list with the choices it had, and the field is free for another.
+    #[test]
+    fn what_was_found_goes_to_the_list() {
+        use egui_kittest::kittest::Queryable;
+        let info = ytdlp::summarize(&serde_json::json!({ "title": "Um vídeo", "uploader": "Alguém", "duration": 84.0, "formats": [{ "format_id": "137", "vcodec": "avc1", "height": 1080, "width": 1920 }] }));
+        // the first of the list looks as if it were being downloaded, so nothing starts
+        let p = Page { saved: Some(Options::default()), url: "https://x.com/a".into(), found: Some(Found { url: "https://x.com/a".into(), info, picture: None }), ..Default::default() };
+        let mut h = crate::harness(p, I18n::new(Lang::Pt));
+        h.state_mut().down.start(&Context::default(), |_| std::thread::sleep(Duration::from_secs(20)));
+        h.run_steps(3);
+        h.get_by_label_contains("4K. Para telas grandes");
+        h.get_by_label_contains("Só o som").click();
+        h.run_steps(2);
+        h.get_by_label("Baixar").click();
+        h.run_steps(3);
+        let p = h.state();
+        assert!(p.found.is_none() && p.url.is_empty() && p.tasks.len() == 1 && p.tasks[0].o.audio && matches!(p.tasks[0].how, How::Waiting));
+        assert_eq!(dh_core::Page::badge(p, &I18n::new(Lang::Pt)).unwrap().0, "1 em andamento");
+        h.get_by_label("Remover").click();
+        h.run_steps(3);
+        assert!(h.state().tasks.is_empty() && h.state().line.waiting.lock().unwrap().is_empty());
     }
 }

@@ -24,8 +24,11 @@ fn opens_and_closes_without_changing_anything() {
     assert!(!s.on && !s.hotkey_taken && s.pending.is_empty());
     guard().order(Order::Off(true)); // off while off changes nothing
     let t = Instant::now();
-    drop(pages);
-    assert!(t.elapsed() < Duration::from_secs(5), "closing waits for the answer, not for the limit");
+    // as the app does it: only the page that changes something for a while has work to do
+    let close: Vec<_> = pages.iter_mut().filter_map(|p| Some((p.0, p.1.close()?))).collect();
+    assert_eq!(close.iter().map(|c| c.0).collect::<Vec<_>>(), ["ultra-latency"]);
+    close.into_iter().for_each(|c| c.1());
+    assert!(t.elapsed() < Duration::from_millis(2900), "closing waits for the answer, not for the limit");
     assert!(!data.join("optimizer-journal.json").exists() && data.join("optimizer-journal.lock").exists());
     let _ = std::fs::remove_dir_all(&dir); // the lock stays open until the process ends
 }

@@ -75,14 +75,18 @@ pub fn change(edit: impl FnOnce(&Hosts) -> Result<String, String>) -> Result<(),
     }
     let dir = backup_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(format!("hosts-{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S%3f"))), old.bytes()).map_err(|e| e.to_string())?;
+    // whole or not at all: half of one could stay for ever as "the file from before the first change"
+    dh_core::settings::write_atomic(&dir.join(format!("hosts-{}.bak", chrono::Local::now().format("%Y%m%d-%H%M%S%3f"))), &old.bytes()).map_err(|e| e.to_string())?;
     let all = backups();
     for p in all.iter().take(all.len().saturating_sub(1)).skip(20) {
         let _ = std::fs::remove_file(p);
     }
     let file = path();
     let tmp = file.with_file_name(format!("hosts.{}.tmp", crate::random_hex::<6>().map_err(|e| e.to_string())?));
-    std::fs::write(&tmp, new.bytes()).map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::write(&tmp, new.bytes()) {
+        let _ = std::fs::remove_file(&tmp); // a full disk
+        return Err(e.to_string());
+    }
     if let Ok(m) = file.metadata() {
         let mut p = m.permissions();
         if p.readonly() {
@@ -104,7 +108,7 @@ pub fn change(edit: impl FnOnce(&Hosts) -> Result<String, String>) -> Result<(),
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
-    let mut c = dh_core::proc::hidden("ipconfig.exe");
+    let mut c = dh_core::proc::hidden(dh_optimizer::win::system32("ipconfig.exe"));
     c.arg("/flushdns");
     let _ = dh_core::proc::output(c, std::time::Duration::from_secs(60)); // names in the cache only live a little longer
     if read()? == new { Ok(()) } else { Err("hosts-not-written".into()) }

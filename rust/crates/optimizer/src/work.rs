@@ -1,8 +1,17 @@
-//! What the Optimizer page can ask for. One batch at a time, on its own thread, each step with its own result.
+//! What the Optimizer page can ask for, and the queue that does it: one task after the other on a thread of its own, each with
+//! its own result, while the page goes on.
 use crate::apps::{Left, Program};
-use crate::engine::{Engine, Outcome};
-use crate::{apps, defender, dns, maint, oldtcp, win, wintools};
+use crate::catalog::catalog;
+use crate::engine::{Engine, Outcome, TEMPORARY};
+use crate::state::All;
+use crate::{about, apps, defender, dns, maint, oldtcp, win, wintools};
 use dh_core::i18n::I18n;
+use dh_core::proc;
+use eframe::egui::{Context, ViewportId};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::System::Threading::PROCESS_CREATION_FLAGS;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,11 +21,14 @@ pub enum Act {
     Undo(String),
     /// Values of a standard Windows, for what was on before DarkHub.
     Reset(String),
+    /// Only reads its state again.
+    Check(String),
     RestorePoint,
     Explorer,
     Dns(String, String),
     Defender(bool),
-    DefenderImage,
+    /// Its services and rules as Windows ships them, or (false) as they were before that.
+    DefenderImage(bool),
     RemoveApps(Vec<&'static str>),
     Feature(&'static str, bool),
     Tool(&'static str),
@@ -39,13 +51,16 @@ pub enum Note {
     /// Memory: programs trimmed and bytes that became free.
     Ram(usize, u64),
     Text(String),
+    /// A restore point was created.
+    Point,
     /// Applied, but these settings were refused by Windows.
     Partly(Vec<(String, String)>),
     Left(Vec<Left>, bool),
 }
 
 pub const DEFENDER: &str = "group:defenderPolicy";
-const PLANS: [&str; 3] = ["optimizer:powerPlanHighPerformance", "optimizer:powerPlanUltimate", "optimizer:powerPlanBalanced"];
+/// One choice among three, not three switches.
+pub const PLANS: [&str; 3] = ["optimizer:powerPlanHighPerformance", "optimizer:powerPlanUltimate", "optimizer:powerPlanBalanced"];
 
 fn note(e: &Engine, id: &str, o: Outcome) -> Note {
     if !o.failed.is_empty() {
@@ -91,13 +106,15 @@ pub fn run(e: &Engine, act: Act) -> Result<Note, String> {
         Act::Undo(id) if id == DEFENDER => defender::set(e, true).map(done),
         Act::Undo(id) => e.undo(&id).map(|o| note(e, &id, with_old_tcp(e, &id, o))),
         Act::Reset(id) => e.reset(&id).map(|o| note(e, &id, with_old_tcp(e, &id, o))),
+        Act::Check(_) => Ok(Note::Done),
         Act::OldTcp(true) => oldtcp::remove(e).map(|()| Note::Restart),
         Act::OldTcp(false) => oldtcp::put_back(e).map(|()| Note::Restart),
-        Act::RestorePoint => maint::restore_point().map(|n| Note::Text(format!("#{n}"))),
+        Act::RestorePoint => maint::restore_point().map(|_| Note::Point),
         Act::Explorer => win::restart_explorer().map(done),
         Act::Dns(p, s) => dns::apply(e, &p, &s).map(|o| note(e, "", o)),
         Act::Defender(on) => defender::set(e, on).map(done),
-        Act::DefenderImage => defender::restore_image().map(|()| Note::Restart),
+        Act::DefenderImage(true) => defender::restore_image().map(|()| Note::Restart),
+        Act::DefenderImage(false) => defender::undo().map(|()| Note::Restart),
         Act::RemoveApps(ids) => {
             let left = apps::remove_apps(&ids)?;
             if left.is_empty() {
@@ -127,12 +144,194 @@ pub fn run(e: &Engine, act: Act) -> Result<Note, String> {
     }
 }
 
-/// The recorded owner in words.
-pub fn owner_name(e: &Engine, id: &str, t: &I18n) -> String {
-    if let Some(i) = e.cat.get(id).filter(|i| !i.group) {
+/// What it takes for everything that was done to show, the heaviest last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Need {
+    Nothing,
+    /// Explorer, started again.
+    Explorer,
+    /// Signing out and in.
+    SignIn,
+    Restart,
+}
+
+fn need(e: &Engine, act: &Act, r: &Result<Note, String>) -> Need {
+    match (act, r) {
+        (_, Ok(Note::Restart | Note::Left(_, true))) => Need::Restart,
+        (_, Ok(Note::Relogin)) => Need::SignIn,
+        (Act::Item(id) | Act::Undo(id) | Act::Reset(id), Ok(n)) => match e.cat.get(id) {
+            Some(i) if i.reboot && matches!(n, Note::Partly(_)) => Need::Restart,
+            _ if e.wants_explorer(id) => Need::Explorer,
+            _ => Need::Nothing,
+        },
+        _ => Need::Nothing,
+    }
+}
+
+/// How things are after a task.
+#[derive(Default)]
+pub struct Fresh {
+    /// Only of what the task may have changed.
+    pub states: All,
+    /// What DarkHub has to undo, newest first.
+    pub applied: Option<Vec<String>>,
+}
+
+fn after(e: &Engine, act: &Act) -> Fresh {
+    let applied = Some(changes(e));
+    let Some(id) = act.item() else { return Fresh { applied, ..Default::default() } };
+    let mut ids = vec![id];
+    ids.extend(e.cat.get(id).into_iter().flat_map(|i| &i.conflicts).map(String::as_str));
+    if id == "optimizer:powerPlanRestore" {
+        ids.extend(PLANS);
+    }
+    let facts = e.sys.facts();
+    Fresh { states: e.status_for(&e.near(&ids, &facts), &facts, false), applied }
+}
+
+/// What can be undone here; Ultra Low Latency gives its own back by itself.
+pub fn changes(e: &Engine) -> Vec<String> {
+    e.applied().into_iter().filter(|o| !o.starts_with(TEMPORARY)).collect()
+}
+
+/// What became of a task, by its number.
+pub enum News {
+    Started(u64),
+    /// Stopped before its turn: nothing was done.
+    Skipped(u64),
+    Done(u64, Result<Note, String>, Fresh),
+}
+
+#[derive(Default)]
+struct Counts {
+    /// Tasks up to this number that have not begun are left out.
+    stop: AtomicU64,
+    left: AtomicU64,
+    total: AtomicU64,
+    need: AtomicU8,
+}
+
+/// It goes on while another page is on screen, and closing DarkHub in the middle asks first.
+pub struct Queue {
+    tx: Sender<(u64, Act)>,
+    rx: Receiver<News>,
+    count: Arc<Counts>,
+    last: u64,
+}
+
+/// What a task needs to tell how it went.
+#[derive(Clone)]
+struct Desk {
+    source: fn() -> &'static Engine,
+    count: Arc<Counts>,
+    news: Sender<News>,
+    ctx: Context,
+}
+
+impl Desk {
+    fn one(&self, n: u64, act: Act) {
+        let c = &self.count;
+        if n <= c.stop.load(Relaxed) {
+            let _ = self.news.send(News::Skipped(n));
+        } else {
+            let _busy = proc::Busy::new("os ajustes do Windows", "the Windows tweaks");
+            let _ = self.news.send(News::Started(n));
+            self.ctx.request_repaint_of(ViewportId::ROOT);
+            // a mistake in one task does not take the others with it
+            let (r, fresh) = catch_unwind(AssertUnwindSafe(|| {
+                let e = (self.source)();
+                let r = run(e, act.clone());
+                c.need.fetch_max(need(e, &act, &r) as u8, Relaxed);
+                if act == Act::Explorer && r.is_ok() {
+                    let _ = c.need.compare_exchange(Need::Explorer as u8, Need::Nothing as u8, Relaxed, Relaxed);
+                }
+                (r, after(e, &act))
+            })).unwrap_or_else(|_| (Err("DarkHub failed".into()), Fresh::default()));
+            let _ = self.news.send(News::Done(n, r, fresh));
+        }
+        c.left.fetch_sub(1, Relaxed);
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
+impl Queue {
+    pub fn new(ctx: &Context, source: fn() -> &'static Engine) -> Self {
+        let (tx, tasks) = channel::<(u64, Act)>();
+        let (news, rx) = channel();
+        let desk = Desk { source, count: Arc::default(), news, ctx: ctx.clone() };
+        let count = desk.count.clone();
+        std::thread::spawn(move || {
+            for (n, act) in tasks {
+                if matches!(act, Act::Uninstall(_)) {
+                    // open for as long as the person takes, and it touches none of the settings: the others do not wait for it
+                    let desk = desk.clone();
+                    std::thread::spawn(move || desk.one(n, act));
+                } else {
+                    desk.one(n, act);
+                }
+            }
+        });
+        Self { tx, rx, count, last: 0 }
+    }
+
+    /// Gives its number.
+    pub fn push(&mut self, act: Act) -> u64 {
+        self.last += 1;
+        if self.count.left.fetch_add(1, Relaxed) == 0 {
+            self.count.total.store(0, Relaxed);
+        }
+        self.count.total.fetch_add(1, Relaxed);
+        let _ = self.tx.send((self.last, act));
+        self.last
+    }
+
+    pub fn poll(&self) -> Vec<News> {
+        self.rx.try_iter().collect()
+    }
+
+    /// How many are done, of how many; None when there is nothing to do.
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        let (left, total) = (self.count.left.load(Relaxed), self.count.total.load(Relaxed));
+        (left > 0).then(|| (total.saturating_sub(left), total))
+    }
+
+    /// The one that runs now ends; the others do not begin.
+    pub fn stop(&self) {
+        self.count.stop.store(self.last, Relaxed);
+    }
+
+    /// Nothing more begins, and it waits for the one that is running, for as long as a page has when DarkHub closes.
+    pub fn end(self) {
+        self.stop();
+        apps::GIVE_UP.store(true, Relaxed); // an uninstaller goes on without DarkHub
+        for _ in 0..170 {
+            if self.count.left.load(Relaxed) == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    pub fn need(&self) -> Need {
+        match self.count.need.load(Relaxed) {
+            0 => Need::Nothing,
+            1 => Need::Explorer,
+            2 => Need::SignIn,
+            _ => Need::Restart,
+        }
+    }
+}
+
+/// Who set something, in words: a tweak or one of the tools.
+pub fn owner_name(id: &str, t: &I18n) -> String {
+    if let Some(a) = about::of(id) {
+        a.name(t).into()
+    } else if let Some(i) = catalog().get(id).filter(|i| !i.group) {
         i.title(t)
     } else if let Some(exe) = id.strip_prefix("gpu:") {
-        format!("{}: {exe}", t.tx("Placa de vídeo do programa", "Graphics card of the program"))
+        format!("{} {}", t.tx("Placa de vídeo de", "Graphics card of"), exe.rsplit('\\').next().unwrap_or(exe))
+    } else if id.starts_with(TEMPORARY) {
+        "Ultra Low Latency".into()
     } else {
         match id {
             dns::OWNER => t.tx("Servidores DNS", "DNS servers").into(),
@@ -145,49 +344,59 @@ pub fn owner_name(e: &Engine, id: &str, t: &I18n) -> String {
 }
 
 impl Act {
-    pub fn name(&self, e: &Engine, t: &I18n) -> String {
+    /// The tweak it is about.
+    pub fn item(&self) -> Option<&str> {
+        match self {
+            Act::Item(id) | Act::Undo(id) | Act::Reset(id) | Act::Check(id) => Some(id),
+            _ => None,
+        }
+    }
+    pub fn name(&self, t: &I18n) -> String {
         match self {
             Act::Item(id) => match id.as_str() {
                 "group:hags" => t.t("optimizer.hags.enableBtn").into(),
                 "group:hags-off" => t.t("optimizer.hags.disableBtn").into(),
-                _ => owner_name(e, id, t),
+                _ => owner_name(id, t),
             },
-            Act::Undo(id) => format!("{}: {}", t.tx("Desfazer", "Undo"), owner_name(e, id, t)),
-            Act::Reset(id) => format!("{}: {}", t.tx("Padrão do Windows", "Windows default"), owner_name(e, id, t)),
+            Act::Undo(id) => format!("{}: {}", t.tx("Desfazer", "Undo"), owner_name(id, t)),
+            Act::Reset(id) => format!("{}: {}", t.tx("Padrão do Windows", "Windows default"), owner_name(id, t)),
+            Act::Check(id) => owner_name(id, t),
             Act::RestorePoint => t.t("optimizer.audit.restorePointBtn").into(),
             Act::Explorer => t.tx("Reiniciar o Explorador", "Restart Explorer").into(),
             Act::Dns(p, s) => format!("DNS {p} / {s}"),
             Act::Defender(on) => format!("{}: {}", t.t("optimizer.audit.defender.rtTitle"), if *on { t.t("wintools.enable") } else { t.t("wintools.disable") }),
-            Act::DefenderImage => t.tx("Restaurar o Microsoft Defender", "Restore Microsoft Defender").into(),
+            Act::DefenderImage(true) => t.tx("Restaurar o Microsoft Defender", "Restore Microsoft Defender").into(),
+            Act::DefenderImage(false) => format!("{}: Microsoft Defender", t.tx("Desfazer", "Undo")),
             Act::RemoveApps(ids) => format!("{} ({})", t.tx("Remover aplicativos", "Remove apps"), ids.len()),
             Act::Feature(id, on) => format!("{}: {}", t.t(&format!("wintools.feature.{id}")), if *on { t.t("wintools.enable") } else { t.t("wintools.disable") }),
             Act::Tool(id) => t.t(&format!("wintools.action.{id}")).into(),
             Act::Uninstall(p) => format!("{} {}", t.t("optimizer.audit.prog.confirmBtn"), p.name),
             Act::Leftovers(_) => t.tx("Apagar o que o programa deixou", "Delete what the program left").into(),
-            Act::Priority(_, name, to) => format!("{name}: {}", apps::PRIORITIES.iter().find(|p| p.1 == *to).map_or("", |p| t.t(p.0))),
+            Act::Priority(_, name, to) => format!("{name}: {}", apps::PRIORITIES.iter().find(|p| p.1 == *to).map_or("", |p| t.tx(p.0[0], p.0[1]))),
             Act::OldTcp(true) => t.tx("Remover valores TCP antigos do DarkHub", "Remove old DarkHub TCP values").into(),
             Act::OldTcp(false) => t.tx("Devolver valores TCP antigos", "Put back old TCP values").into(),
-            Act::Gpu(exe, _) | Act::GpuClear(exe) => format!("{}: {exe}", t.tx("Placa de vídeo", "Graphics card")),
+            Act::Gpu(exe, _) | Act::GpuClear(exe) => owner_name(&format!("gpu:{exe}"), t),
         }
     }
-    pub fn admin(&self, e: &Engine) -> bool {
-        match self {
-            Act::Item(id) | Act::Reset(id) => e.cat.get(id).is_some_and(|i| i.admin),
-            Act::Undo(id) => e.records(id).iter().any(|r| crate::engine::needs_admin(&r.0)),
-            Act::Priority(..) | Act::Gpu(..) | Act::GpuClear(_) | Act::Uninstall(_) | Act::Leftovers(_) | Act::Explorer | Act::Tool("repairWinget") => false,
-            _ => true,
-        }
-    }
+}
+
+/// `why` as a sentence of its own.
+pub fn reason(t: &I18n, e: &str) -> String {
+    let s = why(t, e);
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |first| first.to_uppercase().chain(c).collect())
 }
 
 /// Reasons the engine gives, in the user's words; anything else is Windows speaking.
 pub fn why(t: &I18n, e: &str) -> String {
     match e {
-        "administrator" => t.tx("precisa do DarkHub aberto como administrador", "needs DarkHub open as administrator"),
+        "administrator" => t.tx("o Windows não deu ao DarkHub os direitos de administrador", "Windows did not give DarkHub the rights of an administrator"),
+        "DarkHub failed" => t.tx("o DarkHub falhou nesta parte; confira o estado e tente de novo", "DarkHub failed at this part; check the state and try again"),
         "not on this PC" => t.tx("não se aplica a este PC", "does not apply to this PC"),
         "nothing recorded" => t.tx("não há nada guardado para desfazer", "there is nothing recorded to undo"),
         "in use by another item" => t.tx("outro ajuste aplicado usa a mesma configuração; desfaça-o primeiro", "another applied tweak uses the same setting; undo that one first"),
         "another DarkHub window is open" => t.tx("outra janela do DarkHub está aberta; feche-a primeiro", "another DarkHub window is open; close it first"),
+        "the journal could not be read" => t.tx("o DarkHub não conseguiu ler o que guardou para desfazer, então não mexe em nada; feche e abra o DarkHub", "DarkHub could not read what it keeps for undoing, so it changes nothing; close and open DarkHub"),
         "tamper" => t.t("optimizer.audit.defender.tamperHelp"),
         "critical" => t.t("optimizer.audit.proc.critical"),
         "audiodg.exe is not running" => t.tx("o Windows só liga este processo enquanto há som tocando", "Windows only runs this process while sound is playing"),
@@ -202,6 +411,8 @@ pub fn why(t: &I18n, e: &str) -> String {
         "the uninstall command could not be understood" => t.tx("este programa gravou um comando de desinstalação inválido; tente por Configurações do Windows > Aplicativos", "this program recorded an invalid uninstall command; try Windows Settings > Apps"),
         "the uninstaller is still open" => t.tx("o desinstalador continua aberto; termine por ele e volte a esta lista", "the uninstaller is still open; finish there and come back to this list"),
         "no-game" => t.tx("escolha o jogo primeiro", "choose the game first"),
+        "Explorer is not running" => t.tx("o Explorador do Windows não está aberto", "Windows Explorer is not open"),
+        "Explorer did not come back" => t.tx("o Explorador não voltou sozinho. Aperte Ctrl + Shift + Esc, escolha Executar nova tarefa e digite explorer", "Explorer did not come back by itself. Press Ctrl + Shift + Esc, choose Run new task and type explorer"),
         _ if e.starts_with("timeout") => return format!("{} {}", t.tx("o Windows demorou demais para responder; tente de novo.", "Windows took too long to answer; try again."), e[7..].trim()).trim().into(),
         _ if e.starts_with("still installed") => t.tx("o programa continua instalado; o desinstalador foi cancelado ou não terminou", "the program is still installed; its uninstaller was cancelled or did not finish"),
         _ if e.starts_with("still there: ") => return format!("{} {}", t.tx("o Windows não removeu:", "Windows did not remove:"), &e[13..]),
@@ -209,8 +420,8 @@ pub fn why(t: &I18n, e: &str) -> String {
         _ if e.contains("winget not found") || e.contains("winget.exe is still missing") => t.tx("o winget não está neste Windows. Use \"Reparar o winget\" ou instale o Instalador de Aplicativo pela Microsoft Store", "winget is not on this Windows. Use \"Repair winget\" or install App Installer from the Microsoft Store"),
         _ if e.contains("no other browser") => t.tx("o Edge é o único navegador deste PC. Instale outro antes de removê-lo", "Edge is the only browser on this PC. Install another one before removing it"),
         _ if e.to_lowercase().contains("0x800f0975") => t.tx("o Windows está usando esse espaço para uma atualização. Conclua as atualizações, reinicie e tente de novo.", "Windows is using that space for an update. Finish the updates, restart and try again."),
-        // an administrator refused by the registry: Windows' own driver (UCPD) guards the widgets and the default apps
-        _ if e.contains("(win32 5)") && dh_core::sys::elevated() => return format!("{} {e}", t.tx("o Windows protege esta configuração e não deixa programas mudarem; este valor ficou como estava.", "Windows protects this setting and does not let programs change it; this value stayed as it was.")),
+        // Windows' own driver (UCPD) guards the widgets and the default apps, also from an administrator
+        _ if e.contains("(win32 5)") => return format!("{} {e}", t.tx("o Windows protege esta configuração e não deixa programas mudarem; este valor ficou como estava.", "Windows protects this setting and does not let programs change it; this value stayed as it was.")),
         _ => return e.into(),
     }.into()
 }
@@ -235,17 +446,67 @@ mod tests {
         assert_eq!(*f.w.lock().unwrap(), before);
     }
 
+    /// One after the other, each with its result and the states that go with it; the ones after a stop do not begin.
+    #[test]
+    fn the_queue_goes_on_and_can_be_stopped() {
+        static E: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+        let dir = Dir::new("queue");
+        let f = Fake::new(26100);
+        assert!(E.set(dir.engine(&f)).is_ok());
+        let ctx = Context::default();
+        let mut q = Queue::new(&ctx, || E.get().unwrap());
+        assert!(q.progress().is_none() && q.need() == Need::Nothing);
+        let wait = |q: &Queue| {
+            let (mut l, t) = (vec![], std::time::Instant::now());
+            while q.progress().is_some() {
+                assert!(t.elapsed().as_secs() < 20);
+                l.extend(q.poll());
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            l.extend(q.poll());
+            l
+        };
+        let item = |id: &str| Act::Item(id.into());
+        // files, taskbar (needs Explorer), then one that waits for a restart; the unknown one fails alone
+        for a in [item("tweak:longPaths"), item("nothing"), item("tweak:taskbarEndTask")] {
+            q.push(a);
+        }
+        let l = wait(&q);
+        let ends: Vec<(u64, bool, Vec<String>)> = l.into_iter().filter_map(|n| match n { News::Done(n, r, s) => Some((n, r.is_ok(), { let mut k: Vec<_> = s.states.into_keys().collect(); k.sort(); k })), _ => None }).collect();
+        assert_eq!(ends, [(1, true, vec!["tweak:longPaths".to_string()]), (2, false, vec![]), (3, true, ["optimizer:taskbarEndTask", "optimizer:taskbarTweaks", "tweak:taskbarEndTask"].map(String::from).to_vec())]);
+        assert_eq!(q.need(), Need::Explorer);
+        q.push(item("tweak:disableWpbt"));
+        wait(&q);
+        assert_eq!(q.need(), Need::Restart);
+        // held in the first task while the stop arrives
+        let hold = f.w.lock().unwrap();
+        for a in [item("tweak:fasterMenus"), item("tweak:showFileExtensions"), item("tweak:hideMeetNow")] {
+            q.push(a);
+        }
+        while !q.poll().iter().any(|n| matches!(n, News::Started(5))) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(q.progress(), Some((0, 3)));
+        q.stop();
+        drop(hold);
+        let l = wait(&q);
+        assert_eq!(l.iter().filter(|n| matches!(n, News::Skipped(6 | 7))).count(), 2);
+        assert!(E.get().unwrap().holds("tweak:fasterMenus") && !E.get().unwrap().holds("tweak:showFileExtensions"));
+        q.push(Act::Undo("tweak:longPaths".into()));
+        assert!(wait(&q).iter().any(|n| matches!(n, News::Done(8, Ok(_), _))), "a stop is not for what comes later");
+    }
+
     #[test]
     fn every_name_is_translated() {
         let dir = Dir::new("work-names");
         let e = dir.engine(&Fake::new(26100));
         for lang in [Lang::Pt, Lang::En] {
             let t = I18n::new(lang);
-            let mut acts = vec![Act::Item("group:hags".into()), Act::Item("group:hags-off".into()), Act::Undo(DEFENDER.into()), Act::Undo("dns".into()), Act::RestorePoint, Act::Defender(true), Act::Priority(9, "x".into(), apps::PRIORITIES[1].1)];
+            let mut acts = vec![Act::Item("group:hags".into()), Act::Item("group:hags-off".into()), Act::Undo(DEFENDER.into()), Act::Undo("dns".into()), Act::RestorePoint, Act::Defender(true), Act::Priority(9, "x".into(), apps::PRIORITIES[4].1)];
             acts.extend(wintools::REPAIRS.iter().chain(&wintools::ADVANCED).map(|i| Act::Tool(i)));
             acts.extend(e.cat.features.iter().map(|f| Act::Feature(&f.0, true)));
             for a in acts {
-                let n = a.name(&e, &t);
+                let n = a.name(&t);
                 assert!(!n.contains("wintools.") && !n.contains("optimizer.") && !n.contains("group:"), "{n}");
             }
         }

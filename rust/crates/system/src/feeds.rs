@@ -40,7 +40,7 @@ const NEVER: [&str; 17] = [
 pub const FIREWALL_GROUP: &str = "DarkHub Community IP Blocklist";
 const FIREWALL_MAX: usize = 30_000;
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct FeedState {
     pub enabled: Option<bool>,
@@ -50,7 +50,7 @@ pub struct FeedState {
     pub error: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default)]
 pub struct State {
     pub feeds: BTreeMap<String, FeedState>,
@@ -238,10 +238,63 @@ pub fn remove_hosts() -> Result<(), String> {
     hosts::change(|h| hosts::strip(&h.text, (hosts::BEGIN, hosts::END)))
 }
 
+/// What our rules in Windows Firewall hold.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Barred {
+    pub rules: usize,
+    /// Rules that are turned on.
+    pub on: usize,
+    /// Addresses and networks, each one counted once though there is a rule for each direction.
+    pub addresses: usize,
+}
+
+/// Read where Windows keeps its rules: asking PowerShell for them takes many seconds.
+pub fn barred() -> Result<Barred, String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    let k = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules", KEY_READ).map_err(|e| e.to_string())?;
+    let texts: Vec<String> = k.enum_values().flatten().filter(|v| v.1.vtype == winreg::enums::REG_SZ).filter_map(|v| k.get_value::<String, _>(&v.0).ok()).collect();
+    Ok(count_rules(texts.iter().map(String::as_str)))
+}
+
+/// `v2.33|Action=Block|Active=TRUE|Dir=Out|RA4=1.2.3.0/255.255.255.0|...|EmbedCtxt=<group>|`
+fn count_rules<'a>(rules: impl Iterator<Item = &'a str>) -> Barred {
+    let mut b = Barred::default();
+    for r in rules.filter(|r| r.split('|').any(|p| p.strip_prefix("EmbedCtxt=") == Some(FIREWALL_GROUP))) {
+        b.rules += 1;
+        b.on += usize::from(r.split('|').any(|p| p == "Active=TRUE"));
+        if r.contains("|Dir=Out|") {
+            b.addresses += r.split('|').filter(|p| p.starts_with("RA4=")).count();
+        }
+    }
+    b
+}
+
+/// Whether Windows Firewall works in the networks in use now: without it no rule bars anything. `None`: it did not answer.
+pub fn firewall_works() -> Option<bool> {
+    use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwPolicy2, NET_FW_PROFILE_TYPE2, NetFwPolicy2};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    // SAFETY: COM is undone on the same thread, after the object was dropped
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let r = (|| {
+            let p: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
+            let now = p.CurrentProfileTypes()?;
+            // one bit for each kind of network
+            for bit in [1, 2, 4].into_iter().filter(|b| now & b != 0) {
+                if !p.get_FirewallEnabled(NET_FW_PROFILE_TYPE2(bit))?.as_bool() {
+                    return Ok(false);
+                }
+            }
+            windows::core::Result::Ok(true)
+        })();
+        CoUninitialize();
+        r.ok()
+    }
+}
+
 /// (rules, rules turned on) of our group.
 pub fn firewall() -> Result<(usize, usize), String> {
-    let o = crate::ps(&["firewallStatus"], &serde_json::json!({ "group": FIREWALL_GROUP }), 120)?;
-    parse_firewall(&o).ok_or(o)
+    barred().map(|b| (b.rules, b.on))
 }
 
 fn parse_firewall(o: &str) -> Option<(usize, usize)> {
@@ -271,10 +324,14 @@ fn set_firewall(l: Vec<String>, rules: usize) -> Result<(), String> {
     if !dh_core::sys::elevated() {
         return Err("administrator".into());
     }
-    let r = crate::ps(&["firewallApply"], &serde_json::json!({ "group": FIREWALL_GROUP, "list": l }), 900);
-    let (n, on) = firewall()?;
-    r?;
-    if (n, on) == (rules, rules) { Ok(()) } else { Err(if rules == 0 { "rules-left".into() } else { format!("{on}/{rules}") }) }
+    crate::ps(&["firewallApply"], &serde_json::json!({ "group": FIREWALL_GROUP, "list": l }), 900)?;
+    let mut seen = firewall()?;
+    if seen != (rules, rules) {
+        // Windows itself has the last word
+        let o = crate::ps(&["firewallStatus"], &serde_json::json!({ "group": FIREWALL_GROUP }), 120)?;
+        seen = parse_firewall(&o).ok_or(o)?;
+    }
+    if seen == (rules, rules) { Ok(()) } else { Err(if rules == 0 { "rules-left".into() } else { format!("{}/{rules}", seen.1) }) }
 }
 
 /// Which list blocks an address.
@@ -295,13 +352,19 @@ impl IpLists {
     }
 }
 
-/// Name of the downloaded list that has this site (or the domain above it).
+/// The lists that only have scams and viruses. The others also have ads, bets or adult sites, and being on them says nothing
+/// about a link.
+pub fn threats() -> impl Iterator<Item = &'static Source> {
+    SOURCES.iter().filter(|s| ["urlhaus-filter", "phishing-filter", "hagezi-tif-mini"].contains(&s.id.as_str()))
+}
+
+/// Name of the downloaded list of scams that has this site (or the domain above it).
 pub fn lookup(host: &str) -> Option<String> {
     let mut names = vec![host];
     while let Some((_, up)) = names[names.len() - 1].split_once('.').filter(|(_, u)| u.contains('.')) {
         names.push(up);
     }
-    SOURCES.iter().filter(|s| s.kind == "hosts").find(|s| {
+    threats().find(|s| {
         let t = std::fs::read_to_string(file(&s.id)).unwrap_or_default();
         let lines: Vec<&str> = t.lines().collect();
         names.iter().any(|n| lines.binary_search(n).is_ok())
@@ -369,6 +432,26 @@ pub fn known() -> usize {
     lists + rules().file_hashes.len()
 }
 
+/// The rules with one more, cleaned like the pasted ones. A brand that is there gets the new names that imitate it.
+pub fn with_rule(old: &Rules, one: Rules) -> Result<Rules, String> {
+    let (new, _) = parse_rules(&serde_json::to_string(&one).map_err(|e| e.to_string())?)?;
+    let mut r = old.clone();
+    let more = |l: &mut Vec<String>, n: Vec<String>| n.into_iter().for_each(|x| if !l.contains(&x) { l.push(x) });
+    more(&mut r.phishing_domains, new.phishing_domains);
+    more(&mut r.keywords, new.keywords);
+    for b in new.brands {
+        match r.brands.iter_mut().find(|x| x.target == b.target) {
+            Some(x) => more(&mut x.typos, b.typos),
+            None => r.brands.push(b),
+        }
+    }
+    for h in new.file_hashes {
+        r.file_hashes.retain(|x| x.sha256 != h.sha256);
+        r.file_hashes.push(h);
+    }
+    Ok(r)
+}
+
 /// Turns the hash lists on and downloads the ones that are not here yet.
 pub fn use_hashes() -> Result<(), String> {
     edit(|s| s.hashes_on = true)?;
@@ -432,6 +515,36 @@ mod tests {
         let l = IpLists(vec![(range("1.0.0.0/8").unwrap().0, range("1.0.0.0/8").unwrap().1, "wide".into()), (range("1.2.3.4").unwrap().0, range("1.2.3.4").unwrap().1, "one".into())]);
         assert_eq!((l.find(Ipv4Addr::new(1, 2, 3, 4)), l.find(Ipv4Addr::new(1, 9, 9, 9)), l.find(Ipv4Addr::new(2, 0, 0, 0))), (Some("one"), Some("wide"), None));
         assert_eq!(parse_firewall("x\nDHFW|4|4"), Some((4, 4)));
+    }
+    #[test]
+    fn counts_only_our_rules() {
+        let out = format!("v2.33|Action=Block|Active=TRUE|Dir=Out|RA4=1.2.3.0/255.255.255.0|RA4=5.6.7.8|Name=DarkHub blocklist Outbound 1|EmbedCtxt={FIREWALL_GROUP}|");
+        let back = out.replace("Dir=Out", "Dir=In").replace("Active=TRUE", "Active=FALSE");
+        let other = "v2.33|Action=Allow|Active=TRUE|Dir=Out|RA4=9.9.9.9|EmbedCtxt=DarkHub Community IP Blocklist 2|";
+        assert_eq!(count_rules([out.as_str(), &back, other].into_iter()), Barred { rules: 2, on: 1, addresses: 2 });
+        assert_eq!(count_rules(std::iter::empty()), Barred::default());
+    }
+    /// Read only: the same as Windows itself says.
+    #[test]
+    fn reads_the_firewall_of_this_pc() {
+        let o = crate::ps(&["firewallStatus"], &serde_json::json!({ "group": FIREWALL_GROUP }), 120).unwrap();
+        assert_eq!(Some(firewall().unwrap()), parse_firewall(&o));
+        assert!(firewall_works().is_some());
+    }
+    #[test]
+    fn a_link_is_only_compared_with_lists_of_scams() {
+        assert_eq!(threats().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["hosts"; 3]);
+        assert!(threats().all(|s| !s.id.contains("porn") && !s.id.contains("gambling") && !s.id.contains("unified")));
+    }
+    #[test]
+    fn rules_are_added_one_by_one() {
+        let domain = |d: &str| Rules { phishing_domains: vec![d.into()], ..Default::default() };
+        let r = with_rule(&Rules::default(), domain("Golpe.xyz ")).unwrap();
+        let r = with_rule(&r, domain("golpe.xyz")).unwrap();
+        let r = with_rule(&r, Rules { brands: vec![Brand { name: String::new(), target: "banco.com".into(), typos: vec!["bamco".into()] }], ..Default::default() }).unwrap();
+        let r = with_rule(&r, Rules { brands: vec![Brand { name: String::new(), target: "banco.com".into(), typos: vec!["bancco".into(), "bamco".into()] }], ..Default::default() }).unwrap();
+        assert_eq!((r.phishing_domains.len(), r.brands.len(), r.brands[0].name.as_str(), r.brands[0].typos.len()), (1, 1, "banco.com", 2));
+        assert!(with_rule(&r, domain("not a site")).is_err());
     }
     #[test]
     fn only_the_known_servers() {

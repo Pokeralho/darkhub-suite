@@ -95,9 +95,6 @@ pub fn mode() -> Mode {
 }
 /// True: turned off, but the DLL stayed because a game holds it.
 pub fn apply(m: Mode) -> Res<bool> {
-    if !dh_core::sys::elevated() {
-        return Err(fail("Abra o DarkHub como administrador para isso.", "Open DarkHub as administrator for this."));
-    }
     let p = Place::real()?;
     let left = if m == Mode::Off {
         p.off()?

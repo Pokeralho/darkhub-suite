@@ -158,6 +158,10 @@ pub fn pe_machine(file: &Path) -> std::io::Result<Option<u16>> {
 pub fn is_x64(file: &Path) -> bool {
     matches!(pe_machine(file), Ok(Some(0x8664)))
 }
+/// Of a program: false only when it is known to be of another kind. Windows lets nobody read those of some Xbox games.
+pub fn maybe_x64(program: &Path) -> bool {
+    !pe_machine(program).is_ok_and(|m| m != Some(0x8664))
+}
 
 fn version_in(b: &[u8]) -> Option<String> {
     let n = |i: usize| b.get(i..i + 4).map(|x| u32::from_le_bytes(x.try_into().expect("4 bytes")));
@@ -281,7 +285,7 @@ pub fn anticheat_dir(name: &str) -> bool {
 }
 
 /// Folders that hold many games or programs: what is beside them says nothing about one game.
-fn shelf(p: &Path) -> bool {
+pub fn shelf(p: &Path) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     n.is_empty() || n.starts_with("program files") || n.contains("library") || ["common", "steamapps", "epic games", "gog games", "gog galaxy", "xboxgames", "games", "jogos", "users", "desktop", "downloads", "documents", "temp"].contains(&n.as_str()) || p.join("steamapps").is_dir()
 }
@@ -305,6 +309,9 @@ pub fn anticheat_near(dir: &Path) -> Option<String> {
             }
         }
         if depth == 0 { None } else { sub.iter().find_map(|s| look(s, depth - 1, left)) }
+    }
+    if crate::discover::of_riot(dir) {
+        return Some("Riot Vanguard".into());
     }
     let mut left = 20_000;
     let up = dir.ancestors().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("binaries"))).and_then(|b| b.parent()?.parent());
@@ -363,6 +370,17 @@ pub fn temp(name: &str) -> PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     d
 }
+/// Removes the folder of a test that drew a page: another thread may still have a program in it open, to read its icon.
+#[cfg(test)]
+pub fn done_with(d: PathBuf) {
+    for _ in 0..100 {
+        if std::fs::remove_dir_all(&d).is_ok() || !d.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
 
 #[cfg(test)]
 mod tests {
@@ -371,7 +389,8 @@ mod tests {
     #[test]
     fn windows_files_are_read_right() {
         let me = std::env::current_exe().unwrap();
-        assert!(is_x64(&me));
+        assert!(is_x64(&me) && maybe_x64(&me));
+        assert!(!maybe_x64(Path::new(r"C:\Windows\SysWOW64\where.exe")) && maybe_x64(Path::new(r"C:\nowhere.exe")));
         assert_eq!(signer(&me), None);
         // explorer.exe carries an embedded signature
         assert!(signer(Path::new(r"C:\Windows\explorer.exe")).unwrap().contains("Microsoft"));

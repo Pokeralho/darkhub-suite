@@ -79,8 +79,9 @@ pub fn call(env: &Env, command: &str, args: &Value, minutes: u64, mut progress: 
         return Err("administrator".into());
     }
     let _one = changes.then(|| CHANGING.lock());
-    let mut c = proc::hidden(PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&env.cli).args(["-Command", command, "-ArgsJson"]);
+    let _busy = changes.then(|| proc::Busy::new("uma mudança do DarkOS", "a DarkOS change"));
+    let mut c = proc::powershell();
+    c.arg("-File").arg(&env.cli).args(["-Command", command, "-ArgsJson"]);
     // Rust escapes the quotes of the JSON for the C runtime rules powershell.exe follows
     c.arg(args.to_string());
     if !env.darkos {
@@ -127,6 +128,14 @@ pub struct Row {
 impl Row {
     pub fn on(&self) -> bool {
         self.status == "applied" || self.status == "pending-reboot"
+    }
+    /// We applied it and something put the old value back. What is not on this PC has nothing to put back.
+    pub fn undone(&self) -> bool {
+        self.status == "applied" && self.live == Some(false) && !self.absent
+    }
+    /// Applied, and nothing says otherwise.
+    pub fn in_use(&self) -> bool {
+        self.on() && !self.undone()
     }
 }
 

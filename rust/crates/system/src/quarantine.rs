@@ -18,6 +18,15 @@ pub struct Item {
     /// The mark Windows puts on what came from the internet; it goes back with the file, so SmartScreen still asks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     zone: String,
+    /// Where it was found; not in the record.
+    #[serde(skip)]
+    dir: PathBuf,
+}
+impl Item {
+    /// Any program of the person can change the records of the old folder: they must not make an administrator write into Windows.
+    pub fn needs_another_folder(&self) -> bool {
+        self.dir == old() && system_folder(Path::new(&self.original_path))
+    }
 }
 
 /// The stream of a file that holds that mark.
@@ -27,8 +36,24 @@ fn zone(p: &Path) -> PathBuf {
     s.into()
 }
 
-pub fn dir() -> PathBuf {
+/// Where versions before 1.0.0 kept them.
+fn old() -> PathBuf {
     dh_core::settings::data_dir().join("Quarantine")
+}
+/// Only administrators can change what is in here. Without that right the old place still takes the danger away.
+fn dir() -> PathBuf {
+    dh_core::sys::admin_dir("Quarantine").unwrap_or_else(|_| old())
+}
+/// Everything isolated, newest first. Only looks: no folder is made for it.
+pub fn all() -> Vec<Item> {
+    let there = std::env::var_os("ProgramData").is_some_and(|p| Path::new(&p).join("DarkHub-Quarantine").is_dir());
+    let new = there.then(dir).filter(|d| *d != old());
+    let mut l: Vec<Item> = new.into_iter().chain([old()]).flat_map(|d| list(&d)).collect();
+    l.sort_by_key(|i| std::cmp::Reverse(i.at));
+    l
+}
+pub fn add(file: &Path, engine: &str, detection: &str) -> Result<Item, String> {
+    add_to(&dir(), file, engine, detection)
 }
 
 fn valid(id: &str) -> bool {
@@ -59,13 +84,11 @@ fn mix(from: &mut impl Read, to: &mut impl Write, key: &[u8]) -> std::io::Result
     }
 }
 
-pub fn list(dir: &Path) -> Vec<Item> {
-    let mut l: Vec<Item> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()).filter(|i: &Item| valid(&i.id)).collect();
-    l.sort_by_key(|i| std::cmp::Reverse(i.at));
-    l
+fn list(dir: &Path) -> Vec<Item> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()).filter(|i: &Item| valid(&i.id)).map(|i| Item { dir: dir.into(), ..i }).collect()
 }
 
-pub fn add(dir: &Path, file: &Path, engine: &str, detection: &str) -> Result<Item, String> {
+fn add_to(dir: &Path, file: &Path, engine: &str, detection: &str) -> Result<Item, String> {
     let e = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(dir).map_err(e)?;
     let id = crate::random_hex::<8>().map_err(e)?;
@@ -85,7 +108,7 @@ pub fn add(dir: &Path, file: &Path, engine: &str, detection: &str) -> Result<Ite
         if back != sha256 {
             return Err("copy does not match".into());
         }
-        let it = Item { id: id.clone(), original_path: file.display().to_string(), key: k.clone(), at: crate::now(), sha256, size, engine: engine.into(), detection: detection.into(), zone: std::fs::read_to_string(zone(file)).ok().filter(|z| z.len() < 65536).unwrap_or_default() };
+        let it = Item { id: id.clone(), original_path: file.display().to_string(), key: k.clone(), at: crate::now(), sha256, size, engine: engine.into(), detection: detection.into(), zone: std::fs::read_to_string(zone(file)).ok().filter(|z| z.len() < 65536).unwrap_or_default(), dir: dir.into() };
         dh_core::settings::write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec_pretty(&it).map_err(|e| e.to_string())?).map_err(e)?;
         std::fs::remove_file(file).map_err(e)?;
         Ok(it)
@@ -102,18 +125,19 @@ fn system_folder(p: &Path) -> bool {
     ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(|k| std::env::var(k).ok()).any(|d| Path::new(&p).starts_with(d.to_lowercase()))
 }
 
-/// Puts the file back where it was, or beside it when the name is taken now.
-pub fn restore(dir: &Path, it: &Item) -> Result<PathBuf, String> {
+/// Puts the file back where it was, or into the folder that the person picked; beside it when the name is taken now.
+pub fn restore(it: &Item, folder: Option<&Path>) -> Result<PathBuf, String> {
     let e = |e: std::io::Error| e.to_string();
     if !valid(&it.id) {
         return Err("id".into());
     }
-    let to = PathBuf::from(&it.original_path);
+    let mut to = PathBuf::from(&it.original_path);
     if !to.is_absolute() || to.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err("path".into());
     }
-    // the record can be edited by any program of the user: it must not make an administrator write into Windows
-    if dh_core::sys::elevated() && system_folder(&to) {
+    if let Some(f) = folder {
+        to = f.join(to.file_name().ok_or("path")?);
+    } else if it.needs_another_folder() {
         return Err("system folder".into());
     }
     let kb = key(&it.key).ok_or("key")?;
@@ -132,7 +156,7 @@ pub fn restore(dir: &Path, it: &Item) -> Result<PathBuf, String> {
             Err(x) => return Err(x.to_string()),
         }
     };
-    let q = dir.join(format!("{}.q", it.id));
+    let q = it.dir.join(format!("{}.q", it.id));
     let r = std::fs::File::open(&q).and_then(|mut f| mix(&mut f, &mut out, &kb)).and_then(|r| out.sync_all().map(|()| r)).map_err(e).and_then(|(_, h, _)| if h == it.sha256 { Ok(()) } else { Err("SHA-256".into()) });
     drop(out);
     if let Err(x) = r {
@@ -144,16 +168,16 @@ pub fn restore(dir: &Path, it: &Item) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&target);
         return Err(x.to_string());
     }
-    delete(dir, it)?;
+    delete(it)?;
     Ok(target)
 }
 
-pub fn delete(dir: &Path, it: &Item) -> Result<(), String> {
+pub fn delete(it: &Item) -> Result<(), String> {
     if !valid(&it.id) {
         return Err("id".into());
     }
     for x in ["q", "json"] {
-        match std::fs::remove_file(dir.join(format!("{}.{x}", it.id))) {
+        match std::fs::remove_file(it.dir.join(format!("{}.{x}", it.id))) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
@@ -173,24 +197,39 @@ mod tests {
         let body: Vec<u8> = (0..3_000_000u32).map(|x| (x % 251) as u8).collect();
         std::fs::write(&f, &body).unwrap();
         std::fs::write(zone(&f), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-        let it = add(&d, &f, "hash", "Test").unwrap();
+        let it = add_to(&d, &f, "hash", "Test").unwrap();
         assert!(!f.exists());
         let raw = std::fs::read(d.join(format!("{}.q", it.id))).unwrap();
         assert!(raw.len() == body.len() && raw != body);
         assert_eq!(list(&d).len(), 1);
         // the name is taken now: nothing is overwritten
         std::fs::write(&f, "new").unwrap();
-        let back = restore(&d, &list(&d)[0]).unwrap();
+        let back = restore(&list(&d)[0], None).unwrap();
         assert_eq!(std::fs::read(&back).unwrap(), body);
         assert!(std::fs::read_to_string(zone(&back)).unwrap().contains("ZoneId=3"));
         assert_eq!(std::fs::read(&f).unwrap(), b"new");
         assert!(list(&d).is_empty());
+        // into a folder that the person picks
+        let it = add_to(&d, &back, "hash", "Test").unwrap();
+        let back = restore(&it, Some(&base.join("other"))).unwrap();
+        assert!(back.starts_with(base.join("other")) && std::fs::read(&back).unwrap() == body && list(&d).is_empty());
         // a damaged copy is not put back
-        let it = add(&d, &back, "hash", "Test").unwrap();
+        let it = add_to(&d, &back, "hash", "Test").unwrap();
         std::fs::write(d.join(format!("{}.q", it.id)), "damaged").unwrap();
-        assert!(restore(&d, &it).is_err() && !back.exists() && list(&d).len() == 1);
-        delete(&d, &it).unwrap();
+        assert!(restore(&it, None).is_err() && !back.exists() && list(&d).len() == 1);
+        delete(&it).unwrap();
         assert!(list(&d).is_empty());
         std::fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn a_record_that_anybody_can_change_does_not_write_into_windows() {
+        let it = |dir: PathBuf, path: &str| Item { id: "0123456789abcdef".into(), original_path: path.into(), key: String::new(), at: 0, sha256: String::new(), size: 0, engine: String::new(), detection: String::new(), zone: String::new(), dir };
+        let windows = format!(r"{}\System32\x.dll", std::env::var("SystemRoot").unwrap());
+        assert!(it(old(), &windows).needs_another_folder());
+        assert_eq!(restore(&it(old(), &windows), None).unwrap_err(), "system folder");
+        assert!(!it(old(), r"C:\Users\a\Downloads\x.exe").needs_another_folder());
+        // one that only administrators can change is believed
+        assert!(!it(r"C:\ProgramData\DarkHub-Quarantine".into(), &windows).needs_another_folder());
+        assert_eq!(restore(&it(old(), r"C:\Users\..\Windows\x"), None).unwrap_err(), "path");
     }
 }

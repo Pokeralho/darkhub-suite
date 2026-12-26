@@ -167,6 +167,41 @@ fn put_back(root: &RegKey, w: &Wanted, saved: &[Saved]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The same for the screen, and for the first moment of the next time: Windows takes seconds to say it.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Look {
+    pub defender: bool,
+    on: BTreeMap<String, Option<bool>>,
+    pub asr: String,
+    /// Items with something to put back.
+    pub kept: Vec<String>,
+}
+const LAST: &str = "cache/hardening";
+
+impl Look {
+    /// How it was the last time it was read; `None` before the first one.
+    pub fn last() -> Option<Self> {
+        dh_core::settings::load(LAST)
+    }
+    pub fn of(s: &Status) -> Self {
+        let l = Self { defender: s.defender, on: s.on.iter().map(|(k, v)| (k.to_string(), *v)).collect(), asr: s.asr.into(), kept: snapshots().into_keys().collect() };
+        let _ = dh_core::settings::save(LAST, &l); // without it the next time only starts empty
+        l
+    }
+    pub fn on(&self, id: &str) -> Option<bool> {
+        self.on.get(id).copied().flatten()
+    }
+    /// The ones that get in nobody's way and that this PC can have.
+    pub fn essentials(&self) -> impl Iterator<Item = &'static Item> {
+        ITEMS.iter().filter(|i| !i.warn && (self.defender || !i.defender))
+    }
+    /// The ones of them that are off. What could not be read counts as off: nothing says it is there.
+    pub fn missing(&self) -> Vec<&'static Item> {
+        self.essentials().filter(|i| self.on(i.id) != Some(true)).collect()
+    }
+}
+
 pub struct Status {
     pub defender: bool,
     /// Applied, by item; None when it could not be read.
@@ -198,13 +233,16 @@ fn judge(v: Value, root: &RegKey) -> Status {
         m => m.eq_ignore_ascii_case("normal"),
     };
     let asr = asr_mode(&asr_rules(&v));
-    let client = root.open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services\mrxsmb10", KEY_READ).ok().and_then(|k| k.get_value::<u32, _>("Start").ok()).is_some_and(|s| s != 4);
+    let starts = |service: &str| root.open_subkey_with_flags(format!(r"SYSTEM\CurrentControlSet\Services\{service}"), KEY_READ).ok().and_then(|k| k.get_value::<u32, _>("Start").ok());
+    let client = starts("mrxsmb10").is_some_and(|s| s != 4);
+    // with the service that shares folders switched off nothing answers, SMB1 neither
+    let server = v["smbServer"].as_bool().or((starts("LanmanServer") == Some(4)).then_some(false));
     let on = ITEMS.iter().map(|i| {
         let r = match i.id {
             "asr" => defender.then_some(asr == "block"),
             "pua" | "cfa" => v[i.id].as_i64().filter(|_| defender).map(|x| x == 1),
             // the feature can only be read as administrator; the driver's start type says the same
-            "smb1" => v["smbServer"].as_bool().map(|s| !s && !client && v["smbFeature"] != "Enabled").or(client.then_some(false)),
+            "smb1" => server.map(|s| !s && !client && v["smbFeature"] != "Enabled").or(client.then_some(false)),
             id => Some(wanted(root, id).iter().all(|(p, n, d)| get(root, p, n).as_ref() == Some(d))),
         };
         (i.id, r)
@@ -218,12 +256,41 @@ pub fn status() -> Result<Status, String> {
 
 /// Turns an item on. The state before the first change is kept for `restore`.
 pub fn apply(id: &'static str, block: bool) -> Result<Status, String> {
-    let i = ITEMS.iter().find(|i| i.id == id).ok_or("unknown")?;
     if !dh_core::sys::elevated() {
         return Err("administrator".into());
     }
-    let root = RegKey::predef(HKEY_LOCAL_MACHINE);
+    change(&status()?, id, block)?;
+    let after = status()?;
+    worked(&after, id, block).map(|()| after)
+}
+
+/// Turns several on and reads Windows only before and after: what happened to each one, and how it all is now.
+#[allow(clippy::type_complexity)]
+pub fn apply_all(ids: &[&'static str], say: impl Fn(&'static str)) -> Result<(Vec<(&'static str, Result<(), String>)>, Status), String> {
+    if !dh_core::sys::elevated() {
+        return Err("administrator".into());
+    }
     let st = status()?;
+    let done: Vec<_> = ids.iter().map(|id| {
+        say(id);
+        (*id, change(&st, id, true))
+    }).collect();
+    let after = status()?;
+    Ok((done.into_iter().map(|(id, r)| (id, r.and_then(|()| worked(&after, id, true)))).collect(), after))
+}
+
+/// What Windows says after the change is what counts.
+fn worked(after: &Status, id: &str, block: bool) -> Result<(), String> {
+    // a removed Windows feature only leaves after a restart
+    let reboot = ITEMS.iter().any(|i| i.id == id && i.reboot);
+    let audit = id == "asr" && !block && after.asr == "audit"; // what was asked, though it protects nothing
+    if after.on[id] == Some(true) || audit || reboot { Ok(()) } else { Err("not-effective".into()) }
+}
+
+/// `st`: how it is now.
+fn change(st: &Status, id: &'static str, block: bool) -> Result<(), String> {
+    let i = ITEMS.iter().find(|i| i.id == id).ok_or("unknown")?;
+    let root = RegKey::predef(HKEY_LOCAL_MACHINE);
     if i.defender && !st.defender {
         return Err("defender-inactive".into());
     }
@@ -269,10 +336,7 @@ pub fn apply(id: &'static str, block: bool) -> Result<Status, String> {
             }
         }
     }
-    let after = status()?;
-    // a removed Windows feature only leaves after a restart
-    let audit = id == "asr" && !block && after.asr == "audit"; // what was asked, though it protects nothing
-    if after.on[id] == Some(true) || audit || i.reboot { Ok(after) } else { Err("not-effective".into()) }
+    Ok(())
 }
 
 pub fn restore(id: &'static str) -> Result<Status, String> {
@@ -348,5 +412,17 @@ mod tests {
         let s = judge(v("Passive Mode", 2), &root);
         assert_eq!((s.defender, s.on["asr"], s.asr), (false, None, "audit"));
         assert_eq!(asr_mode(&[(ASR[0].into(), 1)]), "partial");
+    }
+    #[test]
+    fn what_this_pc_cannot_have_does_not_count() {
+        let look = |defender, on: &[&str]| Look { defender, on: ITEMS.iter().map(|i| (i.id.to_string(), Some(on.contains(&i.id)))).collect(), ..Default::default() };
+        let l = look(true, &["pua", "smb1"]);
+        assert_eq!((l.essentials().count(), l.missing().len()), (6, 4));
+        let l = look(false, &["smartscreen", "smb1", "llmnrNetbios", "psLogging"]);
+        assert_eq!((l.essentials().count(), l.missing().len()), (4, 0), "the ones of Defender are out");
+        // not read is not on
+        assert_eq!(Look::default().missing().len(), 4);
+        // the ones that may get in the way are never among them
+        assert!(ITEMS.iter().filter(|i| i.warn).all(|w| !look(true, &[]).missing().iter().any(|m| m.id == w.id)));
     }
 }

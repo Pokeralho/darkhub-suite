@@ -1,16 +1,20 @@
-//! Optimizer and ultra low latency.
+//! Optimizer and Ultra Low Latency.
+mod about;
 pub mod apps;
 pub mod catalog;
 pub mod defender;
 pub mod dns;
 pub mod engine;
+pub mod icon;
 pub mod import;
 pub mod latency;
 mod latency_page;
 pub mod maint;
 pub mod oldtcp;
 mod optimizer_page;
-pub mod search;
+mod search;
+mod state;
+mod tools;
 #[cfg(test)]
 mod vm;
 mod widget;

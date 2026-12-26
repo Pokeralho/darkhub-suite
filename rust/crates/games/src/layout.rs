@@ -1,12 +1,14 @@
 //! What the overlay can show, the layouts made of it (the same JSON of the Electron editor) and how they are drawn.
 use crate::css::{self, Area, At, Part, Sheet, Text, Tone};
-use crate::frames::{Session, Stats};
+use crate::frames::{Session, Stats, Trace};
 use crate::power::Power;
 use base64::Engine as _;
-use dh_core::i18n::I18n;
+use dh_core::i18n::{I18n, Lang};
 use dh_core::sensors::{Gpu, Snapshot};
-use eframe::egui::{self, Color32, FontId, Rect, Sense, Shape, Stroke, Ui, pos2, text::LayoutJob, text::TextFormat, vec2};
+use dh_core::theme::{P, part};
+use eframe::egui::{self, Color32, FontId, Galley, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, emath::GuiRounding, epaint::PathStroke, pos2, text::LayoutJob, text::TextFormat, vec2};
 use serde::{Deserialize, Serialize};
+use std::f32::consts::TAU;
 use std::sync::{Arc, LazyLock};
 
 // ------------------------------------------------------------------- numbers
@@ -23,14 +25,16 @@ pub struct Nv {
 #[derive(Clone, Default)]
 pub struct Now {
     pub frames: Option<Stats>,
-    pub graph: Vec<f32>,
+    pub trace: Trace,
+    /// The frame time that DarkPacer holds now (ms).
+    pub target: Option<f32>,
     pub session: Session,
-    pub snap: Snapshot,
+    pub snap: Arc<Snapshot>,
     pub nv: Nv,
     /// Memory transfers per second (MT/s), from the firmware tables.
     pub ram_rate: Option<f64>,
     pub power: Power,
-    /// Last samples of fps, gpu, cpu, gpu temperature, cpu temperature.
+    /// The last minute of fps, gpu, cpu, gpu temperature, cpu temperature: a value a second.
     pub history: [Vec<f32>; 5],
     pub clock: String,
 }
@@ -41,6 +45,8 @@ pub enum Val {
 
 pub struct Metric {
     pub id: String,
+    /// Of its name in the translations.
+    pub key: String,
     pub group: &'static str,
     pub unit: &'static str,
     pub digits: usize,
@@ -52,7 +58,7 @@ pub struct Metric {
 }
 pub static METRICS: LazyLock<Vec<Metric>> = LazyLock::new(|| {
     let mut l = vec![];
-    let mut add = |group: &'static str, items: &[(&str, &'static str, usize)]| l.extend(items.iter().map(|(id, unit, digits)| Metric { id: id.to_string(), group, unit, digits: *digits, tone: None, star: false, prefix: "" }));
+    let mut add = |group: &'static str, items: &[(&str, &'static str, usize)]| l.extend(items.iter().map(|(id, unit, digits)| Metric { id: id.to_string(), key: format!("ovle.m.{id}"), group, unit, digits: *digits, tone: None, star: false, prefix: "" }));
     add("fps", &[("fps", "FPS", 0), ("frametime", "ms", 1), ("low1", "", 0), ("low01", "", 0), ("maxFrame", "ms", 1), ("latency", "ms", 1), ("gpuBusy", "ms", 1), ("bound", "", 0), ("renderLatency", "ms", 1), ("presentMode", "", 0)]);
     add("gpu", &[("gpu.load", "%", 0), ("gpu.temp", "°C", 0), ("gpu.hotspot", "°C", 0), ("gpu.memJunction", "°C", 0), ("gpu.clock", "MHz", 0), ("gpu.memClock", "MHz", 0), ("gpu.power", "W", 0), ("gpu.powerPct", "%", 0), ("gpu.voltage", "V", 3), ("gpu.fanRpm", "RPM", 0), ("gpu.fanPct", "%", 0), ("gpu.vram", "GB", 2), ("gpu.vramTotal", "GB", 0), ("gpu.vramPct", "%", 0), ("gpu.memCtrl", "%", 0), ("gpu.name", "", 0), ("gpu.bus", "%", 0), ("gpu.videoEngine", "%", 0), ("gpu.encoder", "%", 0), ("gpu.decoder", "%", 0), ("gpu.pcie", "", 0), ("gpu.pcieRx", "MB/s", 0), ("gpu.pcieTx", "MB/s", 0), ("gpu.d3dShared", "MB", 0), ("gpu.powerLimit", "W", 0), ("gpu.energy", "kJ", 2), ("gpu.throttle", "", 0)]);
     add("cpu", &[("cpu.load", "%", 0), ("cpu.temp", "°C", 0), ("cpu.clock", "MHz", 0), ("cpu.clockMax", "MHz", 0), ("cpu.power", "W", 0), ("cpu.vcore", "V", 3), ("cpu.loadMax", "%", 0), ("cpu.name", "", 0)]);
@@ -61,10 +67,10 @@ pub static METRICS: LazyLock<Vec<Metric>> = LazyLock::new(|| {
     add("power", &[("pwr.fpsPerWatt", "FPS/W", 2), ("pwr.fpsPerWattAvg", "FPS/W", 2), ("pwr.jpf", "J", 2), ("pwr.jpfAvg", "J", 2), ("psu.load", "%", 0), ("psu.eff", "%", 0), ("psu.dc", "W", 0), ("psu.ac", "W", 0)]);
     for s in ["gpu", "cpuGpu", "withExtra"] {
         for (k, unit, digits, prefix) in [("hour", "", 2, "R$ "), ("day", "", 2, "R$ "), ("month", "", 2, "R$ "), ("year", "", 2, "R$ "), ("kwhDay", "kWh", 1, ""), ("kwhMonth", "kWh", 1, "")] {
-            l.push(Metric { id: format!("cost.{s}.{k}"), group: "cost", unit, digits, tone: None, star: true, prefix });
+            l.push(Metric { id: format!("cost.{s}.{k}"), key: format!("ovle.m.cost.{s}.{k}"), group: "cost", unit, digits, tone: None, star: true, prefix });
         }
     }
-    l.push(Metric { id: "clock".into(), group: "other", unit: "", digits: 0, tone: None, star: false, prefix: "" });
+    l.push(Metric { id: "clock".into(), key: "ovle.m.clock".into(), group: "other", unit: "", digits: 0, tone: None, star: false, prefix: "" });
     for m in &mut l {
         m.tone = match m.id.as_str() {
             "fps" | "low1" => Some((50.0, 30.0)),
@@ -164,7 +170,7 @@ pub fn read(id: &str, n: &Now) -> Option<Val> {
         "gpu.name" => return text(g?.name.clone()),
         "cpu.load" => n.snap.cpu_load?.into(),
         "cpu.temp" => some(n.snap.cpu_temp)?,
-        "cpu.clockMax" => some(n.snap.cpu_clock)?,
+        "cpu.clockMax" => some(n.snap.cpu_clock_max.or(n.snap.cpu_clock))?,
         "cpu.clock" => match n.snap.advanced.as_ref().map(|a| &a.core_clocks).filter(|c| !c.is_empty()) {
             Some(c) => c.iter().map(|c| f64::from(c.1)).sum::<f64>() / c.len() as f64,
             None => some(n.snap.cpu_clock)?,
@@ -208,9 +214,8 @@ pub fn read(id: &str, n: &Now) -> Option<Val> {
 
 /// Lines a graph can have: name, smallest top of the scale, bottom, fixed top.
 pub const SERIES: [(&str, f32, f32); 6] = [("frametime", 16.7, 0.0), ("fps", 60.0, 0.0), ("gpu.load", 100.0, 0.0), ("cpu.load", 100.0, 0.0), ("gpu.temp", 100.0, 30.0), ("cpu.temp", 100.0, 30.0)];
-fn series<'a>(id: &str, n: &'a Now) -> &'a [f32] {
+fn past<'a>(id: &str, n: &'a Now) -> &'a [f32] {
     match id {
-        "frametime" => &n.graph,
         "fps" => &n.history[0],
         "gpu.load" => &n.history[1],
         "cpu.load" => &n.history[2],
@@ -305,6 +310,18 @@ pub struct Widget {
     pub columns: Option<f32>,
     #[serde(skip_serializing_if = "is_default")]
     pub text: String,
+    /// One of `ICONS` before the name.
+    #[serde(skip_serializing_if = "is_default")]
+    pub icon: String,
+    /// The reading that a line of values shows as a level.
+    #[serde(skip_serializing_if = "is_default")]
+    pub meter: String,
+    /// The name over the number.
+    #[serde(skip_serializing_if = "is_default")]
+    pub stack: bool,
+    /// Red points where the game stuttered.
+    #[serde(skip_serializing_if = "is_default")]
+    pub marks: bool,
     /// CSS by property name (`fontSize`); `css` draws the same part of it as of the layout's own.
     #[serde(skip_serializing_if = "is_default")]
     pub style: serde_json::Map<String, serde_json::Value>,
@@ -329,11 +346,17 @@ pub struct Theme {
     pub gap: f32,
     pub direction: String,
     pub text_shadow: bool,
+    /// Empty: a box with round corners. "cut", "pill" and "notch" are DarkHub's own.
+    #[serde(skip_serializing_if = "is_default")]
+    pub shape: String,
+    /// What the edge of those shapes is lit with.
+    #[serde(skip_serializing_if = "is_default")]
+    pub light: String,
 }
 impl Default for Theme {
     fn default() -> Self {
         let s = |s: &str| s.to_string();
-        Self { font_family: s(r#""Cascadia Mono", Consolas, "Segoe UI", monospace"#), font_size: 13.0, font_weight: 600.0, color: s("#fafafa"), label_color: s("#a1a1aa"), unit_color: s("#a1a1aa"), good: s("#4ade80"), warn: s("#fbbf24"), bad: s("#f87171"), background: s("#09090b"), background_opacity: 0.72, border: s(""), radius: 6.0, padding: 8.0, gap: 2.0, direction: s("column"), text_shadow: true }
+        Self { font_family: s(r#""Cascadia Mono", Consolas, "Segoe UI", monospace"#), font_size: 13.0, font_weight: 600.0, color: s("#fafafa"), label_color: s("#a1a1aa"), unit_color: s("#a1a1aa"), good: s("#4ade80"), warn: s("#fbbf24"), bad: s("#f87171"), background: s("#09090b"), background_opacity: 0.72, border: s(""), radius: 6.0, padding: 8.0, gap: 2.0, direction: s("column"), text_shadow: true, shape: s(""), light: s("") }
     }
 }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -358,7 +381,22 @@ impl Default for Layout {
         Self { version: 1, id: String::new(), name: "Meu overlay".into(), anchor: "tl".into(), offset_x: 0.0, offset_y: 0.0, scale: 1.0, opacity: 1.0, theme: Theme::default(), widgets: vec![], css: String::new() }
     }
 }
-pub const KINDS: [&str; 8] = ["metrics", "value", "graph", "bars", "stats", "text", "separator", "spacer"];
+pub const KINDS: [&str; 9] = ["metrics", "value", "graph", "dials", "bars", "stats", "text", "separator", "spacer"];
+pub const SHAPES: [&str; 4] = ["", "cut", "pill", "notch"];
+/// The ones a line may have: a shared code names them, it brings none.
+pub const ICONS: [&str; 10] = ["Gpu", "Cpu", "MemoryStick", "HardDrive", "Gauge", "Thermometer", "Zap", "Fan", "Clock", "Activity"];
+fn icon_name(s: &str) -> Option<&'static str> {
+    ICONS.into_iter().find(|i| *i == s)
+}
+/// The parts of the PC in a block of rings: id, name, load, what goes under it, icon.
+pub const PARTS: [(&str, &str, &str, [&str; 2], &str); 4] = [("gpu", "GPU", "gpu.load", ["gpu.temp", "gpu.power"], "Gpu"), ("vram", "VRAM", "gpu.vramPct", ["gpu.vram", ""], "Gpu"), ("cpu", "CPU", "cpu.load", ["cpu.temp", "cpu.power"], "Cpu"), ("ram", "RAM", "ram.load", ["ram.used", ""], "MemoryStick")];
+fn tint(id: &str) -> Color32 {
+    match id {
+        "cpu" => part::cpu(),
+        "ram" => part::ram(),
+        _ => part::gpu(),
+    }
+}
 pub const CORNERS: [&str; 8] = ["tl", "tc", "tr", "ml", "mr", "bl", "bc", "br"];
 
 pub fn new_id(kind: &str) -> String {
@@ -422,6 +460,7 @@ impl Widget {
             "value" => w.metric = "fps".into(),
             "stats" => w.keys = ["session.avgFps", "session.low1", "session.worst"].map(String::from).to_vec(),
             "text" => w.text = "DarkHub".into(),
+            "dials" => w.keys = PARTS.map(|p| p.0.into()).to_vec(),
             _ => {}
         }
         w.check();
@@ -440,7 +479,14 @@ impl Widget {
         cut(&mut self.text, 120);
         self.items.truncate(12);
         self.items.iter_mut().for_each(Item::check);
-        self.keys.retain(|k| metric(k).is_some());
+        let dials = self.kind == "dials";
+        self.keys.retain(|k| if dials { PARTS.iter().any(|p| p.0 == k) } else { metric(k).is_some() });
+        if icon_name(&self.icon).is_none() {
+            self.icon.clear();
+        }
+        if !metric(&self.meter).is_some_and(|m| matches!(m.unit, "%" | "°C")) {
+            self.meter.clear();
+        }
         self.keys.truncate(24);
         self.series.retain(|s| SERIES.iter().any(|x| x.0 == s.source));
         self.series.truncate(4);
@@ -493,6 +539,9 @@ impl Layout {
         if t.direction != "row" {
             t.direction = d.direction;
         }
+        if !SHAPES.contains(&t.shape.as_str()) {
+            t.shape.clear();
+        }
         for (c, d) in [(&mut t.color, d.color), (&mut t.label_color, d.label_color), (&mut t.unit_color, d.unit_color), (&mut t.good, d.good), (&mut t.warn, d.warn), (&mut t.bad, d.bad), (&mut t.background, d.background)] {
             if color(c).is_none() {
                 *c = d;
@@ -501,6 +550,20 @@ impl Layout {
         self.widgets.truncate(60);
         self.widgets.retain_mut(Widget::check);
         cut(&mut self.css, 20_000);
+        self
+    }
+    /// Without some of its blocks, and without the lines and spaces that then separate nothing. One that would be empty
+    /// stays whole.
+    pub fn without(mut self, ids: &[String]) -> Self {
+        let line = |w: &Widget| matches!(w.kind.as_str(), "separator" | "spacer");
+        if self.widgets.iter().all(|w| line(w) || ids.contains(&w.id)) {
+            return self;
+        }
+        let mut last = true;
+        self.widgets.retain(|w| !ids.contains(&w.id) && !(std::mem::replace(&mut last, line(w)) && line(w)));
+        if last {
+            self.widgets.pop();
+        }
         self
     }
     /// The code people share: the same of the Electron edition.
@@ -524,6 +587,81 @@ impl Layout {
     }
 }
 
+/// The ones DarkHub brings: id, Portuguese, English.
+pub const READY: [(&str, &str, &str); 6] = [("dh-compact", "Compacto", "Compact"), ("dh-pill", "Pílula", "Pill"), ("dh-bar", "Barra", "Bar"), ("dh-smooth", "Fluidez", "Smoothness"), ("dh-full", "Completo", "Complete"), ("dh-stream", "Transmissão", "Broadcast")];
+/// A layout of DarkHub, or a classic of earlier versions. A block has the same id in all of them.
+pub fn ready(id: &str) -> Layout {
+    use serde_json::{Value, json};
+    let hex = |c: Color32| c.to_hex()[..7].to_string();
+    let (cream, gpu, cpu, ram) = (hex(P.corona), hex(part::gpu()), hex(part::cpu()), hex(part::ram()));
+    let line = |id: &str, label: &str, color: &str, icon: &str, meter: &str, items: &[&str]| json!({ "id": id, "type": "metrics", "label": label, "labelColor": color, "icon": icon, "meter": meter, "items": items.iter().map(|i| json!({ "metric": i })).collect::<Vec<_>>() });
+    let fps = |size: u32, more: Value| json!({ "id": "fps", "type": "value", "metric": "fps", "size": size, "label": "FPS", "color": cream, "items": more });
+    let low = |id: &str, name: &str| json!({ "metric": id, "prefix": name, "color": "#f7f7f5" });
+    let graph = |height: u32| json!({ "id": "graph", "type": "graph", "series": [{ "source": "frametime", "color": cream }], "height": height, "fill": true, "grid": false, "info": false });
+    let with = |mut v: Value, more: Value| {
+        v.as_object_mut().zip(more.as_object()).into_iter().for_each(|(v, m)| v.extend(m.clone()));
+        v
+    };
+    let stack = |id: &str, metric: &str, label: &str, color: &str| json!({ "id": id, "type": "value", "metric": metric, "size": 34, "label": label, "labelColor": color, "stack": true, "color": "#ffffff" });
+    let (theme, own) = match id {
+        "dh-compact" => (json!({ "backgroundOpacity": 0.8, "padding": 12, "gap": 3 }), json!({ "anchor": "tl", "widgets": [
+            fps(34, json!([{ "metric": "frametime" }])),
+            graph(28),
+            { "id": "space", "type": "spacer", "height": 2 },
+            line("gpu", "GPU", &gpu, "Gpu", "gpu.load", &["gpu.load", "gpu.temp"]),
+            line("cpu", "CPU", &cpu, "Cpu", "cpu.load", &["cpu.load", "cpu.temp"]),
+            line("ram", "RAM", &ram, "MemoryStick", "ram.load", &["ram.load", "ram.used"]),
+        ] })),
+        "dh-pill" => (json!({ "direction": "row", "shape": "pill", "backgroundOpacity": 0.84, "gap": 1 }), json!({ "anchor": "tr", "css": "#box.custom { padding: 4px 18px }", "widgets": [
+            fps(24, json!([])),
+            { "id": "bar1", "type": "separator" },
+            { "id": "low", "type": "metrics", "items": [low("low1", "1%")] },
+        ] })),
+        "dh-bar" => (json!({ "direction": "row", "shape": "notch", "backgroundOpacity": 0.84, "gap": 0.75 }), json!({ "anchor": "tc", "css": "#box.custom { padding: 5px 30px 6px }", "widgets": [
+            fps(22, json!([])),
+            { "id": "low", "type": "metrics", "items": [low("low1", "1%")] },
+            with(graph(20), json!({ "width": 110 })),
+            { "id": "bar1", "type": "separator" },
+            line("gpu", "GPU", &gpu, "Gpu", "", &["gpu.load", "gpu.temp", "gpu.power"]),
+            { "id": "bar2", "type": "separator" },
+            line("cpu", "CPU", &cpu, "Cpu", "", &["cpu.load", "cpu.temp"]),
+            { "id": "bar3", "type": "separator" },
+            line("ram", "RAM", &ram, "MemoryStick", "", &["ram.used"]),
+            { "id": "bar4", "type": "separator" },
+            { "id": "clock", "type": "value", "metric": "clock", "size": 13 },
+        ] })),
+        "dh-smooth" => (json!({ "backgroundOpacity": 0.82, "padding": 14, "gap": 5 }), json!({ "anchor": "tr", "widgets": [
+            { "id": "ms", "type": "value", "metric": "frametime", "size": 32, "label": "ms", "color": cream, "items": [{ "metric": "fps", "size": 17, "color": "#f7f7f5" }] },
+            with(graph(84), json!({ "width": 300, "lineWidth": 2, "marks": true })),
+            { "id": "session", "type": "stats", "columns": 2, "keys": ["low1", "low01", "session.stutters", "latency"] },
+        ] })),
+        "dh-full" => (json!({ "backgroundOpacity": 0.84, "padding": 14, "gap": 5 }), json!({ "anchor": "tl", "widgets": [
+            fps(42, json!([low("low1", "1%"), low("low01", "0.1%")])),
+            with(graph(46), json!({ "marks": true })),
+            { "id": "space", "type": "spacer", "height": 3 },
+            { "id": "dials", "type": "dials", "keys": ["gpu", "vram", "cpu", "ram"], "size": 56 },
+            { "id": "bar1", "type": "separator" },
+            { "id": "session", "type": "stats", "columns": 2, "keys": ["session.time", "session.avgFps", "session.stutters", "session.worst"] },
+        ] })),
+        "dh-stream" => (json!({ "direction": "row", "shape": "", "border": "", "backgroundOpacity": 0, "color": "#ffffff", "unitColor": "#ffffff", "fontSize": 13, "padding": 6, "gap": 3 }), json!({ "anchor": "bl", "css": "#box.custom { text-shadow: 0 0 8px #000000 }", "widgets": [
+            with(stack("fps", "fps", "FPS", &cream), json!({ "color": cream })),
+            stack("low", "low1", "1% LOW", "#ffffff"),
+            with(stack("gpu", "gpu.temp", "GPU", &gpu), json!({ "unit": "°C" })),
+            with(stack("cpu", "cpu.temp", "CPU", &cpu), json!({ "unit": "°C" })),
+        ] })),
+        _ => {
+            let mut l = preset(id);
+            l.id = id.into();
+            l.widgets.iter_mut().enumerate().for_each(|(i, w)| w.id = format!("w{i}"));
+            return l;
+        }
+    };
+    let common = json!({ "fontFamily": "sans-serif", "fontSize": 13, "fontWeight": 600, "color": "#f7f7f5", "labelColor": "#b5b2ad", "unitColor": "#a3a09b", "good": "#f7f7f5", "warn": hex(P.warn), "bad": hex(P.bad), "background": "#0e0d0b", "border": "1px solid rgba(238,230,209,.16)", "radius": 10, "textShadow": false, "shape": "cut", "light": cream });
+    let name = READY.iter().find(|r| r.0 == id).map_or(id, |r| r.1);
+    serde_json::from_value::<Layout>(with(own, json!({ "id": id, "name": name, "theme": with(common, theme) }))).expect("the ready-made layouts are valid").checked()
+}
+
+/// The classics: the starting points of the editor in earlier versions.
 pub const PRESETS: [&str; 6] = ["rivatuner", "overclocker", "topbar", "minimal", "neon", "compact"];
 pub fn preset(id: &str) -> Layout {
     use serde_json::{Value, json};
@@ -534,7 +672,7 @@ pub fn preset(id: &str) -> Layout {
     let fps = || m("FPS", "#fbbf24", json!([{ "metric": "fps", "size": 18, "unit": "" }, "frametime", { "metric": "low1", "prefix": "1%" }, { "metric": "low01", "prefix": "0.1%" }]));
     let ft = json!({ "type": "graph", "title": "Frametime", "series": [{ "source": "frametime", "color": "#fbbf24" }], "height": 40 });
     let v = match id {
-        "overclocker" => json!({ "name": "Overclocker", "widgets": [
+        "oc" | "overclocker" => json!({ "name": "Overclocker", "widgets": [
             m("GPU", "#4ade80", json!(["gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "gpu.voltage", "gpu.powerPct"])),
             m("", "", json!([{ "metric": "gpu.hotspot", "unit": "°C hot" }, { "metric": "gpu.memJunction", "unit": "°C mem" }, "gpu.fanRpm", "gpu.fanPct"])),
             m("VRAM", "#a78bfa", json!(["gpu.vram", "gpu.memClock", "gpu.memCtrl"])),
@@ -584,6 +722,47 @@ pub fn preset(id: &str) -> Layout {
 }
 
 // ------------------------------------------------------------------- drawing
+/// Seconds of frame times in a graph, in ms, and points of the others: one a second.
+pub const SPAN: f64 = 4000.0;
+pub const PAST: usize = 60;
+
+enum Ink {
+    Text(Arc<Galley>, Box<Text>),
+    Icon(&'static str, f32, Color32),
+}
+/// A piece of a line. The pieces of a line stand on the same baseline, whatever their size.
+struct Piece {
+    ink: Ink,
+    /// Room before it.
+    gap: f32,
+    w: f32,
+    up: f32,
+    down: f32,
+}
+fn wide(p: &[Piece]) -> f32 {
+    p.iter().map(|p| p.gap + p.w).sum()
+}
+fn push(to: &mut Vec<Piece>, mut more: Vec<Piece>, gap: f32) {
+    if let Some(f) = more.first_mut() {
+        f.gap += gap;
+    }
+    to.append(&mut more);
+}
+/// The same, with no room before the first of the line.
+fn push_next(to: &mut Vec<Piece>, more: Vec<Piece>, gap: f32) {
+    let gap = if to.is_empty() { 0.0 } else { gap };
+    push(to, more, gap);
+}
+/// How many digits a reading has at most, as a rule. Their place is kept, so nothing beside a number moves with it.
+fn places(m: &Metric) -> usize {
+    match (m.id.as_str(), m.unit) {
+        ("fps" | "low1" | "low01" | "session.avgFps" | "session.minFps" | "session.maxFps" | "session.low1" | "session.low01", _) | (_, "%" | "W") => 3,
+        (_, "MHz" | "RPM" | "MT/s") => 4,
+        (_, "°C" | "GB" | "ms") => 2,
+        _ => 1,
+    }
+}
+
 struct Pen<'a> {
     t: &'a I18n,
     n: &'a Now,
@@ -593,6 +772,13 @@ struct Pen<'a> {
     sheet: Arc<Sheet>,
     /// Of the block being drawn.
     text: Text,
+    /// Where the graph of the frames ends, on the game's clock. Without it the picture is still.
+    edge: Option<f64>,
+    /// Widths that the rows with a level share: in the last pass, and in this one.
+    cols: Vec<f32>,
+    new: Vec<f32>,
+    /// Numbers keep the room of the digits they may still get.
+    roomy: bool,
 }
 impl Pen<'_> {
     fn c(&self, s: &str, or: Color32) -> Color32 {
@@ -608,9 +794,9 @@ impl Pen<'_> {
         self.sheet.apply(&at, true, &mut t, &mut a);
         t
     }
-    fn put(&self, j: &mut LayoutJob, s: &str, t: &Text) {
+    fn font(&self, t: &Text) -> FontId {
         let size = t.size * self.k;
-        let font_id = if t.mono {
+        if t.mono {
             dh_core::theme::mono(size)
         } else if t.weight >= 600.0 {
             dh_core::theme::semibold(size)
@@ -618,38 +804,63 @@ impl Pen<'_> {
             dh_core::theme::medium(size)
         } else {
             FontId::proportional(size)
-        };
-        let back = t.back.gamma_multiply(t.opacity);
-        j.append(s, 0.0, TextFormat { font_id, color: t.color.gamma_multiply(t.opacity), background: back, extra_letter_spacing: t.spacing * self.k, valign: egui::Align::BOTTOM, ..Default::default() });
-    }
-    fn show(&self, ui: &mut Ui, j: LayoutJob, look: &Text) -> f32 {
-        if j.is_empty() {
-            return 0.0;
         }
+    }
+    fn piece(&self, ui: &Ui, s: &str, t: &Text, gap: f32) -> Piece {
+        let mut j = LayoutJob::default();
+        j.append(s, 0.0, TextFormat { font_id: self.font(t), color: t.color.gamma_multiply(t.opacity), background: t.back.gamma_multiply(t.opacity), extra_letter_spacing: t.spacing * self.k, ..Default::default() });
         let g = ui.painter().layout_job(j);
-        let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
-        if let Some(s) = look.shadow {
-            let put = |d: egui::Vec2, c: Color32| ui.painter().add(egui::epaint::TextShape::new(r.min + (vec2(s.x, s.y) + d) * self.k, g.clone(), c).with_override_text_color(c));
-            let c = s.color.gamma_multiply(look.opacity);
-            if s.blur < 2.0 {
-                put(egui::Vec2::ZERO, c);
-            } else {
-                // text cannot be blurred here: faint copies around it look like the glow
-                for i in 0..12 {
-                    let far = s.blur * if i % 2 == 0 { 0.12 } else { 0.28 };
-                    put(egui::Vec2::angled(i as f32 * std::f32::consts::TAU / 12.0) * far, c.gamma_multiply(0.13));
+        let up = g.rows.first().map_or(0.0, |r| r.pos.y + r.glyphs.first().map_or(0.0, |x| x.pos.y));
+        Piece { gap, w: g.size().x, up, down: g.size().y - up, ink: Ink::Text(g, Box::new(t.clone())) }
+    }
+    /// An icon beside text of `size`, as high as its capitals.
+    fn icon(&self, name: &'static str, size: f32, c: Color32) -> Piece {
+        let s = size * self.k * 1.12;
+        Piece { ink: Ink::Icon(name, s, c.gamma_multiply(self.text.opacity)), gap: 0.0, w: s, up: s * 0.86, down: s * 0.14 }
+    }
+    fn set(&self, ui: &Ui, mut x: f32, base: f32, line: &[Piece]) {
+        for p in line {
+            x += p.gap;
+            let at = pos2(x, base - p.up);
+            x += p.w;
+            let (g, look) = match &p.ink {
+                Ink::Text(g, look) => (g, look),
+                Ink::Icon(name, s, c) => {
+                    dh_core::ui::icon_at(ui, name, at + Vec2::splat(s / 2.0), *s, *c);
+                    continue;
+                }
+            };
+            if let Some(s) = look.shadow {
+                let put = |d: Vec2, c: Color32| ui.painter().add(egui::epaint::TextShape::new(at + (vec2(s.x, s.y) + d) * self.k, g.clone(), c).with_override_text_color(c));
+                let c = s.color.gamma_multiply(look.opacity);
+                if s.blur < 2.0 {
+                    put(Vec2::ZERO, c);
+                } else {
+                    // text cannot be blurred here: faint copies around it look like the glow
+                    for i in 0..12 {
+                        let far = s.blur * if i % 2 == 0 { 0.12 } else { 0.28 };
+                        put(Vec2::angled(i as f32 * TAU / 12.0) * far, c.gamma_multiply(0.13));
+                    }
                 }
             }
+            ui.painter().galley(at, g.clone(), look.color);
         }
-        let text = g.text().to_string();
-        ui.painter().galley(r.min, g, look.color);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.clone()));
-        r.width()
     }
-    fn label(&self, ui: &mut Ui, s: &str, t: &Text) -> f32 {
-        let mut j = LayoutJob::default();
-        self.put(&mut j, s, t);
-        self.show(ui, j, t)
+    /// One line: `left` by `side` (0 left, 1 right), `right` at the end. Returns the width it asks for, its place and baseline.
+    fn line(&self, ui: &mut Ui, width: f32, side: f32, left: &[Piece], right: &[Piece]) -> (f32, Rect, f32) {
+        let all = || left.iter().chain(right);
+        let (up, down) = (all().map(|p| p.up).fold(0.0, f32::max), all().map(|p| p.down).fold(0.0, f32::max));
+        let (l, r) = (wide(left), wide(right));
+        let asks = l + r + if right.is_empty() || left.is_empty() { 0.0 } else { 14.0 * self.k };
+        let (at, resp) = ui.allocate_exact_size(vec2(asks.max(width), up + down), Sense::hover());
+        let base = at.top() + up;
+        self.set(ui, at.left() + (at.width() - r - l).max(0.0) * side, base, left);
+        self.set(ui, at.right() - r, base, right);
+        resp.widget_info(|| {
+            let text: Vec<&str> = all().filter_map(|p| if let Ink::Text(g, _) = &p.ink { Some(g.text()) } else { None }).collect();
+            egui::WidgetInfo::labeled(egui::Role::Label, true, text.join(" "))
+        });
+        (asks, at, base)
     }
     /// The name of a value or block, with its own colour or the theme's.
     fn name(&self, w: &Widget, own: &str, head: bool, from: &Text) -> Text {
@@ -657,10 +868,15 @@ impl Pen<'_> {
         self.part(w, Part::Label, None, head, from, |t| t.color = c, |t| t.color = color(own).unwrap_or(t.color))
     }
     fn small(&self, w: &Widget, part: Part, tone: Option<Tone>, head: bool, from: &Text) -> Text {
-        self.part(w, part, tone, head, from, |t| (t.color, t.size) = (self.c(&self.th.unit_color, t.color), t.size * 0.78), |_| {})
+        self.part(w, part, tone, head, from, |t| (t.color, t.size) = (self.c(&self.th.unit_color, t.color), (t.size * 0.78).min(16.0)), |_| {})
     }
-    fn value(&self, w: &Widget, i: &Item, size: Option<f32>) -> (LayoutJob, Text) {
-        let mut j = LayoutJob::default();
+    /// With its decimal separator, never one for thousands.
+    fn number(&self, v: f64, digits: usize) -> String {
+        let s = format!("{v:.digits$}");
+        if self.t.lang == Lang::Pt { s.replace('.', ",") } else { s }
+    }
+    fn value(&self, ui: &Ui, w: &Widget, i: &Item, size: Option<f32>) -> Vec<Piece> {
+        let mut out = vec![];
         let v = read(&i.metric, self.n);
         let m = metric(&i.metric);
         let tone = match (&v, i.warn.zip(i.bad).or(m.and_then(|m| m.tone))) {
@@ -683,90 +899,167 @@ impl Pen<'_> {
             }
             t.size = size.unwrap_or(t.size);
         });
-        let Some(m) = m else {
-            self.put(&mut j, "--", &look);
-            return (j, look);
-        };
+        let Some(m) = m else { return vec![self.piece(ui, "--", &look, 0.0)] };
         let prefix = i.prefix.as_deref().unwrap_or(m.prefix).trim();
-        if !prefix.is_empty() {
-            self.put(&mut j, &format!("{prefix} "), &self.small(w, Part::Prefix, tone, false, &look));
-        }
-        let (s, read) = match v {
-            Some(Val::N(x)) => (format!("{x:.*}", i.decimals.map_or(m.digits, |d| d as usize)), true),
-            Some(Val::S(s)) if m.id == "gpu.throttle" => (s.split(" · ").map(|k| self.t.t(&if k == "-" { "pwr.none".into() } else { format!("pwr.throttle.{k}") }).to_string()).collect::<Vec<_>>().join(" · "), true),
-            Some(Val::S(s)) => (s, true),
-            None => ("--".into(), false),
+        let after = look.size * self.k * 0.3;
+        let name = |room: f32| (!prefix.is_empty()).then(|| self.piece(ui, prefix, &self.small(w, Part::Prefix, tone, false, &look), room));
+        let (s, lead) = match v {
+            Some(Val::N(x)) => {
+                let s = self.number(x, i.decimals.map_or(m.digits, |d| d as usize));
+                let have = s.chars().take_while(char::is_ascii_digit).count();
+                // a big number keeps the place it had a moment ago; the others the one of their unit
+                let want = if look.size < 20.0 { places(m) } else { held(ui, (&w.id, &m.id), have) };
+                (s, if self.roomy { want.saturating_sub(have) } else { 0 })
+            }
+            Some(Val::S(s)) if m.id == "gpu.throttle" => (s.split(" · ").map(|k| self.t.t(&if k == "-" { "pwr.none".into() } else { format!("pwr.throttle.{k}") }).to_string()).collect::<Vec<_>>().join(" · "), 0),
+            Some(Val::S(s)) => (s, 0),
+            None => {
+                out.extend(name(0.0));
+                let faint = Text { color: self.c(&self.th.unit_color, look.color), ..look };
+                push_next(&mut out, vec![self.piece(ui, "--", &faint, 0.0)], after);
+                return out;
+            }
         };
-        self.put(&mut j, &s, &look);
+        let room = if lead > 0 { lead as f32 * ui.ctx().fonts_mut(|f| f.glyph_width(&self.font(&look), '0')) } else { 0.0 };
+        out.extend(name(room));
+        out.push(self.piece(ui, &s, &look, if prefix.is_empty() { room } else { after }));
         let unit = i.unit.as_deref().unwrap_or(m.unit).trim();
         // the star stays even when the unit is hidden: an estimate never looks like a reading
-        let star = if m.star && read { "*" } else { "" };
-        if read && !(unit.is_empty() && star.is_empty()) {
-            self.put(&mut j, &format!(" {unit}{star}"), &self.small(w, Part::Unit, tone, false, &look));
+        let unit = format!("{unit}{}", if m.star { "*" } else { "" });
+        if !unit.is_empty() {
+            let close = unit.starts_with(['%', '°', '*']);
+            out.push(self.piece(ui, &unit, &self.small(w, Part::Unit, tone, false, &look), look.size.min(24.0) * self.k * if close { 0.06 } else { 0.22 }));
         }
-        (j, look)
+        out
     }
     fn head(&self, ui: &mut Ui, w: &Widget, info: &str, width: f32) {
         if w.title.is_empty() && info.is_empty() {
             return;
         }
         let line = self.part(w, Part::Head, None, true, &self.text, |t| t.size *= 0.85, |_| {});
-        ui.horizontal(|ui| {
-            ui.set_width(width);
-            self.label(ui, &w.title, &self.name(w, "", true, &line));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.label(ui, info, &self.small(w, Part::Unit, None, true, &line)));
-        });
+        let (l, r) = (self.piece(ui, &w.title, &self.name(w, "", true, &line), 0.0), self.piece(ui, info, &self.small(w, Part::Unit, None, true, &line), 0.0));
+        self.line(ui, width, 0.0, &[l], &[r]);
     }
-    /// A line of `width` with its content at the left, in the middle or at the right. The content's size is the one of the last frame.
-    fn line(&self, ui: &mut Ui, width: f32, at: f32, add: impl FnOnce(&mut Ui)) -> f32 {
-        let id = ui.scope_id().with("line");
-        let last: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-        ui.horizontal(|ui| {
-            if at > 0.0 {
-                ui.add_space(((width - last) * at).max(0.0));
+    /// Values of one or more parts of the PC in a line: name, then its readings. With `meter` a level goes between them,
+    /// and the readings of all such lines stand in columns.
+    fn metrics(&mut self, ui: &mut Ui, w: &Widget, inside: f32, side: f32, gap: f32, row: bool) -> f32 {
+        let look = self.name(w, &w.label_color, false, &self.text);
+        let mut line = vec![];
+        if let Some(n) = icon_name(&w.icon) {
+            line.push(self.icon(n, look.size, look.color));
+        }
+        if !w.label.is_empty() {
+            let p = self.piece(ui, &w.label, &look, 0.0);
+            push_next(&mut line, vec![p], 5.0 * self.k);
+        }
+        let values: Vec<_> = w.items.iter().map(|i| self.value(ui, w, i, i.size)).collect();
+        if row || w.meter.is_empty() {
+            // names of the same column end together
+            let used = wide(&line);
+            let col = if row { used } else { used.max(look.size * 2.9 * self.k) };
+            for (i, v) in values.into_iter().enumerate() {
+                push(&mut line, v, if i > 0 { gap } else if col > 0.0 { col - used + gap } else { 0.0 });
             }
-            let from = ui.cursor().min.x;
-            add(ui);
-            let now = (ui.min_rect().right() - from).max(0.0);
-            if at > 0.0 && (now - last).abs() > 0.5 {
-                ui.data_mut(|d| d.insert_temp(id, now));
-                ui.ctx().request_repaint();
-            }
-            now
-        }).inner
+            return self.line(ui, inside, side, &line, &[]).0;
+        }
+        let own: Vec<f32> = std::iter::once(wide(&line)).chain(values.iter().map(|v| wide(v))).collect();
+        self.new.resize(self.new.len().max(own.len()), 0.0);
+        self.new.iter_mut().zip(&own).for_each(|(n, o)| *n = n.max(*o));
+        let col = |i: usize| self.cols.get(i).copied().unwrap_or(0.0).max(own[i]);
+        let mut right = vec![];
+        for (i, v) in values.into_iter().enumerate() {
+            push(&mut right, v, col(i + 1) - own[i + 1] + if i > 0 { 12.0 * self.k } else { 0.0 });
+        }
+        let (room, level) = (10.0 * self.k, 46.0 * self.k);
+        let used: f32 = col(0) + room * 2.0 + wide(&right);
+        let (_, r, base) = self.line(ui, inside.max(used + level), 0.0, &line, &right);
+        let ppp = ui.ctx().pixels_per_point();
+        let h = (3.0 * self.k * ppp).round().max(2.0) / ppp;
+        let y = base - look.size * self.k * 0.36;
+        let bar = Rect::from_min_max(pos2(r.left() + col(0) + room, y - h / 2.0), pos2(r.right() - wide(&right) - room, y + h / 2.0)).round_to_pixels(ppp);
+        ui.painter().rect_filled(bar, h / 2.0, Color32::from_white_alpha(26).gamma_multiply(self.text.opacity));
+        if let Some(Val::N(v)) = read(&w.meter, self.n) {
+            let on = bar.with_max_x(bar.left() + (bar.width() * (v as f32 / 100.0).clamp(0.0, 1.0)).max(h));
+            ui.painter().rect_filled(on, h / 2.0, look.color.gamma_multiply(self.text.opacity));
+        }
+        used + level
+    }
+    fn big(&self, ui: &mut Ui, w: &Widget, inside: f32, side: f32, gap: f32) -> f32 {
+        let mut i = w.item();
+        // "144 FPS" with the name beside it does not say FPS twice
+        if i.unit.is_none() && !w.label.is_empty() {
+            i.unit = Some(String::new());
+        }
+        let size = w.size.unwrap_or(28.0);
+        let mut line = self.value(ui, w, &i, Some(size));
+        let name = self.name(w, &w.label_color, false, &self.text);
+        let label = self.piece(ui, &w.label, &name, 0.0);
+        if w.stack {
+            // the name over the number, and a line of its colour at their left, as television does. Both are as high as their capitals
+            let (x, high, low) = (10.0 * self.k, name.size * 0.72 * self.k, size * 0.72 * self.k);
+            let (r, resp) = ui.allocate_exact_size(vec2(wide(&line).max(label.w) + x, high + low + 6.0 * self.k), Sense::hover());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, w.label.clone()));
+            self.set(ui, r.left() + x, r.top() + high, &[label]);
+            self.set(ui, r.left() + x, r.bottom(), &line);
+            ui.painter().rect_filled(r.with_max_x(r.left() + 2.5 * self.k), 0, name.color.gamma_multiply(self.text.opacity));
+            return r.width();
+        }
+        if !w.label.is_empty() {
+            push(&mut line, vec![label], gap.min(size * 0.2 * self.k));
+        }
+        let mut right = vec![];
+        for i in &w.items {
+            let v = self.value(ui, w, i, i.size);
+            push_next(&mut right, v, gap);
+        }
+        self.line(ui, inside, side, &line, &right).0
     }
     fn graph(&self, ui: &mut Ui, w: &Widget, width: f32) {
         let width = w.width.filter(|x| *x > 0.0).map_or(width, |x| x * self.k);
-        let first = series(&w.series[0].source, self.n);
-        let info = if w.info != Some(false) && first.len() > 1 {
-            let d = usize::from(w.series[0].source == "frametime");
-            format!("{:.d$} – {:.d$}", first.iter().copied().fold(f32::MAX, f32::min), first.iter().copied().fold(0.0, f32::max))
-        } else {
-            String::new()
+        let frames = w.series[0].source == "frametime";
+        let edge = self.edge.unwrap_or(self.n.trace.last());
+        let mut around: Option<(f32, f32)> = None;
+        let mut see = |v: f32| around = Some(around.map_or((v, v), |(a, b)| (a.min(v), b.max(v))));
+        if frames { self.n.trace.within(edge, SPAN).for_each(|f| see(f.1)) } else { past(&w.series[0].source, self.n).iter().for_each(|v| see(*v)) }
+        let info = match around {
+            Some((lo, hi)) if w.info != Some(false) => format!("{} – {}", self.number(lo.into(), usize::from(frames)), self.number(hi.into(), usize::from(frames))),
+            _ => String::new(),
         };
         self.head(ui, w, &info, width);
         let (r, resp) = ui.allocate_exact_size(vec2(width, w.height.unwrap_or(40.0) * self.k), Sense::hover());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{} {info}", if w.title.is_empty() { self.t.t("ovle.t.graph") } else { &w.title })));
         let p = ui.painter().with_clip_rect(r);
         if w.grid != Some(false) {
             for i in 0..=2 {
                 p.hline(r.x_range(), r.top() + r.height() * i as f32 / 2.0, Stroke::new(1.0, Color32::from_white_alpha(18)));
             }
         }
-        let spec = SERIES.iter().find(|s| s.0 == w.series[0].source).expect("checked");
-        let top = w.series.iter().flat_map(|s| series(&s.source, self.n)).copied().fold(spec.1, f32::max);
+        let (_, least, lo) = SERIES.into_iter().find(|s| s.0 == w.series[0].source).expect("checked");
+        let peak = w.series.iter().filter(|s| s.source != "frametime").flat_map(|s| past(&s.source, self.n)).copied().fold(around.filter(|_| frames).map_or(0.0, |a| a.1), f32::max);
+        let limit = self.n.target.filter(|_| frames);
+        // room over the highest point, and the scale never jumps
+        let goal = least.max(peak * if frames { 1.15 } else { 1.0 }).max(limit.map_or(0.0, |t| t * 1.7));
+        let top = if self.edge.is_some() { settle(ui, ui.scope_id().with((&w.id, "top")), goal) } else { goal };
+        let line = w.line_width.unwrap_or(1.5) * self.k;
+        let y = |v: f32| r.bottom() - ((v - lo) / (top - lo)).clamp(0.0, 1.0) * (r.height() - line) - line / 2.0;
+        let ink = |c: Color32| c.gamma_multiply(self.text.opacity);
         for s in &w.series {
-            let v = series(&s.source, self.n);
-            if v.len() < 2 {
+            let c = ink(color(&s.color).unwrap_or(self.text.color));
+            let pts: Vec<_> = if s.source == "frametime" {
+                self.n.trace.slices(edge, SPAN, (width / (1.5 * self.k)).clamp(20.0, 400.0) as usize).into_iter().map(|(x, v)| pos2(r.left() + r.width() * x, y(v))).collect()
+            } else {
+                // the last minute, a point a second: it comes in from the right
+                let v = past(&s.source, self.n);
+                v.iter().enumerate().map(|(i, x)| pos2(r.right() - (v.len() - 1 - i) as f32 * r.width() / (PAST - 1) as f32, y(*x))).collect()
+            };
+            if pts.len() < 2 {
                 continue;
             }
-            let c = color(&s.color).unwrap_or(self.text.color).gamma_multiply(self.text.opacity);
-            let at = |i: usize| pos2(r.left() + r.width() * i as f32 / (v.len() - 1) as f32, r.bottom() - ((v[i] - spec.2) / (top - spec.2)).clamp(0.0, 1.0) * (r.height() - 1.0));
-            let pts: Vec<_> = (0..v.len()).map(at).collect();
             if w.fill == Some(true) {
                 let mut m = egui::Mesh::default();
                 for (i, q) in pts.iter().enumerate() {
-                    m.colored_vertex(*q, c.gamma_multiply(0.22));
-                    m.colored_vertex(pos2(q.x, r.bottom()), c.gamma_multiply(0.22));
+                    m.colored_vertex(*q, c.gamma_multiply(0.34));
+                    m.colored_vertex(pos2(q.x, r.bottom()), Color32::TRANSPARENT);
                     if i > 0 {
                         let b = i as u32 * 2;
                         m.add_triangle(b - 2, b - 1, b);
@@ -775,10 +1068,20 @@ impl Pen<'_> {
                 }
                 p.add(Shape::mesh(m));
             }
-            p.add(Shape::line(pts, Stroke::new(w.line_width.unwrap_or(1.5) * self.k, c)));
+            p.add(Shape::line(pts, Stroke::new(line, c)));
         }
-        let label = format!("{} {info}", w.title);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label.clone()));
+        if let Some(t) = limit {
+            let c = ink(self.c(&self.th.good, P.ok));
+            p.extend(Shape::dashed_line(&[pos2(r.left(), y(t)), pos2(r.right(), y(t))], Stroke::new(self.k, c.gamma_multiply(0.8)), 5.0 * self.k, 4.0 * self.k));
+        }
+        if frames && (w.marks || limit.is_some()) {
+            let c = ink(self.c(&self.th.bad, P.bad));
+            for (t, ms, _) in self.n.trace.within(edge, SPAN).filter(|f| f.2) {
+                let at = pos2(r.right() - ((edge - t) / SPAN) as f32 * r.width(), y(*ms) + 1.0);
+                p.circle_filled(at, 5.0 * self.k, c.gamma_multiply(0.25));
+                p.circle_filled(at, 2.4 * self.k, c);
+            }
+        }
     }
     fn bars(&self, ui: &mut Ui, w: &Widget, width: f32) {
         let v = &self.n.snap.cores;
@@ -792,19 +1095,86 @@ impl Pen<'_> {
             ui.painter().rect_filled(Rect::from_min_max(pos2(left, r.bottom() - r.height() * (x / 100.0).clamp(0.02, 1.0)), pos2(left + (step - 1.0).max(1.0), r.bottom())), 0.0, c);
         }
     }
-    fn stats(&self, ui: &mut Ui, w: &Widget, gap: Option<(f32, f32)>) {
+    /// Names at the left and values at the right of each column.
+    fn stats(&self, ui: &mut Ui, w: &Widget, gap: Option<(f32, f32)>, inside: f32) -> f32 {
         let cols = w.columns.unwrap_or(2.0) as usize;
-        let (y, x) = gap.unwrap_or((1.0, 12.0));
-        egui::Grid::new(&w.id).num_columns(cols * 2).spacing(vec2(x, y) * self.k).min_col_width(0.0).show(ui, |ui| {
-            for (i, k) in w.keys.iter().enumerate() {
-                self.label(ui, self.t.t(&format!("ovle.m.{k}")), &self.name(w, "", false, &self.text));
-                let (j, look) = self.value(w, &Item { metric: k.clone(), ..Default::default() }, None);
-                self.show(ui, j, &look);
-                if (i + 1) % cols == 0 {
-                    ui.end_row();
-                }
+        let (gy, gx) = gap.map_or((2.0, 20.0), |(y, x)| (y, x));
+        let (gy, gx) = (gy * self.k, gx * self.k);
+        let cells: Vec<_> = w.keys.iter().map(|k| {
+            // the font has no small sigma
+            let name = if k == "session.stdDev" { self.t.tx("Variação", "Variation") } else { metric(k).map_or("", |m| self.t.t(&m.key)) };
+            (self.piece(ui, name, &self.name(w, "", false, &self.text), 0.0), self.value(ui, w, &Item { metric: k.clone(), ..Default::default() }, None))
+        }).collect();
+        let asks: Vec<f32> = (0..cols).map(|c| {
+            let col = || cells.iter().skip(c).step_by(cols);
+            col().map(|x| x.0.w).fold(0.0, f32::max) + 10.0 * self.k + col().map(|x| wide(&x.1)).fold(0.0, f32::max)
+        }).collect();
+        let total = asks.iter().sum::<f32>() + gx * (cols - 1) as f32;
+        let more = (inside - total).max(0.0) / cols as f32;
+        ui.spacing_mut().item_spacing = vec2(gx, gy);
+        ui.vertical(|ui| {
+            let mut cells = cells.into_iter();
+            while cells.len() > 0 {
+                ui.horizontal(|ui| {
+                    for (a, (name, value)) in asks.iter().zip(cells.by_ref()) {
+                        self.line(ui, a + more, 0.0, &[name], &value);
+                    }
+                });
             }
         });
+        total
+    }
+    /// A ring for each part of the PC: how busy it is, and under it how hot and how much it draws.
+    fn dials(&self, ui: &mut Ui, w: &Widget, inside: f32) -> f32 {
+        let size = w.size.unwrap_or(52.0) * self.k;
+        let small = Text { size: self.text.size * 0.92, ..self.text.clone() };
+        let cells: Vec<_> = w.keys.iter().filter_map(|k| PARTS.into_iter().find(|p| p.0 == k)).map(|(id, name, load, under, icon)| {
+            let tint = tint(id);
+            let mut label = vec![self.icon(icon, small.size, tint)];
+            push(&mut label, vec![self.piece(ui, name, &Text { color: tint, ..small.clone() }, 0.0)], 4.0 * self.k);
+            let mut below = vec![];
+            for u in under.into_iter().filter(|u| !u.is_empty()) {
+                let v = Text { weight: 500.0, ..small.clone() };
+                let keep = self.value_as(ui, w, u, &v);
+                push_next(&mut below, keep, 7.0 * self.k);
+            }
+            (tint, load, label, below)
+        }).collect();
+        if cells.is_empty() {
+            return 0.0;
+        }
+        let gap = 16.0 * self.k;
+        let widest = cells.iter().map(|c| wide(&c.2).max(wide(&c.3)).max(size)).fold(0.0, f32::max);
+        let n = cells.len() as f32;
+        let asks = widest * n + gap * (n - 1.0);
+        let line = |p: &[Piece]| p.iter().map(|p| p.up + p.down).fold(0.0, f32::max);
+        let (h1, h2) = (cells.iter().map(|c| line(&c.2)).fold(0.0, f32::max), cells.iter().map(|c| line(&c.3)).fold(0.0, f32::max));
+        let (r, resp) = ui.allocate_exact_size(vec2(asks.max(inside), size + 3.0 * self.k + h1 + h2), Sense::hover());
+        let step = r.width() / n;
+        let mut say = vec![];
+        for (i, (tint, load, label, below)) in cells.iter().enumerate() {
+            let x = r.left() + step * (i as f32 + 0.5);
+            let c = pos2(x, r.top() + size / 2.0);
+            let v = match read(load, self.n) {
+                Some(Val::N(v)) => Some(v as f32 / 100.0),
+                _ => None,
+            };
+            ring(ui.painter(), c, size / 2.0, size * 0.075, v, tint.gamma_multiply(self.text.opacity));
+            let text = v.map_or("--".into(), |v| format!("{:.0}", v * 100.0));
+            say.push(format!("{} {text}%", PARTS.iter().find(|p| p.2 == *load).map_or("", |p| p.1)));
+            let number = self.piece(ui, &text, &Text { size: size / self.k * 0.33, weight: 600.0, ..self.text.clone() }, 0.0);
+            self.set(ui, x - number.w / 2.0, c.y + number.up * 0.36, &[number]);
+            for (p, y) in [(label, r.top() + size + 3.0 * self.k), (below, r.top() + size + 3.0 * self.k + h1)] {
+                self.set(ui, x - wide(p) / 2.0, y + p.iter().map(|p| p.up).fold(0.0, f32::max), p);
+            }
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, say.join(", ")));
+        asks
+    }
+    fn value_as(&self, ui: &Ui, w: &Widget, id: &str, look: &Text) -> Vec<Piece> {
+        let pen = Pen { text: look.clone(), sheet: self.sheet.clone(), cols: vec![], new: vec![], roomy: false, ..*self };
+        let decimals = metric(id).filter(|m| m.unit == "GB").map(|_| 1.0);
+        pen.value(ui, w, &Item { metric: id.into(), decimals, ..Default::default() }, None)
     }
     /// Returns the width its content asks for.
     fn block(&mut self, ui: &mut Ui, w: &Widget, width: f32) -> f32 {
@@ -822,59 +1192,36 @@ impl Pen<'_> {
         self.text.opacity = 1.0;
         let row = self.th.direction == "row";
         let (f, around) = frame(&area, self.k);
-        let inside = (width - around).max(1.0);
-        let filled = !row && (area.back != Color32::TRANSPARENT || area.border.is_some() || area.shadow.is_some());
+        // in a row each block is as wide as what is in it
+        let inside = if row { 0.0 } else { (width - around).max(1.0) };
         let gap = area.gap.map_or(self.text.size * if w.kind == "value" { 0.4 } else { 0.8 }, |g| g.1) * self.k;
+        let side = if row { 0.0 } else { area.justify.unwrap_or(0.0) };
         let used = ui.scope(|ui| {
             ui.multiply_opacity(area.opacity.unwrap_or(1.0));
             framed(ui, &area, f, self.k, |ui| {
                 ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-                if filled {
-                    ui.set_min_width(inside);
-                }
-                let side = if row { 0.0 } else { area.justify.unwrap_or(0.0) };
                 match w.kind.as_str() {
-                    "metrics" => self.line(ui, inside, side, |ui| {
-                        if !w.label.is_empty() || !row {
-                            let look = self.name(w, &w.label_color, false, &self.text);
-                            let used = self.label(ui, &w.label, &look);
-                            // names of the same column end together
-                            let left = look.size * 2.9 * self.k - used;
-                            if left > 0.0 && !row {
-                                ui.add_space(left - if used == 0.0 { ui.spacing().item_spacing.x } else { 0.0 });
-                            }
-                        }
-                        for i in &w.items {
-                            let (j, look) = self.value(w, i, i.size);
-                            self.show(ui, j, &look);
-                        }
-                    }),
-                    "value" => self.line(ui, inside, side, |ui| {
-                        let mut i = w.item();
-                        // "144 FPS" with the name beside it does not say FPS twice
-                        if i.unit.is_none() && !w.label.is_empty() {
-                            i.unit = Some(String::new());
-                        }
-                        let (j, look) = self.value(w, &i, Some(w.size.unwrap_or(28.0)));
-                        self.show(ui, j, &look);
-                        self.label(ui, &w.label, &self.name(w, "", false, &self.text));
-                    }),
+                    "metrics" => self.metrics(ui, w, inside, side, gap, row),
+                    "value" => self.big(ui, w, inside, side, gap),
                     "graph" => {
-                        self.graph(ui, w, inside);
-                        0.0
+                        self.graph(ui, w, if row { 120.0 * self.k } else { inside });
+                        w.width.unwrap_or(0.0) * self.k
                     }
                     "bars" => {
-                        self.bars(ui, w, inside);
+                        self.bars(ui, w, if row { 120.0 * self.k } else { inside });
                         0.0
                     }
-                    "stats" => ui.scope(|ui| self.stats(ui, w, area.gap)).response.rect.width(),
-                    "text" => self.line(ui, inside, if row { 0.0 } else { self.text.align }, |ui| {
-                        self.label(ui, &w.text, &self.text);
-                    }),
+                    "dials" => self.dials(ui, w, inside),
+                    "stats" => self.stats(ui, w, area.gap, inside),
+                    "text" => {
+                        let p = self.piece(ui, &w.text, &self.text, 0.0);
+                        self.line(ui, inside, if row { 0.0 } else { self.text.align }, &[p], &[]).0
+                    }
                     "separator" => {
-                        let (r, _) = ui.allocate_exact_size(vec2(inside, 7.0 * self.k), Sense::hover());
                         let c = if self.text.own { self.text.color } else { self.c(&self.th.label_color, self.text.color) };
-                        ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, c.gamma_multiply(0.3)));
+                        let (size, line) = (if row { vec2(1.0, 16.0 * self.k) } else { vec2(inside, 9.0 * self.k) }, Stroke::new(1.0, c.gamma_multiply(0.3)));
+                        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+                        if row { ui.painter().vline(r.center().x, r.y_range(), line) } else { ui.painter().hline(r.x_range(), r.center().y, line) };
                         0.0
                     }
                     _ => {
@@ -888,13 +1235,51 @@ impl Pen<'_> {
         used + around
     }
 }
+/// The most digits a big number had in the last 3 seconds: from 100 to 99 and back, what is beside it stays where it is.
+fn held(ui: &Ui, id: (&str, &str), have: usize) -> usize {
+    let id = ui.scope_id().with(id).with("digits");
+    let now = ui.input(|i| i.time);
+    ui.data_mut(|d| {
+        let was: Option<(usize, f64)> = d.get_temp(id);
+        let keep = was.filter(|w| w.0 > have && now < w.1).unwrap_or((have, now + 3.0));
+        d.insert_temp(id, keep);
+        keep.0
+    })
+}
+/// A scale on its way to `goal`: up at once, down slowly.
+fn settle(ui: &Ui, id: Id, goal: f32) -> f32 {
+    let now = ui.input(|i| i.time);
+    ui.data_mut(|d| {
+        let (was, at): (f32, f64) = d.get_temp(id).unwrap_or((goal, now));
+        let dt = (now - at) as f32;
+        let v = was + (goal - was) * (dt * if goal > was { 14.0 } else { 2.5 }).clamp(0.0, 1.0);
+        d.insert_temp(id, (v, now));
+        v
+    })
+}
+/// An arc with the bead of the brand at its end.
+fn ring(p: &egui::Painter, c: Pos2, out: f32, wide: f32, v: Option<f32>, tint: Color32) {
+    let r = out - wide;
+    p.circle_stroke(c, r, Stroke::new(wide, Color32::from_white_alpha(24)));
+    let Some(v) = v else { return };
+    let end = TAU * v.clamp(0.0, 1.0);
+    let at = |a: f32| c + r * vec2(a.sin(), -a.cos());
+    let n = (end * 12.0).ceil().max(1.0);
+    if end > 0.02 {
+        p.add(Shape::line((0..=n as usize).map(|i| at(end * i as f32 / n)).collect(), Stroke::new(wide, tint)));
+        p.circle_filled(at(0.0), wide / 2.0, tint);
+    }
+    p.circle_filled(at(end), wide * 1.25, Color32::from_rgb(14, 13, 11));
+    p.circle_filled(at(end), wide * 0.85, tint);
+}
+
 /// The box of an element, and how much wider than its content it is.
 fn frame(a: &Area, k: f32) -> (egui::Frame, f32) {
-    let side = |v: [f32; 4], more: [f32; 4]| {
-        let x = |i: usize| ((v[i] + more[i]) * k).round().clamp(0.0, 127.0) as i8;
+    let side = |v: [f32; 4]| {
+        let x = |i: usize| (v[i] * k).round().clamp(0.0, 127.0) as i8;
         egui::Margin { top: x(0), right: x(1), bottom: x(2), left: x(3) }
     };
-    let mut f = egui::Frame::new().fill(a.back).corner_radius((a.radius * k).clamp(0.0, 255.0) as u8).inner_margin(side(a.pad, [0.0; 4])).outer_margin(side(a.margin, [0.0; 4]));
+    let mut f = egui::Frame::new().fill(a.back).corner_radius((a.radius * k).clamp(0.0, 255.0) as u8).inner_margin(side(a.pad)).outer_margin(side(a.margin));
     if let Some((w, c)) = a.border {
         f = f.stroke(Stroke::new(w.clamp(0.0, 10.0) * k, c));
     }
@@ -917,9 +1302,37 @@ fn framed<R>(ui: &mut Ui, a: &Area, f: egui::Frame, k: f32, add: impl FnOnce(&mu
     }
     out
 }
+/// The body of the whole overlay in one of DarkHub's shapes. Its edge is lit from the upper left, as an eclipse is.
+/// `low`: it is at the bottom of the screen, where a piece that hangs from the edge stands on it.
+fn body(r: Rect, th: &Theme, a: &Area, k: f32, low: bool) -> Shape {
+    let arc = |c: Pos2, rad: f32, q: f32| (0..=6).map(move |i| c + rad * Vec2::angled((q + i as f32 / 6.0) * std::f32::consts::FRAC_PI_2));
+    let rad = (a.radius * k).min(r.height() / 2.0);
+    let line = a.border.map_or(0.0, |b| b.0 * k);
+    let r = r.shrink(line / 2.0);
+    let mut points: Vec<Pos2> = if th.shape == "pill" {
+        let rad = r.height() / 2.0;
+        arc(r.left_top() + Vec2::splat(rad), rad, 1.0).chain(arc(r.left_top() + Vec2::splat(rad), rad, 2.0)).chain(arc(r.right_top() + vec2(-rad, rad), rad, 3.0)).chain(arc(r.right_top() + vec2(-rad, rad), rad, 0.0)).collect()
+    } else if th.shape == "notch" {
+        let c = (r.height() * 0.5).min(r.width() / 6.0);
+        let (flat, end) = if low { (r.bottom(), r.top()) } else { (r.top(), r.bottom()) };
+        vec![pos2(r.left(), flat), pos2(r.right(), flat), pos2(r.right() - c, end), pos2(r.left() + c, end)]
+    } else {
+        let cut = (r.height() * 0.2).clamp(7.0 * k, 18.0 * k);
+        arc(r.left_top() + Vec2::splat(rad), rad, 2.0).chain([r.right_top() - vec2(cut, 0.0), r.right_top() + vec2(0.0, cut)]).chain(arc(r.right_bottom() - Vec2::splat(rad), rad, 0.0)).chain(arc(r.left_bottom() + vec2(rad, -rad), rad, 1.0)).collect()
+    };
+    let plain = a.border.map_or(Color32::TRANSPARENT, |b| b.1);
+    let light = color(&th.light).unwrap_or(plain);
+    // two points in the same place have no direction, and the outline goes wild there
+    points.dedup_by(|a, b| a.distance(*b) < 0.1);
+    let stroke = PathStroke::new_uv(line, move |b, p| {
+        let near = 1.0 - ((p.x - b.left()) / b.width() + (p.y - b.top()) / b.height()) / 2.0;
+        plain.lerp_to_gamma(light, near.clamp(0.0, 1.0).powi(2))
+    });
+    Shape::Path(egui::epaint::PathShape { points, closed: true, fill: a.back, stroke })
+}
 /// The layout's CSS, read again only when it changes: the overlay draws many times a second.
 pub fn sheet(ctx: &egui::Context, l: &Layout) -> Arc<Sheet> {
-    let id = egui::Id::unique(("overlay css", &l.id));
+    let id = Id::unique(("overlay css", &l.id));
     if let Some((_, s)) = ctx.data(|d| d.get_temp::<(String, Arc<Sheet>)>(id)).filter(|x| x.0 == l.css) {
         return s;
     }
@@ -928,8 +1341,14 @@ pub fn sheet(ctx: &egui::Context, l: &Layout) -> Arc<Sheet> {
     s
 }
 
-/// Draws the layout at the cursor and returns the box it took. `scale` multiplies the layout's own.
-pub fn draw(ui: &mut Ui, l: &Layout, t: &I18n, n: &Now, scale: f32, opacity: f32) -> Rect {
+/// The box a layout took, and the one of each of its blocks.
+pub struct Drawn {
+    pub rect: Rect,
+    pub blocks: Vec<(String, Rect)>,
+}
+/// Draws the layout at the cursor. `scale` multiplies the layout's own. With `edge` the graph of the frames moves and ends
+/// there; without it the picture is still.
+pub fn draw(ui: &mut Ui, l: &Layout, t: &I18n, n: &Now, scale: f32, opacity: f32, edge: Option<f64>) -> Drawn {
     let (k, th) = (l.scale * scale, &l.theme);
     let row = th.direction == "row";
     let mut area = Area { back: color(&th.background).unwrap_or(Color32::BLACK).gamma_multiply(th.background_opacity), radius: th.radius, pad: [th.padding; 4], border: css::border(&th.border), ..Default::default() };
@@ -956,21 +1375,29 @@ pub fn draw(ui: &mut Ui, l: &Layout, t: &I18n, n: &Now, scale: f32, opacity: f32
             *m = m.max(far + d);
         }
     }
-    let (f, _) = frame(&area, k);
-    let mut pen = Pen { t, n, th, k, sheet, text };
-    ui.scope(|ui| {
+    let (mut f, _) = frame(&area, k);
+    let own = !th.shape.is_empty();
+    if own {
+        f = f.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
+    }
+    let id = ui.scope_id().with(("overlay width", &l.id));
+    let (last, cols): (f32, Vec<f32>) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut pen = Pen { t, n, th, k, sheet, text, edge, cols: cols.clone(), new: vec![], roomy: true };
+    let mut blocks = vec![];
+    let rect = ui.scope(|ui| {
         ui.multiply_opacity(l.opacity * opacity * area.opacity.unwrap_or(1.0));
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.spacing_mut().interact_size = vec2(0.0, 0.0);
-        framed(ui, &area, f, k, |ui| {
-            // graphs are as wide as the widest line of text, measured in the last frame
-            let id = ui.scope_id().with(("overlay width", &l.id));
-            let last: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
-            let width = if row { 120.0 * k } else { last.max(180.0 * k) };
+        let slot = ui.painter().add(Shape::Noop);
+        let out = framed(ui, &area, f, k, |ui| {
+            // graphs are as wide as the widest line of text, measured in the last pass
+            let width = last.max(180.0 * k);
             let mut widest: f32 = 0.0;
             let mut all = |ui: &mut Ui| {
                 for w in l.widgets.iter().filter(|w| !w.hidden) {
-                    widest = widest.max(ui.push_id(&w.id, |ui| pen.block(ui, w, width)).inner);
+                    let b = ui.push_id(&w.id, |ui| pen.block(ui, w, width));
+                    widest = widest.max(b.inner);
+                    blocks.push((w.id.clone(), b.response.rect));
                 }
             };
             let (y, x) = area.gap.unwrap_or((th.gap, th.gap * 4.0 + 8.0));
@@ -982,37 +1409,45 @@ pub fn draw(ui: &mut Ui, l: &Layout, t: &I18n, n: &Now, scale: f32, opacity: f32
                 ui.vertical(|ui| all(ui));
             }
             // text of the same length changes by a pixel with the digits: no jitter
-            if (widest - last).abs() > 4.0 {
-                ui.data_mut(|d| d.insert_temp(id, widest));
-                ui.ctx().request_repaint();
+            let grew = pen.new.len() != cols.len() || pen.new.iter().zip(&cols).any(|(a, b)| (a - b).abs() > 1.5);
+            if (widest - last).abs() > 4.0 || grew {
+                let new = if grew { pen.new } else { cols };
+                ui.data_mut(|d| d.insert_temp(id, (widest, new)));
+                ui.ctx().request_discard("the overlay was measured");
             }
-        }).response.rect
-    }).inner
+        }).response.rect;
+        if own {
+            ui.painter().set(slot, body(out - f.outer_margin, th, &area, k, l.anchor.starts_with('b')));
+        }
+        out
+    }).inner;
+    Drawn { rect, blocks }
 }
 /// Name of a metric for lists, with the star of the ones that are not readings.
 pub fn name(t: &I18n, m: &Metric) -> String {
-    format!("{}{}", t.t(&format!("ovle.m.{}", m.id)), if m.star { "*" } else { "" })
+    format!("{}{}", t.t(&m.key), if m.star { "*" } else { "" })
 }
 
 /// Believable numbers for the preview while no game is being measured. The screen says they are samples.
 pub fn sample() -> Now {
     use crate::frames::{Frame, Window};
     let (mut w, mut s) = (Window::default(), Session::default());
-    for i in 0..3000 {
-        let ms = 6.9 + (i as f64 / 6.0).sin() * 0.5 + if i % 470 == 0 { 9.0 } else { 0.0 };
-        let f = Frame { pid: 1, mode: "Hardware: Independent Flip".into(), ms, gpu: Some(6.6), latency: Some(18.4), render: Some(2.1) };
-        w.push(&f);
-        s.push(&f);
-    }
-    let wave = |b: f32, a: f32| (0..120).map(|i| b + (i as f32 / 9.0).sin() * a).collect::<Vec<f32>>();
-    let gpu = Gpu { name: "GeForce RTX".into(), load: Some(97.0), temp: Some(67.0), clock: Some(2805.0), mem_clock: Some(14001.0), power: Some(138.0), power_limit: Some(145.0), fan: Some(52.0), vram_used: Some(6_732_000_000), vram_total: Some(8_546_000_000), driver: String::new(), hotspot: Some(79.0), mem_temp: Some(72.0), fan_rpm: Some(1640.0) };
+    let all: Vec<Frame> = (0..3000).map(|i| {
+        let x = f64::from(i);
+        let ms = 6.9 + (x / 47.0).sin() * 0.35 + (x / 6.0).sin() * 0.3 + (x * 1.7).sin() * 0.15 + if i % 470 == 200 { 11.0 } else { 0.0 };
+        Frame { pid: 1, mode: "Hardware: Independent Flip".into(), ms, gpu: Some(6.6), latency: Some(18.4), render: Some(2.1) }
+    }).collect();
+    all.iter().for_each(|f| s.push(f));
+    w.add(0.0, &all);
+    let wave = |b: f32, a: f32| (0..PAST).map(|i| b + (i as f32 / 5.0).sin() * a + (i as f32 * 1.3).sin() * a * 0.3).collect::<Vec<f32>>();
+    let gpu = Gpu { name: "GeForce RTX".into(), load: Some(97.0), temp: Some(67.0), clock: Some(2805.0), mem_clock: Some(14001.0), power: Some(138.0), power_limit: Some(145.0), fan: Some(52.0), vram_used: Some(6_732_000_000), vram_total: Some(8_546_000_000), driver: String::new(), hotspot: Some(79.0), mem_temp: Some(72.0), fan_rpm: Some(1640.0), ..Default::default() };
     let snap = Snapshot { ready: true, cpu_name: "Ryzen".into(), cpu_load: Some(41.0), cores: vec![88.0, 34.0, 72.0, 21.0, 65.0, 40.0, 58.0, 12.0, 47.0, 30.0, 97.0, 25.0, 36.0, 18.0, 52.0, 29.0], cpu_clock: Some(4650.0), ram_used: 19_756_000_000, ram_total: 34_359_738_368, gpus: vec![gpu], cpu_temp: Some(71.0), cpu_power: Some(62.0), ..Default::default() };
     let frames = w.stats();
     let mut e = crate::power::Energy::default();
     e.push(0.0, Some(138.0), Some(62.0), None);
     e.push(5.0, Some(138.0), Some(62.0), None);
     let power = crate::power::power(&Default::default(), ("GeForce RTX", "Ryzen"), Some(138.0), Some(62.0), frames.as_ref().map(|f| f.fps), 700, &e);
-    Now { frames, graph: w.graph(), session: s, snap, nv: Nv { pcie: Some((4, 16)), encoder: Some(0.0), decoder: Some(0.0), limits: Some(vec!["swPowerCap"]), joules: None }, ram_rate: Some(3200.0), power, history: [wave(142.0, 8.0), wave(95.0, 3.0), wave(40.0, 9.0), wave(66.0, 2.0), wave(70.0, 3.0)], clock: "21:30".into() }
+    Now { frames, trace: w.trace(), target: None, session: s, snap: Arc::new(snap), nv: Nv { pcie: Some((4, 16)), encoder: Some(0.0), decoder: Some(0.0), limits: Some(vec!["swPowerCap"]), joules: None }, ram_rate: Some(3200.0), power, history: [wave(142.0, 8.0), wave(95.0, 3.0), wave(40.0, 9.0), wave(66.0, 2.0), wave(70.0, 3.0)], clock: "21:30".into() }
 }
 pub static SAMPLE: LazyLock<Arc<Now>> = LazyLock::new(|| Arc::new(sample()));
 
@@ -1027,8 +1462,7 @@ mod tests {
         for m in METRICS.iter() {
             assert_eq!(read(&m.id, &SAMPLE).is_none(), missing.contains(&m.id.as_str()), "{}", m.id);
             for l in [Lang::Pt, Lang::En] {
-                let k = format!("ovle.m.{}", m.id);
-                assert_ne!(I18n::new(l).t(&k), k);
+                assert_ne!(I18n::new(l).t(&m.key), m.key);
             }
             // nothing read: nothing shown, never a zero
             assert!(read(&m.id, &Now::default()).is_none(), "{}", m.id);
@@ -1062,14 +1496,42 @@ mod tests {
         let mut h = egui_kittest::Harness::builder().with_size(vec2(900.0, 700.0)).build_ui(|ui| {
             dh_core::theme::install(ui.ctx());
             let t = I18n::new(Lang::En);
-            for p in PRESETS {
+            for p in PRESETS.into_iter().chain(READY.map(|r| r.0)) {
                 for n in [&SAMPLE, &LazyLock::new(|| Arc::new(Now::default()))] {
-                    let r = ui.push_id((p, n.frames.is_some()), |ui| draw(ui, &preset(p), &t, n, 1.0, 1.0)).inner;
+                    let r = ui.push_id((p, n.frames.is_some()), |ui| draw(ui, &ready(p), &t, n, 1.0, 1.0, None)).inner.rect;
                     assert!(r.width() > 10.0 && r.height() > 10.0, "{p}");
                 }
             }
         });
         h.run_steps(3);
+    }
+    /// What a frame of each layout costs; with a folder in `DH_RASTER`, each in its place over a dusk and a day, to look at.
+    #[test]
+    fn pictures() {
+        use crate::float::{Sky, place, scene};
+        use crate::raster::shots;
+        let (t, k, stage) = (I18n::new(Lang::Pt), 2.0, vec2(960.0, 420.0));
+        let px = [stage.x, stage.y].map(|v| (v * k) as usize);
+        for (id, ..) in READY {
+            let l = ready(id);
+            let mut size = Vec2::ZERO;
+            shots::frame([1, 1], 1.0, |ui| size = draw(ui, &l, &t, &SAMPLE, 1.0, 1.0, None).rect.size());
+            assert!(size.x > 40.0 && size.x < 900.0 && size.y > 20.0 && size.y < 400.0, "{id} {size}");
+            let own = [size.x.ceil() as usize, size.y.ceil() as usize];
+            let (_, took) = shots::timed(own, 1.0, |ui| {
+                draw(ui, &l, &t, &SAMPLE, 1.0, 1.0, None);
+            });
+            println!("{id} {own:?}: content {:?}, pixels {:?}", took[0], took[1]);
+            for (name, sky) in [("dusk", Sky::Dusk), ("day", Sky::Day)].into_iter().filter(|_| std::env::var_os("DH_RASTER").is_some()) {
+                let p = shots::frame(px, k, |ui| {
+                    let all = Rect::from_min_size(Pos2::ZERO, stage);
+                    scene(ui.painter(), all, sky);
+                    let at = place(if l.theme.shape == "notch" { all } else { all.shrink(16.0) }, size, &l.anchor, Vec2::ZERO);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(4000.0, 4000.0))), |ui| draw(ui, &l, &t, &SAMPLE, 1.0, 1.0, None));
+                });
+                shots::save(&format!("{id}-{name}"), px, &p);
+            }
+        }
     }
     /// The CSS changes what is drawn; a broken one draws the plain layout.
     #[test]
@@ -1081,7 +1543,7 @@ mod tests {
             let t = I18n::new(Lang::En);
             let r: Vec<_> = ["", "#box.custom { padding: 40px; margin: 0 }", ".val { font-size: 2em } .w { border: 1px solid red; justify-content: flex-end; text-align: center }", "}} .val{{ font-size: 99px"].iter().map(|c| {
                 let l = Layout { id: c.to_string(), css: c.to_string(), ..preset("rivatuner") };
-                ui.push_id(c, |ui| draw(ui, &l, &t, &SAMPLE, 1.0, 1.0)).inner.size()
+                ui.push_id(c, |ui| draw(ui, &l, &t, &SAMPLE, 1.0, 1.0, None)).inner.rect.size()
             }).collect();
             *out.borrow_mut() = r;
         });

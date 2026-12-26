@@ -80,6 +80,12 @@ pub fn orphans_in(sid_dir: &Path) -> Vec<Orphan> {
     out
 }
 
+/// Whether something was sent to one bin folder after `at`. Windows writes the `$I` record in that moment.
+pub fn newer_in(sid_dir: &Path, at: std::time::SystemTime) -> bool {
+    let Ok(rd) = fs::read_dir(sid_dir) else { return false };
+    rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("$I") && e.metadata().is_ok_and(|m| m.created().is_ok_and(|c| c > at)))
+}
+
 /// Removes one orphan. remove_dir_all deletes links and junctions themselves, never what they point to.
 pub fn remove_orphan(o: &Orphan) -> bool {
     let p = &o.path;

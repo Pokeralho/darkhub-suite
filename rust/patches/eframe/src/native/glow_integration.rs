@@ -681,6 +681,10 @@ impl GlowWinitRunning<'_> {
                 return Ok(EventResult::Wait);
             };
             egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, window, false);
+            // DarkHub: hidden in the notification area is the same as covered, which winit never reports on Windows: no pass runs
+            if viewport_id == ViewportId::ROOT {
+                viewport.info.occluded = Some(window.is_visible() == Some(false) && !self.integration.is_first_frame());
+            }
 
             // A hidden window is not painted, since nothing would be shown — unless someone
             // wants the pixels anyway, e.g. to screenshot an app that is in the background:

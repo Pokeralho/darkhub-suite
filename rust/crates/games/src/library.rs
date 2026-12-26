@@ -1,10 +1,12 @@
-//! Games the user keeps: file, limits and the read-only import from the Electron edition.
+//! Games the user keeps: file, limits, what the stores bring to it and the read-only import from the Electron edition.
+use crate::discover::Found;
 use crate::fsx::{self, Res, fail};
 use dh_core::settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -25,6 +27,32 @@ pub struct Game {
     pub last_played_at: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// One of `discover::STORES`, or empty: added by hand.
+    pub store: String,
+    /// What the store calls it.
+    pub store_id: String,
+    /// Where the store put it: all of its programs are below.
+    pub install_dir: String,
+    /// The store opens it, as the shortcut of the store does. Otherwise its program is opened.
+    pub by_store: bool,
+    pub hidden: bool,
+    /// Found by itself and not looked at yet.
+    pub is_new: bool,
+    pub shop: Shop,
+}
+
+/// What the store and the disk say of a game. Read again each time, never typed.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Shop {
+    pub size: u64,
+    /// Played, as the store counts it, and with another account of this PC.
+    pub seconds: u64,
+    pub last: i64,
+    pub other: bool,
+    pub icon: String,
+    /// Its program is not on this PC any more, or its disk is not connected.
+    pub gone: bool,
 }
 
 /// What to change while the game runs. Every one of them is undone when it closes.
@@ -38,6 +66,12 @@ pub struct Profile {
     pub disable_fullscreen_optimizations: bool,
     pub gpu_high_performance: bool,
     pub disable_mouse_acceleration: bool,
+}
+
+impl Profile {
+    pub fn any(&self) -> bool {
+        self.power_plan_high || self.process_priority_high || self.disable_fullscreen_optimizations || self.gpu_high_performance || self.disable_mouse_acceleration
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -65,6 +99,20 @@ pub struct Library {
     pub games: Vec<Game>,
     /// The Electron library was already offered: it is copied only once.
     pub imported: bool,
+    /// The stores were read once: what appears from now on is new.
+    pub scanned: bool,
+    /// Start of the last session added.
+    pub counted: i64,
+}
+
+/// The time of the open game, in a file of its own until the game closes.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Session {
+    pub game: String,
+    /// Milliseconds since 1970. No two sessions have the same.
+    pub start: i64,
+    pub seconds: u64,
 }
 
 pub fn new_id() -> String {
@@ -84,8 +132,44 @@ impl Game {
     pub fn dir(&self) -> PathBuf {
         if self.working_dir.is_empty() { Path::new(&self.exe_path).parent().map(PathBuf::from).unwrap_or_default() } else { PathBuf::from(&self.working_dir) }
     }
+    /// Folder with all of its programs.
+    pub fn root(&self) -> PathBuf {
+        if self.install_dir.is_empty() { self.dir() } else { PathBuf::from(&self.install_dir) }
+    }
     pub fn profile(&self) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.id == self.default_profile_id)
+    }
+    /// Another program of the same game. The folder it starts in goes along, unless the person chose one.
+    pub fn change_exe(&mut self, exe: &Path) {
+        if self.working_dir.is_empty() || Path::new(&self.exe_path).parent() == Some(Path::new(&self.working_dir)) {
+            self.working_dir = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        }
+        self.exe_path = exe.display().to_string();
+    }
+    /// The last time, whoever counted it.
+    pub fn last(&self) -> i64 {
+        self.last_played_at.max(self.shop.last)
+    }
+    /// The longest count, to put the most played first. The two are never added: the store also counts what is opened here.
+    pub fn played(&self) -> u64 {
+        self.playtime_seconds.max(self.shop.seconds)
+    }
+    /// The options of Windows for this game, all at once. Off keeps which ones were chosen.
+    pub fn prepare(&mut self, on: bool, name: &str) {
+        if !on {
+            self.default_profile_id.clear();
+            return;
+        }
+        if self.profile().is_none() {
+            if self.profiles.is_empty() {
+                self.profiles.push(Profile { id: new_id(), name: name.into(), ..Default::default() });
+            }
+            self.default_profile_id = self.profiles[0].id.clone();
+        }
+        let id = self.default_profile_id.clone();
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id && !p.any()) {
+            *p = Profile { id, name: std::mem::take(&mut p.name), power_plan_high: true, process_priority_high: true, disable_fullscreen_optimizations: true, gpu_high_performance: true, disable_mouse_acceleration: true };
+        }
     }
     /// Limits and required fields, applied to everything that is typed or imported.
     pub fn tidy(mut self) -> Res<Self> {
@@ -156,7 +240,7 @@ impl Library {
                 // the cover found for the old name or id is not of this game any more
                 let stale = (&x.name, &x.steam_app_id) != (&g.name, &g.steam_app_id) && x.cover_path == g.cover_path && crate::covers::found(&g.cover_path);
                 let cover_path = if stale { String::new() } else { g.cover_path.clone() };
-                *x = Game { playtime_seconds: x.playtime_seconds, play_count: x.play_count, last_played_at: x.last_played_at, cover_path, ..g }
+                *x = Game { playtime_seconds: x.playtime_seconds, play_count: x.play_count, last_played_at: x.last_played_at, shop: x.shop.clone(), hidden: x.hidden, cover_path, ..g }
             }
             None => self.games.push(g),
         }
@@ -173,6 +257,69 @@ impl Library {
             }
         }
         self.games.len() - before
+    }
+    /// Brings what the stores have on this PC and answers with the names that are new here. A game that was here keeps
+    /// what the person chose and how it opens; a new one enters when its program is known. `gone`: programs that are not
+    /// on the disk, by `fsx::key`.
+    pub fn merge(&mut self, list: &[Found], gone: &HashSet<String>) -> Vec<String> {
+        let there = |g: &Game| !gone.contains(&fsx::key(&g.exe_path));
+        let mut added = vec![];
+        for f in list {
+            let of = |ok: &dyn Fn(&Game) -> bool| self.games.iter().position(ok);
+            let below = |g: &Game| fsx::inside(Path::new(&g.exe_path), &f.dir);
+            let i = of(&|g| g.store == f.store && !f.id.is_empty() && g.store_id == f.id)
+                .or_else(|| of(&|g| g.store.is_empty() && (below(g) || f.exe.as_ref().is_some_and(|e| fsx::key(e) == fsx::key(&g.exe_path)))))
+                .or_else(|| of(&|g| g.store.is_empty() && !f.app_id.is_empty() && g.steam_app_id == f.app_id));
+            let i = match (i, &f.exe) {
+                (Some(i), _) => i,
+                (None, Some(exe)) => {
+                    let by_store = matches!(f.store, "Steam" | "Epic" | "Riot") && !f.id.is_empty();
+                    let Ok(g) = (Game { store: f.store.into(), store_id: f.id.clone(), by_store, is_new: self.scanned, ..Game::from_exe(&f.name, exe) }).tidy() else { continue };
+                    added.push(g.name.clone());
+                    self.games.push(g);
+                    self.games.len() - 1
+                }
+                (None, None) => continue,
+            };
+            let g = &mut self.games[i];
+            if !there(g) && let Some(e) = f.exe.as_ref().filter(|e| fsx::key(e) != fsx::key(&g.exe_path)) {
+                g.change_exe(e); // an update changed the name of the program
+            } else if there(g) && !fsx::inside(Path::new(&g.exe_path), &f.dir) {
+                continue; // another copy of the same game, which the person added: it stays as it is
+            }
+            if g.steam_app_id.is_empty() {
+                g.steam_app_id = f.app_id.clone();
+            }
+            (g.store, g.store_id, g.install_dir) = (f.store.into(), f.id.clone(), f.dir.display().to_string());
+            g.shop = Shop { size: f.size, seconds: f.seconds, last: f.last, other: f.other, icon: f.icon.as_ref().map(|i| i.display().to_string()).unwrap_or_default(), gone: false };
+        }
+        for g in &mut self.games {
+            // the store may still have a game whose program has another name now
+            let listed = list.iter().any(|f| g.store == f.store && g.store_id == f.id && g.by_store);
+            g.shop.gone = gone.contains(&fsx::key(&g.exe_path)) && !listed;
+        }
+        added
+    }
+    /// Adds the time of a session. Once, however many times it is asked: a crash may leave the file of one that is in.
+    pub fn count(&mut self, s: &Session) {
+        if s.start == self.counted {
+            return;
+        }
+        self.counted = s.start;
+        if let Some(g) = self.games.iter_mut().find(|g| g.id == s.game) {
+            g.play_count += 1;
+            g.playtime_seconds += s.seconds;
+            g.last_played_at = g.last_played_at.max(s.start);
+            g.is_new = false;
+        }
+    }
+    /// Takes a game out. One of a store would come back by itself, so it is only hidden; one added by hand is erased.
+    pub fn remove(&mut self, id: &str) {
+        match self.games.iter().position(|g| g.id == id) {
+            Some(i) if self.games[i].store.is_empty() => _ = self.games.remove(i),
+            Some(i) => self.games[i].hidden = true,
+            None => {}
+        }
     }
 }
 
@@ -211,17 +358,23 @@ pub fn from_electron(v: &Value) -> Vec<Game> {
             play_count: n(&g["playCount"]) as u64,
             last_played_at: n(&g["lastPlayedAt"]) as i64,
             created_at: n(&g["createdAt"]) as i64,
-            updated_at: 0,
+            ..Default::default()
         }
     }).collect()
 }
 
+/// Tests have a library of their own, never the one of who runs them.
 fn file() -> PathBuf {
-    settings::data_dir().join("library.json")
+    if cfg!(test) { std::env::temp_dir().join(format!("dh-library-{}.json", std::process::id())) } else { settings::data_dir().join("library.json") }
 }
 
-/// None until it could be read.
-static LIB: Mutex<Option<Library>> = Mutex::new(None);
+/// None until it could be read. Held only to look at the pointer or to change it: the window never waits for the disk.
+static LIB: Mutex<Option<Arc<Library>>> = Mutex::new(None);
+fn lib() -> MutexGuard<'static, Option<Arc<Library>>> {
+    LIB.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Who reads the file or changes the library: one at a time.
+static WRITE: Mutex<()> = Mutex::new(());
 
 fn read() -> Res<Library> {
     let mut l = Library::load(&file()).map_err(|e| fail("A biblioteca não pôde ser lida (outro programa pode estar usando o arquivo). Nada foi alterado.", "The library could not be read (another program may be using the file). Nothing was changed.").with(e))?;
@@ -236,30 +389,58 @@ fn read() -> Res<Library> {
     Ok(l)
 }
 
-/// The library as it is now. Loads from disk the first time: call from a thread, not from `show`.
-pub fn get() -> Res<Library> {
-    let mut l = LIB.lock().unwrap_or_else(|e| e.into_inner());
-    if l.is_none() {
-        *l = Some(read()?);
+/// What was read or saved last; never touches the disk. None until somebody asked with `get`.
+pub fn shared() -> Option<Arc<Library>> {
+    lib().clone()
+}
+fn loaded() -> Res<Arc<Library>> {
+    if let Some(l) = shared() {
+        return Ok(l);
     }
-    Ok(l.clone().unwrap_or_default())
+    let l = Arc::new(read()?);
+    *lib() = Some(l.clone());
+    Ok(l)
+}
+/// The library as it is now. Loads from disk the first time: call from a thread, not from `show`.
+pub fn get() -> Res<Arc<Library>> {
+    if let Some(l) = shared() {
+        return Ok(l);
+    }
+    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    loaded()
 }
 pub fn all() -> Library {
-    get().unwrap_or_default()
+    get().map(|l| (*l).clone()).unwrap_or_default()
 }
 
-/// Changes and saves the library. When the file cannot be written the change is dropped, so the screen never shows
-/// something that is not on disk.
+/// Changes and saves the library; the only way to write it. When the file cannot be written the change is dropped, so the
+/// screen never shows something that is not on disk. Call from a thread.
 pub fn change<T>(f: impl FnOnce(&mut Library) -> Res<T>) -> Res<T> {
-    let mut l = LIB.lock().unwrap_or_else(|e| e.into_inner());
-    let mut next = match &*l {
-        Some(l) => l.clone(),
-        None => read()?,
-    };
+    let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let was = loaded()?;
+    let mut next = (*was).clone();
     let r = f(&mut next)?;
-    next.save(&file())?;
-    *l = Some(next);
+    if next != *was {
+        next.save(&file())?;
+        *lib() = Some(Arc::new(next));
+    }
     Ok(r)
+}
+
+/// Reads the stores and brings the library up to date, in pieces, so that games show as they are found. Takes seconds the
+/// first time: run in a thread. `news` runs after each piece; `all` as in `discover::look`.
+pub fn refresh(all: bool, mut news: impl FnMut(Res<()>)) {
+    let bring = |list: &[Found], end: bool| {
+        // the disk is asked before the library is held
+        let gone = get()?.games.iter().filter(|g| !Path::new(&g.exe_path).is_file()).map(|g| fsx::key(&g.exe_path)).collect();
+        change(|l| {
+            l.merge(list, &gone);
+            l.scanned |= end;
+            Ok(())
+        })
+    };
+    let list = crate::discover::look(all, |l| news(bring(l, false)));
+    news(bring(&list, true));
 }
 
 #[cfg(test)]
@@ -311,6 +492,95 @@ mod tests {
             assert_eq!(l.games[0].cover_path, left);
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+    fn found(store: &'static str, id: &str, name: &str) -> Found {
+        let dir = PathBuf::from(format!(r"D:\Lib\{name}"));
+        Found { name: name.into(), store, id: id.into(), app_id: if store == "Steam" { id.into() } else { String::new() }, exe: Some(dir.join(r"bin\g.exe")), dir, size: 5, ..Default::default() }
+    }
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+    #[test]
+    fn games_of_the_stores_enter_once() {
+        let mut l = Library::default();
+        let list = [found("Steam", "620", "Portal 2"), found("Riot", "valorant.live", "VALORANT"), found("GOG", "9", "Witcher"), Found { exe: None, ..found("Steam", "4906770", "Playtest") }];
+        assert_eq!(l.merge(&list, &none()), ["Portal 2", "VALORANT", "Witcher"]);
+        assert_eq!(l.games.iter().map(|g| (g.by_store, g.is_new, g.steam_app_id.as_str())).collect::<Vec<_>>(), [(true, false, "620"), (true, false, ""), (false, false, "")]);
+        assert_eq!((l.games[0].install_dir.as_str(), l.games[0].working_dir.as_str(), l.games[0].shop.size), (r"D:\Lib\Portal 2", r"D:\Lib\Portal 2\bin", 5));
+        l.scanned = true;
+        let once = l.clone();
+        assert!(l.merge(&list, &none()).is_empty() && l == once);
+        // what the person did stays, and only what comes later is new
+        (l.games[0].name, l.games[0].by_store) = ("P2".into(), false);
+        l.remove(&l.games[1].id.clone());
+        assert_eq!(l.merge(&[&list[..], &[found("Epic", "a:b:c", "Hades")]].concat(), &none()), ["Hades"]);
+        assert_eq!((l.games.len(), l.games[0].name.as_str(), l.games[0].by_store, l.games[1].hidden, l.games[3].is_new), (4, "P2", false, true, true));
+    }
+    #[test]
+    fn a_game_that_was_here_is_the_same_game() {
+        let mut l = Library::default();
+        let by_hand = |n: &str, exe: &str, id: &str| Game { steam_app_id: id.into(), ..Game::from_exe(n, Path::new(exe)) };
+        // the launcher inside the folder of the store; the same number, in another folder; another game
+        l.add_new(vec![by_hand("Mine", r"D:\Lib\Portal 2\portal.exe", ""), by_hand("Copy", r"E:\old\hades.exe", "1145360"), by_hand("Other", r"E:\x.exe", "")]);
+        let was = l.clone();
+        let list = [found("Steam", "620", "Portal 2"), found("Steam", "1145360", "Hades")];
+        assert!(l.merge(&list, &none()).is_empty());
+        let g = &l.games[0];
+        assert_eq!((g.name.as_str(), g.store.as_str(), g.steam_app_id.as_str(), g.by_store, g.exe_path.as_str()), ("Mine", "Steam", "620", false, was.games[0].exe_path.as_str()));
+        assert_eq!(l.games[1..], was.games[1..]);
+        // the old copy is erased: the entry follows to the one that exists
+        l.merge(&list, &[fsx::key(r"E:\old\hades.exe"), fsx::key(r"E:\x.exe")].into());
+        assert_eq!((l.games[1].exe_path.as_str(), l.games[1].working_dir.as_str(), l.games[1].shop.gone), (r"D:\Lib\Hades\bin\g.exe", r"D:\Lib\Hades\bin", false));
+        assert!(l.games[2].shop.gone);
+        // uninstalled: it stays, with its hours, and says so
+        l.merge(&[], &[fsx::key(&l.games[1].exe_path)].into());
+        assert!(l.games.len() == 3 && l.games[1].shop.gone && !l.games[0].shop.gone);
+    }
+    #[test]
+    fn removing() {
+        let mut l = Library::default();
+        l.add_new(vec![game("A")]);
+        l.merge(&[found("GOG", "1", "B")], &none());
+        for id in l.games.iter().map(|g| g.id.clone()).collect::<Vec<_>>() {
+            l.remove(&id);
+        }
+        assert!(l.games.len() == 1 && l.games[0].hidden && l.merge(&[found("GOG", "1", "B")], &none()).is_empty() && l.games[0].hidden);
+        // what was typed on its page a moment before does not bring it back
+        l.upsert(Game { hidden: false, tags: vec!["co-op".into()], ..l.games[0].clone() }).unwrap();
+        assert!(l.games[0].hidden && l.games[0].tags == ["co-op"]);
+    }
+    #[test]
+    fn a_session_counts_once() {
+        let mut l = Library::default();
+        l.add_new(vec![game("A")]);
+        let s = Session { game: l.games[0].id.clone(), start: 5000, seconds: 90 };
+        l.count(&s);
+        l.count(&s); // DarkHub closed between saving the library and erasing the file
+        assert_eq!((l.games[0].playtime_seconds, l.games[0].play_count, l.games[0].last_played_at), (90, 1, 5000));
+        l.count(&Session { start: 9000, ..s });
+        l.count(&Session { game: "erased".into(), start: 9500, seconds: 1 });
+        assert_eq!((l.games[0].playtime_seconds, l.games[0].play_count, l.games[0].last_played_at), (180, 2, 9000));
+    }
+    #[test]
+    fn one_switch_for_the_options_of_windows() {
+        let mut g = game("A");
+        g.prepare(true, "Padrão");
+        assert!(g.profile().is_some_and(|p| p.power_plan_high && p.disable_mouse_acceleration && p.name == "Padrão"));
+        let id = g.default_profile_id.clone();
+        g.profiles[0].disable_mouse_acceleration = false;
+        g.prepare(false, "");
+        assert!(g.profile().is_none());
+        g.prepare(true, "");
+        assert!(g.default_profile_id == id && !g.profiles[0].disable_mouse_acceleration && g.profiles.len() == 1);
+    }
+    #[test]
+    fn a_file_of_before_the_stores_still_reads() {
+        let old = r#"{"games":[{"id":"g1","name":"Hades","exePath":"C:\\G\\Hades.exe","args":"-w","workingDir":"C:\\G","coverPath":"","steamAppId":"1145360","tags":[],"profiles":[],"defaultProfileId":"","optiscaler":{"enabled":false},"playtimeSeconds":61,"playCount":2,"lastPlayedAt":7,"createdAt":1,"updatedAt":1}],"imported":true}"#;
+        let l: Library = serde_json::from_str(old).unwrap();
+        let g = &l.games[0];
+        assert!(!l.scanned && !g.by_store && !g.hidden && g.store.is_empty() && g.last() == 7 && g.played() == 61 && g.root() == Path::new(r"C:\G"));
+        // the name other programs read
+        assert!(serde_json::to_string(&l).unwrap().contains(r#""exePath":"C:\\G\\Hades.exe""#));
     }
     #[test]
     fn electron_file_is_understood() {

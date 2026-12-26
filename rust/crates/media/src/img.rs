@@ -272,6 +272,23 @@ fn raw(file: &Path, cancel: &AtomicBool) -> R<DynamicImage> {
     Err(why)
 }
 
+/// For a list: a picture of at most `side` points, and the size of the whole one when it is known.
+pub fn small(file: &Path, side: u32, cancel: &AtomicBool) -> R<(DynamicImage, Option<(u32, u32)>)> {
+    let cut = |i: DynamicImage| if i.width().max(i.height()) > side { fit(i, (side, side)) } else { Ok(i) };
+    let e = ext(file);
+    if let (true, Some(exe)) = (RAW.contains(&e.as_str()), tool::exiftool()) {
+        // what the camera keeps inside for this: the photo itself takes seconds
+        for tag in ["-PreviewImage", "-JpgFromRaw", "-ThumbnailImage"] {
+            if let Ok(i) = crate::meta::exiftool(&exe, &["-b", tag, &file.display().to_string()], cancel).and_then(|o| load(&o.stdout)) {
+                return Ok((cut(i)?, None));
+            }
+        }
+    }
+    let i = open(file, (side, side), cancel)?;
+    let all = (!e.starts_with("svg")).then_some((i.width(), i.height())); // a drawing has no pixels of its own
+    Ok((cut(i)?, all))
+}
+
 pub fn fit(i: DynamicImage, (w, h): (u32, u32)) -> R<DynamicImage> {
     if (w, h) == (0, 0) {
         return Ok(i);

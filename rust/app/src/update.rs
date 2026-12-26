@@ -56,25 +56,33 @@ pub fn check() -> Result<Option<New>, String> {
 /// What `watch` found, for the window to take.
 pub static FOUND: Mutex<Option<New>> = Mutex::new(None);
 
-/// Looks now and then once a day, also with the window hidden, which gets no frames: there a Windows notification tells,
-/// once per version. `hidden`: it starts in the notification area, where the window flashes for a moment.
-pub fn watch(ctx: &eframe::egui::Context, w: Option<crate::shell::Window>, mut hidden: bool) {
+/// Looks now and then once a day by the clock of the PC, so that the time asleep counts, and again soon when the network was
+/// not there. With the window hidden, which gets no frames, a Windows notification tells, once per version.
+/// `hidden`: it starts with Windows, when the network takes a while.
+pub fn watch(ctx: &eframe::egui::Context, w: Option<crate::shell::Window>, hidden: bool) {
+    const DAY: Duration = Duration::from_secs(24 * 3600);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let mut told = String::new();
+        let (mut told, mut last) = (String::new(), None::<std::time::SystemTime>);
+        std::thread::sleep(Duration::from_secs(if hidden { 30 } else { 2 })); // the window comes first
         loop {
-            if let Ok(Some(n)) = check() {
-                if n.version != told && (hidden || w.is_some_and(|w| !w.visible())) {
-                    let t = dh_core::settings::load::<dh_core::settings::Settings>("settings").lang();
+            // a clock that went back says nothing: look
+            let due = last.is_none_or(|t| t.elapsed().map_or(true, |d| d > DAY));
+            let found = if due { check() } else { Ok(None) };
+            if due && found.is_ok() {
+                last = Some(std::time::SystemTime::now());
+            }
+            if let Ok(Some(n)) = found {
+                if n.version != told && w.is_some_and(|w| !w.visible()) {
+                    let t = dh_core::settings::lang();
                     let (title, body) = if t == dh_core::i18n::Lang::Pt { ("Nova versão do DarkHub", "Abra o DarkHub para atualizar para a") } else { ("New version of DarkHub", "Open DarkHub to update to") };
                     dh_core::sys::notify(title, &format!("{body} {}.", n.version), false);
                     told.clone_from(&n.version);
                 }
                 *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);
-                ctx.request_repaint();
+                ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
             }
-            hidden = false;
-            std::thread::sleep(Duration::from_secs(24 * 3600));
+            std::thread::sleep(Duration::from_secs(600));
         }
     });
 }
@@ -110,7 +118,7 @@ fn launch(file: &std::path::Path, sha256: &str) -> Result<(), String> {
     if !dh_core::web::sha256_file(file).map_err(|e| e.to_string())?.eq_ignore_ascii_case(sha256) {
         return Err("SHA-256".into());
     }
-    if dh_core::sys::run_admin(file, "--updated --force-run") { Ok(()) } else { Err("refused".into()) }
+    dh_core::sys::run_admin(file, "--updated --force-run").map_err(|e| if e.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() { "refused".into() } else { e.message() })
 }
 
 #[cfg(test)]

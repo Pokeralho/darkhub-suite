@@ -103,6 +103,77 @@ impl Theme {
 /// A place in the whole history: line counted from the oldest one kept, and column.
 type At = (usize, u16);
 
+fn font(set: &TermSettings, zoom: f32) -> FontId {
+    if set.font.is_empty() { theme::mono(set.font_size + zoom) } else { FontId::new(set.font_size + zoom, egui::FontFamily::Name(set.font.as_str().into())) }
+}
+
+/// A few made-up lines, to see font, theme and cursor before using them.
+pub fn sample(ui: &mut Ui, set: &TermSettings, size: egui::Vec2) {
+    let (th, font) = (theme(&set.default_theme_id), font(set, 0.0));
+    let (r, resp) = ui.allocate_exact_size(size, Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Terminal"));
+    let p = ui.painter_at(r);
+    p.rect(r, 10.0, rgb(th.bg), egui::Stroke::new(1.0, P.line), egui::StrokeKind::Inside);
+    let (cw, ch) = ui.ctx().fonts_mut(|f| (f.glyph_width(&font, 'M'), (f.row_height(&font) * set.line_height).round()));
+    let c = |i: usize| rgb(th.ansi[i]);
+    let (you, at, fg) = (("eu@servidor", c(10)), ("~", c(12)), rgb(th.fg));
+    let lines: [Vec<(&str, Color32)>; 5] = [
+        vec![you, (":", fg), at, ("$ ls -l", fg)],
+        vec![("drwxr-xr-x  2 eu  4096  ", c(8)), ("fotos", c(12))],
+        vec![("-rwxr-xr-x  1 eu   812  ", c(8)), ("backup.sh", c(10))],
+        vec![("-rw-r--r--  1 eu  1024  ", c(8)), ("notas.txt", fg)],
+        vec![you, (":", fg), at, ("$ ", fg)],
+    ];
+    let mut y = r.top() + 12.0;
+    let last = (((r.height() - 24.0) / ch) as usize).clamp(1, lines.len());
+    let skip = lines.len() - last; // the line with the cursor is always there
+    for l in &lines[skip..] {
+        let mut x = r.left() + 14.0;
+        for (text, color) in l {
+            let g = p.layout_no_wrap((*text).into(), font.clone(), *color);
+            p.galley(pos2(x, y + (ch - g.size().y) / 2.0), g, *color);
+            x += cw * text.chars().count() as f32;
+        }
+        if std::ptr::eq(l, &lines[lines.len() - 1]) {
+            let phase = ui.input(|i| i.time) % 1.2;
+            if set.cursor_blink {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if phase < 0.6 { 0.6 - phase } else { 1.2 - phase }));
+            }
+            if !set.cursor_blink || phase < 0.6 {
+                cursor(&p, Rect::from_min_size(pos2(x, y), vec2(cw, ch)), &set.cursor_style, rgb(th.cursor));
+            }
+        }
+        y += ch;
+    }
+}
+fn cursor(p: &egui::Painter, c: Rect, style: &str, color: Color32) {
+    let r = match style {
+        "bar" => Rect::from_min_size(c.min, vec2(2.0, c.height())),
+        "underline" => Rect::from_min_max(pos2(c.left(), c.bottom() - 2.0), c.max),
+        _ => c,
+    };
+    p.rect_filled(r, 0.0, color);
+}
+/// A theme to choose, painted with its own colours.
+pub fn theme_tile(ui: &mut Ui, th: &Theme, on: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, th.name));
+    let hot = dh_core::motion::on(ui.ctx(), resp.id.with("hot"), resp.hovered() || resp.has_focus(), dh_core::motion::FAST);
+    let edge = if on || resp.has_focus() { P.corona } else { P.line.lerp_to_gamma(P.faint, hot) };
+    let p = ui.painter_at(r.expand(1.0));
+    p.rect(r, 10.0, rgb(th.bg), egui::Stroke::new(if on { 1.5 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+    let fg = rgb(th.fg);
+    let g = dh_core::ui::text_in(ui, th.name, theme::medium(12.5), fg, r.width() - 40.0, 1);
+    p.galley(pos2(r.left() + 12.0, r.top() + 11.0), g, fg);
+    for (i, c) in [9, 11, 10, 14, 12, 13].into_iter().enumerate() {
+        p.circle_filled(pos2(r.left() + 17.0 + i as f32 * 14.0, r.bottom() - 16.0), 4.0 + 0.6 * hot, rgb(th.ansi[c]));
+    }
+    if on {
+        dh_core::ui::icon_at(ui, "CheckCircle", pos2(r.right() - 17.0, r.top() + 18.0), 15.0, fg);
+    }
+    resp
+}
+
 /// How a pane looks at its session.
 #[derive(Default)]
 pub struct View {
@@ -290,7 +361,7 @@ fn twice(e: &Event, alt: &mut bool) -> bool {
 pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSettings, size: egui::Vec2, id: egui::Id, bell: bool) -> (Response, Did) {
     let mut did = Did::default();
     let th = theme(session.host.as_ref().map(|h| h.theme_id.as_str()).filter(|t| !t.is_empty()).unwrap_or(&set.default_theme_id));
-    let font = if set.font.is_empty() { theme::mono(set.font_size + v.zoom) } else { FontId::new(set.font_size + v.zoom, egui::FontFamily::Name(set.font.as_str().into())) };
+    let font = font(set, v.zoom);
     let (cw, ch) = ui.ctx().fonts_mut(|f| (f.glyph_width(&font, 'M'), (f.row_height(&font) * set.line_height).round()));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let r = ui.interact(rect, id, Sense::click_and_drag());
@@ -468,7 +539,7 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
     // Search
     if let Some(mut q) = v.find.take() {
         let mut close = false;
-        let bar = Rect::from_min_size(pos2(rect.right() - 300.0, rect.top() + 6.0), vec2(290.0, 34.0));
+        let bar = Rect::from_min_size(pos2(rect.right() - 276.0, rect.top() + 6.0), vec2(268.0, 34.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar).id_salt((id, "find")), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -490,7 +561,7 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
                     if go {
                         e.request_focus();
                     }
-                    close = ui.button("×").on_hover_text(t.t("ssh.close")).clicked() || e.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+                    close = dh_core::ui::icon_button(ui, "X", t.t("ssh.close")).clicked() || e.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
                 });
             });
         });
@@ -575,16 +646,10 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
             if !focused {
                 paint.rect_stroke(c, 0.0, egui::Stroke::new(1.0, color.gamma_multiply(0.7)), egui::StrokeKind::Inside);
             } else if !set.cursor_blink || phase < 0.6 {
-                match style {
-                    "bar" => _ = paint.rect_filled(Rect::from_min_size(c.min, vec2(2.0, ch)), 0.0, color),
-                    "underline" => _ = paint.rect_filled(Rect::from_min_max(pos2(c.left(), c.bottom() - 2.0), c.max), 0.0, color),
-                    _ => {
-                        paint.rect_filled(c, 0.0, color);
-                        if let Some(x) = s.cell(cy, cx).filter(|x| x.has_contents()) {
-                            paint.text(c.center(), egui::Align2::CENTER_CENTER, x.contents(), font.clone(), rgb(th.bg));
-                        }
-                    }
-                };
+                cursor(&paint, c, style, color);
+                if let Some(x) = s.cell(cy, cx).filter(|x| x.has_contents() && !matches!(style, "bar" | "underline")) {
+                    paint.text(c.center(), egui::Align2::CENTER_CENTER, x.contents(), font.clone(), rgb(th.bg));
+                }
             }
         }
         if v.back > 0 {
@@ -592,9 +657,7 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
             let y = rect.top() + (rect.height() - h) * top as f32 / len.max(1) as f32;
             paint.rect_filled(Rect::from_min_size(pos2(rect.right() - 5.0, y), vec2(3.0, h)), 2.0, P.muted);
         }
-        if focused {
-            paint.rect_stroke(rect, 8.0, egui::Stroke::new(1.0, P.line_strong), egui::StrokeKind::Inside);
-        }
+        paint.rect_stroke(rect, 8.0, egui::Stroke::new(1.0, if focused { P.line_strong } else { P.line }), egui::StrokeKind::Inside);
     }
     did.bell = std::mem::take(&mut st.p.callbacks_mut().bell) && bell;
     // the parser writes at the bottom: leave the screen as it was

@@ -21,6 +21,8 @@ pub fn harness<P: Page + 'static>(page: P) -> Harness<'static, P> {
 
 /// Tests that make backups: only one runs at a time, in the app and here.
 pub static ONE_BACKUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Tests that open a game: only one is open at a time.
+pub static ONE_GAME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The lab's D3D11 window as a game in its own folder; it writes its real frame times once per second.
 pub fn test_game(name: &str) -> std::path::PathBuf {

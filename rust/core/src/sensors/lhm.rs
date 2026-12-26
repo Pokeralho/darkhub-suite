@@ -33,6 +33,35 @@ pub struct Card {
     pub vram_used: Option<u64>,
 }
 
+/// What the library knows about a drive, also about many behind a USB adapter.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Disk {
+    pub name: String,
+    pub temp: Option<f32>,
+    /// What is left, in %.
+    pub life: Option<u8>,
+    pub hours: Option<u64>,
+    pub cycles: Option<u64>,
+    /// Bytes since it was new.
+    pub read: Option<u64>,
+    pub written: Option<u64>,
+}
+/// Power that enters a graphics card through one connector: `id` as in the texts `rails.*`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rail {
+    pub card: String,
+    pub id: String,
+    pub watts: Option<f32>,
+    pub volts: Option<f32>,
+    pub amps: Option<f32>,
+}
+impl Rail {
+    /// A 12 V input under this is outside what a power supply may give.
+    pub fn low(&self) -> bool {
+        self.volts.is_some_and(|v| (6.0..11.4).contains(&v))
+    }
+}
+
 /// One sample. Names and values of parts are pairs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Advanced {
@@ -46,7 +75,11 @@ pub struct Advanced {
     pub core_temps: Vec<(String, f32)>,
     pub core_clocks: Vec<(String, f32)>,
     pub cards: Vec<Card>,
-    pub disks: Vec<(String, f32)>,
+    pub disks: Vec<Disk>,
+    pub rails: Vec<Rail>,
+    /// Temperatures of the memory modules, and of the motherboard with the names that it gives them.
+    pub modules: Vec<(String, f32)>,
+    pub board: Vec<(String, f32)>,
     pub fans: Vec<(String, f32)>,
     pub volts: Vec<(String, f32)>,
     /// Every sensor of every part.
@@ -58,6 +91,11 @@ fn is_core(name: &str, ccd: bool) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let core = ["CPU ", "P-", "E-"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
     core.strip_prefix("Core #").is_some_and(digits) || (ccd && (name.strip_prefix("CCD #").is_some_and(digits) || name.strip_prefix("CCD").and_then(|n| n.strip_suffix(" (Tdie)")).is_some_and(digits)))
+}
+
+/// "Warning Temperature", "Thermal Sensor High Limit", "Temperature Sensor Resolution": numbers about a thermometer, not readings.
+fn is_reading(name: &str) -> bool {
+    !["Warning", "Critical", "Limit", "Resolution", "Distance"].iter().any(|w| name.contains(w))
 }
 
 pub fn summarize(v: &Value) -> Advanced {
@@ -107,16 +145,30 @@ pub fn summarize(v: &Value) -> Advanced {
                 vram_used: find("SmallData", &|n| n == "GPU Memory Used").or(find("SmallData", &|n| n == "D3D Dedicated Memory Used")).filter(some).map(|mb| (f64::from(mb) * 1048576.0) as u64),
             });
         } else if kind == "Storage" {
-            if let Some(t) = find("Temperature", &|_| true).filter(|v| *v > 0.0 && *v < 100.0) {
-                out.disks.push((name.clone(), t));
-            }
-        } else if kind == "SuperIO" {
+            // hours and counts stay at 0, and life at -1, when the drive does not say
+            let count = |n: &str| find("Factor", &|x| x == n).filter(|v| *v > 0.0).map(|v| v as u64);
+            let bytes = |n: &str| find("Data", &|x| x == n).filter(|v| *v > 0.0).map(|v| (f64::from(v) * 1_073_741_824.0) as u64);
+            let life = find("Level", &|n| n == "Life").filter(|v| (0.0..=100.0).contains(v)).map(|v| v as u8);
+            out.disks.push(Disk { name: name.clone(), temp: find("Temperature", &is_reading).filter(|v| *v > 0.0 && *v < 120.0), life, hours: count("Power On Hours"), cycles: count("Power On Count"), read: bytes("Data Read"), written: bytes("Data Written") });
+        } else if kind == "Memory" {
+            out.modules.extend(of("Temperature").filter(|s| is_reading(&s.name) && (5.0..=110.0).contains(&s.value)).map(|s| (if s.name.contains("DIMM") { s.name.clone() } else { format!("{name} {}", s.name) }, s.value)));
+        }
+        if matches!(kind.as_str(), "SuperIO" | "Motherboard" | "EmbeddedController") {
+            out.board.extend(of("Temperature").filter(|s| is_reading(&s.name) && (5.0..=110.0).contains(&s.value)).map(|s| (s.name.clone(), s.value)));
+        }
+        if kind == "SuperIO" {
             out.fans.extend(of("Fan").filter(|s| s.value > 0.0).map(|s| (s.name.clone(), s.value)));
             out.volts.extend(of("Voltage").filter(|s| s.value > 0.1 && s.value < 30.0).map(|s| (s.name.clone(), s.value)));
         }
         if !sensors.is_empty() {
             out.all.push(Hardware { kind, name, sensors });
         }
+    }
+    for g in v["nvrails"].as_array().into_iter().flatten() {
+        out.rails.extend(g["rails"].as_array().into_iter().flatten().map(|r| {
+            let n = |k: &str| r[k].as_f64().map(|v| v as f32);
+            Rail { card: text(&g["name"]), id: text(&r["id"]), watts: n("w"), volts: n("v"), amps: n("a") }
+        }));
     }
     out
 }
@@ -152,16 +204,20 @@ impl Client {
         std::thread::Builder::new().name("advanced sensors".into()).spawn(move || me.supervise()).expect("the thread starts");
         c
     }
+    /// Without a helper, for a picture that stands still.
+    pub fn still(on: bool) -> Self {
+        Self { on: Arc::new(AtomicBool::new(on)), ..Default::default() }
+    }
     pub fn enabled(&self) -> bool {
         self.on.load(Relaxed)
     }
-    pub fn set_enabled(&self, on: bool) -> std::io::Result<()> {
-        settings::save(SETTING, &serde_json::json!({ "enabled": on }))?;
+    pub fn set_enabled(&self, on: bool) {
+        settings::save_later(SETTING, &serde_json::json!({ "enabled": on }));
         self.on.store(on, Relaxed);
-        self.stop.store(!on, Relaxed);
-        Ok(())
+        self.restart(); // also when it is on again: the failures counted before do not count any more
     }
     pub fn restart(&self) {
+        self.lock().error = None; // who asked sees it trying, and not the failure of before
         self.stop.store(true, Relaxed);
     }
     pub fn helper(&self) -> u32 {
@@ -179,6 +235,7 @@ impl Client {
     }
 
     fn supervise(self) {
+        std::thread::sleep(Duration::from_millis(1500)); // the window comes first: starting it reads a lot from the disk
         let mut failures = 0;
         loop {
             // a helper that keeps failing is not started forever: only when the user turns it off and on
@@ -295,9 +352,10 @@ mod tests {
         json!({ "type": "lhm", "pawnio": pawnio, "admin": admin, "hw": [
             { "kind": "Cpu", "name": "Ryzen", "s": [["Load", "CPU Total", 12.5], ["Temperature", "Core (Tctl/Tdie)", 61.25], ["Temperature", "CCD1 (Tdie)", 58], ["Power", "Package", 45], ["Clock", "Core #1", 4400], ["Clock", "Core #1 (Effective)", 30]] },
             { "kind": "GpuNvidia", "name": "RTX", "s": [["Temperature", "GPU Core", 47], ["Temperature", "GPU Memory Junction", 56], ["Power", "GPU Package", 22.5], ["Fan", "GPU Fan", 0], ["SmallData", "GPU Memory Used", 1024], ["Temperature", "GPU Hot Spot", 255]] },
-            { "kind": "Storage", "name": "SSD", "s": [["Temperature", "Temperature", 38]] },
-            { "kind": "SuperIO", "name": "ITE", "s": [["Fan", "Fan #1", 900], ["Fan", "Fan #2", 0], ["Voltage", "+12V", 12.1], ["Voltage", "Vx", 0.02]] },
-        ] })
+            { "kind": "Storage", "name": "SSD", "s": [["Temperature", "Warning Temperature", 70], ["Temperature", "Temperature", 38], ["Level", "Life", 97], ["Data", "Data Written", 2], ["Factor", "Power On Hours", 0], ["Factor", "Power On Count", 12]] },
+            { "kind": "Memory", "name": "Total Memory", "s": [["Temperature", "DIMM #1", 41.5], ["Temperature", "Thermal Sensor High Limit", 55]] },
+            { "kind": "SuperIO", "name": "ITE", "s": [["Fan", "Fan #1", 900], ["Fan", "Fan #2", 0], ["Voltage", "+12V", 12.1], ["Voltage", "Vx", 0.02], ["Temperature", "VRM MOS", 52], ["Temperature", "Temperature #3", -55]] },
+        ], "nvrails": [{ "name": "RTX", "state": "ok", "boardW": 31.1, "rails": [{ "id": "PCIE", "w": 12.6, "v": 12.3, "a": 1.0 }, { "id": "16PIN0", "v": 11.2 }] }] })
     }
 
     #[test]
@@ -305,7 +363,9 @@ mod tests {
         let a = summarize(&sample(true, true));
         assert_eq!((a.ring0, a.cpu_temp, a.cpu_power), (true, Some(61.25), Some(45.0)));
         assert_eq!((a.core_temps, a.core_clocks), (vec![("CCD1 (Tdie)".into(), 58.0)], vec![("Core #1".into(), 4400.0)]));
-        assert_eq!((a.fans, a.volts, a.disks), (vec![("Fan #1".into(), 900.0)], vec![("+12V".into(), 12.1)], vec![("SSD".into(), 38.0)]));
+        assert_eq!((a.fans, a.volts, a.modules, a.board), (vec![("Fan #1".into(), 900.0)], vec![("+12V".into(), 12.1)], vec![("DIMM #1".into(), 41.5)], vec![("VRM MOS".into(), 52.0)]));
+        assert_eq!(a.disks, [Disk { name: "SSD".into(), temp: Some(38.0), life: Some(97), hours: None, cycles: Some(12), read: None, written: Some(2 << 30) }]);
+        assert_eq!(a.rails.iter().map(|r| (r.id.as_str(), r.watts, r.low())).collect::<Vec<_>>(), [("PCIE", Some(12.6), false), ("16PIN0", None, true)]);
         let g = &a.cards[0];
         assert_eq!((g.temp, g.hotspot, g.memory, g.vram_used), (Some(47.0), None, Some(56.0), Some(1 << 30)), "255 is not a temperature");
     }
@@ -315,12 +375,18 @@ mod tests {
         assert_eq!(summarize(&v).cpu_limit, Some(100.0));
         assert_eq!(summarize(&sample(true, true)).cpu_limit, None);
     }
+    /// The library sends a life of -1 when the drive gives a number that makes no sense.
+    #[test]
+    fn a_drive_without_a_real_life() {
+        let v = json!({ "hw": [{ "kind": "Storage", "name": "X", "s": [["Level", "Life", -1], ["Temperature", "Composite Temperature", 0]] }] });
+        assert_eq!(summarize(&v).disks, [Disk { name: "X".into(), ..Default::default() }]);
+    }
     #[test]
     fn placeholders_are_dropped_without_it() {
         for (pawnio, admin) in [(false, true), (true, false)] {
             let a = summarize(&sample(pawnio, admin));
             assert_eq!((a.ring0, a.cpu_temp, a.cpu_power, a.fans.len(), a.volts.len()), (false, None, None, 0, 0));
-            assert_eq!(a.all.iter().map(|h| (h.kind.as_str(), h.sensors.len())).collect::<Vec<_>>(), [("Cpu", 1), ("GpuNvidia", 6), ("Storage", 1)]);
+            assert_eq!(a.all.iter().map(|h| (h.kind.as_str(), h.sensors.len())).collect::<Vec<_>>(), [("Cpu", 1), ("GpuNvidia", 6), ("Storage", 6), ("Memory", 2)]);
         }
         assert_eq!(summarize(&json!({})), Advanced::default());
         assert_eq!(summarize(&json!({ "hw": [{ "s": [1, "x", ["Load"]] }] })), Advanced::default());

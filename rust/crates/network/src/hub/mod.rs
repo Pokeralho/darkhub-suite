@@ -7,6 +7,7 @@ mod import;
 mod mcp;
 mod model;
 mod page;
+mod preview;
 mod widgets;
 
 use crate::{Say, lock, say};
@@ -111,8 +112,6 @@ pub struct Preview {
     pub skipped: Vec<Row>,
     pub findings: Vec<ext::Finding>,
     pub installed: Option<String>,
-    #[serde(skip)]
-    pub admin: bool,
 }
 
 /// A question to the person at the PC, from an assistant or an extension.
@@ -127,6 +126,9 @@ pub struct Ask {
 
 pub struct Hub {
     pub dir: PathBuf,
+    /// Where the list of packages is kept, with what it takes to undo them. For real, a folder where only administrators
+    /// write: removing a package writes to the registry whatever its record says.
+    safe: PathBuf,
     data: Mutex<Data>,
     turn: Mutex<()>,
     sys: Box<dyn Sys>,
@@ -139,8 +141,10 @@ pub struct Hub {
     pub ctx: OnceLock<eframe::egui::Context>,
     /// Counts changes of the installed list, for the screen.
     pub change: std::sync::atomic::AtomicU64,
-    /// The data file could not be read and was set aside.
+    /// The data file could not be read, or had a package that breaks the rules, and was set aside.
     pub broken: bool,
+    /// The data file is there and another program keeps it: nothing is written over it and nothing is installed.
+    pub unread: bool,
     /// Folders of extensions under development, and what went wrong with each.
     pub dev: Mutex<BTreeMap<String, Option<Say>>>,
     /// Names of official packages of the Electron edition whose signature could not be checked yet.
@@ -150,7 +154,11 @@ pub struct Hub {
 /// The one of this app. The first call reads files: never from `show`.
 pub fn hub() -> &'static Arc<Hub> {
     static HUB: LazyLock<Arc<Hub>> = LazyLock::new(|| {
-        let h = Hub::open(settings::data_dir().join("hub"), Box::new(dh_optimizer::win::Win), dh_optimizer::engine::engine);
+        let dir = settings::data_dir().join("hub");
+        // of this account: records also undo what is only of the person
+        let own = || Some(sys::admin_dir("Hub").ok()?.join(dh_core::user::me()?)).filter(|d| std::fs::create_dir_all(d).is_ok());
+        let safe = if sys::elevated() { own() } else { None }; // only a test build runs without it
+        let h = Hub::open(dir.clone(), safe.unwrap_or(dir), Box::new(dh_optimizer::win::Win), dh_optimizer::engine::engine);
         Arc::new(h)
     });
     &HUB
@@ -221,26 +229,52 @@ const BUSY: (&str, &str) = ("Outra instalação está em andamento.", "Another i
 const TREE_MAX: usize = 1000;
 
 impl Hub {
-    pub fn open(dir: PathBuf, sys: Box<dyn Sys>, engine: fn() -> &'static Engine) -> Self {
-        let f = dir.join("installed.json");
-        let (mut data, mut broken) = (Data::default(), false);
-        if let Ok(b) = std::fs::read(&f) {
-            match serde_json::from_slice(&b) {
+    pub fn open(dir: PathBuf, safe: PathBuf, sys: Box<dyn Sys>, engine: fn() -> &'static Engine) -> Self {
+        // before the first start with a folder of its own, the list was among the files of the person
+        let old = !safe.join("installed.json").exists();
+        let from = if old { &dir } else { &safe };
+        let f = from.join("installed.json");
+        let (mut data, mut broken, mut unread) = (Data::default(), false, false);
+        match settings::read(&f) {
+            Ok(None) => {}
+            Ok(Some(b)) => match serde_json::from_slice(&b) {
                 Ok(d) => data = d,
                 Err(_) => {
                     broken = true;
-                    _ = std::fs::rename(&f, dir.join("installed.broken.json"));
+                    unread = std::fs::rename(&f, from.join("installed.broken.json")).is_err();
                 }
-            }
+            },
+            Err(_) => unread = true,
         }
-        let dev: Vec<String> = std::fs::read(dir.join("dev.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let dev = Mutex::new(dev.into_iter().map(|f| (f, None)).collect());
-        Self { dir, data: Mutex::new(data), turn: Mutex::new(()), sys, engine, asks: Default::default(), logs: Default::default(), sensors: Default::default(), store: Mutex::new(()), ctx: OnceLock::new(), change: Default::default(), broken, dev, waiting: Default::default() }
+        let mut dev: Vec<String> = std::fs::read(from.join("dev.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // any program of the person writes there
+        if from == &dir {
+            let n = data.packages.len();
+            data.packages = std::mem::take(&mut data.packages).into_iter().filter_map(|(id, r)| Some((id.clone(), checked(&id, r)?))).collect();
+            broken |= data.packages.len() < n;
+            dev.retain(|f| data.packages.values().any(|r| r.source["dev"] == f.as_str())); // a folder nobody approved is not loaded
+        }
+        let moved = old && safe != dir && !unread && f.exists();
+        let dev = Mutex::new(dev.into_iter().map(|f| (f, None)).collect::<BTreeMap<_, _>>());
+        let me = Self { dir, safe, data: Mutex::new(data), turn: Mutex::new(()), sys, engine, asks: Default::default(), logs: Default::default(), sensors: Default::default(), store: Mutex::new(()), ctx: OnceLock::new(), change: Default::default(), broken, unread, dev, waiting: Default::default() };
+        if moved && me.write(&lock(&me.data)).is_ok() && me.dev_save(&lock(&me.dev)).is_ok() {
+            _ = std::fs::rename(&f, me.dir.join("installed.old.json"));
+        }
+        me
     }
     fn write(&self, d: &Data) -> Result<(), Say> {
-        self.change.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.readable()?;
         let b = serde_json::to_vec(d).expect("plain data");
-        settings::write_atomic(&self.dir.join("installed.json"), &b).map_err(|e| say!("Não foi possível guardar a lista de pacotes: {}", "Could not save the package list: {}", e))
+        let r = settings::write_atomic(&self.safe.join("installed.json"), &b);
+        self.change.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // last: the window reads the list as soon as it sees this
+        r.map_err(|e| say!("Não foi possível guardar a lista de pacotes: {}", "Could not save the package list: {}", e))
+    }
+    /// The list holds how to undo every package: one that could not be read is never replaced.
+    fn readable(&self) -> Result<(), Say> {
+        if self.unread {
+            return Err(say!("A lista de pacotes não pôde ser lida, então nada foi mudado. Feche o programa que está usando o arquivo {} e abra o DarkHub de novo.", "The package list could not be read, so nothing was changed. Close the program that is using the file {} and open DarkHub again.", self.safe.join("installed.json").display()));
+        }
+        Ok(())
     }
     fn keep(&self, r: &Record) -> Result<(), Say> {
         let mut d = lock(&self.data);
@@ -308,7 +342,7 @@ impl Hub {
         self.install(&pkg, false, json!({ "dev": folder }), true)
     }
     fn dev_save(&self, d: &BTreeMap<String, Option<Say>>) -> Result<(), Say> {
-        Ok(settings::write_atomic(&self.dir.join("dev.json"), &serde_json::to_vec(&d.keys().collect::<Vec<_>>()).expect("plain data"))?)
+        Ok(settings::write_atomic(&self.safe.join("dev.json"), &serde_json::to_vec(&d.keys().collect::<Vec<_>>()).expect("plain data"))?)
     }
     pub fn dev_drop(&self, folder: &str) -> Result<(), Say> {
         let mut d = lock(&self.dev);
@@ -353,21 +387,23 @@ impl Hub {
         p.not_for = old.or_else(|| model::mismatch(&pkg["when"], hw));
         p.applicable = p.not_for.is_none();
         let t = I18n::new(lang);
+        // read together: some of them ask programs of Windows
+        let cat = dh_optimizer::catalog::catalog();
+        let ask: Vec<_> = pkg["items"].as_array().into_iter().flatten().filter(|it| model::mismatch(&it["if"], hw).is_none()).filter_map(|it| if let Step::Item(id) = model::step(it) { cat.get(&id) } else { None }).collect();
+        let states = if ask.is_empty() { Default::default() } else { let e = (self.engine)(); e.status_for(&ask, &e.sys.facts(), false) };
         for (i, it) in pkg["items"].as_array().into_iter().flatten().enumerate() {
             let step = model::step(it);
             if let Some(why) = model::mismatch(&it["if"], hw) {
-                p.skipped.push(Row { target: why, ..self.row(i, it, &step, &t, false).0 });
+                p.skipped.push(Row { target: why, ..self.row(i, it, &step, &t, None) });
                 continue;
             }
-            let (row, admin) = self.row(i, it, &step, &t, true);
-            p.admin |= admin && !row.missing && !row.done;
-            p.rows.push(row);
+            p.rows.push(self.row(i, it, &step, &t, Some(&states)));
         }
         Ok(p)
     }
-    fn row(&self, index: usize, it: &Value, step: &Step, t: &I18n, read: bool) -> (Row, bool) {
+    fn row(&self, index: usize, it: &Value, step: &Step, t: &I18n, states: Option<&std::collections::HashMap<String, dh_optimizer::engine::Status>>) -> Row {
+        let read = states.is_some();
         let mut r = Row { index, note: it["note"].as_str().unwrap_or_default().into(), ..Default::default() };
-        let mut admin = false;
         match step {
             Step::Item(id) | Step::Once(id) => {
                 let once = matches!(step, Step::Once(_));
@@ -376,10 +412,9 @@ impl Hub {
                 r.target = if once { t.tx("roda uma vez, não é desfeito", "runs once, is not undone") } else { t.t("hub.on") }.into();
                 if let Some(item) = cat.get(id) {
                     (r.title, r.requires_reboot) = (item.title(t), item.reboot);
-                    admin = item.admin || item.uses.iter().any(|u| cat.get(u).is_some_and(|x| x.admin));
                 }
                 if read && !once {
-                    match (self.engine)().status_of(id).map(|s| s.state) {
+                    match cat.get(id).and_then(|i| states?.get(&i.id)).map(|s| s.state.clone()) {
                         Some(State::On) => (r.done, r.current) = (true, Some(t.t("hub.on").into())),
                         Some(State::Off) => r.current = Some(t.t("hub.off").into()),
                         Some(State::Partial(a, b)) => r.current = Some(format!("{a}/{b}")),
@@ -389,7 +424,6 @@ impl Hub {
                 }
             }
             Step::Set { on, to, stop } => {
-                admin = dh_optimizer::engine::needs_admin(on);
                 match on {
                     Setting::Reg { key, name } => {
                         r.group = t.tx("Registro", "Registry").into();
@@ -422,7 +456,6 @@ impl Hub {
                 }
             }
             Step::Tree(key) => {
-                admin = dh_optimizer::engine::needs_admin(&Setting::Reg { key: key.clone(), name: String::new() });
                 r.group = t.tx("Registro", "Registry").into();
                 r.title = key.clone();
                 r.target = t.tx("apagar a chave inteira", "delete the whole key").into();
@@ -435,7 +468,7 @@ impl Hub {
                 }
             }
         }
-        (r, admin)
+        r
     }
 
     // ---- changing
@@ -450,6 +483,7 @@ impl Hub {
         self.put(pkg, official, source, replace)
     }
     fn put(&self, pkg: &Value, official: bool, source: Value, replace: bool) -> Result<Say, Say> {
+        self.readable()?;
         let p = self.inspect(pkg, official, Lang::Pt).map_err(|e| model::all(&e))?;
         let id = pkg["id"].as_str().unwrap_or_default();
         if let Some(why) = &p.not_for {
@@ -464,9 +498,6 @@ impl Hub {
         if is_ext {
             self.keep(&rec)?;
             return Ok(say!("Extensão instalada.", "Extension installed."));
-        }
-        if p.admin && !self.sys.elevated() {
-            return Err(say!("Este pacote muda o sistema: abra o DarkHub como administrador.", "This package changes the system: open DarkHub as administrator."));
         }
         let hw = hardware();
         let steps: Vec<Step> = pkg["items"].as_array().into_iter().flatten().filter(|it| model::mismatch(&it["if"], hw).is_none()).map(model::step).collect();
@@ -703,9 +734,6 @@ impl Hub {
             self.forget(id)?;
             return Ok(say!("Extensão removida, com os dados dela.", "Extension removed, with its data."));
         }
-        if self.undo_needs_admin(&rec) && !self.sys.elevated() {
-            return Err(say!("Para desfazer, abra o DarkHub como administrador.", "To undo it, open DarkHub as administrator."));
-        }
         let bad = self.restore(&mut rec);
         if bad.is_empty() {
             self.forget(id)?;
@@ -717,14 +745,6 @@ impl Hub {
         rec.problem = Some(bad.join("; "));
         self.keep(&rec)?;
         Err(say!("Uma parte não voltou ao que era: {}", "A part could not be put back: {}", bad.join("; ")))
-    }
-    pub fn undo_needs_admin(&self, r: &Record) -> bool {
-        let cat = dh_optimizer::catalog::catalog();
-        r.undo.iter().any(|u| match u {
-            Undo::Item(id) => cat.get(id).is_some_and(|i| i.admin || i.uses.iter().any(|u| cat.get(u).is_some_and(|x| x.admin))),
-            Undo::Set { on, .. } => dh_optimizer::engine::needs_admin(on),
-            Undo::Tree { key, .. } => !canon_user(key),
-        })
     }
     /// Another version: the old one is taken out first, and comes back when the new one fails.
     pub fn update(&self, pkg: &Value, official: bool, source: Value) -> Result<Say, Say> {
@@ -754,6 +774,51 @@ impl Hub {
         }
         preset(name, github, items)
     }
+}
+
+/// A record from a file that any program could have written. Nothing in it counts as official, and it only undoes what
+/// its package may change by the rules for everybody, or what the Optimizer itself could have changed. `None`: not a package.
+fn checked(id: &str, mut r: Record) -> Option<Record> {
+    if r.pkg["id"] != id {
+        return None;
+    }
+    r.risk = model::check(&r.pkg, true).ok()?;
+    if r.source["tier"].is_string() {
+        r.source["tier"] = "community".into();
+    }
+    if r.is_ext() {
+        r.undo.clear();
+        return Some(r);
+    }
+    let alone = |it: &Value| {
+        let mut p = r.pkg.clone();
+        p["items"] = json!([it]);
+        model::check(&p, false).is_ok()
+    };
+    let steps: Vec<Step> = r.pkg["items"].as_array().into_iter().flatten().filter(|it| alone(it)).map(model::step).collect();
+    let cat = dh_optimizer::catalog::catalog();
+    for u in std::mem::take(&mut r.undo) {
+        let same = |s: &Step| match (&u, s) {
+            (Undo::Set { on: a, .. }, Step::Set { on: b, .. }) => clash_key(a) == clash_key(b),
+            (Undo::Tree { key: a, .. }, Step::Tree(b)) => model::canon(a) == model::canon(b),
+            _ => false,
+        };
+        let good = match &u {
+            Undo::Item(_) => true, // undone from the journal of the Optimizer, with its own rules
+            Undo::Set { on, made, .. } => (cat.may_touch(on) || steps.iter().any(same)) && made.as_ref().is_none_or(|m| matches!(on, Setting::Reg { key, .. } if format!("{key}\\").starts_with(&format!("{m}\\")))),
+            Undo::Tree { .. } => steps.iter().any(same),
+        };
+        if good {
+            r.undo.push(u);
+        } else {
+            r.lost.push(match u {
+                Undo::Set { on, .. } => on.to_string(),
+                Undo::Tree { key, .. } => key,
+                Undo::Item(id) => id,
+            });
+        }
+    }
+    Some(r)
 }
 
 /// The name and the author become the id, which only takes plain letters, digits and hyphens.
@@ -833,11 +898,14 @@ fn tree(key: &str) -> Result<(Vec<String>, Vec<TreeValue>), Say> {
     }
     Ok((keys, values))
 }
-fn clash(u: &Undo, s: &Step) -> bool {
-    let key = |on: &Setting| match on {
+fn clash_key(on: &Setting) -> String {
+    match on {
         Setting::Reg { key, name } => format!("{}\\\u{0}{}", model::canon(key), name.to_lowercase()),
         Setting::Piece(p) => p.to_lowercase(),
-    };
+    }
+}
+fn clash(u: &Undo, s: &Step) -> bool {
+    let key = clash_key;
     let below = |on: &Setting, tree: &str| matches!(on, Setting::Reg { key, .. } if format!("{}\\", model::canon(key)).starts_with(&format!("{}\\", model::canon(tree))));
     match (u, s) {
         (Undo::Set { on: a, .. }, Step::Set { on: b, .. }) => key(a) == key(b),
@@ -899,7 +967,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dh-hub-{n}-{pid}"));
         _ = std::fs::remove_dir_all(&dir);
         let key = format!(r"HKCU\Software\DarkHubNativeTest{pid}\{n}");
-        (Arc::new(Hub::open(dir, Box::new(Own(key.clone())), || panic!("the Optimizer is not for tests"))), key)
+        (Arc::new(Hub::open(dir.clone(), dir, Box::new(Own(key.clone())), || panic!("the Optimizer is not for tests"))), key)
     }
 
     #[test]
@@ -920,7 +988,7 @@ mod tests {
             json!({ "registry": { "path": key, "name": "skip", "type": "dword", "value": 1 }, "if": { "os.build": 1 } }),
         ];
         let p = h.inspect(&test_pkg(json!(items)), false, Lang::En).unwrap_or_else(|e| panic!("{}", model::all(&e).en));
-        assert_eq!((p.rows.len(), p.skipped.len(), p.rows[0].current.as_deref(), p.rows[2].current.is_none(), p.admin), (4, 1, Some("before"), true, false));
+        assert_eq!((p.rows.len(), p.skipped.len(), p.rows[0].current.as_deref(), p.rows[2].current.is_none()), (4, 1, Some("before"), true));
 
         // fails in the middle: nothing stays
         items.push(reg("refused", "dword", json!(1)));
@@ -949,7 +1017,7 @@ mod tests {
         assert!(h.install(&other, false, Value::Null, false).unwrap_err().en.contains("Conflict"));
 
         // the record survives a restart of the app
-        let h = Hub::open(h.dir.clone(), Box::new(Own(key.clone())), || panic!());
+        let h = Hub::open(h.dir.clone(), h.dir.clone(), Box::new(Own(key.clone())), || panic!());
         assert_eq!(h.list().len(), 1);
         // a new version that fails brings the old one back
         let mut next = test_pkg(json!([reg("a", "dword", json!(3)), reg("refused", "dword", json!(1))]));
@@ -983,18 +1051,66 @@ mod tests {
         assert!(h.dev_load(&folder, false).is_err(), "asks for more, nobody approves");
         assert_eq!(h.record("eu.dev").unwrap().pkg["permissions"], json!([]));
         assert!(lock(&h.dev)[&folder].is_some());
-        assert_eq!(Hub::open(h.dir.clone(), Box::new(Own(String::new())), || panic!()).dev.lock().unwrap().len(), 1);
+        assert_eq!(Hub::open(h.dir.clone(), h.dir.clone(), Box::new(Own(String::new())), || panic!()).dev.lock().unwrap().len(), 1);
         h.dev_drop(&folder).unwrap_or_else(|e| panic!("{}", e.en));
         std::fs::remove_dir_all(&h.dir).unwrap();
     }
 
+    /// The list leaves the files of the person once, and brings nothing that its packages could not have done.
     #[test]
-    fn asks_for_administrator() {
-        let (h, _) = test_hub("admin");
-        let p = test_pkg(json!([{ "registry": { "path": r"HKLM\SOFTWARE\DarkHubNativeTest", "name": "a", "type": "dword", "value": 1 } }]));
-        assert!(h.inspect(&p, false, Lang::En).ok().unwrap().admin);
-        assert!(h.install(&p, false, Value::Null, false).unwrap_err().en.contains("administrator"));
-        assert!(h.list().is_empty());
+    fn the_list_moves_to_the_folder_of_administrators_once() {
+        let (h, key) = test_hub("moved");
+        let safe = h.dir.join("safe");
+        std::fs::create_dir_all(&safe).unwrap();
+        let set = |key: &str, name: &str| json!({ "Set": { "on": Setting::Reg { key: key.into(), name: name.into() }, "prev": null, "made": null } });
+        let reg = |name: &str| json!({ "registry": { "path": key, "name": name, "type": "dword", "value": 1 } });
+        let mut other = test_pkg(json!([reg("b")]));
+        other["id"] = "eu.falso".into();
+        let list = json!({ "packages": {
+            "eu.teste": { "pkg": test_pkg(json!([reg("a")])), "risk": "low", "at": "2026-01-01T00:00:00Z", "source": { "hub": "https://hub.darkhub.ink", "tier": "official" },
+                "undo": [set(&key.to_uppercase(), "A"), set(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "bad"), { "Tree": { "key": r"HKLM\SOFTWARE\Classes", "keys": [""], "values": [] } }] },
+            "eu.outro": { "pkg": other, "risk": "low", "at": "" },
+            "eu.falso": { "pkg": { "id": "eu.falso" }, "risk": "low", "at": "" },
+        } });
+        std::fs::write(h.dir.join("installed.json"), list.to_string()).unwrap();
+        std::fs::write(h.dir.join("dev.json"), r#"["C:\\nobody-approved"]"#).unwrap();
+        let open = || Hub::open(h.dir.clone(), safe.clone(), Box::new(Own(key.clone())), || panic!());
+        for turn in 0..2 {
+            let n = open();
+            let all = n.list();
+            assert_eq!((all.len(), n.broken, lock(&n.dev).len()), (1, turn == 0, 0));
+            assert_eq!((all[0].source["tier"].as_str(), all[0].undo.len(), all[0].lost.len()), (Some("community"), 1, 2), "never official");
+            // what appears there later is not read
+            std::fs::write(h.dir.join("installed.json"), r#"{"packages":{}}"#).unwrap();
+        }
+        assert!(h.dir.join("installed.old.json").is_file());
+        std::fs::remove_dir_all(&h.dir).unwrap();
+    }
+
+    /// A list that another program holds is not an empty list: it keeps how to undo every package.
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (h, key) = test_hub("held");
+        let f = h.dir.join("installed.json");
+        let p = |id: &str| {
+            let mut p = test_pkg(json!([{ "registry": { "path": key, "name": id, "type": "dword", "value": 1 } }]));
+            p["id"] = format!("eu.{id}").into();
+            p
+        };
+        h.install(&p("um"), false, Value::Null, false).unwrap_or_else(|e| panic!("{}", e.en));
+        let was = std::fs::read(&f).unwrap();
+        let open = || Hub::open(h.dir.clone(), h.dir.clone(), Box::new(Own(key.clone())), || panic!());
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let n = open();
+        drop(held);
+        assert!(n.unread && !n.broken && n.install(&p("dois"), false, Value::Null, false).is_err() && n.list().is_empty());
+        assert_eq!(std::fs::read(&f).unwrap(), was);
+        let n = open();
+        assert!(!n.unread && n.list().len() == 1);
+        n.uninstall("eu.um").unwrap_or_else(|e| panic!("{}", e.en));
+        std::fs::remove_dir_all(&h.dir).unwrap();
+        _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&key[5..]);
     }
 
     #[test]
@@ -1012,7 +1128,7 @@ mod tests {
     #[test]
     fn previews_of_what_ships() {
         let dir = std::env::temp_dir().join(format!("dh-hub-ro-{}", std::process::id()));
-        let h = Hub::open(dir, Box::new(dh_optimizer::win::Win), || {
+        let h = Hub::open(dir.clone(), dir, Box::new(dh_optimizer::win::Win), || {
             static E: LazyLock<Engine> = LazyLock::new(|| Engine::new(dh_optimizer::catalog::catalog(), Box::new(dh_optimizer::win::Win), std::env::temp_dir().join(format!("dh-hub-ro-{}.json", std::process::id()))));
             &E
         });

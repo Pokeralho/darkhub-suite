@@ -1,10 +1,6 @@
-//! Small windows over the game (pacer display, overlay) and their global shortcuts. They live while other pages are
-//! open, and they never enter the game: only ordinary transparent windows on top.
+//! What the windows over a game have in common: global shortcuts, the place in a corner, something to see them over.
 use dh_core::theme::P;
-use eframe::egui::{self, Rect, Sense, Shape, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2};
-use eframe::{egui_glow, glow};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use eframe::egui::{self, Color32, Mesh, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -75,42 +71,6 @@ impl Drop for Hotkey {
     }
 }
 
-/// Keeps a window over everything while `open`. Call once. `paint` draws it and asks for its own next repaint.
-pub fn window(ctx: &egui::Context, name: &'static str, open: Arc<AtomicBool>, through: Arc<AtomicBool>, paint: impl Fn(&mut Ui) + Send + Sync + 'static) {
-    let paint = Arc::new(paint);
-    ctx.on_end_pass(name, Arc::new(move |ui| {
-        let c = ui.ctx();
-        if c.viewport_id() != ViewportId::ROOT || !open.load(Relaxed) {
-            return; // not shown in a pass of the main window: egui closes it
-        }
-        let b = ViewportBuilder::default().with_title(name).with_decorations(false).with_transparent(true).with_always_on_top().with_taskbar(false).with_active(false).with_resizable(false).with_mouse_passthrough(through.load(Relaxed));
-        let (paint, open) = (paint.clone(), open.clone());
-        c.show_viewport_deferred(id(name), b, move |ui, _| {
-            clear(ui);
-            if open.load(Relaxed) {
-                paint(ui);
-            }
-        });
-    }));
-}
-pub fn id(name: &str) -> ViewportId {
-    ViewportId::from_hash_of(name)
-}
-/// Opens or closes: the main window has to run once, also when it is hidden in the tray.
-pub fn wake(ctx: &egui::Context, name: &str) {
-    ctx.request_repaint_of(ViewportId::ROOT);
-    ctx.request_repaint_of(id(name));
-}
-/// The app clears every window with one colour; this one has to start fully transparent.
-fn clear(ui: &Ui) {
-    let cb = egui_glow::CallbackFn::new(|_, p| unsafe {
-        use glow::HasContext;
-        p.gl().clear_color(0.0, 0.0, 0.0, 0.0);
-        p.gl().clear(glow::COLOR_BUFFER_BIT);
-    });
-    ui.painter().add(Shape::Callback(egui::PaintCallback { rect: ui.ctx().content_rect(), callback: Arc::new(cb) }));
-}
-
 /// Where a box of `size` goes in the area, by corner: t/m/b and l/c/r.
 pub fn place(area: Rect, size: Vec2, corner: &str, offset: Vec2) -> egui::Pos2 {
     let (v, h) = corner.split_at_checked(1).unwrap_or(("t", "l"));
@@ -126,46 +86,143 @@ pub fn place(area: Rect, size: Vec2, corner: &str, offset: Vec2) -> egui::Pos2 {
     };
     pos2(x, y) + offset
 }
-/// Moves and resizes the window being drawn, only when needed.
-pub fn settle(ui: &Ui, pos: egui::Pos2, size: Vec2) {
-    let c = ui.ctx();
-    let (at, now) = c.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
-    if now.is_none_or(|r| (r.size() - size).abs().max_elem() > 1.0) {
-        c.send_viewport_cmd(ViewportCommand::InnerSize(size));
-    }
-    if at.is_none_or(|r| (r.min - pos).abs().max_elem() > 1.0) {
-        c.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-    }
-}
 
-/// Frame times: a flat line is even pacing. The dashed line is the target.
-pub fn scope(ui: &mut Ui, size: Vec2, v: &[f32], target: Option<f32>, label: &str) {
-    let (r, resp) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter().with_clip_rect(r);
-    let t = target.unwrap_or(16.66);
-    let max = (t * 2.2).max(25.0);
-    let y = |ms: f32| (r.bottom() - ms / max * r.height()).clamp(r.top() + 2.0, r.bottom() - 2.0);
-    if let Some(t) = target {
-        p.extend(Shape::dashed_line(&[pos2(r.left(), y(t)), pos2(r.right(), y(t))], Stroke::new(1.0, P.corona.gamma_multiply(0.4)), 4.0, 4.0));
-    }
-    if v.len() < 2 {
-        p.hline(r.x_range(), r.center().y, Stroke::new(1.0, P.line_strong));
-    } else {
-        let step = r.width() / (v.len() - 1) as f32;
-        for (i, w) in v.windows(2).enumerate() {
-            let x = r.left() + i as f32 * step;
-            // well over the target: the frame the player feels
-            let c = if target.is_some_and(|t| w[1] > t * 1.35) { P.bad } else { P.corona };
-            p.line_segment([pos2(x, y(w[0])), pos2(x + step, y(w[1]))], Stroke::new(1.6, c));
+/// What the overlay may have behind it: a dusk, a bright day, a night.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Sky {
+    #[default]
+    Dusk,
+    Day,
+    Night,
+}
+/// A city that belongs to no game, to see an overlay over something. The same one every time.
+pub fn scene(p: &egui::Painter, r: Rect, sky: Sky) {
+    let c = Color32::from_rgb;
+    let (skies, city, lit) = match sky {
+        Sky::Dusk => ([c(23, 25, 40), c(78, 58, 78), c(196, 122, 96)], [c(96, 68, 82), c(52, 43, 58), c(17, 16, 22)], c(247, 204, 140)),
+        Sky::Day => ([c(116, 164, 212), c(176, 206, 230), c(240, 240, 232)], [c(186, 202, 214), c(146, 166, 184), c(86, 104, 124)], c(226, 238, 246)),
+        Sky::Night => ([c(5, 6, 10), c(11, 12, 20), c(24, 23, 36)], [c(21, 21, 33), c(14, 14, 23), c(7, 7, 11)], c(214, 178, 122)),
+    };
+    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let (w, h) = (r.width(), r.height());
+    let at = |x: f32, y: f32| pos2(r.left() + w * x, r.top() + h * y);
+    // the same number for the same place, from 0 to 1
+    let luck = |n: u32| {
+        let x = (n as f32 * 12.9898).sin() * 43758.547;
+        x - x.floor()
+    };
+    let mut m = Mesh::default();
+    for (i, (y, c)) in [0.0, 0.5, 0.86].into_iter().zip(skies).enumerate() {
+        m.colored_vertex(at(0.0, y), c);
+        m.colored_vertex(at(1.0, y), c);
+        if i > 0 {
+            let b = i as u32 * 2;
+            m.add_triangle(b - 2, b - 1, b);
+            m.add_triangle(b - 1, b, b + 1);
         }
     }
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label));
+    p.add(Shape::mesh(m));
+    let glow = |c: egui::Pos2, reach: f32, tint: Color32| {
+        let mut m = Mesh::default();
+        for i in 0..=48u32 {
+            let u = Vec2::angled(i as f32 * std::f32::consts::TAU / 48.0);
+            for (far, much) in [(0.0, 1.0), (0.3, 0.55), (0.62, 0.18), (1.0, 0.0)] {
+                m.colored_vertex(c + reach * far * u, tint.gamma_multiply(much));
+            }
+            if i > 0 {
+                for b in i * 4..i * 4 + 3 {
+                    m.add_triangle(b - 4, b - 3, b);
+                    m.add_triangle(b - 3, b, b + 1);
+                }
+            }
+        }
+        p.add(Shape::mesh(m));
+    };
+    let (sun, size) = (at(0.665, 0.34), h * 0.15);
+    match sky {
+        Sky::Dusk => {
+            glow(sun, size * 4.4, P.corona.gamma_multiply(0.75));
+            p.circle_filled(sun, size, c(20, 18, 26));
+            dh_core::ui::crescent(&p, sun, size + 1.0, (size * 0.1).max(1.5), -2.3, P.corona);
+        }
+        Sky::Day => {
+            glow(sun, size * 5.0, Color32::from_white_alpha(190));
+            p.circle_filled(sun, size * 0.7, Color32::WHITE);
+        }
+        Sky::Night => {
+            for i in 0..46 {
+                p.circle_filled(at(luck(i), luck(i + 100) * 0.55), 0.5 + luck(i + 200) * 0.6, Color32::from_white_alpha((40.0 + luck(i + 300) * 120.0) as u8));
+            }
+            glow(sun, size * 3.0, Color32::from_white_alpha(30));
+            dh_core::ui::crescent(&p, sun, size * 0.8, size * 0.42, 0.7, c(220, 216, 204));
+        }
+    }
+    // three rows of buildings, each nearer and darker
+    for (row, (color, (low, high))) in city.into_iter().zip([(0.16, 0.34), (0.1, 0.4), (0.03, 0.27)]).enumerate() {
+        let row = row as u32;
+        let (mut x, mut n) = (r.left() - h * 0.04 * row as f32, row * 1000 + 7);
+        if row == 1 {
+            tower(&p, at(0.86, 1.0), h * 0.66, city[1]);
+        }
+        while x < r.right() {
+            let wide = h * (0.055 + 0.085 * luck(n)) * (0.8 + 0.35 * row as f32);
+            // one or two stand out, as in any city
+            let tall = h * (low + (high - low) * luck(n + 57).powf(1.6));
+            let b = Rect::from_min_max(pos2(x, r.bottom() - tall), pos2(x + wide, r.bottom()));
+            p.rect_filled(b, 0, color);
+            match n % 5 {
+                0 => {
+                    p.vline(b.center().x, b.top() - h * 0.055..=b.top(), Stroke::new((h * 0.005).max(1.0), color));
+                }
+                1 => {
+                    p.rect_filled(Rect::from_min_size(b.left_top() + vec2(wide * 0.2, -h * 0.02), vec2(wide * 0.45, h * 0.03)), 0, color);
+                }
+                2 => {
+                    p.rect_filled(Rect::from_min_size(b.left_top() + vec2(wide * 0.55, -h * 0.035), vec2(wide * 0.3, h * 0.04)), 0, color);
+                }
+                _ => {}
+            }
+            // a few people are at home
+            let cell = h * 0.017;
+            if row > 0 {
+                for i in 0..((tall / cell / 2.2) as u32 * (wide / cell / 2.2) as u32).min(60) {
+                    if luck(n * 31 + i) > if sky == Sky::Day { 0.45 } else { 0.8 } {
+                        let cols = ((wide / cell / 2.2) as u32).max(1);
+                        let q = b.left_top() + vec2(cell * (0.9 + (i % cols) as f32 * 2.1), cell * (1.2 + (i / cols) as f32 * 2.2));
+                        p.rect_filled(Rect::from_min_size(q, vec2(cell, cell * 0.8)), 0, lit.gamma_multiply(if sky == Sky::Day { 0.3 } else { 0.35 + 0.5 * luck(n + i) }));
+                    }
+                }
+            }
+            x += wide - 0.5;
+            n += 1;
+        }
+    }
+}
+/// The one everybody knows from Tokyo, `tall` over the ground at `foot`.
+fn tower(p: &egui::Painter, foot: egui::Pos2, tall: f32, color: Color32) {
+    // half of its width at each height
+    let half = |y: f32| tall * (0.145 * (1.0 - y).powf(2.4) + 0.012);
+    let at = |side: f32, y: f32| foot + vec2(side * half(y), -tall * y);
+    let line = Stroke::new((tall * 0.013).max(1.0), color);
+    for side in [-1.0, 1.0] {
+        p.add(Shape::line((0..=16).map(|i| at(side, i as f32 / 16.0 * 0.84)).collect(), line));
+    }
+    let steps: Vec<f32> = (0..=11).map(|i| 0.84 * (1.0 - (1.0 - i as f32 / 11.0).powf(1.35))).collect();
+    for (i, y) in steps.windows(2).enumerate() {
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+        p.line_segment([at(-side, y[0]), at(side, y[1])], Stroke::new(line.width * 0.6, color));
+        p.line_segment([at(-1.0, y[0]), at(1.0, y[0])], Stroke::new(line.width * 0.6, color));
+    }
+    for (y, wide) in [(0.45, 1.7), (0.74, 2.2)] {
+        let w = half(y) * wide;
+        p.rect_filled(Rect::from_center_size(foot - vec2(0.0, tall * y), vec2(w * 2.0, tall * 0.035)), 0, color);
+    }
+    p.line_segment([foot - vec2(0.0, tall * 0.84), foot - vec2(0.0, tall)], line);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::vec2;
     #[test]
     fn shortcuts() {
         assert_eq!(parse_hotkey("Ctrl+Shift+F9"), Some((MOD_CONTROL | MOD_SHIFT, 0x78)));

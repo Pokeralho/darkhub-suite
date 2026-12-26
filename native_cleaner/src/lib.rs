@@ -5,7 +5,8 @@
 //!
 //!   targets   [--winapp2 F]                          cleanable targets (built-in + winapp2) found on this PC
 //!   scan      --ids-file F [--winapp2 F]             what each chosen target would delete (files, bytes, sample)
-//!   clean     --ids-file F [--winapp2 F] [--apply] [--shred N] [--before MS]   MS: the `at` of the analysis; newer files stay
+//!   clean     --ids-file F [--winapp2 F] [--apply] [--shred N] [--before MS] [--bin-before MS]
+//!             MS: the `at` of the analysis. Newer files stay; the Recycle Bin, which may have its own, is left alone when it got more
 //!   browsers  [--browser chrome,edge,firefox] [--apply]   VACUUM of the browsers' SQLite databases
 //!   reg-scan                                         missing shared DLLs, orphan App Paths, dead Run/Startup entries
 //!   reg-clean --ids-file F --backup F.reg [--apply]  removes chosen findings after writing the .reg backup
@@ -122,13 +123,17 @@ fn recycle_target() -> Value {
     })
 }
 
-/// Measures the Recycle Bin and, with `apply`, empties it and measures again (what was freed is what left it).
-fn recycle_run(apply: bool) -> R<Value> {
+/// Measures the Recycle Bin and, with `apply`, empties it and measures again (what was freed is what left it). Windows only empties
+/// all of it, so nothing goes when something came in after `at`: the person did not see it in the analysis.
+fn recycle_run(apply: bool, at: SystemTime) -> R<Value> {
     #[cfg(windows)]
     {
         let (shell_bytes, shell_items) = recycle::query()?;
         // $R entries that lost their $I record: invisible to the Shell, so measured and removed here
         let bins = recycle::user_bin_dirs();
+        if apply && bins.iter().any(|d| recycle::newer_in(d, at)) {
+            return Err(Fail::new("changed", "a Lixeira recebeu itens depois da análise, e nada saiu dela: confira o novo tamanho e apague de novo"));
+        }
         let orphans: Vec<recycle::Orphan> = bins.iter().flat_map(|d| recycle::orphans_in(d)).collect();
         let orphan_bytes: u64 = orphans.iter().map(|o| o.bytes).sum();
         let bytes = shell_bytes + orphan_bytes;
@@ -164,7 +169,7 @@ fn recycle_run(apply: bool) -> R<Value> {
     }
     #[cfg(not(windows))]
     {
-        let _ = apply;
+        let _ = (apply, at);
         Err(Fail::new("unsupported", "Lixeira só no Windows"))
     }
 }
@@ -193,15 +198,17 @@ fn run(a: &Args, watch: &Watch) -> R<Value> {
                 return Err(Fail::new("bad_args", "--shred precisa ser 1 a 7"));
             }
             let sample = a.get("sample").and_then(|v| v.parse().ok()).unwrap_or(30);
-            let at = match a.get("before") {
+            let moment = |k: &str| a.get(k).map(|v| {
                 // floored to the millisecond, so one more keeps what was there at that moment
-                Some(v) => SystemTime::UNIX_EPOCH + Duration::from_millis(v.parse::<u64>().ok().filter(|n| *n < 1 << 48).ok_or_else(|| Fail::new("bad_args", "--before inválido"))? + 1),
-                None => SystemTime::now(),
-            };
+                let ms = v.parse::<u64>().ok().filter(|n| *n < 1 << 48).ok_or_else(|| Fail::new("bad_args", format!("--{k} inválido")))?;
+                R::Ok(SystemTime::UNIX_EPOCH + Duration::from_millis(ms + 1))
+            }).transpose();
+            let at = moment("before")?.unwrap_or_else(SystemTime::now);
+            let bin_at = moment("bin-before")?.unwrap_or(at);
             let mut out = files::run(&env, &chosen, &files::Opts { apply, shred, sample, at, watch });
             let bin = a.get("test-root").is_none() && ids.iter().any(|i| i == RECYCLE_ID);
             if bin && !watch.cancel.load(Relaxed) {
-                let r = match recycle_run(apply) {
+                let r = match recycle_run(apply, bin_at) {
                     // the files are already gone (or counted): their numbers must reach the user
                     Err(e) if !chosen.is_empty() => json!({ "id": RECYCLE_ID, "name": "Lixeira", "files": 0, "bytes": 0, "locked": 0, "denied": 0, "protected": 0, "links": 0, "sample": [], "refused": [], "error": e.msg }),
                     r => r?,
@@ -242,7 +249,7 @@ fn run(a: &Args, watch: &Watch) -> R<Value> {
             if a.get("test-root").is_some() || a.get("root").is_some() {
                 return Err(Fail::new("bad_args", "a Lixeira real não é usada em modo de teste"));
             }
-            let mut r = recycle_run(a.flag("apply"))?;
+            let mut r = recycle_run(a.flag("apply"), SystemTime::now())?;
             r["dry_run"] = json!(!a.flag("apply"));
             Ok(r)
         }

@@ -2,7 +2,6 @@
 use crate::{Say, say};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
-use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
@@ -26,60 +25,14 @@ pub struct Display {
     pub at: RECT,
 }
 
-fn text(u: &[u16]) -> String {
-    String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())])
-}
-
-/// Brand name of each screen, by its Windows name (\\.\DISPLAY1).
-fn names() -> Vec<(String, String)> {
-    let (mut np, mut nm) = (0, 0);
-    let mut out = vec![];
-    unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
-            return out;
-        }
-        let (mut p, mut m) = (vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize]);
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, p.as_mut_ptr(), &mut nm, m.as_mut_ptr(), None).is_err() {
-            return out;
-        }
-        for p in p.iter().take(np as usize) {
-            let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME { header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32, adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id }, ..Default::default() };
-            let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME { header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id }, ..Default::default() };
-            if DisplayConfigGetDeviceInfo(&mut s.header) == 0 && DisplayConfigGetDeviceInfo(&mut t.header) == 0 {
-                out.push((text(&s.viewGdiDeviceName), text(&t.monitorFriendlyDeviceName)));
-            }
-        }
-    }
-    out
-}
-
 /// Real pixels, also when this thread was started by something that scales.
 fn real_pixels() {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
 pub fn displays() -> Vec<Display> {
-    unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> windows::core::BOOL {
-        unsafe { (*(l.0 as *mut Vec<HMONITOR>)).push(h) };
-        true.into()
-    }
     real_pixels();
-    let mut all: Vec<HMONITOR> = vec![];
-    let names = names();
-    unsafe { _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut all as isize)) };
-    let mut out: Vec<Display> = all
-        .into_iter()
-        .filter_map(|h| {
-            let mut i = MONITORINFOEXW::default();
-            i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-            unsafe { GetMonitorInfoW(h, (&raw mut i).cast()) }.as_bool().then(|| {
-                let dev = text(&i.szDevice);
-                let name = names.iter().find(|n| n.0 == dev && !n.1.is_empty()).map_or("Monitor".into(), |n| n.1.replace('@', " "));
-                let at = i.monitorInfo.rcMonitor;
-                Display { key: format!("{name}@{},{}", at.left, at.top), name, primary: i.monitorInfo.dwFlags & 1 != 0, at }
-            })
-        })
-        .collect();
+    let mut out: Vec<Display> = dh_core::sys::screens().into_iter().map(|s| Display { key: s.key, name: s.name, primary: s.primary, at: RECT { left: s.at[0], top: s.at[1], right: s.at[2], bottom: s.at[3] } }).collect();
     out.sort_by_key(|d| (d.at.left, d.at.top));
     out
 }
@@ -162,13 +115,37 @@ fn whole(d: &Dib) -> RECT {
     RECT { left: 0, top: 0, right: d.w, bottom: d.h }
 }
 
-/// Takes the picture. `Ok(None)`: the user gave up choosing the area.
-pub fn take(mode: &str, area: bool) -> Result<Option<RgbaImage>, Say> {
+/// A window of DarkHub that is not in the picture: what is behind it shows. It never disappears from the screen itself.
+struct Unseen(HWND);
+impl Unseen {
+    fn new(window: isize) -> Option<Self> {
+        let h = HWND(window as _);
+        unsafe {
+            if window == 0 || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return None;
+            }
+            SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).ok()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60)); // until Windows has drawn the desktop again
+        Some(Self(h))
+    }
+}
+impl Drop for Unseen {
+    fn drop(&mut self) {
+        _ = unsafe { SetWindowDisplayAffinity(self.0, WDA_NONE) }; // it may have been closed meanwhile
+    }
+}
+
+/// Takes the picture. `Ok(None)`: the user gave up choosing the area. `without`: a window to leave out, or 0.
+pub fn take(mode: &str, area: bool, without: isize) -> Result<Option<RgbaImage>, Say> {
     real_pixels();
     let mut mouse = POINT::default();
     unsafe { _ = GetCursorPos(&mut mouse) };
     let r = cover(mode, &displays(), mouse).ok_or_else(|| say!("O Windows não informou nenhum monitor.", "Windows reported no monitor."))?;
-    let mut d = grab(r)?;
+    let mut d = {
+        let _out = Unseen::new(without);
+        grab(r)?
+    };
     if !area {
         let all = whole(&d);
         return Ok(Some(d.cut(all)));
@@ -361,7 +338,11 @@ pub fn save(dir: &Path, i: &RgbaImage) -> Result<PathBuf, Say> {
         let f = dir.join(if n == 1 { format!("{base}.png") } else { format!("{base} ({n}).png") });
         match std::fs::File::create_new(&f) {
             Ok(mut o) => {
-                std::io::Write::write_all(&mut o, &png)?;
+                if let Err(e) = std::io::Write::write_all(&mut o, &png) {
+                    drop(o);
+                    _ = std::fs::remove_file(&f); // half a picture is no use to anybody
+                    return Err(e.into());
+                }
                 return Ok(f);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -499,7 +480,7 @@ mod tests {
     fn real_screen_and_drawing() {
         let all = displays();
         assert!(all.iter().filter(|d| d.primary).count() == 1, "{all:?}");
-        let i = take("primary", false).unwrap().unwrap();
+        let i = take("primary", false, 0).unwrap().unwrap();
         let at = all.iter().find(|d| d.primary).unwrap().at;
         assert_eq!(i.dimensions(), ((at.right - at.left) as u32, (at.bottom - at.top) as u32));
 
@@ -515,6 +496,31 @@ mod tests {
         assert_eq!(i.get_pixel(700, 450).0[0], 88, "outside is dark");
         if let Some(d) = std::env::var_os("DH_PICTURES") {
             i.save(PathBuf::from(d).join("share-area.png")).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "opens a window: only in the test VM"]
+    fn vm_a_window_stays_out_of_the_picture() {
+        dh_core::sys::only_in_vm();
+        real_pixels();
+        unsafe {
+            // the white of a static control, over everything
+            let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP | WS_VISIBLE, 0, 0, 200, 200, None, None, None, None).unwrap();
+            let look = |without: isize| {
+                let mut m = MSG::default();
+                for _ in 0..20 {
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                *take("primary", false, without).unwrap().unwrap().get_pixel(100, 100)
+            };
+            let (with, without, again) = (look(0), look(h.0 as isize), look(0));
+            println!("{with:?} {without:?} {again:?}");
+            assert!(with != without && with == again);
+            _ = DestroyWindow(h);
         }
     }
 

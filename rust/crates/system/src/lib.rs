@@ -1,5 +1,4 @@
 //! Dashboard, DarkOS, maintenance, real time, security, post-install and PowerShell tools. See rust/PORTING.md.
-mod activity;
 mod clam;
 mod darkos;
 mod darkos_page;
@@ -12,6 +11,7 @@ mod maintenance;
 mod media;
 mod memory;
 mod ours;
+mod pieces;
 mod net;
 mod power;
 mod powershell;
@@ -148,14 +148,14 @@ impl Live {
         while t.1.len() > 4000 {
             t.1.pop_front();
         }
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
     }
     fn last_line(&self) -> String {
         self.text.lock().unwrap_or_else(|p| p.into_inner()).1.back().cloned().unwrap_or_default()
     }
     fn part(&self, f: Option<f32>) {
         self.text.lock().unwrap_or_else(|p| p.into_inner()).0 = f;
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
     }
 }
 
@@ -246,9 +246,9 @@ fn row(ui: &mut eframe::egui::Ui, name: &str, detail: &str, right: impl FnOnce(&
 fn explain(t: &dh_core::i18n::I18n, e: &str) -> String {
     let mut p = e.split(':');
     match p.next().unwrap_or("") {
-        "administrator" | "admin" => t.tx("Abra o DarkHub como administrador para fazer isso.", "Open DarkHub as administrator to do this.").into(),
+        "administrator" | "admin" => t.tx("Esta cópia do DarkHub não está como administrador.", "This copy of DarkHub is not running as administrator.").into(),
         "cancelled" => t.tx("Cancelado.", "Cancelled.").into(),
-        "winget-missing" => t.tx("O winget não está neste Windows. Restaure o Instalador de Aplicativos em Pós-instalação, na aba Componentes.", "winget is not on this Windows. Restore App Installer in Post-install, Components tab.").into(),
+        "winget-missing" => t.tx("O winget não está neste Windows. Restaure o Instalador de Aplicativos em Pós-instalação, na aba Partes do Windows.", "winget is not on this Windows. Restore App Installer in Post-install, Parts of Windows tab.").into(),
         "too-many" => t.t("secx.err.tooMany").replace("{n}", p.next().unwrap_or("?")).replace("{max}", p.next().unwrap_or("?")),
         "no-entries" => t.t("secx.err.noEntries").into(),
         "defender-inactive" => t.t("secx.err.defenderInactive").into(),
@@ -264,7 +264,8 @@ fn explain(t: &dh_core::i18n::I18n, e: &str) -> String {
         "no-wifi" => t.tx("Este PC não tem Wi-Fi ou o serviço de Wi-Fi está desligado.", "This PC has no Wi-Fi, or the Wi-Fi service is off.").into(),
         "no-module" => t.t("darkos.noModule").into(),
         "NO_RESTORE_POINT" => t.tx("O Windows não criou o ponto de restauração. Confira se a Proteção do Sistema está ligada.", "Windows did not create the restore point. Check that System Protection is on.").into(),
-        "system folder" => t.tx("Por segurança, o DarkHub não grava em pastas do Windows ou de programas quando está como administrador. Abra-o sem administrador e restaure de novo.", "For safety DarkHub does not write to Windows or program folders while running as administrator. Open it without administrator and restore again.").into(),
+        "system folder" => t.tx("Por segurança, este arquivo não volta sozinho para uma pasta do Windows ou de programas. Escolha outra pasta.", "For safety this file does not go back to a Windows or program folder by itself. Choose another folder.").into(),
+        "other-file" => t.tx("O arquivo que está agora neste lugar não é o que foi reconhecido. Use Analisar arquivos para conferir este.", "The file that is now in this place is not the one that was recognised. Use Check files to check this one.").into(),
         "SHA-256" => t.tx("O arquivo não é igual ao original: ficou incompleto ou foi alterado. Tente de novo.", "The file is not the same as the original: it is incomplete or was changed. Try again.").into(),
         "nothing to restore" => t.tx("Não há plano de energia anterior para restaurar.", "There is no previous power plan to restore.").into(),
         "" => t.tx("Não funcionou, e o Windows não disse o motivo.", "It did not work, and Windows gave no reason.").into(),
@@ -373,15 +374,19 @@ mod tests {
     fn picking_programs_asks_before_installing() {
         let mut h = harness(setup_page::Page::default(), "");
         h.step();
-        h.get_by_label("+ Essenciais").click();
+        h.get_by_label("Buscar programa").focus();
+        h.step();
+        h.get_by_label("Buscar programa").type_text("blender");
+        (0..4).for_each(|_| _ = h.step());
+        h.get_by_label_contains("Blender. ").click(); // from the list, whatever this PC has already
         h.step();
         h.step();
-        h.get_by_label("Instalar Selecionados (6)").click();
-        wait(&mut h, "Google Chrome, ");
+        h.get_by_label("Instalar 1 programa").click();
+        wait(&mut h, "Instalar este programa?");
         h.get_by_label("Cancelar").click();
         h.step();
         h.step();
-        assert!(h.query_by_label_contains("Google Chrome, ").is_none() && h.query_by_label("Instalar Selecionados (6)").is_some());
+        assert!(h.query_by_label("Instalar este programa?").is_none() && h.query_by_label("Instalar 1 programa").is_some());
     }
 
     #[test]

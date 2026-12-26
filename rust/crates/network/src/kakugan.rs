@@ -179,14 +179,41 @@ struct Kg {
     site: String,
     a: ureq::Agent,
     wake: Box<dyn Fn() + Send + Sync>,
-    pt: bool,
+    /// The language of the page: some messages are kept as text.
+    pt: AtomicBool,
+    /// The file is there and another program keeps it: nothing is written over it.
+    unread: bool,
 }
 
 type Res<T> = Result<T, Refused>;
+fn held() -> Say {
+    say!("Outro programa está usando o arquivo do Kakugan, com a sua conta. Para não apagar nada, o que mudar agora não fica salvo. Abra o DarkHub de novo.", "Another program is using the Kakugan file, which has your account. So that nothing is erased, what you change now is not saved. Open DarkHub again.")
+}
+
+/// Development builds may talk to a server of a test on this PC, and to nothing else.
+fn server() -> String {
+    std::env::var("DARKHUB_KAKUGAN").ok().filter(|u| cfg!(debug_assertions) && u.starts_with("http://127.0.0.1:")).unwrap_or(SITE.into())
+}
 
 impl Kg {
     fn open(file: PathBuf, electron: &Path, pt: bool, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let mut d: Saved = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let (mut unread, mut msg) = (false, None);
+        let again = || Saved { imported: true, ..Default::default() }; // an old sign-in does not come back over a newer one
+        let mut d: Saved = match settings::read(&file) {
+            Ok(None) => Saved::default(),
+            Ok(Some(b)) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+                unread = std::fs::rename(&file, file.with_extension("damaged.json")).is_err(); // kept to be looked at
+                msg = Some(Err(say!("Os ajustes do Kakugan estavam danificados e voltaram ao padrão. Entre de novo.", "The Kakugan settings were damaged and are back to the defaults. Sign in again.")));
+                again()
+            }),
+            Err(_) => {
+                unread = true;
+                again()
+            }
+        };
+        if unread {
+            msg = Some(Err(held()));
+        }
         if !d.imported {
             d.imported = true;
             if let Some(v) = std::fs::read(electron.join("kakugan-state.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
@@ -199,10 +226,16 @@ impl Kg {
             });
         }
         let token = d.session.as_ref().and_then(|s| String::from_utf8(sys::unprotect(&B64.decode(s).ok()?).ok()?).ok());
-        let s = State { d, token, status: None, offers: vec![], me: None, dash: None, names: BTreeMap::new(), hits: vec![], msg: None, busy: 0, loaded: false, ended: false, fresh: None, qr: None };
-        Self { s: Mutex::new(s), file, site: SITE.into(), a: crate::api(Duration::from_secs(20)), wake: Box::new(wake), pt }
+        let s = State { d, token, status: None, offers: vec![], me: None, dash: None, names: BTreeMap::new(), hits: vec![], msg, busy: 0, loaded: false, ended: false, fresh: None, qr: None };
+        let site = server();
+        let a = if site == SITE { crate::api(Duration::from_secs(20)) } else { ureq::Agent::config_builder().http_status_as_error(false).build().into() };
+        Self { s: Mutex::new(s), file, site, a, wake: Box::new(wake), pt: AtomicBool::new(pt), unread }
     }
     fn save(&self, s: &mut State) {
+        if self.unread {
+            s.msg = Some(Err(held()));
+            return;
+        }
         if let Err(e) = settings::write_atomic(&self.file, &serde_json::to_vec_pretty(&s.d).expect("plain data")) {
             s.msg = Some(Err(say!("Não foi possível salvar: {}", "Could not save: {}", e)));
         }
@@ -224,7 +257,8 @@ impl Kg {
         if let Some(t) = &lock(&self.s).token {
             b = b.header("Cookie", format!("kg_sess={t}"));
         }
-        let offline = |_| Refused { code: 0, say: say!("Sem conexão com o Kakugan. Confira a internet e tente de novo.", "No connection to Kakugan. Check the internet and try again.") };
+        let unread = |code, e: serde_json::Error| Refused { code, say: say!("O Kakugan deu uma resposta que não dá para ler: {}", "Kakugan gave an answer that cannot be read: {}", e) };
+        let offline = |_: ureq::Error| Refused { code: 0, say: say!("Sem conexão com o Kakugan. Confira a internet e tente de novo.", "No connection to Kakugan. Check the internet and try again.") };
         let r = match body {
             Some(v) => self.a.run(b.header("Content-Type", "application/json").body(v.to_string()).map_err(|e| Refused { code: 0, say: e.to_string().into() })?),
             None => self.a.run(b.body(()).map_err(|e| Refused { code: 0, say: e.to_string().into() })?),
@@ -235,15 +269,21 @@ impl Kg {
         if let Some(t) = session(&set) {
             self.keep(t);
         }
-        let v: Value = r.body_mut().with_config().limit(4 << 20).read_json().unwrap_or_default();
-        if !(200..300).contains(&code) {
+        let ok = (200..300).contains(&code);
+        // an answer cut on the way is not an empty one: an empty `me` ends the session
+        let text = r.body_mut().with_config().limit(4 << 20).read_to_string().or_else(|e| if ok { Err(offline(e)) } else { Ok(String::new()) })?;
+        let v: Value = match serde_json::from_str(&text) {
+            Err(e) if ok && !text.trim().is_empty() => return Err(unread(code, e)),
+            r => r.unwrap_or_default(),
+        };
+        if !ok {
             if code == 401 {
                 self.keep(None);
                 lock(&self.s).ended = signed;
             }
             return Err(Refused { code, say: v["error"].as_str().map_or_else(|| say!("O Kakugan respondeu {}.", "Kakugan answered {}.", code), |e| e.to_string().into()) });
         }
-        serde_json::from_value(v).map_err(|e| Refused { code, say: say!("O Kakugan deu uma resposta que não dá para ler: {}", "Kakugan gave an answer that cannot be read: {}", e) })
+        serde_json::from_value(v).map_err(|e| unread(code, e))
     }
     /// For answers that carry nothing of use.
     fn tell(&self, method: &str, path: &str, body: Option<Value>) -> Res<()> {
@@ -278,6 +318,12 @@ impl Kg {
                 Err(e) if e.code == 401 => return Ok(()), // the session ended: the sign-in form says it
                 r => r?,
             };
+            // for a session that it no longer knows the site says 200 and `null`
+            let Some(me) = me else {
+                self.keep(None);
+                lock(&self.s).ended = true;
+                return Ok(());
+            };
             lock(&self.s).me = Some(me);
             self.dashboard()?;
         }
@@ -308,6 +354,53 @@ impl Kg {
             k.dashboard()?;
             Ok(say)
         });
+    }
+
+    fn sign_out(self: &Arc<Self>) {
+        self.go(|k| {
+            // after this nobody here could turn them back on
+            let back = k.resume();
+            let r = k.tell("POST", "/api/auth/logout", Some(json!({})));
+            k.keep(None); // this PC forgets it either way
+            lock(&k.s).ended = false;
+            r?;
+            back.map(|()| None).map_err(|e| Refused { code: e.code, say: say!("Você saiu, mas uma conta pausada pelo jogo pode ter ficado parada. Confira no site.", "You signed out, but an account paused for the game may still be paused. Check on the website.") })
+        });
+    }
+    /// How the accounts are now; what was said before stays when it was good news.
+    fn again(self: &Arc<Self>, said: Option<Result<Say, Say>>) {
+        self.go(move |k| {
+            lock(&k.s).fresh = Some(Instant::now()); // a refusal also waits 30 s
+            k.dashboard()?;
+            Ok(said.and_then(Result::ok))
+        });
+    }
+    fn prefs(self: &Arc<Self>, warn: bool, pause: bool) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let mut s = lock(&me.s);
+            (s.d.notify, s.d.auto_pause) = (warn, pause);
+            me.save(&mut s);
+            drop(s);
+            (me.wake)();
+        });
+    }
+    /// The same from outside the page, which may not have been drawn yet: the warnings stay as they are.
+    fn pause_in_games(self: &Arc<Self>, on: bool) {
+        let warn = lock(&self.s).d.notify;
+        self.prefs(warn, on);
+    }
+    /// The name of a game that was just chosen.
+    fn name(&self, g: Game) {
+        lock(&self.s).names.insert(g.id, g.name);
+    }
+    fn forget_hits(&self) {
+        lock(&self.s).hits.clear();
+    }
+    fn stop_sign_in(&self) {
+        if let Some(q) = lock(&self.s).qr.take() {
+            q.1.store(true, Relaxed);
+        }
     }
 
     fn sign_in(self: &Arc<Self>, target: Value) {
@@ -354,7 +447,7 @@ impl Kg {
                 Ok(false) => {}
                 Err(e) => {
                     if let Some(q) = &mut lock(&me.s).qr {
-                        q.0.error = Some(if me.pt { e.say.pt } else { e.say.en });
+                        q.0.error = Some(if me.pt.load(Relaxed) { e.say.pt } else { e.say.en });
                         q.0.state = "failed".into();
                     }
                 }
@@ -414,7 +507,7 @@ impl Kg {
         }
     }
     fn say<'a>(&self, s: &'a Say) -> &'a str {
-        if self.pt { &s.pt } else { &s.en }
+        if self.pt.load(Relaxed) { &s.pt } else { &s.en }
     }
     /// Every account is tried; an error means that one is still farming and it is worth trying again.
     fn pause(&self) -> Res<()> {
@@ -548,361 +641,9 @@ fn alerts(prev: Option<&Dash>, d: &Dash, sent: &[String], now: i64) -> Vec<(Stri
     out
 }
 
-#[derive(Default)]
-pub struct Page {
-    k: Option<Arc<Kg>>,
-    login: (String, String),
-    codes: BTreeMap<String, String>,
-    /// Account, its games, and the search.
-    edit: Option<(String, Vec<u64>, String)>,
-    /// The list was sent: it closes when the site accepts it.
-    saving: bool,
-    typed: Option<Instant>,
-    remove: Option<Account>,
-    pics: crate::picture::Pictures,
-}
-
-fn date(s: &str, lang: Lang) -> String {
-    chrono::DateTime::parse_from_rfc3339(s).map_or("--".into(), |d| d.with_timezone(&chrono::Local).format(if lang == Lang::Pt { "%d/%m/%Y" } else { "%Y-%m-%d" }).to_string())
-}
-fn price(cents: i64) -> String {
-    format!("R$ {},{:02}", cents / 100, cents % 100)
-}
-/// Payment, account creation and terms stay on the website.
-fn site(path: &str) {
-    sys::open_url(&format!("{SITE}{path}"));
-}
-
-impl Page {
-    fn account(&mut self, ui: &mut Ui, t: &I18n, k: &Arc<Kg>, p: &Plan, a: &Account, names: &BTreeMap<u64, String>, hits: &[Game], idle: bool) {
-        let path = format!("/api/accounts/{}", enc(&a.id));
-        let game = |id: &u64| names.get(id).cloned().unwrap_or(format!("App {id}"));
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            self.pics.show(ui, a.avatar.clone().filter(|u| u.starts_with("https://")).map(crate::picture::From::Web), 36.0, "Gamepad2");
-            ui.label(RichText::new(a.name()).color(P.strong));
-            if a.name() != a.steam_login {
-                ui.label(RichText::new(&a.steam_login).color(P.muted));
-            }
-            let key = format!("kg.state.{}", a.state);
-            let text = t.t(&key);
-            ui.label(RichText::new(if text == key { &a.state } else { text }).color(match a.state.as_str() {
-                "online" => P.ok,
-                "connecting" | "paused" | "stopped" => P.muted,
-                _ => P.warn,
-            }));
-            if a.playing_elsewhere {
-                ui.label(RichText::new(t.t("kg.playingElsewhere")).color(P.muted));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            let flip = |field: &str, v: bool| k.change("PATCH", path.clone(), Some(json!({ field: v })), None);
-            let paused = a.state == "paused";
-            if ui::button(ui, t.t(if paused { "kg.resume" } else { "kg.pause" }), idle && p.active).clicked() {
-                flip("paused", !paused);
-            }
-            let mut on = a.invisible;
-            if ui.add_enabled(idle, dh_core::ui::Check::new(&mut on, t.t("kg.invisible"))).on_hover_text(t.t("kg.invisibleHelp")).changed() {
-                flip("invisible", on);
-            }
-            if p.kind == "UNLIMITED" {
-                let mut on = a.farm_cards;
-                if ui.add_enabled(idle, dh_core::ui::Check::new(&mut on, t.tx("Cartas", "Cards"))).changed() {
-                    flip("farmCards", on);
-                }
-            }
-            if p.kind != "CARDS" && ui::button(ui, &format!("{} ({})", t.t("kg.games"), a.games.len()), true).clicked() {
-                self.edit = if self.edit.as_ref().is_some_and(|e| e.0 == a.id) { None } else { Some((a.id.clone(), a.games.clone(), String::new())) };
-                self.saving = false;
-                lock(&k.s).hits.clear();
-            }
-            if (a.need().is_some() || matches!(a.state.as_str(), "missing" | "stopped")) && ui::button(ui, t.t("kg.relogin"), p.active).clicked() {
-                k.sign_in(json!({ "accountId": a.id }));
-            }
-            if ui::button(ui, t.t("kg.remove"), idle).clicked() {
-                self.remove = Some(a.clone());
-            }
-        });
-        if let Some(need) = a.need() {
-            let v = self.codes.entry(a.id.clone()).or_default();
-            ui.horizontal(|ui| {
-                let l = ui.label(RichText::new(t.t(&format!("kg.need.{need}"))).color(P.warn));
-                ui.add(TextEdit::singleline(v).password(need == "password").char_limit(if need == "password" { 128 } else { 5 }).desired_width(160.0)).labelled_by(l.id);
-                if ui::button(ui, t.t("kg.send"), idle && !v.is_empty()).clicked() {
-                    let body = json!({ "kind": need, "value": std::mem::take(v) });
-                    k.change("POST", format!("{path}/login"), Some(body), Some(t.t("kg.inputSent").to_string().into()));
-                }
-            });
-        }
-        if let Some(c) = a.cards.as_ref().filter(|c| !c.farming.is_empty()) {
-            let l: Vec<String> = c.farming.iter().map(|g| format!("{} ({})", g.name, g.cards_remaining)).collect();
-            ui::help(ui, &format!("{}: {}. {} {} {} {}", t.t("kg.cardsFarming"), l.join(", "), c.cards_left, t.t("kg.cardsLeft"), c.games_left, t.t("kg.gamesWord")));
-        }
-        if self.saving && idle && self.edit.as_ref().is_some_and(|e| e.0 == a.id) {
-            self.saving = false;
-            if !matches!(lock(&k.s).msg, Some(Err(_))) {
-                self.edit = None;
-            }
-        }
-        let Some((_, list, q)) = self.edit.as_mut().filter(|e| e.0 == a.id) else {
-            if !a.games.is_empty() {
-                ui::help(ui, &format!("{}: {}", t.t("kg.hoursIn"), a.games.iter().map(game).collect::<Vec<_>>().join(", ")));
-            }
-            return;
-        };
-        ui.horizontal_wrapped(|ui| {
-            let mut out = None;
-            for g in list.iter() {
-                if ui.button(format!("{}  ×", game(g))).on_hover_text(t.t("kg.removeGame")).clicked() {
-                    out = Some(*g);
-                }
-            }
-            list.retain(|g| Some(*g) != out);
-        });
-        if list.is_empty() {
-            ui::help(ui, t.t("kg.noGames"));
-        }
-        let r = crate::hinted(ui, TextEdit::singleline(q).desired_width(360.0), t.t("kg.searchGames"));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t.t("kg.searchGames")));
-        if r.changed() {
-            self.typed = Some(Instant::now());
-        }
-        // asks when the typing stops
-        if let Some(at) = self.typed {
-            let left = Duration::from_millis(350).saturating_sub(at.elapsed());
-            if left.is_zero() {
-                self.typed = None;
-                let q = q.trim().to_string();
-                if q.chars().count() >= 2 {
-                    k.go(move |k| {
-                        let g: Vec<Game> = k.ask("GET", &format!("/api/steam/search?q={}", enc(&q)), None)?;
-                        lock(&k.s).hits = g;
-                        Ok(None)
-                    });
-                } else {
-                    lock(&k.s).hits.clear();
-                }
-            } else {
-                ui.ctx().request_repaint_after(left);
-            }
-        }
-        for g in hits.iter().filter(|g| !list.contains(&g.id)).take(12).collect::<Vec<_>>() {
-            if ui.add_enabled(list.len() < MAX_GAMES, egui::Button::new(format!("+ {}   {}", g.name, g.id)).frame(false)).clicked() {
-                lock(&k.s).names.insert(g.id, g.name.clone());
-                list.push(g.id);
-            }
-        }
-        let close = ui.horizontal(|ui| {
-            let save = ui::button(ui, &format!("{} ({}/{MAX_GAMES})", t.t("kg.save"), list.len()), idle).clicked();
-            if save {
-                k.change("PATCH", path, Some(json!({ "games": list })), None);
-            }
-            (save, ui::button(ui, t.t("kg.cancel"), true).clicked())
-        });
-        self.saving |= close.inner.0;
-        if close.inner.1 {
-            self.saving = false;
-            self.edit = None;
-        }
-    }
-}
-
-impl dh_core::Page for Page {
-    /// Warnings and the pause during games work with any page open.
-    fn start(&mut self, ctx: &egui::Context) {
-        let c = ctx.clone();
-        let pt = crate::lang() == Lang::Pt;
-        let k = Arc::new(Kg::open(settings::data_dir().join("kakugan.json"), &settings::electron_dir(), pt, move || c.request_repaint()));
-        self.k = Some(k.clone());
-        std::thread::spawn(move || k.watch());
-    }
-    fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let t = cx.t;
-        if self.k.is_none() {
-            self.start(ui.ctx());
-        }
-        let k = self.k.clone().expect("just made");
-        let (status, offers, me, dash, names, hits, msg, busy, loaded, ended, fresh, qr, mut warn, mut pause) = {
-            let s = lock(&k.s);
-            (s.status.clone(), s.offers.clone(), s.me.clone(), s.dash.clone(), s.names.clone(), s.hits.clone(), s.msg.clone(), s.busy > 0, s.loaded, s.ended, s.fresh, s.qr.as_ref().map(|q| q.0.clone()), s.d.notify, s.d.auto_pause)
-        };
-        if !loaded && !busy {
-            k.go(|k| k.load().map(|()| None));
-        }
-        // the accounts change by themselves
-        if me.is_some() && !busy && ui.input(|i| i.focused) {
-            match Duration::from_secs(30).checked_sub(fresh.map_or(Duration::MAX, |f| f.elapsed())) {
-                Some(left) if !left.is_zero() => ui.ctx().request_repaint_after(left),
-                _ => {
-                    lock(&k.s).fresh = Some(Instant::now()); // a refusal also waits 30 s
-                    let keep = msg.clone();
-                    k.go(move |k| {
-                        k.dashboard()?;
-                        match keep {
-                            Some(Ok(m)) => Ok(Some(m)),
-                            _ => Ok(None),
-                        }
-                    });
-                }
-            }
-        }
-        ui::title(ui, "Kakugan", t.t("kg.subtitle"));
-        ui.horizontal(|ui| {
-            if ui::button(ui, t.t("kg.refresh"), !busy).clicked() {
-                k.go(|k| k.load().map(|()| None));
-            }
-            if let Some(s) = &status {
-                let up = dash.as_ref().map_or(s.asf_online, |d| d.asf_online);
-                ui.label(RichText::new(t.t(if up { "kg.farmOnline" } else { "kg.farmOffline" })).color(if up { P.ok } else { P.warn }));
-            } else if busy {
-                ui.label(t.t("kg.loading"));
-            }
-            if busy {
-                dh_core::ui::spinner(ui);
-            }
-        });
-        match &msg {
-            Some(Ok(m)) => ui::notice(ui, P.ok, m.of(t)),
-            Some(Err(m)) => ui::notice(ui, P.bad, m.of(t)),
-            None => {}
-        }
-        match &me {
-            None if loaded => ui::card(ui, |ui| {
-                ui::section(ui, t.t("kg.login.title"));
-                if ended {
-                    ui::notice(ui, P.warn, t.tx("Sua sessão terminou. Entre de novo para ver as contas e receber avisos.", "Your session ended. Sign in again to see the accounts and get warnings."));
-                }
-                let l = ui.label("E-mail");
-                ui.add(TextEdit::singleline(&mut self.login.0).char_limit(200).desired_width(320.0)).labelled_by(l.id);
-                let l = ui.label(t.t("kg.login.password"));
-                let e = ui.add(TextEdit::singleline(&mut self.login.1).password(true).char_limit(200).desired_width(320.0)).labelled_by(l.id);
-                let enter = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    let ready = !busy && self.login.0.contains('@') && !self.login.1.is_empty();
-                    if ui::primary(ui, t.t("kg.login.submit"), ready).clicked() || enter && ready {
-                        let body = json!({ "email": self.login.0.trim(), "password": std::mem::take(&mut self.login.1) });
-                        k.go(move |k| {
-                            let me = k.ask("POST", "/api/auth/login", Some(body))?;
-                            lock(&k.s).me = Some(me);
-                            k.dashboard().map(|()| None)
-                        });
-                    }
-                    if ui::button(ui, t.t("kg.login.create"), true).clicked() {
-                        site("/criar-conta");
-                    }
-                });
-                ui::help(ui, t.t("kg.login.note"));
-            }),
-            None => {}
-            Some(me) => {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} {} ({})", t.t("kg.signedAs"), me.name, me.email));
-                    if ui::button(ui, t.t("kg.openPanel"), true).clicked() {
-                        site("/painel");
-                    }
-                    if ui::button(ui, t.t("kg.logout"), !busy).clicked() {
-                        k.go(|k| {
-                            // after this nobody here could turn them back on
-                            let back = k.resume();
-                            let r = k.tell("POST", "/api/auth/logout", Some(json!({})));
-                            k.keep(None); // this PC forgets it either way
-                            lock(&k.s).ended = false;
-                            r?;
-                            back.map(|()| None).map_err(|e| Refused { code: e.code, say: say!("Você saiu, mas uma conta pausada pelo jogo pode ter ficado parada. Confira no site.", "You signed out, but an account paused for the game may still be paused. Check on the website.") })
-                        });
-                    }
-                });
-                let a = dh_core::ui::check(ui, &mut warn, t.t("kg.pref.notify")).changed();
-                let b = dh_core::ui::check(ui, &mut pause, t.tx("Pausar o farm enquanto um jogo da Biblioteca estiver aberto", "Pause the farm while a Library game is open")).changed();
-                if a || b {
-                    let mut s = lock(&k.s);
-                    (s.d.notify, s.d.auto_pause) = (warn, pause);
-                    k.save(&mut s);
-                }
-                if let Some(d) = &dash {
-                    if !d.asf_online {
-                        ui::notice(ui, P.warn, t.t("kg.asfDown"));
-                    }
-                    if d.plans.is_empty() {
-                        ui::help(ui, t.t("kg.noPlans"));
-                    }
-                    for p in &d.plans {
-                        ui::card(ui, |ui| {
-                            ui::section(ui, &p.name);
-                            let mut line = format!("{} {}", t.t("kg.until"), date(&p.expires_at, t.lang));
-                            if p.kind == "HOURS" {
-                                line += &format!("   {} {}", ((p.minutes_total - p.minutes_used) / 60).max(0), t.t("kg.hoursLeft"));
-                            }
-                            line += &format!("   {}/{} {}", p.accounts.len(), p.slots, t.t("kg.accounts"));
-                            ui::help(ui, &line);
-                            if !p.active {
-                                ui.label(RichText::new(t.t("kg.expired")).color(P.warn));
-                            } else if p.accounts.len() < p.slots && ui::primary(ui, t.t("kg.connect"), true).clicked() {
-                                k.sign_in(json!({ "planId": p.id }));
-                            }
-                            if p.accounts.is_empty() {
-                                ui::help(ui, t.t("kg.noAccounts"));
-                            }
-                            for a in &p.accounts {
-                                ui.push_id(&a.id, |ui| self.account(ui, t, &k, p, a, &names, &hits, !busy));
-                            }
-                        });
-                    }
-                }
-            }
-        }
-        if !offers.is_empty() {
-            ui.add_space(8.0);
-            ui::section(ui, t.t("kg.plans"));
-            ui.columns(2, |c| {
-                for (i, p) in offers.iter().enumerate() {
-                    ui::card(&mut c[i % 2], |ui| {
-                        ui.horizontal(|ui| (ui.label(RichText::new(&p.name).color(P.strong)), ui.label(RichText::new(price(p.price_cents)).color(if p.highlight { P.corona } else { P.text }))));
-                        ui::help(ui, &p.summary);
-                        for f in &p.features {
-                            ui.label(RichText::new(format!("·  {f}")).size(12.5).color(P.soft));
-                        }
-                        // the id goes in an address
-                        if ui::button(ui, t.t("kg.buy"), p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).clicked() {
-                            site(&format!("/assinar/{}", p.id));
-                        }
-                    });
-                }
-            });
-        }
-        ui::help(ui, t.t("kg.risk"));
-
-        if let Some(a) = qr {
-            let m = ui::modal(ui.ctx(), egui::Id::unique("kg-qr")).show(ui.ctx(), |ui| {
-                ui.set_width(340.0);
-                ui::section(ui, t.t("kg.qr.title"));
-                ui::help(ui, t.t("kg.qr.howto"));
-                ui.vertical_centered(|ui| match (&a.error, a.state.as_str(), &a.qr_url) {
-                    (Some(e), _, _) => ui::notice(ui, P.bad, e),
-                    (_, "failed", _) => ui::notice(ui, P.bad, t.t("kg.err.generic")),
-                    (_, "scanned", _) => _ = ui.label(t.t("kg.qr.scanned")),
-                    (_, _, Some(u)) => crate::qr(ui, u, 240.0, t.t("kg.qr.alt")),
-                    _ => _ = dh_core::ui::spinner(ui),
-                });
-                ui::button(ui, t.t("kg.cancel"), true).clicked()
-            });
-            if m.inner || m.should_close() {
-                if let Some(q) = lock(&k.s).qr.take() {
-                    q.1.store(true, Relaxed);
-                }
-            }
-        }
-        if let Some(a) = &self.remove {
-            let text = format!("{}\n{}", a.name(), t.tx("O Kakugan esquece esta conta e para de farmar nela. Para voltar, é preciso entrar com o QR Code de novo.", "Kakugan forgets this account and stops farming on it. To come back it must sign in with the QR code again."));
-            if let Some(yes) = ui::confirm(ui.ctx(), t, "kg-remove", t.tx("Remover a conta do Kakugan?", "Remove the account from Kakugan?"), &text, t.t("kg.removeConfirm")) {
-                if yes {
-                    k.change("DELETE", format!("/api/accounts/{}", enc(&a.id)), None, Some(t.t("kg.removed").to_string().into()));
-                }
-                self.remove = None;
-            }
-        }
-    }
-}
+#[path = "kakugan_page.rs"]
+mod page;
+pub use page::Page;
 
 #[cfg(test)]
 mod tests {
@@ -914,6 +655,30 @@ mod tests {
         assert_eq!(session(&["a=b", "kg_sess=x%3Dy; Path=/; HttpOnly"]), Some(Some("x%3Dy".into())));
         assert_eq!(session(&["kg_sess=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]), Some(None));
         assert_eq!((session(&["kg_sess=; Path=/"]), session(&["other=1"]), session(&["kg_sess=x; Max-Age=0"])), (Some(None), None, Some(None)));
+    }
+
+    /// The account and what DarkHub paused are in there: a file that another program holds is not replaced.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::env::temp_dir().join(format!("dh-kg-held-{}.json", std::process::id()));
+        let was = r#"{"session":"x","notify":false,"paused_by_us":["a"],"imported":true}"#;
+        std::fs::write(&f, was).unwrap();
+        let open = || Kg::open(f.clone(), std::path::Path::new("none"), true, || {});
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let k = open();
+        drop(held);
+        assert!(k.unread && matches!(lock(&k.s).msg, Some(Err(_))));
+        k.keep(None);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), was);
+        let k = open();
+        assert!(!k.unread && lock(&k.s).d.paused_by_us == ["a"]);
+        // a damaged one is kept aside
+        std::fs::write(&f, "{broken").unwrap();
+        let k = open();
+        let kept = f.with_extension("damaged.json");
+        assert!(!k.unread && matches!(lock(&k.s).msg, Some(Err(_))) && std::fs::read(&kept).unwrap() == b"{broken");
+        std::fs::remove_file(kept).unwrap();
     }
 
     #[test]
@@ -937,11 +702,75 @@ mod tests {
         assert_eq!(alerts(None, &d, &kept, now + 1).len(), 1);
         let down = Dash { asf_online: false, ..d.clone() };
         assert_eq!(alerts(Some(&d), &down, &sent, now)[0].1.en, "Kakugan: farm offline");
-        assert_eq!(price(1290), "R$ 12,90");
+        assert_eq!(page::price(1290), "R$ 12,90");
     }
 
     fn a_pause(b: &[u8]) -> bool {
         b.ends_with(b"true}")
+    }
+    /// Answers requests: the first line, the body, and whether the session came with it.
+    fn serve(l: std::net::TcpListener, answer: impl Fn(&str, &[u8], bool) -> (u16, &'static str, Value) + Send + Sync + 'static) {
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let answer = answer.clone();
+                std::thread::spawn(move || {
+                    let mut w = c.try_clone().unwrap();
+                    let mut r = std::io::BufReader::new(c);
+                    loop {
+                        let mut head = String::new();
+                        while !head.ends_with("\r\n\r\n") {
+                            if r.read_line(&mut head).unwrap_or(0) == 0 {
+                                break;
+                            }
+                        }
+                        if head.is_empty() {
+                            break;
+                        }
+                        let low = head.to_lowercase();
+                        let n = low.lines().find_map(|l| l.strip_prefix("content-length: ")).map_or(0, |n| n.trim().parse().unwrap());
+                        let mut b = vec![0; n];
+                        r.read_exact(&mut b).unwrap();
+                        let first = head.lines().next().unwrap().replace(" HTTP/1.1", "");
+                        let (code, extra, a) = answer(&first, &b, low.contains("cookie: kg_sess=tok"));
+                        let a = a.to_string();
+                        if write!(w, "HTTP/1.1 {code} x\r\n{extra}Content-Length: {}\r\n\r\n{a}", a.len()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    }
+    /// A pretend service to look at the signed-in screen with, and the settings that lead to it: `DH_FILE=<kakugan.json>`,
+    /// then `DARKHUB_KAKUGAN=http://127.0.0.1:18437 DarkHub --shot kakugan`. It stays for `DH_SECS`.
+    #[test]
+    #[ignore]
+    fn a_service_for_pictures() {
+        let file = std::env::var_os("DH_FILE").expect("where the settings go");
+        let l = std::net::TcpListener::bind("127.0.0.1:18437").unwrap();
+        let end = |days: i64| (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339();
+        let (soon, late) = (end(6), end(27));
+        let games = json!([{ "id": 730, "name": "Counter-Strike 2" }, { "id": 570, "name": "Dota 2" }, { "id": 1245620, "name": "ELDEN RING" }, { "id": 413150, "name": "Stardew Valley" }, { "id": 105600, "name": "Terraria" }, { "id": 292030, "name": "The Witcher 3: Wild Hunt" }, { "id": 367520, "name": "Hollow Knight" }]);
+        serve(l, move |first, _, _| (200, "", match first {
+            "GET /api/status" => json!({ "asfOnline": true }),
+            "GET /api/me" => json!({ "name": "Eu", "email": "eu@example.org" }),
+            "GET /api/plans" => json!([]),
+            "GET /api/dashboard" => json!({ "asfOnline": true, "plans": [
+                { "id": "p", "name": "Ilimitado", "kind": "UNLIMITED", "slots": 4, "active": true, "expiresAt": late, "accounts": [
+                    { "id": "a", "steamLogin": "conta_principal", "nickname": "Principal", "state": "online", "games": [730, 570, 1245620, 413150, 105600, 292030, 367520], "farmCards": true, "cards": { "farming": [{ "name": "Hollow Knight", "cardsRemaining": 3 }], "gamesLeft": 9, "cardsLeft": 31 } },
+                    { "id": "b", "steamLogin": "segunda", "state": "needs_app_code", "games": [570], "invisible": true },
+                    { "id": "c", "steamLogin": "terceira", "state": "paused", "games": [] },
+                ] },
+                { "id": "h", "name": "Pacote de horas", "kind": "HOURS", "slots": 1, "active": true, "expiresAt": soon, "minutesTotal": 6000, "minutesUsed": 5100, "accounts": [{ "id": "d", "steamLogin": "dos_cartoes", "state": "missing", "games": [105600] }] },
+            ] }),
+            f if f.starts_with("GET /api/steam/") => games.clone(),
+            _ => json!({ "ok": true }),
+        }));
+        let s = Saved { session: Some(B64.encode(sys::protect(b"tok").unwrap())), imported: true, ..Default::default() };
+        std::fs::write(&file, serde_json::to_vec(&s).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_secs(std::env::var("DH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(100)));
+        _ = std::fs::remove_file(file);
     }
     /// Nothing goes to the real site: a server inside the test answers.
     #[test]
@@ -950,41 +779,15 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let log: Arc<Mutex<Vec<String>>> = Default::default();
         let seen = log.clone();
-        std::thread::spawn(move || {
-            for c in l.incoming().flatten() {
-                let seen = seen.clone();
-                std::thread::spawn(move || {
-                let mut w = c.try_clone().unwrap();
-                let mut r = std::io::BufReader::new(c);
-                loop {
-                    let mut head = String::new();
-                    while !head.ends_with("\r\n\r\n") {
-                        if r.read_line(&mut head).unwrap_or(0) == 0 {
-                            break;
-                        }
-                    }
-                    if head.is_empty() {
-                        break;
-                    }
-                    let low = head.to_lowercase();
-                    let n = low.lines().find_map(|l| l.strip_prefix("content-length: ")).map_or(0, |n| n.trim().parse().unwrap());
-                    let mut b = vec![0; n];
-                    r.read_exact(&mut b).unwrap();
-                    let first = head.lines().next().unwrap().replace(" HTTP/1.1", "");
-                    let signed = low.contains("cookie: kg_sess=tok");
-                    lock(&seen).push(format!("{first} {}{}", String::from_utf8_lossy(&b), if signed { " signed" } else { "" }));
-                    let (code, extra, a) = match first.as_str() {
-                        "POST /api/auth/login" => (200, "Set-Cookie: kg_sess=tok; Path=/; HttpOnly\r\n", json!({ "id": "1", "name": "Eu", "email": "a@b" })),
-                        "GET /api/dashboard" => (200, "", json!({ "asfOnline": true, "plans": [{ "id": "p", "active": true, "accounts": [{ "id": "bad", "state": "online" }, { "id": "a/1", "state": "online" }, { "id": "b", "state": "paused" }] }] })),
-                        // one account refuses: the others are still paused
-                        "PATCH /api/accounts/bad" if a_pause(&b) => (500, "", json!({})),
-                        "GET /api/me" => (401, "", json!({ "error": "sessão vencida" })),
-                        _ => (200, "", json!({ "ok": true })),
-                    };
-                    let a = a.to_string();
-                    write!(w, "HTTP/1.1 {code} x\r\n{extra}Content-Length: {}\r\n\r\n{a}", a.len()).unwrap();
-                }
-                });
+        serve(l, move |first, b, signed| {
+            lock(&seen).push(format!("{first} {}{}", String::from_utf8_lossy(b), if signed { " signed" } else { "" }));
+            match first {
+                "POST /api/auth/login" => (200, "Set-Cookie: kg_sess=tok; Path=/; HttpOnly\r\n", json!({ "id": "1", "name": "Eu", "email": "a@b" })),
+                "GET /api/dashboard" => (200, "", json!({ "asfOnline": true, "plans": [{ "id": "p", "active": true, "accounts": [{ "id": "bad", "state": "online" }, { "id": "a/1", "state": "online" }, { "id": "b", "state": "paused" }] }] })),
+                // one account refuses: the others are still paused
+                "PATCH /api/accounts/bad" if a_pause(b) => (500, "", json!({})),
+                "GET /api/me" => (401, "", json!({ "error": "sessão vencida" })),
+                _ => (200, "", json!({ "ok": true })),
             }
         });
         let dir = std::env::temp_dir().join(format!("dh-kg-{}", std::process::id()));
@@ -1012,6 +815,22 @@ mod tests {
         assert_eq!((e.code, e.say.pt.as_str()), (401, "sessão vencida"));
         assert!(lock(&k.s).token.is_none() && lock(&open().s).token.is_none(), "an ended session is forgotten");
         assert!(lock(&k.s).ended, "and the form says so");
+        // the real site answers 200 and `null` for a session that ended; another strange answer is not that
+        for (say, gone) in [("null", true), ("?", false)] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut k = open();
+            k.site = format!("http://{}", l.local_addr().unwrap());
+            k.keep(Some("tok".into()));
+            serve(l, move |first, _, _| (200, "", match first {
+                "GET /api/me" if say == "null" => Value::Null,
+                "GET /api/me" => json!(say),
+                "GET /api/plans" => json!([]),
+                _ => json!({}),
+            }));
+            assert_eq!(k.load().is_ok(), gone, "{say}");
+            let s = lock(&k.s);
+            assert_eq!((s.token.is_none(), s.ended), (gone, gone), "{say}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

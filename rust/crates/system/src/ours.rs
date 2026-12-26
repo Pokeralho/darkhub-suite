@@ -9,23 +9,6 @@ use serde::{Deserialize, Serialize};
 pub const RIZETUNE: &str = "https://github.com/Pokeralho/RizeTune/releases/latest";
 pub const KALKAN: &str = "https://github.com/Pokeralho/kalkan-rs/releases/latest";
 
-/// Both programs, in Post-install.
-pub fn card(ui: &mut Ui, t: &I18n) {
-    let open = |ui: &mut Ui, name: &str, url: &str| {
-        let r = ui::button(ui, t.tx("Ver no GitHub", "See on GitHub"), true).on_hover_text(url);
-        r.ctx.accesskit_node_builder(r.id, |n| n.set_label(format!("{name}: {}", t.tx("ver no GitHub", "see on GitHub"))));
-        if r.clicked() {
-            sys::open_url(url);
-        }
-    };
-    ui::card(ui, |ui| {
-        ui::section(ui, t.tx("Também do DarkHub", "Also from DarkHub"));
-        crate::row(ui, "RizeTune", t.tx("Player das músicas do seu PC, grátis e sem anúncios. Baixe a edição Local (RizeTune-Local ... setup.exe); a outra precisa de um servidor seu.", "Player for the music on your PC, free and without ads. Get the Local edition (RizeTune-Local ... setup.exe); the other one needs a server of yours."), |ui| open(ui, "RizeTune", RIZETUNE));
-        ui.add_space(6.0);
-        crate::row(ui, "Kalkan-RS", t.tx("Só para quem tem o water cooler Kalkan Aura LCD 240: troca o programa oficial do display por um mais leve, com editor de temas.", "Only for the Kalkan Aura LCD 240 water cooler: replaces the official display program with a lighter one, with a theme editor."), |ui| open(ui, "Kalkan-RS", KALKAN));
-    });
-}
-
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Tips {
@@ -67,7 +50,7 @@ impl Tip {
                 crate::row(ui, t.tx("O display do seu water cooler tem um programa mais leve", "Your water cooler display has a lighter program"), t.tx("Kalkan-RS, também do DarkHub: temas, letras de música e sensores no Kalkan Aura LCD 240.", "Kalkan-RS, also from DarkHub: themes, song lyrics and sensors on the Kalkan Aura LCD 240."), |ui| {
                     if ui::button(ui, t.tx("Não mostrar mais", "Do not show again"), true).clicked() {
                         self.show = Some(false);
-                        _ = settings::save("tips", &Tips { kalkan: true }); // not saved: it only shows again next time
+                        settings::save_later("tips", &Tips { kalkan: true }); // not saved: it only shows again next time
                     }
                     if ui::button(ui, t.tx("Ver no GitHub", "See on GitHub"), true).clicked() {
                         sys::open_url(KALKAN);

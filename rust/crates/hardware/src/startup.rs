@@ -12,7 +12,7 @@ use winreg::{RegKey, RegValue};
 
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Run,
     Folder,
@@ -27,6 +27,8 @@ pub struct Item {
     pub kind: Kind,
     /// For people: what the program calls itself, when it says.
     pub name: String,
+    /// Who made it, from its own file; empty when it does not say.
+    pub maker: String,
     /// What identifies it: value or file name, full path of the task, or service name.
     pub key: String,
     pub command: String,
@@ -78,6 +80,8 @@ fn part_of_windows(command: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Care {
     Security,
+    /// Comes with the driver of a device.
+    Driver,
     System,
 }
 impl Item {
@@ -89,6 +93,8 @@ impl Item {
         let has = |l: &[&str]| l.iter().any(|k| s.contains(k));
         if has(&["securityhealth", "windows defender", "msmpeng", "antivirus", "kaspersky", "egui.exe", "bitdefender", "malwarebytes", "norton", "sophos", "avast"]) || word("eset") || word("avg") || word("avgui") {
             Some(Care::Security)
+        } else if has(&[r"\driverstore\", r"\system32\drivers\"]) {
+            Some(Care::Driver)
         } else if has(&[r"\windows\system32\", r"%windir%\system32\", r"%systemroot%\system32\", "microsoft windows", "ctfmon", "explorer.exe"]) || self.system {
             Some(Care::System)
         } else {
@@ -147,30 +153,32 @@ fn host(exe: &str) -> bool {
     ["svchost", "rundll32", "regsvr32", "dllhost", "taskhostw", "conhost", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "msiexec"].contains(&n.strip_suffix(".exe").unwrap_or(&n))
 }
 
-/// What the program calls itself, from its own file.
-fn description(exe: &str) -> Option<String> {
+/// What the program calls itself and who made it, from its own file; empty when it does not say.
+fn about(exe: &str) -> (Option<String>, String) {
     use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     // Update.exe (Discord, Slack...) is the same program for all of them; a network path could take long to answer
     if host(exe) || file_name(exe) == "update.exe" || exe.starts_with(r"\\") {
-        return None;
+        return Default::default();
     }
     let f = windows::core::HSTRING::from(expand(exe));
     unsafe {
         let n = GetFileVersionInfoSizeW(&f, None);
-        if n == 0 {
-            return None;
-        }
         let mut b = vec![0u8; n as usize];
-        GetFileVersionInfoW(&f, None, n, b.as_mut_ptr().cast()).ok()?;
+        if n == 0 || GetFileVersionInfoW(&f, None, n, b.as_mut_ptr().cast()).is_err() {
+            return Default::default();
+        }
         let get = |k: &str| {
             let (mut p, mut l) = (std::ptr::null_mut(), 0u32);
             (VerQueryValueW(b.as_ptr().cast(), &windows::core::HSTRING::from(k), &mut p, &mut l).as_bool() && !p.is_null()).then_some((p, l as usize))
         };
-        let (p, _) = get(r"\VarFileInfo\Translation").filter(|t| t.1 >= 4)?;
+        let Some((p, _)) = get(r"\VarFileInfo\Translation").filter(|t| t.1 >= 4) else { return Default::default() };
         let [lang, page] = p.cast::<[u16; 2]>().read_unaligned();
-        let (p, l) = get(&format!(r"\StringFileInfo\{lang:04x}{page:04x}\FileDescription"))?;
-        let s: Vec<u16> = (0..l).map(|i| p.cast::<u16>().add(i).read_unaligned()).take_while(|c| *c != 0).collect();
-        Some(String::from_utf16_lossy(&s).trim().to_string()).filter(|s| !s.is_empty())
+        let text = |k: &str| {
+            let (p, l) = get(&format!(r"\StringFileInfo\{lang:04x}{page:04x}\{k}"))?;
+            let s: Vec<u16> = (0..l).map(|i| p.cast::<u16>().add(i).read_unaligned()).take_while(|c| *c != 0).collect();
+            Some(String::from_utf16_lossy(&s).trim().to_string()).filter(|s| !s.is_empty())
+        };
+        (text("FileDescription"), text("CompanyName").unwrap_or_default())
     }
 }
 /// Text behind "@file.dll,-123" or "@{package?ms-resource:...}"; after a ";" comes the text to use when that fails.
@@ -212,19 +220,53 @@ impl Drop for Com {
     }
 }
 
-/// Everything, plus the services that were moved to manual here (Windows no longer counts those as automatic). False:
-/// the Task Scheduler could not be read, the rest is right.
-pub fn list() -> (Vec<Item>, bool) {
+/// The items of some kinds; the services also with the ones that were moved to manual here, which Windows no longer counts as
+/// automatic. An error only when the Task Scheduler could not be read.
+pub fn list(kinds: &[Kind]) -> Result<Vec<Item>, String> {
     let _com = Com::new();
+    let mut out = vec![];
+    let has = |k| kinds.contains(&k);
+    if has(Kind::Run) {
+        out.extend(run());
+    }
+    if has(Kind::Folder) {
+        out.extend(folders());
+    }
+    if has(Kind::Store) {
+        out.extend(store());
+    }
+    if has(Kind::Service) {
+        let off: Vec<String> = history().into_iter().filter(|h| h.kind == Kind::Service).map(|h| h.key).collect();
+        out.extend(services(&off));
+    }
+    if has(Kind::Task) {
+        out.extend(tasks().map_err(|e| e.to_string())?);
+    }
+    for i in &mut out {
+        if i.maker.is_empty() {
+            i.maker = about(&i.exe).1;
+        }
+    }
+    Ok(out)
+}
+/// The parts of the page, one thread for each.
+pub const PARTS: [&[Kind]; 3] = [&[Kind::Run, Kind::Folder, Kind::Store], &[Kind::Service], &[Kind::Task]];
+
+fn run() -> Vec<Item> {
     let mut out = vec![];
     for (machine, key, sub) in [(false, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"), (true, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"), (true, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32")] {
         let Ok(k) = hive(machine).open_subkey_with_flags(key, KEY_READ | KEY_WOW64_64KEY) else { continue };
         for name in k.enum_values().flatten().map(|v| v.0).filter(|n| !n.is_empty()) {
             let command: String = k.get_value(&name).unwrap_or_default();
             let (enabled, off_since) = approved(machine, sub, &name);
-            out.push(Item { kind: Kind::Run, enabled, off_since, system: part_of_windows(&command), name: description(&program(&command)).unwrap_or(name.clone()), exe: program(&command), command, machine, sub, key: name });
+            let (told, maker) = about(&program(&command));
+            out.push(Item { kind: Kind::Run, enabled, off_since, system: part_of_windows(&command), name: told.unwrap_or(name.clone()), maker, exe: program(&command), command, machine, sub, key: name });
         }
     }
+    out
+}
+fn folders() -> Vec<Item> {
+    let mut out = vec![];
     for (machine, var) in [(false, "APPDATA"), (true, "ProgramData")] {
         let Some(dir) = std::env::var_os(var).map(|d| std::path::PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup")) else { continue };
         for f in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_file())) {
@@ -233,18 +275,12 @@ pub fn list() -> (Vec<Item>, bool) {
                 let (enabled, off_since) = approved(machine, "StartupFolder", &name);
                 let file = f.path().display().to_string();
                 let exe = if name.to_lowercase().ends_with(".lnk") { shortcut(&file) } else { None }.unwrap_or(file);
-                out.push(Item { kind: Kind::Folder, enabled, off_since, command: exe.clone(), name: description(&exe).unwrap_or(name.clone()), exe, machine, sub: "StartupFolder", system: false, key: name });
+                let (told, maker) = about(&exe);
+                out.push(Item { kind: Kind::Folder, enabled, off_since, command: exe.clone(), name: told.unwrap_or(name.clone()), maker, exe, machine, sub: "StartupFolder", system: false, key: name });
             }
         }
     }
-    let off: Vec<String> = history().into_iter().filter(|h| h.kind == Kind::Service).map(|h| h.key).collect();
-    out.extend(services(&off));
-    out.extend(store());
-    let tasks = tasks();
-    let read = tasks.is_ok();
-    out.extend(tasks.unwrap_or_default());
-    out.sort_by_cached_key(|i| (i.system, i.name.to_lowercase()));
-    (out, read)
+    out
 }
 
 /// "ms-resource:AppName" of a package, written the way `resource` reads.
@@ -269,7 +305,7 @@ fn store() -> Vec<Item> {
             let Some(state) = k.open_subkey(&task).ok().and_then(|k| k.get_value::<u32, _>("State").ok()) else { continue };
             let name = installed.open_subkey(full).ok().and_then(|k| k.get_value::<String, _>("DisplayName").ok()).and_then(|d| resource(&package_text(full, &d))).unwrap_or_else(|| family.clone());
             // StartupTaskState: 0 off, 1 off by the user, 2 on, 3 off by policy, 4 on by policy
-            out.push(Item { kind: Kind::Store, name, key: format!(r"{family}\{task}"), command: task, exe: String::new(), off_since: None, enabled: matches!(state, 2 | 4), machine: false, sub: "", system: false });
+            out.push(Item { kind: Kind::Store, name, maker: "Microsoft Store".into(), key: format!(r"{family}\{task}"), command: task, exe: String::new(), off_since: None, enabled: matches!(state, 2 | 4), machine: false, sub: "", system: false });
         }
     }
     out
@@ -288,7 +324,8 @@ fn services(off: &[String]) -> Vec<Item> {
         }
         let command: String = k.get_value("ImagePath").unwrap_or_default();
         let name = k.get_value::<String, _>("DisplayName").ok().and_then(|d| resource(&d)).unwrap_or_else(|| n.clone());
-        Some(Item { kind: Kind::Service, enabled: start == 2, off_since: None, system: part_of_windows(&command), exe: program(&command), command, machine: true, sub: "", key: n, name })
+        let name = name.strip_suffix(&format!(" ({n})")).map(Into::into).unwrap_or(name); // "Google Updater Service (GoogleUpdaterService160.0)"
+        Some(Item { kind: Kind::Service, enabled: start == 2, off_since: None, system: part_of_windows(&command), exe: program(&command), command, machine: true, sub: "", key: n, name, maker: String::new() })
     }).collect()
 }
 
@@ -319,7 +356,7 @@ fn tasks() -> windows::core::Result<Vec<Item>> {
                 }
             }
             let path = t.Path()?.to_string();
-            Ok(Some(Item { kind: Kind::Task, name: t.Name()?.to_string(), enabled: t.Enabled()?.as_bool(), off_since: None, system: path.starts_with(r"\Microsoft\"), exe: program(&command), command, machine: true, sub: "", key: path }))
+            Ok(Some(Item { kind: Kind::Task, name: t.Name()?.to_string(), enabled: t.Enabled()?.as_bool(), off_since: None, system: path.starts_with(r"\Microsoft\"), exe: program(&command), command, machine: true, sub: "", key: path, maker: String::new() }))
         }
     }
     /// A task or a folder that cannot be read does not hide the others.
@@ -398,11 +435,13 @@ fn from_electron(v: &serde_json::Value) -> Vec<Change> {
 
 impl Item {
     pub fn can_change(&self) -> bool {
-        self.kind != Kind::Store && (!self.machine || dh_core::sys::elevated()) && !(self.enabled && self.essential())
+        self.kind != Kind::Store && !(self.enabled && self.essential())
     }
-}
-
-impl Item {
+    /// Its program on the disk, to show it in its folder.
+    pub fn file(&self) -> Option<std::path::PathBuf> {
+        let f = expand(&self.exe);
+        (f.get(1..3) == Some(r":\")).then(|| f.into())
+    }
     /// What `set` needs to find it again.
     pub fn id(&self) -> (Kind, bool, &'static str, String) {
         (self.kind, self.machine, self.sub, self.key.clone())
@@ -419,16 +458,13 @@ pub enum Refused {
 
 /// Switches one item, after finding it again in a fresh list, and checks the result. False: it was that way already.
 pub fn set(kind: Kind, machine: bool, sub: &str, key: &str, enabled: bool) -> Result<bool, Refused> {
-    let find = || list().0.into_iter().find(|i| (i.kind, i.machine, i.sub, i.key.as_str()) == (kind, machine, sub, key));
-    let i = find().ok_or(Refused::Gone)?;
+    let find = || Ok(list(&[kind]).map_err(Refused::Failed)?.into_iter().find(|i| (i.kind, i.machine, i.sub, i.key.as_str()) == (kind, machine, sub, key)));
+    let i = find()?.ok_or(Refused::Gone)?;
     if i.enabled == enabled {
         return Ok(false);
     }
     if i.essential() && !enabled {
         return Err(Refused::Essential);
-    }
-    if !i.can_change() {
-        return Err(Refused::Failed("administrator".into()));
     }
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let mut h = history();
@@ -443,20 +479,17 @@ pub fn set(kind: Kind, machine: bool, sub: &str, key: &str, enabled: bool) -> Re
     let done = match kind {
         Kind::Run | Kind::Folder => write_approved(&hive(machine), &format!(r"{APPROVED}\{sub}"), key, enabled).map_err(|e| failed(&e)),
         Kind::Task => switch_task(key, enabled).map_err(|e| failed(&e)),
-        Kind::Store => return Err(Refused::Failed("ms-settings:startupapps".into())), // `can_change` already said no
+        Kind::Store => Err(Refused::Failed("ms-settings:startupapps".into())), // the page has no switch for these
         Kind::Service => crate::undo::set_start(key, if enabled { SERVICE_AUTO_START } else { SERVICE_DEMAND_START }, delayed && enabled).map_err(|e| failed(&e)),
     };
-    let done = done.and_then(|()| if find().is_some_and(|i| i.enabled == enabled) { Ok(()) } else { Err(Refused::Failed("verify".into())) });
-    if done.is_err() {
-        // nothing changed: the note about it goes too
+    let now = find();
+    let same = matches!(&now, Ok(Some(i)) if i.enabled != enabled);
+    let done = done.and_then(|()| if now?.is_some_and(|i| i.enabled == enabled) { Ok(()) } else { Err(Refused::Failed("verify".into())) });
+    if done.is_err() && same {
+        // nothing changed: the note about it goes too. When that cannot be told the note stays, it is the way back
         dh_core::settings::save("startup-history", &old).map_err(|e| failed(&e))?;
     }
     done.map(|()| true)
-}
-
-/// Puts the item of one change back the way it was.
-pub fn undo(c: &Change) -> Result<bool, Refused> {
-    set(c.kind, c.machine, &c.sub, &c.key, c.from)
 }
 
 fn switch_task(path: &str, enabled: bool) -> windows::core::Result<()> {
@@ -495,9 +528,9 @@ pub struct Boots {
 }
 
 impl Change {
-    /// Undoing it needs administrator.
-    pub fn admin(&self) -> bool {
-        self.machine
+    /// It is the one that changed this item.
+    pub fn of(&self, i: &Item) -> bool {
+        (self.kind, self.machine, &*self.sub, &self.key) == (i.kind, i.machine, i.sub, &i.key)
     }
 }
 
@@ -559,8 +592,12 @@ fn write_approved(root: &RegKey, path: &str, name: &str, enabled: bool) -> std::
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    /// A PC where Windows measured these delays, and three starts.
+    pub fn boots_of(slow: &[(&str, f64)]) -> Boots {
+        Boots { boots: [32_400.0, 41_000.0, 29_000.0].iter().enumerate().map(|(n, t)| Boot { at: 1_790_000_000_000 - n as i64 * 86_400_000, total: Some(*t), desktop: Some(t * 0.4) }).collect(), slow: slow.iter().map(|(f, ms)| Slow { at: 0, file: f.to_string(), ms: *ms }).collect() }
+    }
     #[test]
     fn same_bytes_as_task_manager() {
         assert!(decode(&[]).0 && decode(&[2, 0]).0 && decode(&[6, 0]).0 && !decode(&[3, 0]).0 && !decode(&[7]).0);
@@ -582,7 +619,7 @@ mod tests {
         root.delete_subkey_all(&path).unwrap();
     }
     fn item(name: &str, exe: &str) -> Item {
-        Item { kind: Kind::Run, name: name.into(), key: name.into(), command: exe.into(), exe: exe.into(), off_since: None, enabled: true, machine: false, sub: "Run", system: false }
+        Item { kind: Kind::Run, name: name.into(), maker: String::new(), key: name.into(), command: exe.into(), exe: exe.into(), off_since: None, enabled: true, machine: false, sub: "Run", system: false }
     }
     #[test]
     fn what_needs_care() {
@@ -590,6 +627,7 @@ mod tests {
         assert_eq!(item("ESET", "egui.exe").care(), Some(Care::Security));
         assert_eq!(item("AVG", r"C:\AVG\avgui.exe").care(), Some(Care::Security));
         assert_eq!(item("x", r"C:\Windows\System32\x.exe").care(), Some(Care::System));
+        assert_eq!(item("Sound", r"C:\Windows\System32\DriverStore\FileRepository\r.inf_amd64_1\RtkAudUService64.exe").care(), Some(Care::Driver));
         let mut s = item("RpcSs", "svchost");
         assert!(!s.essential());
         s.kind = Kind::Service;
@@ -636,8 +674,9 @@ mod tests {
         assert_eq!((resource("Plain"), resource(""), resource("@no such.dll,-1;Fallback")), (Some("Plain".into()), None, Some("Fallback".into())));
         assert_eq!(package_text("A.B_1_x64__c", "ms-resource:Name"), "@{A.B_1_x64__c?ms-resource://A.B/Resources/Name}");
         assert_eq!(package_text("A.B_1_x64__c", "Plain"), "Plain");
-        assert!(description(r"%SystemRoot%\explorer.exe").is_some());
-        assert_eq!((description(r"C:\Windows\System32\rundll32.exe"), description(r"C:\no such.exe")), (None, None));
+        let (name, maker) = about(r"%SystemRoot%\explorer.exe");
+        assert!(name.is_some() && maker.contains("Microsoft"));
+        assert_eq!((about(r"C:\Windows\System32\rundll32.exe"), about(r"C:\no such.exe")), Default::default());
     }
     #[test]
     fn refuses_what_is_not_listed() {
@@ -645,13 +684,17 @@ mod tests {
     }
     #[test]
     fn lists_this_pc() {
-        let (l, tasks) = list();
-        assert!(tasks);
+        let l = PARTS.map(|k| {
+            let t = std::time::Instant::now();
+            let l = list(k).unwrap();
+            println!("{k:?}: {:?}", t.elapsed());
+            l
+        }).concat();
         for k in [Kind::Run, Kind::Folder, Kind::Task, Kind::Service, Kind::Store] {
             println!("{k:?}: {}", l.iter().filter(|i| i.kind == k).count());
         }
         for i in l.iter().filter(|i| i.kind != Kind::Task) {
-            println!("  {:?} {} = {} on {}", i.kind, i.key, i.name, i.enabled);
+            println!("  {:?} {} = {} by {} on {} {:?}", i.kind, i.key, i.name, i.maker, i.enabled, i.care());
         }
         let bfe = l.iter().find(|i| i.key == "BFE").expect("the firewall engine is always automatic");
         assert!(bfe.name != "BFE" && !bfe.name.starts_with('@'), "{}", bfe.name);
@@ -674,7 +717,7 @@ $w=New-Object -ComObject WScript.Shell; $l=$w.CreateShortcut((Join-Path $env:APP
 schtasks /create /f /tn '\DhTest\T1' /tr 'notepad.exe' /sc onlogon | Out-Null
 sc.exe delete DhTestSvc | Out-Null; sc.exe create DhTestSvc binPath= 'C:\Windows\System32\svchost.exe -k none' start= delayed-auto | Out-Null
 'ready'"#));
-        let l = list().0;
+        let l = PARTS.map(|k| list(k).unwrap()).concat();
         let find = |n: &str| l.iter().find(|i| i.key.rsplit('\\').next() == Some(n)).unwrap_or_else(|| panic!("{n}"));
         let approved = |hive: &str, sub: &str, n: &str| format!(r"(gp '{hive}:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{sub}').'{n}'[0]");
         for (n, look, on, off) in [
@@ -690,7 +733,8 @@ sc.exe delete DhTestSvc | Out-Null; sc.exe create DhTestSvc binPath= 'C:\Windows
             println!("{n} {:?} exe {} -> {}", i.kind, i.exe, ask(&look));
             set(i.kind, i.machine, i.sub, &i.key, false).unwrap();
             assert_eq!(ask(&look), off, "{n}");
-            assert_eq!(undo(&history()[0]), Ok(true));
+            assert!(history()[0].of(i) && history()[0].from);
+            assert_eq!(set(i.kind, i.machine, i.sub, &i.key, true), Ok(true));
             assert_eq!(ask(&look), on, "{n}");
             assert_eq!(set(i.kind, i.machine, i.sub, &i.key, true), Ok(false), "{n}: already on");
         }
