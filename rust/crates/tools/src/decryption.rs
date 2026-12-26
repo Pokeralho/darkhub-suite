@@ -613,7 +613,7 @@ impl dh_core::Page for Page {
         self.follow(&ctx);
         ui::head(ui, t, |_| {});
         let was = self.part;
-        ui::tabs_with(ui, &mut self.part, &[(Part::Find, "Search", t.tx("Descobrir", "Find out")), (Part::Encode, "Code", t.t("dec.encode")), (Part::Cipher, "Lock", t.tx("Cifrar", "Encrypt")), (Part::Hash, "Fingerprint", "Hash")]);
+        ui::tabs_with(ui, &mut self.part, &[(Part::Find, "Search", t.tx("Descobrir", "Find out")), (Part::Encode, "Code", t.t("dec.encode")), (Part::Cipher, "Lock", t.tx("Criptografar", "Encrypt")), (Part::Hash, "Fingerprint", "Hash")]);
         if was != self.part {
             let mode = if self.part == Part::Cipher { self.cipher } else { self.encoding };
             self.go(self.part, mode, self.enc);

@@ -15,6 +15,21 @@ pub fn keep_com() {
     });
 }
 
+/// Before anything else. A program of the person can write variables that make others load its code, and DarkHub is
+/// administrator: it does not obey them, nor does what it starts, which inherits them from here.
+pub fn only_our_code() {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories};
+    for (k, _) in std::env::vars_os() {
+        let n = k.to_string_lossy().to_uppercase();
+        let loads = ["COR_", "CORECLR_", "WEBVIEW2_"].iter().any(|p| n.starts_with(p)) || ["GLUTIN_WGL_OPENGL_DLL", "DOTNET_STARTUP_HOOKS", "PERL5OPT", "PERL5LIB"].contains(&&*n);
+        if loads {
+            unsafe { std::env::remove_var(k) }; // no other thread exists yet
+        }
+    }
+    // libraries come from the program folder and System32, never from the current folder or PATH
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) };
+}
+
 /// Running as administrator? Always so in the installed app; a development build may not be.
 pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }

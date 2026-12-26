@@ -284,7 +284,7 @@ impl LatencyPage {
                 ui.add_enabled_ui(!c.game.is_empty(), |ui| ui::switch(ui, &mut c.auto, title).on_disabled_hover_text(t.tx("Escolha o jogo primeiro", "Choose the game first")));
             });
             if self.boot.is_some() || self.asking_boot.running() || self.setting_boot.running() {
-                let title = t.tx("Abrir com o Windows", "Open with Windows");
+                let title = t.tx("Iniciar com o Windows", "Start with Windows");
                 setting(ui, "Power", title, t.tx("Isto só funciona com o DarkHub aberto", "This only works with DarkHub open"), |ui| match &mut self.boot {
                     Some(on) if !self.setting_boot.running() => if ui::switch(ui, on, title).changed() && let Some((_, set)) = sys::AUTOSTART.get() {
                         let on = *on;
@@ -347,7 +347,7 @@ impl LatencyPage {
     fn one_by_one(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config, s: &State, other: bool) -> (Option<Order>, bool) {
         let (mut order, mut done) = (None, true);
         ui::set_here(ui.ctx(), ui::Here { icon: "Sliders", ..ui::here(ui.ctx()) });
-        let back = inner(ui, t.tx("Voltar ao Ultra Low Latency", "Back to Ultra Low Latency"), t.tx("Avançado", "Advanced"), t.tx("Escolha o que liga junto. Tudo volta ao que era quando você desliga.", "Choose what turns on with it. Everything goes back when you turn it off."), |ui| {
+        let back = inner(ui, t.tx("Voltar ao Ultra Low Latency", "Back to Ultra Low Latency"), t.tx("Avançado", "Advanced"), t.tx("Escolha o que liga junto. Os ajustes voltam ao que eram quando você desliga.", "Choose what turns on with it. The settings go back when you turn it off."), |ui| {
             if other && ui::go(ui, "Check", t.tx("Aplicar agora", "Apply now"), true).clicked() {
                 order = Some(Order::On);
             }

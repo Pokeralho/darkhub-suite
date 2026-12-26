@@ -2,6 +2,8 @@
 pub mod activity;
 pub mod chart;
 pub mod drive;
+pub mod eclipse;
+pub mod guide;
 pub mod history;
 pub mod i18n;
 pub mod icon;
@@ -10,6 +12,7 @@ pub mod links;
 pub mod motion;
 pub mod nav;
 pub mod parts;
+pub mod autostart;
 pub mod proc;
 pub mod sensors;
 pub mod settings;
@@ -18,6 +21,7 @@ pub mod theme;
 pub mod ui;
 pub mod user;
 pub mod web;
+pub mod window;
 pub mod work;
 
 /// What a page can reach.

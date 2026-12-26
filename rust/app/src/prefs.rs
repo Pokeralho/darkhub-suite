@@ -26,9 +26,6 @@ impl App {
             if ui::act(ui, "FolderOpen", self.t.tx("Pasta de dados", "Data folder"), true).on_hover_text(settings::data_dir().display().to_string()).clicked() {
                 dh_core::sys::open_path(&settings::data_dir());
             }
-            if ui::act(ui, "ExternalLink", "GitHub", true).clicked() {
-                dh_core::sys::open_url("https://github.com/Pokeralho/darkhub-suite");
-            }
         });
         self.update_notice(ui);
         if let Some((ok, s)) = &self.notice {
@@ -51,6 +48,7 @@ impl App {
                     ui::spinner(ui);
                 }
             });
+            ui.horizontal_wrapped(ui::links);
         });
         self.records(ui);
         if self.settings != before {

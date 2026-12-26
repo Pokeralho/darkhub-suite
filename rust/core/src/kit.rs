@@ -199,7 +199,13 @@ pub fn page(ui: &mut Ui, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) 
             ui.vertical(|ui| {
                 ui.set_width(wide);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(title).font(theme::display(23.0)).color(P.strong));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).font(theme::display(23.0)).color(P.strong));
+                    let what = words(ui.ctx()).tx("O que esta página faz", "What this page does");
+                    if crate::guide::find(h.id).is_some() && crate::ui::icon_button(ui, "HelpCircle", what).clicked() {
+                        nav::call("guide", h.id);
+                    }
+                });
                 if !sub.is_empty() {
                     ui.add(egui::Label::new(RichText::new(sub).size(12.5).color(P.muted)).wrap());
                 }
@@ -876,6 +882,16 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
         }
     }
     r
+}
+
+/// Where people find DarkHub. They open in the browser of the person, and only with a click.
+pub const LINKS: [(&str, &str, &str); 4] = [("Discord", "Discord", "https://discord.gg/darkhub"), ("Globe", "darkhub.ink", "https://darkhub.ink/"), ("Moon", "DarkOS", "https://darkos.darkhub.ink/"), ("Github", "GitHub", "https://github.com/Pokeralho/darkhub-suite")];
+pub fn links(ui: &mut Ui) {
+    for (icon, name, url) in LINKS {
+        if act(ui, icon, name, true).on_hover_text(url).clicked() {
+            crate::sys::open_url(url);
+        }
+    }
 }
 
 /// A link to more: a word and an arrow that moves a little under the mouse.

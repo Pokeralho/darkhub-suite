@@ -56,6 +56,7 @@ pub static SECTIONS: &[Section] = &[
     Section { id: "overview", icon: "Home", items: &[
         i("home", "nav.home", "Home", ""),
         i("dashboard", "nav.dashboard", "Gauge", "resumo status saude health summary"),
+        i("guide", "nav.guide", "Grimoire", "ajuda como usar funcoes manual tutorial help how to functions"),
         i("presets", "nav.presets", "Puzzle", "extensoes plugins tema extensions"),
     ] },
     Section { id: "gaming", icon: "Gamepad2", items: &[
@@ -157,6 +158,7 @@ pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
     match id {
         "home" => t.tx("Tudo do seu PC, em um lugar só", "Everything about your PC, in one place"),
         "dashboard" => t.tx("Saúde do PC, lixo, segurança e ações rápidas", "PC health, junk, security and quick actions"),
+        "guide" => t.tx("O que cada ferramenta faz, função por função", "What each tool does, function by function"),
         "presets" => t.tx("Perfis prontos e extensões", "Ready profiles and extensions"),
         "library" => t.tx("Seus jogos de todas as lojas, com capas", "Your games from every store, with covers"),
         "overlay" => t.tx("FPS, temperaturas e uso por cima do jogo", "FPS, temperatures and usage over the game"),

@@ -311,7 +311,7 @@ fn ahead(tasks: &BTreeMap<String, Plan>, now: i64) -> [Vec<(i64, &'static str)>;
 fn summary(t: &I18n, e: &Entry) -> String {
     if !e.ok {
         if let Some(n) = e.error.strip_prefix("none-updated:") {
-            return t.tx("Nenhuma das {n} atualizações foi instalada. Em PowerShell e ferramentas, atualize uma por vez para ver o motivo.", "None of the {n} updates was installed. In PowerShell and tools, update one at a time to see why.").replace("{n}", n);
+            return t.tx("Nenhuma das {n} atualizações foi instalada. Em PowerShell, atualize uma por vez para ver o motivo.", "None of the {n} updates was installed. In PowerShell, update one at a time to see why.").replace("{n}", n);
         }
         if e.error == "busy" {
             return t.tx("Outra limpeza estava rodando.", "Another cleaning was running.").into();
@@ -574,10 +574,10 @@ impl Page {
                 return;
             }
             let mut on = false;
-            if ui::switch(ui, &mut on, t.tx("Abrir com o Windows", "Start with Windows")).changed() {
+            if ui::switch(ui, &mut on, t.tx("Iniciar com o Windows", "Start with Windows")).changed() {
                 self.set_auto.start(ui.ctx(), || sys::AUTOSTART.get().map_or(Ok(()), |a| a.1(true)));
             }
-            ui.label(RichText::new(t.tx("Abrir com o Windows", "Start with Windows")).size(12.5).color(P.soft));
+            ui.label(RichText::new(t.tx("Iniciar com o Windows", "Start with Windows")).size(12.5).color(P.soft));
         }));
     }
 }

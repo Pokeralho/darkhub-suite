@@ -840,7 +840,7 @@ impl Page {
             }
             // the empty page has these two as its own buttons
             if reading || !s.games.is_empty() {
-                let r = ui::act(ui, "Plus", t.tx("Adicionar jogo", "Add game"), idle).on_disabled_hover_text(wait);
+                let r = ui::act(ui, "Plus", t.tx("Adicionar jogo", "Add a game"), idle).on_disabled_hover_text(wait);
                 egui::Popup::menu(&r).show(|ui| {
                     if ui::act(ui, "Gamepad2", t.tx("Programa do jogo (.exe)", "Program of the game (.exe)"), true).clicked() {
                         add = 1;

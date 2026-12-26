@@ -432,6 +432,8 @@ impl Page {
         let mut ask = None;
         let art = ui.interact(inner.expand2(vec2(28.0, 20.0)), Id::unique("library-art"), Sense::click());
         art.widget_info(|| WidgetInfo::labeled(Role::Button, true, fill(t.tx("Detalhes de {n}", "Details of {n}"), &[("n", &g.name)])));
+        let h = motion::on(ui.ctx(), art.id, art.hovered(), motion::FAST);
+        ui.painter().rect_filled(art.rect, 0.0, P.strong.gamma_multiply(0.04 * h));
         if art.clicked() {
             ask = Some(Do::Open(g.id.clone()));
         }

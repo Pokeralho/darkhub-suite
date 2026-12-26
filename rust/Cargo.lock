@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "darkhub"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1448,6 +1448,21 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "windows 0.58.0",
+]
+
+[[package]]
+name = "darkhub_setup"
+version = "1.0.0-alpha.3"
+dependencies = [
+ "dh_core",
+ "eframe",
+ "egui_extras",
+ "image",
+ "raw-window-handle",
+ "sha2 0.10.9",
+ "windows 0.62.2",
+ "winreg",
+ "winresource",
 ]
 
 [[package]]
@@ -1588,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "dh_core"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -1608,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "dh_games"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1632,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "dh_hardware"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1654,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "dh_media"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -1690,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "dh_network"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1729,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "dh_optimizer"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "darkhub_sysops",
  "dh_core",
@@ -1748,7 +1763,7 @@ dependencies = [
 
 [[package]]
 name = "dh_system"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1770,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tools"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",

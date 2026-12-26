@@ -326,7 +326,7 @@ impl Ssh {
                 if tunnels > 0 {
                     text += &format!("{}{}", if text.is_empty() { "" } else { "\n" }, t.tx("Os túneis que usam este servidor também são apagados: {n}.", "The tunnels that use this server are deleted too: {n}.").replace("{n}", &tunnels.to_string()));
                 }
-                self.ask(t.tx("Apagar o servidor \"{n}\"? Os túneis dele também são apagados.", "Delete the server \"{n}\"? Its tunnels are deleted too.").replace("{n}", &h.label), &text, t.t("ssh.delete"), move |me| {
+                self.ask(t.tx("Apagar o servidor \"{n}\"?", "Delete the server \"{n}\"?").replace("{n}", &h.label), &text, t.t("ssh.delete"), move |me| {
                     let its: Vec<String> = me.env().vault().tunnels.iter().filter(|t| t.host_id == h.id).map(|t| t.id.clone()).collect();
                     me.change(move |v| { v.drop_host(&h.id); Ok(()) }, move |me, ok| if ok { its.iter().for_each(|t| _ = me.tunnels.remove(t)) });
                 });

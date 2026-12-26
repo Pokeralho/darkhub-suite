@@ -4,7 +4,7 @@ use dh_core::i18n::I18n;
 use dh_core::nav::Note;
 use dh_core::sensors::{Snapshot, State};
 use dh_core::theme::{self, P};
-use dh_core::{Cx, motion, nav, parts, ui};
+use dh_core::{Cx, eclipse, motion, nav, parts, ui};
 use eframe::egui::{self, Align, Color32, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use std::path::PathBuf;
 
@@ -18,20 +18,11 @@ fn eye(ui: &Ui, id: Id, card: Rect, c: Pos2, value: Option<f32>, alarm: f32, lab
     let goal = value.unwrap_or(0.0).clamp(0.0, 100.0);
     // the first time it opens from nothing to the value; memory wobbles all the time and must not keep the graphics card drawing
     let open = motion::grow(ctx, id.with("arrive"), motion::SLOW);
-    let turn = std::f32::consts::TAU * ui::calm(ui, id.with("turn"), goal / 100.0) * open;
+    let turn = ui::calm(ui, id.with("turn"), goal / 100.0) * open;
     let woke = motion::on(ctx, id.with("woke"), value.is_some_and(|v| v >= alarm), motion::SLOW);
-    let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(card));
     let edge = |v: f32| (v / 34.0).clamp(0.0, 1.0);
     let light = |q: Pos2| ((q.x - card.left() - card.width() * 0.30) / (card.width() * 0.42)).clamp(0.0, 1.0).powi(2) * edge(card.right() - q.x) * edge(q.y - card.top()) * edge(card.bottom() - q.y);
-    let ink = P.corona.gamma_multiply(0.34).lerp_to_gamma(P.iris.gamma_multiply(0.92), woke);
-    ui::glow(ui, card, c, 330.0, P.corona.lerp_to_gamma(P.iris, woke), 0.10 + 0.08 * woke);
-    ui::engraving(&p, c, PUPIL + 14.0, PUPIL + (54.0 + 150.0 * open), 250, ink, light);
-    p.circle_filled(c, PUPIL + 9.0, P.bg);
-    let ring = P.corona;
-    ui::crescent(&p, c, PUPIL + 6.0, 7.5, turn + std::f32::consts::FRAC_PI_2, ring);
-    let bead = c + (PUPIL + 4.0) * Vec2::angled(turn - std::f32::consts::FRAC_PI_2);
-    p.circle_filled(bead, 9.5, P.bg);
-    p.circle_filled(bead, 6.0, ring.lerp_to_gamma(P.iris, woke));
+    let p = eclipse::eye(ui, card, c, &eclipse::Eye { pupil: PUPIL, turn, open, woke }, light);
     for (y, text, font, color) in [(-27.0, label.to_string(), FontId::proportional(11.0), P.soft), (-1.0, value.map_or("--".into(), |v| format!("{v:.0}%")), theme::display(34.0), P.strong), (25.0, detail.to_string(), theme::mono(10.0), P.soft)] {
         p.text(c + vec2(0.0, y), egui::Align2::CENTER_CENTER, text, font, color);
     }

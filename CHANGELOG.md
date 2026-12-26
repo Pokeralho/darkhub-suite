@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.3] - 2026-12-26
+
+Test version of the native edition. The Electron edition does not offer it as an update.
+
+### Added
+- **An installer of its own**, drawn like DarkHub: the ring fills with the real progress while cards show what each tool
+  does, it waits when DarkHub is in the middle of some work, and it says why when it cannot install.
+- The installer offers **Start with Windows**, already on, and links to Discord, darkhub.ink, DarkOS and GitHub. The links
+  are also in the first opening and in Settings.
+- **First opening** that continues the picture of the installer, in the same place of the screen, and leads to the Guide.
+- **Guide**: every tool and function explained (what it is for, when to use it, what it changes on the PC), with search and
+  a click that opens the place. The question mark beside the title of each page opens its part.
+
+### Changed
+- The same thing has the same name on every page (Security, Encrypt, Open the folder, Start with Windows, Catalogue).
+- Library: the big picture of the game in front answers to the mouse, as everything else that opens something.
+
 ## [1.0.0-alpha.2] - 2026-12-26
 
 Test version of the native edition. The Electron edition does not offer it as an update.

@@ -666,7 +666,7 @@ impl OptimizerPage {
                     let fill = |key: String| x.data.iter().fold(t.t(&key).to_string(), |s, (k, v)| s.replace(&format!("{{{k}}}"), v));
                     // the places as this menu calls them
                     let fix = match x.id {
-                        "darkhubBlocklist" => t.tx("Em Segurança, desfaça o \"Bloqueio de IPs no Firewall do Windows\" e tente de novo.", "In Security, undo \"IP blocking in Windows Firewall\" and try again.").into(),
+                        "darkhubBlocklist" => t.tx("Em Segurança, desfaça os \"Endereços de ataque\" e tente de novo.", "In Security, undo \"Attack addresses\" and try again.").into(),
                         "space" => t.tx("Libere espaço em Limpeza, ou veja em Mapa de disco o que ocupa mais.", "Free some space in Cleaner, or see in Disk map what takes up the most.").into(),
                         _ => fill(format!("wudiag.{}.fix", x.id)),
                     };

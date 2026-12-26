@@ -612,7 +612,7 @@ fn why(t: &I18n, e: &str) -> String {
         "no-video" => t.tx("Este arquivo não tem vídeo.", "This file has no video.").into(),
         "no-audio" => t.tx("Este arquivo não tem som.", "This file has no sound.").into(),
         "too-long" => t.tx("O vídeo é longo demais para esse tamanho. Aumente o limite ou corte o vídeo.", "The video is too long for this size. Raise the limit or cut the video.").into(),
-        "no-text" => t.tx("Este PDF só tem imagens. Converta para PNG e use o OCR de imagem.", "This PDF has only pictures. Convert it to PNG and use the image OCR.").into(),
+        "no-text" => t.tx("Este PDF só tem imagens. Converta para PNG e use o Texto de imagem.", "This PDF has only pictures. Convert it to PNG and use Text from pictures.").into(),
         "password" => t.tx("Este PDF pede senha.", "This PDF asks for a password.").into(),
         "office-missing" | "LibreOffice?" => t.t("conv.engine.loMissing").into(),
         "office" => t.tx("O LibreOffice não conseguiu abrir ou salvar este arquivo.", "LibreOffice could not open or save this file.").into(),

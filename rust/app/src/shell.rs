@@ -1,13 +1,13 @@
 //! One window at a time, notification area icon, start with Windows, crash log.
 use dh_core::i18n::I18n;
-use dh_core::proc;
+use dh_core::{autostart, proc, window};
 use eframe::egui;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, RECT, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, GetWindowPlacement, IsIconic, IsWindowVisible, IDRETRY, IsZoomed, MB_ICONINFORMATION, MB_ICONWARNING, MB_RETRYCANCEL, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MB_SETFOREGROUND, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMINIMIZED, SetForegroundWindow, SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, IsIconic, IsWindowVisible, IDRETRY, MB_ICONINFORMATION, MB_ICONWARNING, MB_RETRYCANCEL, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MB_SETFOREGROUND, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
 use windows::core::{HSTRING, w};
 
 // a development build lives beside the installed copy instead of calling its window
@@ -64,21 +64,6 @@ pub fn call_open(link: Option<&str>) -> bool {
         let _ = CloseHandle(e);
         ok
     }
-}
-
-/// Before anything else. A program of the person can write variables that make others load its code, and DarkHub is
-/// administrator: it does not obey them, nor does what it starts, which inherits them from here.
-pub fn only_our_code() {
-    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories};
-    for (k, _) in std::env::vars_os() {
-        let n = k.to_string_lossy().to_uppercase();
-        let loads = ["COR_", "CORECLR_", "WEBVIEW2_"].iter().any(|p| n.starts_with(p)) || ["GLUTIN_WGL_OPENGL_DLL", "DOTNET_STARTUP_HOOKS", "PERL5OPT", "PERL5LIB"].contains(&&*n);
-        if loads {
-            unsafe { std::env::remove_var(k) }; // no other thread exists yet
-        }
-    }
-    // libraries come from the program folder and System32, never from the current folder or PATH
-    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) };
 }
 
 /// Added by `elevate`: this copy was already asked for as administrator.
@@ -177,70 +162,16 @@ impl Window {
     pub fn visible(self) -> bool {
         unsafe { IsWindowVisible(HWND(self.0 as *mut _)).as_bool() }
     }
-    /// Where it is when not maximised, and whether it is.
     pub fn place(self) -> Option<([i32; 4], bool)> {
-        let h = HWND(self.0 as *mut _);
-        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        unsafe { GetWindowPlacement(h, &mut p) }.ok()?;
-        let r = p.rcNormalPosition;
-        // a minimised window remembers if it comes back maximised
-        let max = unsafe { IsZoomed(h) }.as_bool() || p.showCmd == SW_SHOWMINIMIZED.0 as u32 && p.flags.contains(WPF_RESTORETOMAXIMIZED);
-        Some(([r.left, r.top, r.right, r.bottom], max))
+        window::place(self.0)
     }
-    /// Before it shows. All of it is on a screen: the one it was on may be gone, or be smaller now.
-    pub fn put(self, [left, top, right, bottom]: [i32; 4]) -> bool {
-        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
-        use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-        // eframe makes the window again smaller than this; a file edited by hand must not give one that cannot be found
-        if right.saturating_sub(left) < 400 || bottom.saturating_sub(top) < 300 {
-            return false;
-        }
-        let h = HWND(self.0 as *mut _);
-        let mut r = RECT { left, top, right, bottom };
-        unsafe {
-            let m = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
-            let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if GetMonitorInfoW(m, &mut i).as_bool() {
-                // a placement counts from the corner of what is free on the screen
-                let (all, free) = (i.rcMonitor, i.rcWork);
-                r = inside(r, RECT { left: all.left, top: all.top, right: all.left + free.right - free.left, bottom: all.top + free.bottom - free.top });
-            }
-            // when the window goes to a screen of another scale, winit multiplies its size by the difference
-            let (mut x, mut y) = (0, 0);
-            if GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x > 0 {
-                let here = GetDpiForWindow(h) as i32;
-                r.right = r.left + (r.right - r.left) * here / x as i32;
-                r.bottom = r.top + (r.bottom - r.top) * here / x as i32;
-            }
-        }
-        let p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, showCmd: SW_HIDE.0 as u32, rcNormalPosition: r, ..Default::default() };
-        unsafe { SetWindowPlacement(h, &p) }.is_ok()
+    pub fn put(self, at: [i32; 4]) -> bool {
+        window::put(self.0, at)
     }
     pub fn hide(self) {
         unsafe {
             let _ = ShowWindow(HWND(self.0 as *mut _), SW_HIDE);
         }
-    }
-}
-
-/// The same rectangle, moved and cut to be all on `room`.
-fn inside(r: RECT, room: RECT) -> RECT {
-    let (w, h) = ((r.right - r.left).min(room.right - room.left), (r.bottom - r.top).min(room.bottom - room.top));
-    let (left, top) = (r.left.clamp(room.left, room.right - w), r.top.clamp(room.top, room.bottom - h));
-    RECT { left, top, right: left + w, bottom: top + h }
-}
-
-/// On a small screen the window starts between the top and the taskbar, which would cover the end of the menu.
-pub fn fit(ctx: &egui::Context) {
-    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
-    let (mut r, want) = (RECT::default(), egui::Vec2::from(crate::SIZE));
-    let Some(px) = ctx.native_pixels_per_point().filter(|_| unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut r).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok()) else { return };
-    let room = egui::vec2((r.right - r.left) as f32, (r.bottom - r.top) as f32) / px;
-    if want.x > room.x || want.y > room.y {
-        let size = want.min(room);
-        let at = egui::pos2(r.left as f32, r.top as f32) / px + (room - size) / 2.0;
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
     }
 }
 
@@ -469,114 +400,12 @@ pub fn tray(ctx: &egui::Context, w: Window, t: &I18n, hidden: bool) -> Option<Tr
     Some(tray)
 }
 
-const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// What the Task Manager writes when the user turns a program off there.
-const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const VALUE: &str = "DarkHub Native";
-/// One for each account of the PC: `DarkHub Autostart S-1-5-21-...`. The installer removes the ones that begin like this.
-/// The first alpha had a single one, with only these words.
-const TASK: &str = "DarkHub Autostart";
-fn my_task() -> Option<String> {
-    Some(format!("{TASK} {}", dh_core::user::me()?))
-}
-/// Where Windows keeps a task, in lowercase. Asking the Task Scheduler for the same takes a good part of a second.
-fn task(name: &str) -> Option<String> {
-    let file = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\Tasks").join(name);
-    let b = std::fs::read(file).ok()?;
-    Some(String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).to_lowercase())
-}
-/// The task of the first alpha, when it is of this account. Windows writes who it is by number or by name.
-fn old_task() -> Option<String> {
-    let var = |n| std::env::var(n).unwrap_or_default();
-    let who = [dh_core::user::me()?, format!(r"{}\{}", var("USERDOMAIN"), var("USERNAME"))];
-    task(TASK).filter(|x| is_of(x, &who))
-}
-fn is_of(task: &str, who: &[String]) -> bool {
-    who.iter().any(|w| task.contains(&format!("<userid>{}</userid>", w.to_lowercase())))
-}
-fn is_on(task: &str) -> bool {
-    !task.contains("<enabled>false</enabled>")
-}
-
-fn run_line() -> std::io::Result<String> {
-    Ok(format!("\"{}\" --tray", std::env::current_exe()?.display()))
-}
-fn schtasks() -> std::process::Command {
-    proc::hidden(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\schtasks.exe"))
-}
-/// The first byte is even when on, and there is nothing when the user never touched it.
-fn approved(bytes: Option<&[u8]>) -> bool {
-    bytes.and_then(|b| b.first()).is_none_or(|b| b % 2 == 0)
-}
-/// In the list of the user, and not turned off in Windows.
-fn in_run_list() -> bool {
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    hkcu.open_subkey(RUN).and_then(|k| k.get_value::<String, _>(VALUE)).is_ok_and(|v| run_line().is_ok_and(|l| l == v))
-        && approved(hkcu.open_subkey(APPROVED).and_then(|k| k.get_raw_value(VALUE)).ok().as_ref().map(|v| &*v.bytes))
-}
-/// The task that opens it as administrator with no question.
-fn in_tasks() -> bool {
-    [my_task().and_then(|n| task(&n)), old_task()].iter().flatten().any(|x| is_on(x))
-}
 /// None: DarkHub runs as another account, whose list is not the one of who is at the PC.
 pub fn autostart() -> Option<bool> {
-    dh_core::user::is_at_desktop().then(|| in_run_list() || in_tasks())
-}
-/// From the list of the user, where Windows would ask at every start of the PC, to the task that does not ask.
-/// The installer and the previous versions write the list.
-pub fn move_autostart() {
-    std::thread::spawn(|| {
-        if may_start_as_admin() && (in_run_list() || old_task().is_some_and(|x| is_on(&x)) || other_copy_in_tasks()) {
-            let _ = set_autostart(true); // the page of settings says how it is
-        }
-    });
-}
-/// The task is on and opens a copy that is not this one: the program moved to another folder.
-fn other_copy_in_tasks() -> bool {
-    let (Some(x), Ok(exe)) = (my_task().and_then(|n| task(&n)), std::env::current_exe()) else { return false };
-    is_on(&x) && !x.contains(&format!("<command>{}</command>", exe.display().to_string().to_lowercase()))
-}
-/// Only a program that nobody but administrators can replace may start as administrator with no question.
-fn may_start_as_admin() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    // the folder may come in any case from a shortcut or a link
-    let low = |p: &std::path::Path| std::path::PathBuf::from(p.to_string_lossy().to_lowercase());
-    dh_core::sys::elevated() && std::env::var_os("ProgramFiles").is_some_and(|p| low(&exe).starts_with(low(p.as_ref())))
+    autostart::is_on(&std::env::current_exe().ok()?)
 }
 pub fn set_autostart(on: bool) -> Result<(), String> {
-    let e = |e: std::io::Error| e.to_string();
-    let limit = std::time::Duration::from_secs(60);
-    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    let run = hkcu.create_subkey(RUN).map_err(e)?.0;
-    let name = my_task().ok_or("SID")?;
-    let forget = |name: &str| {
-        let mut c = schtasks();
-        c.args(["/Delete", "/F", "/TN", name]);
-        proc::output(c, limit)
-    };
-    if on && may_start_as_admin() {
-        // the defaults of a task would stop it on battery and after three days, and give it a low priority
-        let exe = std::env::current_exe().map_err(e)?.display().to_string();
-        proc::ps(&format!("$ErrorActionPreference='Stop';$u=[Security.Principal.WindowsIdentity]::GetCurrent().Name;Register-ScheduledTask -Force -TaskName {} -Action (New-ScheduledTaskAction -Execute {} -Argument '--tray') -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4)|Out-Null", proc::ps_quote(&name), proc::ps_quote(&exe)), limit)?;
-    } else if task(&name).is_some() {
-        forget(&name)?;
-    }
-    if old_task().is_some() {
-        forget(TASK)?;
-    }
-    if !(on && may_start_as_admin()) {
-        if on {
-            run.set_value(VALUE, &run_line().map_err(e)?).map_err(e)?;
-            if let Ok(k) = hkcu.open_subkey_with_flags(APPROVED, winreg::enums::KEY_SET_VALUE) {
-                let _ = k.delete_value(VALUE); // not there: never turned off
-            }
-            return Ok(());
-        }
-    }
-    match run.delete_value(VALUE) {
-        Err(x) if x.kind() != std::io::ErrorKind::NotFound => Err(e(x)),
-        _ => Ok(()),
-    }
+    autostart::set(&std::env::current_exe().map_err(|e| e.to_string())?, on)
 }
 
 /// Electron's `config.json`, on the first start of this edition.
@@ -622,12 +451,6 @@ pub fn log_crashes() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn whose_task_it_is() {
-        let who = ["S-1-5-21-9-8-7-1000".to_string(), r"PC\Ana".into()];
-        assert!(super::is_of("<principal><userid>s-1-5-21-9-8-7-1000</userid>", &who) && super::is_of(r"<userid>pc\ana</userid>", &who));
-        assert!(!super::is_of(r"<userid>pc\anabel</userid>", &who) && !super::is_of("<userid>s-1-5-21-9-8-7-10001</userid>", &who));
-    }
-    #[test]
     fn the_last_language_of_the_electron_edition() {
         let d = std::env::temp_dir().join(format!("dh-lang-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -635,19 +458,6 @@ mod tests {
         std::fs::write(d.join("000005.log"), b"nothing here").unwrap();
         assert_eq!(super::old_language(&d).as_deref(), Some("en-US"));
         std::fs::remove_dir_all(d).unwrap();
-    }
-    #[test]
-    fn the_window_comes_back_all_on_a_screen() {
-        let r = |left, top, right, bottom| windows::Win32::Foundation::RECT { left, top, right, bottom };
-        let room = r(0, 0, 1920, 1032);
-        for (was, is) in [(r(100, 50, 1100, 750), r(100, 50, 1100, 750)), (r(200, 100, 2249, 1330), room), (r(1500, 900, 2500, 1600), r(920, 332, 1920, 1032)), (r(-500, -90, 500, 610), r(0, 0, 1000, 700))] {
-            assert_eq!(super::inside(was, room), is);
-        }
-    }
-    #[test]
-    fn turned_off_in_the_task_manager() {
-        assert!(super::approved(None) && super::approved(Some(&[])) && super::approved(Some(&[2, 0, 0])) && super::approved(Some(&[6])));
-        assert!(!super::approved(Some(&[3, 0, 0, 0, 1])) && !super::approved(Some(&[7])));
     }
     #[test]
     fn only_package_links_are_understood() {
