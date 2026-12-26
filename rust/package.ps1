@@ -7,7 +7,7 @@ $root = Split-Path $PSScriptRoot
 if (-not $Vendor) { $Vendor = Join-Path $root 'vendor' }
 Push-Location $PSScriptRoot
 try {
-  cargo build --release -p darkhub --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
+  cargo build --release -p darkhub -p darkhub_setup --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
   if ($LASTEXITCODE) { throw 'cargo build failed' }
   $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\w.-]+)"').Groups[1].Value
   $stage = Join-Path $PSScriptRoot 'dist\DarkHub'
@@ -35,15 +35,27 @@ try {
   $omp = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\*OpenMP\vcomp140.dll", "$env:ProgramFiles\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\x64\*OpenMP\vcomp140.dll" -ErrorAction SilentlyContinue | Select-Object -Last 1
   if (-not $omp) { throw 'vcomp140.dll not found: install the C++ build tools of Visual Studio' }
   Copy-Item $omp (Join-Path $res 'imagetools')
-  $mb = (Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
-  '{0}: {1:N0} MB' -f $stage, $mb
+  $bytes = (Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum
+  '{0}: {1:N0} MB' -f $stage, ($bytes / 1MB)
   if ($NoInstaller) { return }
   $nsis = Get-ChildItem "$env:LOCALAPPDATA\electron-builder\Cache" -Recurse -Filter makensis.exe -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'Bin' } | Select-Object -First 1
   if (-not $nsis) { throw 'makensis not found: run "npx electron-builder --win nsis" once, it downloads it' }
   $env:NSISDIR = Split-Path $nsis.DirectoryName
   $out = Join-Path $PSScriptRoot "dist\DarkHub-Setup-$version.exe"
-  & $nsis.FullName /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DSTAGE=$stage" "/DOUT=$out" installer.nsi
+  $inner = Join-Path $PSScriptRoot 'dist\engine.exe'
+  & $nsis.FullName /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DSTAGE=$stage" "/DOUT=$inner" installer.nsi
   if ($LASTEXITCODE) { throw 'makensis failed' }
+  # the window (setup\) with that setup at its end; setup\src\engine.rs reads these last bytes
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $to = [IO.File]::Create($out)
+  try {
+    foreach ($f in 'target\release\DarkHub-Setup.exe', $inner) {
+      $from = [IO.File]::OpenRead((Resolve-Path $f))
+      try { $from.CopyTo($to); $from.Position = 0; $digest = $sha.ComputeHash($from); $size = $from.Length } finally { $from.Dispose() }
+    }
+    foreach ($b in [Text.Encoding]::ASCII.GetBytes('DHSETUP1'), [BitConverter]::GetBytes([uint64]$size), [BitConverter]::GetBytes([uint64]$bytes), $digest) { $to.Write($b, 0, $b.Length) }
+  } finally { $to.Dispose(); $sha.Dispose() }
+  Remove-Item $inner
   # what the updater of the Electron edition and install.ps1 read from the release: these files go together
   $name = Split-Path $out -Leaf
   $sha = [Security.Cryptography.SHA512]::Create()

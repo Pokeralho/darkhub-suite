@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-26T12:00:12. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2026-12-26T15:22:58. NAO edite a mao: rode `npm run map`. -->
 
 # Indice de simbolos (arquivo -> funcoes com linha)
 
@@ -2510,35 +2510,47 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/app/src/app.rs`
 
-`net`:31, `draw_in_net`:40, `show`:57, `start`:60, `hidden`:63, `open_tab`:66, `badge`:69, `background`:72, `set_background`:75, `close`:78, `widget`:81, `pages`:86, `show_page`:107, `draw_page`:117, `hue`:143, `ask_to_leave`:274, `page_hidden`:294, `open`:300, `keep_place`:331, `save_settings`:338, `pin`:345, `tools`:355, `title_bar`:375, `rail`:408, `folded`:461, `column`:466, `tool`:581, `update_notice`:593, `home_notices`:635, `known`:655, `lit`:660, `ring`:665, `icon_button`:671, `narrow`:682, `aside`:687, `rail_item`:694, `menu_item`:725, `scroll_keys`:779, `resize_border`:796, `on_exit`:825, `raw_input_hook`:869, `logic`:880, `ui`:919, `take_shot`:1064, `follow_focus`:1082, `a_page_that_fails_stops_alone_until_the_person_asks`:1103, `show`:1106, `badge`:1111, `the_keyboard_never_works_on_what_is_out_of_sight`:1136, `harness`:1172, `wait`:1189, `every_page_draws_in_both_languages`:1201, `what_can_be_clicked_answers_to_the_mouse`:1215, `the_template_has_every_text`:1250, `rust`:1252, `every_menu_item_has_a_page`:1300, `cleaner_simulates_and_asks_before_deleting`:1308, `youtube_refuses_a_bad_link_without_the_network`:1321
+`net`:31, `draw_in_net`:40, `show`:57, `start`:60, `hidden`:63, `open_tab`:66, `badge`:69, `background`:72, `set_background`:75, `close`:78, `widget`:81, `pages`:86, `show_page`:108, `draw_page`:118, `hue`:144, `ask_to_leave`:289, `page_hidden`:309, `open`:315, `keep_place`:346, `save_settings`:353, `pin`:360, `tools`:370, `title_bar`:390, `rail`:401, `folded`:454, `column`:459, `tool`:574, `update_notice`:586, `home_notices`:628, `known`:648, `lit`:653, `ring`:658, `icon_button`:664, `narrow`:675, `aside`:680, `rail_item`:687, `menu_item`:718, `scroll_keys`:772, `resize_border`:789, `on_exit`:818, `raw_input_hook`:862, `logic`:873, `ui`:912, `take_shot`:1080, `follow_focus`:1098, `a_page_that_fails_stops_alone_until_the_person_asks`:1119, `show`:1122, `badge`:1127, `the_keyboard_never_works_on_what_is_out_of_sight`:1152, `harness`:1188, `wait`:1205, `every_page_draws_in_both_languages`:1217, `what_can_be_clicked_answers_to_the_mouse`:1231, `the_template_has_every_text`:1266, `rust`:1268, `every_menu_item_has_a_page`:1316, `cleaner_simulates_and_asks_before_deleting`:1324, `youtube_refuses_a_bad_link_without_the_network`:1337
 
 ## `rust/app/src/film.rs`
 
 `trace`:36, `report`:47, `from_env`:69, `live`:74, `input`:78, `frame`:131
 
+## `rust/app/src/guide_page.rs`
+
+`face`:17, `fits`:25, `open_tab`:31, `show`:37, `tiles`:71, `found`:82, `tool`:108, `facts`:146, `show_cards`:180
+
 ## `rust/app/src/home.rs`
 
-`eye`:13, `notes`:41, `asks`:60, `quick`:83, `hero`:111, `live`:166, `hub_card`:176, `show`:212, `takes`:242, `files`:259, `section`:294, `a_file_goes_only_to_tools_that_exist_and_take_it`:340, `a_full_drive_asks_for_the_user`:347
+`eye`:13, `notes`:32, `asks`:51, `quick`:74, `hero`:102, `live`:157, `hub_card`:167, `show`:203, `takes`:233, `files`:250, `section`:285, `a_file_goes_only_to_tools_that_exist_and_take_it`:331, `a_full_drive_asks_for_the_user`:338
 
 ## `rust/app/src/main.rs`
 
-`main`:12
+`main`:15
 
 ## `rust/app/src/prefs.rs`
 
-`group`:13, `settings_page`:23, `tray_texts`:62, `background`:69, `records`:86, `opening`:110, `language`:140
+`group`:13, `settings_page`:23, `tray_texts`:60, `background`:67, `records`:84, `opening`:108, `language`:138
 
 ## `rust/app/src/shell.rs`
 
-`first_copy`:25, `closing`:49, `call_open`:56, `only_our_code`:71, `no_admin`:87, `say`:91, `elevate`:97, `wait_for_taskbar`:119, `link_file`:134, `take_link`:138, `package`:144, `is_package`:150, `of`:160, `handle`:167, `show`:170, `visible`:177, `place`:181, `put`:191, `hide`:219, `inside`:227, `fit`:234, `drop_again`:249, `dropped`:253, `path`:257, `bytes`:260, `listen`:271, `on`:276, `slow_log`:321, `watch_stops`:326, `slow_close`:347, `end_now`:354, `add_line`:359, `there`:378, `overlay`:382, `texts`:387, `show_event`:396, `tray`:410, `my_task`:479, `task`:483, `old_task`:489, `is_of`:494, `is_on`:497, `run_line`:501, `schtasks`:504, `approved`:508, `in_run_list`:512, `in_tasks`:518, `autostart`:522, `move_autostart`:527, `other_copy_in_tasks`:535, `may_start_as_admin`:540, `set_autostart`:546, `old_settings`:583, `old_language`:594, `crash_log`:606, `last_crash`:610, `log_crashes`:614, `whose_task_it_is`:625, `the_last_language_of_the_electron_edition`:631, `the_window_comes_back_all_on_a_screen`:640, `turned_off_in_the_task_manager`:648, `only_package_links_are_understood`:653
+`first_copy`:25, `closing`:49, `call_open`:56, `no_admin`:72, `say`:76, `elevate`:82, `wait_for_taskbar`:104, `link_file`:119, `take_link`:123, `package`:129, `is_package`:135, `of`:145, `handle`:152, `show`:155, `visible`:162, `place`:165, `put`:168, `hide`:171, `drop_again`:180, `dropped`:184, `path`:188, `bytes`:191, `listen`:202, `on`:207, `slow_log`:252, `watch_stops`:257, `slow_close`:278, `end_now`:285, `add_line`:290, `there`:309, `overlay`:313, `texts`:318, `show_event`:327, `tray`:341, `autostart`:404, `set_autostart`:407, `old_settings`:412, `old_language`:423, `crash_log`:435, `last_crash`:439, `log_crashes`:443, `the_last_language_of_the_electron_edition`:454, `only_package_links_are_understood`:463
 
 ## `rust/app/src/update.rs`
 
 `number`:28, `newest`:40, `check`:52, `watch`:62, `folder`:90, `clean`:95, `install`:101, `launch`:115, `offers_only_a_newer_release_with_its_hash`:128, `a_changed_installer_does_not_run`:143
 
+## `rust/app/src/welcome.rs`
+
+`show`:12, `leaving`:54
+
 ## `rust/core/src/activity.rs`
 
 `add`:24, `list`:34
+
+## `rust/core/src/autostart.rs`
+
+`my_task`:12, `task`:16, `old_task`:22, `is_of`:27, `enabled`:30, `run_line`:34, `schtasks`:37, `approved`:41, `in_run_list`:45, `in_tasks`:51, `is_on`:55, `tidy`:60, `other_copy_in_tasks`:68, `may_start_as_admin`:73, `set`:78, `whose_task_it_is`:116, `turned_off_in_the_task_manager`:122
 
 ## `rust/core/src/chart.rs`
 
@@ -2547,6 +2559,14 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 ## `rust/core/src/drive.rs`
 
 `id`:32, `of`:46, `word`:164, `color`:172, `state`:202, `text`:209, `windows`:236, `efi`:239, `letters`:243, `life`:247, `own_limits`:250, `limits`:254, `state`:268, `worst`:306, `drop`:317, `open`:331, `drive`:336, `ask`:340, `property`:348, `nvme`:354, `num`:366, `celsius`:369, `identity`:374, `layout`:399, `places`:424, `name`:434, `nvme_log`:446, `sata_table`:466, `thermometer`:480, `ask`:495, `id`:503, `read`:507, `examine`:524, `volumes`:549, `list`:555, `drives`:571, `again`:584, `start`:599, `get`:631, `add`:645, `said`:672, `read`:689, `rates`:703, `kingston`:715, `table`:726, `nvme`:737, `sata`:741, `a_healthy_nvme_drive`:747, `a_worn_or_failing_nvme_drive`:756, `sata_drives_by_their_table`:773, `a_drive_that_says_nothing`:789, `the_most_urgent_one_and_every_reason_has_words`:804, `limits_of_each_kind`:816, `partition_tables`:822, `speeds_between_two_answers`:859, `a_question_that_is_refused_is_not_repeated_forever`:865, `drives_of_this_pc`:877, `the_thread_brings_them_and_ends`:902
+
+## `rust/core/src/eclipse.rs`
+
+`eye`:18, `stage`:33, `words`:48, `centred`:61, `title_bar`:68
+
+## `rust/core/src/guide.rs`
+
+`of`:18, `all`:45, `tools`:49, `find`:52, `every_tool_of_the_menu_is_explained`:60
 
 ## `rust/core/src/history.rs`
 
@@ -2562,11 +2582,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/core/src/kit.rs`
 
-`set_here`:15, `here`:18, `set_words`:23, `words`:26, `text_in`:31, `glow`:39, `plate`:62, `crescent`:73, `glyph`:95, `glyph_at`:100, `dock`:112, `echo`:140, `engraving`:147, `measured`:173, `head`:181, `page`:187, `tile`:225, `quiet`:257, `surface`:262, `level_tint`:293, `metric`:300, `calm`:335, `dial`:356, `dial_tall`:360, `ring`:397, `ring_at`:405, `badge`:426, `empty`:437, `middle`:456, `skeleton`:470, `grid`:484, `spans`:505, `row`:532, `at_right`:551, `lines`:560, `side`:577, `strip`:635, `tip`:684, `keys`:698, `drop_zone`:715, `rounded`:743, `waiting`:749, `play`:762, `stop`:766, `big`:769, `setting`:821, `search`:859, `more`:882, `the_pieces_answer_to_the_mouse_and_have_a_name`:899, `many_parts_stay_on_one_line`:958, `the_header_does_not_grow_into_place`:986, `a_search_with_words_in_it_can_be_cleared`:1007, `cells_fill_the_line_without_leaving_it`:1025
+`set_here`:15, `here`:18, `set_words`:23, `words`:26, `text_in`:31, `glow`:39, `plate`:62, `crescent`:73, `glyph`:95, `glyph_at`:100, `dock`:112, `echo`:140, `engraving`:147, `measured`:173, `head`:181, `page`:187, `tile`:231, `quiet`:263, `surface`:268, `level_tint`:299, `metric`:306, `calm`:341, `dial`:362, `dial_tall`:366, `ring`:403, `ring_at`:411, `badge`:432, `empty`:443, `middle`:462, `skeleton`:476, `grid`:490, `spans`:511, `row`:538, `at_right`:557, `lines`:566, `side`:583, `strip`:641, `tip`:690, `keys`:704, `drop_zone`:721, `rounded`:749, `waiting`:755, `play`:768, `stop`:772, `big`:775, `setting`:827, `search`:865, `links`:889, `more`:898, `the_pieces_answer_to_the_mouse_and_have_a_name`:915, `many_parts_stay_on_one_line`:974, `the_header_does_not_grow_into_place`:1002, `a_search_with_words_in_it_can_be_cleared`:1023, `cells_fill_the_line_without_leaving_it`:1041
 
 ## `rust/core/src/lib.rs`
 
-`show`:40, `start`:42, `hidden`:44, `open_tab`:46, `badge`:48, `background`:53, `set_background`:57, `close`:60, `widget`:64
+`show`:44, `start`:46, `hidden`:48, `open_tab`:50, `badge`:52, `background`:57, `set_background`:61, `close`:64, `widget`:68
 
 ## `rust/core/src/links.rs`
 
@@ -2578,7 +2598,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/core/src/nav.rs`
 
-`name`:20, `about`:30, `tint`:39, `section`:115, `name`:120, `about`:156, `go_to`:209, `call`:215, `called`:225, `take_tab`:231, `set_switch`:244, `switches`:248, `text`:268, `note`:273, `unnote`:281, `notes`:285, `asks`:293, `set_asks`:296, `title`:312, `extra_id`:319, `set_extra`:332, `extra`:336, `host`:344, `id`:348, `find`:361, `plain`:366, `find_tools`:381, `one_off`:401, `names_and_icons_exist`:418, `notes_are_replaced_and_the_urgent_ones_come_first`:437, `a_tab_waits_only_for_its_page`:449, `extensions_in_the_menu`:456, `search_ignores_accents`:465, `enter_opens_what_was_meant`:474
+`name`:20, `about`:30, `tint`:39, `section`:116, `name`:121, `about`:157, `go_to`:211, `call`:217, `called`:227, `take_tab`:233, `set_switch`:246, `switches`:250, `text`:270, `note`:275, `unnote`:283, `notes`:287, `asks`:295, `set_asks`:298, `title`:314, `extra_id`:321, `set_extra`:334, `extra`:338, `host`:346, `id`:350, `find`:363, `plain`:368, `find_tools`:383, `one_off`:403, `names_and_icons_exist`:420, `notes_are_replaced_and_the_urgent_ones_come_first`:439, `a_tab_waits_only_for_its_page`:451, `extensions_in_the_menu`:458, `search_ignores_accents`:467, `enter_opens_what_was_meant`:476
 
 ## `rust/core/src/parts.rs`
 
@@ -2598,11 +2618,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/core/src/settings.rs`
 
-`default`:25, `data_dir`:30, `read`:38, `no_bom`:51, `load`:56, `lang`:77, `save`:87, `save_later`:95, `flush`:102, `put`:111, `write_atomic`:119, `electron_dir`:135, `electron_installed`:140, `lang`:146, `a_file_in_use_is_not_an_empty_one`:155
+`default`:27, `data_dir`:32, `read`:40, `no_bom`:53, `load`:58, `lang`:79, `save`:89, `save_later`:97, `flush`:104, `put`:113, `write_atomic`:121, `electron_dir`:137, `electron_installed`:142, `lang`:148, `a_file_in_use_is_not_an_empty_one`:157
 
 ## `rust/core/src/sys.rs`
 
-`keep_com`:11, `elevated`:19, `window`:29, `set_window`:32, `shell`:36, `run_admin`:42, `open`:49, `open_now`:58, `open_and_wait`:66, `open_url`:71, `open_address`:76, `open_settings`:81, `notify`:86, `each`:119, `default`:145, `drop`:150, `open_path`:163, `open_folder`:168, `show_in_folder`:177, `is_darkos`:182, `bundled`:188, `only_in_vm`:201, `on_path`:206, `screens`:228, `each`:234, `in_use`:286, `admin_dir`:302, `make_admin_dir`:309, `admin_only`:322, `protect`:343, `unprotect`:346, `dpapi`:349, `secrets_round_trip`:367, `an_ordinary_folder_is_not_for_administrators_only`:374, `vm_admin_dir_is_made_kept_and_refused`:379, `screens_are_told_apart`:390, `only_web_links_open`:398
+`keep_com`:11, `only_our_code`:20, `elevated`:34, `window`:44, `set_window`:47, `shell`:51, `run_admin`:57, `open`:64, `open_now`:73, `open_and_wait`:81, `open_url`:86, `open_address`:91, `open_settings`:96, `notify`:101, `each`:134, `default`:160, `drop`:165, `open_path`:178, `open_folder`:183, `show_in_folder`:192, `is_darkos`:197, `bundled`:203, `only_in_vm`:216, `on_path`:221, `screens`:243, `each`:249, `in_use`:301, `admin_dir`:317, `make_admin_dir`:324, `admin_only`:337, `protect`:358, `unprotect`:361, `dpapi`:364, `secrets_round_trip`:382, `an_ordinary_folder_is_not_for_administrators_only`:389, `vm_admin_dir_is_made_kept_and_refused`:394, `screens_are_told_apart`:405, `only_web_links_open`:413
 
 ## `rust/core/src/theme.rs`
 
@@ -2619,6 +2639,10 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 ## `rust/core/src/web.rs`
 
 `agent`:9, `shared`:15, `get_text`:20, `get_json`:24, `sha256_file`:28, `download_long`:36, `resume`:53, `download`:129, `the_iso_server_goes_on_from_the_middle`:181, `read`:198, `a_long_download_goes_on_from_where_it_fell`:210
+
+## `rust/core/src/window.rs`
+
+`parse`:13, `place`:18, `put`:28, `inside`:58, `first_picture`:65, `seen`:91, `fit`:99, `the_window_comes_back_all_on_a_screen`:115
 
 ## `rust/core/src/work.rs`
 
@@ -2706,7 +2730,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/games/src/library_page.rs`
 
-`default`:37, `start`:97, `close`:101, `hidden`:108, `open_tab`:121, `badge`:128, `widget`:135, `show`:150, `read`:195, `news`:199, `event`:249, `find`:264, `change`:278, `add`:284, `choose`:297, `enter`:303, `act`:311, `asked`:368, `drops`:381, `all`:389, `hero`:422, `again`:467, `nothing`:475, `tools`:499, `grid`:558, `cell_id`:635, `count`:638, `front`:642, `list`:647, `moved`:672, `short`:682, `dashes`:695, `lit`:704, `round`:729, `button`:736, `cell`:745, `shelf`:797, `coming`:857, `bones`:866, `game`:884, `what_is_shown_and_in_which_order`:888, `arrows_over_the_covers`:912, `the_page_by_mouse_and_keyboard`:918
+`default`:37, `start`:97, `close`:101, `hidden`:108, `open_tab`:121, `badge`:128, `widget`:135, `show`:150, `read`:195, `news`:199, `event`:249, `find`:264, `change`:278, `add`:284, `choose`:297, `enter`:303, `act`:311, `asked`:368, `drops`:381, `all`:389, `hero`:422, `again`:469, `nothing`:477, `tools`:501, `grid`:560, `cell_id`:637, `count`:640, `front`:644, `list`:649, `moved`:674, `short`:684, `dashes`:697, `lit`:706, `round`:731, `button`:738, `cell`:747, `shelf`:799, `coming`:859, `bones`:868, `game`:886, `what_is_shown_and_in_which_order`:890, `arrows_over_the_covers`:914, `the_page_by_mouse_and_keyboard`:920
 
 ## `rust/crates/games/src/optiscaler.rs`
 
@@ -3651,6 +3675,18 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 ## `rust/patches/eframe/src/web/web_runner.rs`
 
 `has_panicked`:107, `panic_summary`:112, `unsubscribe_from_all_events`:116, `destroy`:136, `try_lock`:150, `app_mut`:167, `add_event_listener`:179, `add_event_listener_ex`:199, `request_animation_frame`:250, `reschedule_frame`:303, `cancel`:328, `unsubscribe`:369
+
+## `rust/setup/build.rs`
+
+`main`:1
+
+## `rust/setup/src/engine.rs`
+
+`payload`:25, `save`:40, `folder`:55, `installed`:60, `starts`:68, `working`:75, `set`:99, `phase`:103, `all`:107, `free`:130, `size_of_folder`:135, `unpack`:144, `clean`:160, `install`:165, `run`:175, `pass_on`:204, `open`:213, `alone`:239, `software`:256, `tidy`:268, `made`:280, `only_the_whole_setup_comes_out`:293, `the_ring_never_goes_back`:310
+
+## `rust/setup/src/main.rs`
+
+`main`:14, `install`:143, `poll`:154, `give_up`:195, `scene`:202, `row`:249, `ask`:254, `links`:294, `working`:300, `tour`:315, `failed`:362, `clear_color`:386, `ui`:390
 
 ## `scripts/brand-icons.mjs`
 

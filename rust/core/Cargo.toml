@@ -15,7 +15,7 @@ nvml-wrapper.workspace = true
 sha2.workspace = true
 winreg.workspace = true
 ureq.workspace = true
-windows = { workspace = true, features = ["Win32_Devices_Display", "Win32_UI_HiDpi"] }
+windows = { workspace = true, features = ["Win32_Devices_Display", "Win32_Graphics_Dwm", "Win32_UI_HiDpi"] }
 rfd.workspace = true
 raw-window-handle = "0.6"
 

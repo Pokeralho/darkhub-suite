@@ -3,16 +3,19 @@
 mod app;
 #[cfg(debug_assertions)]
 mod film;
+mod guide_page;
 mod home;
 mod shell;
 mod update;
+mod welcome;
 
+use dh_core::window::{SIZE, SOFTWARE};
 use eframe::egui;
 
 fn main() -> eframe::Result {
     #[cfg(debug_assertions)]
     let birth = std::time::Instant::now();
-    shell::only_our_code();
+    dh_core::sys::only_our_code();
     dh_core::sys::keep_com();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `DarkHub --shot <page> <file.png> [seconds] [tab]`: opens on a page, saves one picture and quits (layout checks)
@@ -34,6 +37,8 @@ fn main() -> eframe::Result {
     }
     // `darkhub://hub/install?id=<package>`: the "Install in DarkHub" button of the site. It only opens the preview
     let link = args.first().and_then(|a| shell::package(a));
+    // the installer hands over: DarkHub opens where its window is
+    let at = args.iter().position(|a| a == dh_core::window::AT).and_then(|n| dh_core::window::parse(args.get(n + 1)?));
     let tray = args.iter().any(|a| a == "--tray");
     // no OpenGL 2 (Windows without a graphics driver, virtual machine): draws through libEGL.dll (ANGLE), which uses Direct3D
     let software = std::env::var_os(SOFTWARE).is_some();
@@ -73,7 +78,7 @@ fn main() -> eframe::Result {
         }
     }
     let opts = eframe::NativeOptions { viewport: vp, centered: shot.is_none(), ..Default::default() };
-    let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc, shot, link, tray, #[cfg(debug_assertions)] birth)))));
+    let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc, shot, link, tray, at, #[cfg(debug_assertions)] birth)))));
     if r.is_err() && !software {
         // a new process: a program can have only one window loop in its life
         if let Ok(exe) = std::env::current_exe() {
@@ -84,7 +89,3 @@ fn main() -> eframe::Result {
     }
     r
 }
-
-pub const SIZE: [f32; 2] = [1366.0, 820.0];
-/// Read by the patched eframe (patches/eframe).
-const SOFTWARE: &str = "DARKHUB_EGL";

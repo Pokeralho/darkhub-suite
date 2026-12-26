@@ -1,11 +1,11 @@
 //! Window, title bar and menu.
-use crate::{home, shell, update};
+use crate::{guide_page, home, shell, update, welcome};
 use dh_core::motion;
 use dh_core::i18n::I18n;
 use dh_core::sensors::Sensors;
 use dh_core::settings::{self, Settings};
 use dh_core::theme::{self, P};
-use dh_core::{Cx, Page, nav, ui};
+use dh_core::{Cx, Page, eclipse, nav, ui};
 use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -100,6 +100,7 @@ fn pages() -> Pages {
     all.extend(dh_media::pages());
     #[cfg(feature = "dh_tools")]
     all.extend(dh_tools::pages());
+    all.insert("guide", Box::new(guide_page::Page::default()));
     all.into_iter().map(|(id, page)| (id, Box::new(Safe { page, stopped: Cell::new(false) }) as Box<dyn Page>)).collect()
 }
 
@@ -190,6 +191,8 @@ pub struct App {
     step: std::sync::Arc<update::Step>,
     #[cfg(debug_assertions)]
     film: Option<crate::film::Film>,
+    /// The first opening is on screen, and whether it is going away already.
+    intro: Option<bool>,
     /// Closing was asked with work in progress: the question is on screen.
     leaving: bool,
     leave: bool,
@@ -198,7 +201,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, at: Option<[i32; 4]>, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install(&cc.egui_ctx);
         let first = shot.is_none() && !settings::data_dir().join("settings.json").exists();
@@ -242,13 +245,19 @@ impl App {
         let _ = dh_core::sys::AUTOSTART.set((shell::autostart, shell::set_autostart));
         if shot.is_none() {
             motion::set(&cc.egui_ctx, motion::of_windows());
+            settings.window = at.or(settings.window);
             if window.zip(settings.window).is_some_and(|(w, at)| w.put(at)) {
                 maximize = settings.maximized;
             } else {
-                shell::fit(&cc.egui_ctx);
+                dh_core::window::fit(&cc.egui_ctx);
+            }
+            if let (false, Some(w)) = (hidden, window) {
+                dh_core::window::first_picture(&cc.egui_ctx, w.handle());
             }
             update::watch(&cc.egui_ctx, window, hidden);
-            shell::move_autostart();
+            if let Ok(exe) = std::env::current_exe() {
+                dh_core::autostart::tidy(exe);
+            }
             if let Some(w) = window {
                 shell::listen(w, &cc.egui_ctx);
                 shell::watch_stops(w);
@@ -265,9 +274,15 @@ impl App {
         }
         #[cfg(debug_assertions)]
         let film = shot.as_ref().map_or_else(|| crate::film::Film::live(birth), |s| crate::film::Film::from_env(s.after));
+        let intro = match &shot {
+            Some(s) => (s.page == "welcome").then_some(false),
+            None if !settings.welcomed && link.is_none() => Some(false),
+            None => at.map(|_| true), // an update: the picture of the installer goes away over the page
+        };
         Self {
             #[cfg(debug_assertions)]
             film,
+            intro,
             t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
@@ -312,7 +327,7 @@ impl App {
         } else if id.starts_with("ext__") {
             self.section = &nav::SECTIONS[0];
         }
-        if nav::find(id).is_some() && !matches!(id, "home" | "dashboard") {
+        if nav::find(id).is_some() && !matches!(id, "home" | "dashboard" | "guide") {
             self.settings.opened.insert(0, id.into());
             self.settings.opened.truncate(60);
             self.save_settings();
@@ -373,35 +388,13 @@ impl App {
     }
 
     fn title_bar(&mut self, ui: &mut Ui) {
-        let bar = ui.max_rect();
-        let r = ui.interact(bar, ui.scope_id().with("drag"), Sense::CLICK | Sense::DRAG); // not a stop of the Tab key, nor are its buttons: Alt+F4
-        if r.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
         let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-        if r.double_clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
-        }
-        ui.horizontal_centered(|ui| {
-            ui.add_space(16.0);
-            ui::icon(ui, "DarkHubMark", 18.0, P.corona);
-            ui.label(RichText::new("DarkHub").font(theme::display(14.0)).color(P.strong));
-            ui.label(RichText::new(env!("CARGO_PKG_VERSION")).font(theme::mono(10.5)).color(P.muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let size = if max { ("Restore", self.t.tx("Restaurar", "Restore")) } else { ("Square", self.t.t("window.maximize")) };
-                for (icon, name, cmd, bad) in [("X", self.t.t("window.close"), ViewportCommand::Close, true), (size.0, size.1, ViewportCommand::Maximized(!max), false), ("Minus", self.t.t("window.minimize"), ViewportCommand::Minimized(true), false)] {
-                    let (rect, r) = ui.allocate_exact_size(vec2(46.0, bar.height()), Sense::CLICK);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-                    let h = motion::on(ui.ctx(), r.id, r.hovered(), motion::FAST);
-                    ui.painter().rect_filled(rect, 0.0, (if bad { Color32::from_rgb(196, 43, 28) } else { P.raised }).gamma_multiply(h));
-                    ui::icon_at(ui, icon, rect.center(), if matches!(icon, "Square" | "Restore") { 12.0 } else { 14.0 }, P.muted.lerp_to_gamma(P.strong, h));
-                    if r.clicked() {
-                        ui.ctx().send_viewport_cmd(cmd);
-                    }
-                }
-            });
-        });
+        let size = if max { ("Restore", self.t.tx("Restaurar", "Restore")) } else { ("Square", self.t.t("window.maximize")) };
+        eclipse::title_bar(ui, env!("CARGO_PKG_VERSION"), max, &[
+            ("X", self.t.t("window.close"), ViewportCommand::Close),
+            (size.0, size.1, ViewportCommand::Maximized(!max)),
+            ("Minus", self.t.t("window.minimize"), ViewportCommand::Minimized(true)),
+        ]);
     }
 
     /// The sections: always in sight, each with its icon and hue.
@@ -990,7 +983,30 @@ impl eframe::App for App {
         }
         let bare = egui::Frame::new().fill(P.bg);
         egui::Panel::top("title").exact_size(40.0).show_separator_line(false).resizable(false).frame(bare).show(ui, |ui| self.title_bar(ui));
+        if self.intro == Some(false) {
+            let mut go = None;
+            egui::CentralPanel::default().frame(bare).show(ui, |ui| go = welcome::show(ui, &self.t));
+            if let Some(go) = go {
+                if let welcome::Go::Guide(section) = go {
+                    self.open("guide");
+                    if let Some(p) = self.pages.get_mut("guide") {
+                        p.open_tab(section);
+                    }
+                }
+                self.intro = Some(true);
+                self.settings.welcomed = true;
+                self.save_settings();
+                ctx.request_repaint();
+            }
+            resize_border(ui);
+            return self.take_shot(&ctx);
+        }
         egui::Panel::left("rail").exact_size(76.0).resizable(false).show_separator_line(false).frame(bare.inner_margin(Margin { left: 8, right: 4, top: 2, bottom: 8 })).show(ui, |ui| self.rail(ui));
+        let below = ui.available_rect_before_wrap();
+        let rail = egui::Rect::from_min_max(pos2(ctx.content_rect().left(), below.top()), below.max);
+        if self.intro == Some(true) && !welcome::leaving(&ctx, rail) {
+            self.intro = None;
+        }
         const COLUMN: f32 = 206.0;
         let wide = motion::to(&ctx, egui::Id::unique("menu-wide"), if self.folded(&ctx) { 0.0 } else { COLUMN }, motion::SLOW);
         if wide > 1.0 {

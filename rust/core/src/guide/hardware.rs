@@ -1,0 +1,150 @@
+use super::{Tool, p, tx};
+
+pub static TOOLS: &[Tool] = &[
+    Tool {
+        id: "monitor",
+        what: tx(
+            "Mostra ao vivo o uso, a temperatura e a velocidade de cada peça, com a ficha do processador, da placa de vídeo, da memória e da placa-mãe. Também testa o processador, avisa quando algo esquenta e grava tudo em planilha.",
+            "Shows live the usage, the temperature and the speed of each part, with the facts of the processor, the graphics card, the memory and the motherboard. It also tests the processor, warns when something gets hot and records everything to a spreadsheet.",
+        ),
+        when: tx(
+            "O jogo começou a engasgar e você quer saber se é calor, falta de memória ou algum programa pesando.",
+            "A game started to stutter and you want to know if it is heat, lack of memory or some heavy program.",
+        ),
+        safe: tx(
+            "Quase tudo aqui só lê. As exceções: encerrar um processo perde o que não foi salvo nele, o teste de estresse esquenta o processador, e o driver dos sensores fica instalado até você removê-lo em Aplicativos do Windows.",
+            "Almost everything here only reads. The exceptions: ending a process loses what was not saved in it, the stress test heats the processor, and the sensor driver stays installed until you remove it in Windows Apps.",
+        ),
+        parts: &[
+            p(tx("Visão geral", "Overview"), tx("Processador, vídeo, memória, disco e rede em uma tela só; clique em um quadro para abrir a parte dele, ou em Mostrar no jogo para ver os números jogando.", "Processor, graphics, memory, drive and network on one screen; click a box to open its part, or Show in the game to see the numbers while you play."), "overview"),
+            p(tx("Temperaturas", "Temperatures"), tx("Cada peça com o mínimo, o máximo e o limite dela. Se faltar a do processador, um botão instala, com o seu sim, o driver que a lê (PawnIO).", "Each part with its lowest, highest and limit. If the processor's is missing, a button installs, with your yes, the driver that reads it (PawnIO)."), "temps"),
+            p(tx("Processador", "Processor"), tx("Uso, temperatura, velocidade e consumo, núcleo por núcleo, e a ficha do modelo.", "Usage, temperature, speed and power, core by core, and the facts of the model."), "cpu"),
+            p(tx("Teste de estresse", "Stress test"), tx("Ocupa o processador ao máximo de 1 a 30 minutos e procura erros; para sozinho se esquentar demais, desde que a temperatura possa ser lida.", "Takes the processor to its maximum for 1 to 30 minutes and looks for errors; it stops by itself if too hot, as long as the temperature can be read."), "cpu"),
+            p(tx("Vídeo", "Graphics"), tx("Uso, calor, memória, consumo e o que segura a velocidade da placa, e se cada tela está abaixo da taxa de atualização que aceita.", "Load, heat, memory, power and what holds the card back, and whether each display runs below the refresh rate it accepts."), "gpu"),
+            p(tx("Memória", "Memory"), tx("Quanto está livre, o módulo de cada encaixe e um aviso quando ela roda abaixo da velocidade que aceita.", "How much is free, the module in each slot and a warning when it runs below the speed it accepts."), "ram"),
+            p(tx("Discos", "Drives"), tx("Atividade, temperatura e espaço de cada disco; clique em um para abri-lo no Disk Studio.", "Activity, temperature and space of each drive; click one to open it in Disk Studio."), "storage"),
+            p(tx("Rede", "Network"), tx("Quanto o PC baixa e envia agora, com a velocidade e os endereços de cada placa de rede.", "How much the PC receives and sends now, with the speed and the addresses of each network adapter."), "network"),
+            p(tx("Processos", "Processes"), tx("Os programas abertos, por uso de processador ou de memória; Encerrar fecha um deles na hora, depois de perguntar.", "The open programs, by processor or memory usage; End closes one of them at once, after asking."), "procs"),
+            p(tx("Histórico e planilha", "History and spreadsheet"), tx("Gráficos da última hora, em 5, 15 ou 60 minutos, e Gravar, que salva uma linha por segundo com todas as leituras em um arquivo CSV.", "Charts of the last hour, in 5, 15 or 60 minutes, and Record, which saves one row per second with every reading to a CSV file."), "history"),
+            p(tx("Alertas de temperatura", "Temperature alerts"), tx("O Windows avisa quando o processador, a placa de vídeo ou um disco passa 10 segundos acima do limite que você escolher.", "Windows warns when the processor, the graphics card or a drive stays above the limit you choose for 10 seconds."), "history"),
+            p(tx("Latência", "Latency"), tx("Mostra se um driver ocupa demais o processador (DPC, o trabalho urgente dos drivers), causa comum de engasgos e estalos no som, e lista os drivers carregados.", "Shows if a driver takes too much of the processor (DPC, the urgent work of drivers), a common cause of stutter and audio pops, and lists the loaded drivers."), "latency"),
+            p(tx("Sensores", "Sensors"), tx("A lista completa de tensões, temperaturas, consumo e ventoinhas, com busca, mínimo e máximo de cada sensor.", "The complete list of voltages, temperatures, power and fans, with search and the lowest and highest of each sensor."), "sensors"),
+            p(tx("Placa-mãe e relatório", "Motherboard and report"), tx("Modelo da placa, BIOS e versão do Windows; Copiar relatório, no alto, junta as peças em um texto sem números de série, bom para pedir ajuda.", "Board model, BIOS and Windows version; Copy report, at the top, puts the parts in a text without serial numbers, good for asking for help."), "system"),
+        ],
+    },
+    Tool {
+        id: "driver",
+        what: tx(
+            "Encontra os dispositivos sem driver ou com driver antigo, procura versões novas na NVIDIA, no Windows Update e no catálogo da Microsoft, e instala as que você escolher. Driver é o programa que faz o Windows conversar com uma peça.",
+            "Finds the devices without a driver or with an old one, looks for newer versions at NVIDIA, on Windows Update and in the Microsoft catalogue, and installs the ones you choose. A driver is the program that lets Windows talk to a part.",
+        ),
+        when: tx(
+            "Você formatou o PC e o som, a rede ou a placa de vídeo não funciona direito.",
+            "You reinstalled Windows and the sound, the network or the graphics card does not work well.",
+        ),
+        safe: tx(
+            "Procurar só lê, mas instalar troca drivers do Windows: dá para voltar pelo ponto de restauração, se você deixar criá-lo antes, ou por uma versão guardada. Firmware é gravado no próprio aparelho e não dá para desfazer.",
+            "Searching only reads, but installing changes drivers of Windows: you can go back with the restore point, if you let it be made first, or with a version that was kept. Firmware is written into the device itself and cannot be undone.",
+        ),
+        parts: &[
+            p(tx("Meu PC", "My PC"), tx("As peças do PC por área, com o que está sem driver ou tem versão nova; abra uma para ver cada dispositivo, instalar o driver dele ou religar o que travou.", "The parts of the PC by area, with what lacks a driver or has a newer one; open one to see each device, install its driver or restart what stopped answering."), ""),
+            p(tx("Placa de vídeo", "Graphics card"), tx("A versão em uso e o botão para atualizar; o menu ao lado reinstala, mostra o que mudou e leva às páginas do fabricante e do DDU, que remove tudo.", "The version in use and the button to update; the menu beside it reinstalls, shows what changed and leads to the pages of the maker and of DDU, which removes everything."), ""),
+            p(tx("Outras versões neste PC", "Other versions on this PC"), tx("Troca o driver de um dispositivo por outro que o Windows ainda guarda, ou pelo genérico da Microsoft, que faz só o básico.", "Changes the driver of a device for another one that Windows still keeps, or for Microsoft's generic one, which only does the basics."), ""),
+            p(tx("Atualizações", "Updates"), tx("O que cada fonte tem de novo, com tamanho e data; marque o que quer instalar ou ignore uma versão. Verificar agora, no alto, procura de novo.", "What each source has that is new, with size and date; choose what to install or ignore a version. Check now, at the top, looks again."), "updates"),
+            p(tx("Instalar", "Install"), tx("Antes de instalar, você escolhe se cria um ponto de restauração e, na NVIDIA, entre a forma rápida, a limpa, só o driver ou o instalador dela.", "Before installing, you choose whether to make a restore point and, for NVIDIA, the express way, the clean one, only the driver or its own installer."), "updates"),
+            p(tx("O Windows Update não funciona?", "Windows Update not working?"), tx("Procura o motivo sem mudar nada; depois, se você quiser, reinicia o Windows Update, o que liga os serviços dele e esvazia os downloads.", "Looks for the reason without changing anything; then, if you want, resets Windows Update, which turns its services on and empties its downloads."), "updates"),
+            p(tx("Driver de vídeo da Intel", "Intel graphics driver"), tx("Aparece em PCs com vídeo Intel: abre a página dela e instala o arquivo que você baixou, depois de conferir a assinatura.", "Shows up on PCs with Intel graphics: opens Intel's page and installs the file you downloaded, after checking its signature."), "updates"),
+            p(tx("Salvar os drivers deste PC", "Save the drivers of this PC"), tx("Copia os drivers dos fabricantes para uma pasta, para usar depois de formatar.", "Copies the drivers of the makers to a folder, to use after a clean install."), "backup"),
+            p(tx("Colocar drivers de volta", "Put drivers back"), tx("Instala os drivers de uma pasta salva antes, sem internet; o Windows só usa os que forem melhores que os atuais.", "Installs the drivers from a folder saved before, without the internet; Windows only uses the ones that are better than the current ones."), "backup"),
+            p(tx("Restauração do Sistema", "System Restore"), tx("Abre a ferramenta do Windows que volta o sistema a um ponto anterior, como o que foi criado antes de instalar um driver.", "Opens the Windows tool that takes the system back to an earlier point, like the one made before installing a driver."), "backup"),
+            p(tx("Drivers da NVIDIA guardados", "NVIDIA drivers kept here"), tx("Os pacotes que o DarkHub já instalou ficam aqui, para voltar a uma versão sem internet ou apagar o que ocupa espaço.", "The packages that DarkHub installed stay here, to go back to a version without the internet or to delete what takes up space."), "backup"),
+            p(tx("O que o DarkHub mudou", "What DarkHub changed"), tx("Cada driver instalado por aqui, com a data, a versão de antes, a de depois e se deu certo.", "Each driver installed from here, with the date, the version before, the one after and whether it worked."), "backup"),
+            p(tx("Câmera", "Camera"), tx("Confere o que impede a câmera ou a captura de tela, como permissões, serviços e políticas; Reparar libera, e dá para desfazer o reparo.", "Checks what stops the camera or screen capture, such as permissions, services and policies; Repair clears the way, and the repair can be undone."), "camera"),
+        ],
+    },
+    Tool {
+        id: "disk-rescue",
+        what: tx(
+            "Mostra a saúde dos discos, recupera arquivos apagados, copia discos inteiros e cuida das partições, as divisões de um disco. Em cima ficam as ferramentas que só leem e, separadas, as que mudam o disco.",
+            "Shows the health of the disks, recovers deleted files, copies whole disks and takes care of partitions, the divisions of a disk. The tools that only read come first and, apart from them, the ones that change the disk.",
+        ),
+        when: tx(
+            "Você apagou fotos sem querer, ou um disco começou a falhar e você quer copiar tudo antes que ele pare.",
+            "You deleted photos by mistake, or a disk started to fail and you want to copy everything before it stops.",
+        ),
+        safe: tx(
+            "Formatar, excluir partições, clonar e restaurar imagem apagam dados sem como desfazer, sempre depois de uma revisão e da sua confirmação. O disco do Windows nunca é alterado, e um disco com partição EFI (de inicialização) é só leitura na aba de partições e nunca recebe uma cópia.",
+            "Formatting, deleting partitions, cloning and restoring an image erase data with no way to undo it, always after a review and your confirmation. The Windows disk is never changed, and a disk with an EFI (startup) partition is read-only in the partitions tab and never receives a copy.",
+        ),
+        parts: &[
+            p(tx("Mapa do disco", "Map of the disk"), tx("Escolha um disco e clique em uma parte dele para abrir a pasta, testar, recuperar arquivos dali ou particionar.", "Choose a disk and click a part of it to open the folder, test it, recover files from there or partition."), ""),
+            p(tx("Abrir imagem", "Open image"), tx("Abre um arquivo com a cópia de um disco e usa nele quase todas as ferramentas, como se fosse um disco ligado ao PC.", "Opens a file with the copy of a disk and uses almost every tool on it, as if it were a disk connected to the PC."), ""),
+            p(tx("Testar superfície", "Test the surface"), tx("Lê o disco inteiro ou uma partição e mostra em um mapa as áreas lentas ou com defeito.", "Reads the whole disk or a partition and shows the slow or bad areas on a map."), "surface"),
+            p(tx("Recuperar arquivos", "Recover files"), tx("Procura fotos, vídeos, documentos e pacotes apagados e salva o que achar em uma pasta de outro disco; nem tudo volta inteiro.", "Looks for deleted photos, videos, documents and archives and saves what it finds to a folder on another disk; not everything comes back whole."), "carve"),
+            p(tx("Criar imagem", "Create an image"), tx("Copia um disco inteiro ou uma partição para um arquivo, que serve de backup e pode ser restaurado depois.", "Copies a whole disk or a partition to a file, which works as a backup and can be restored later."), "image"),
+            p(tx("Saúde completa", "Complete health"), tx("O estado do disco em palavras, com temperatura, tempo de uso, dados gravados, erros e todos os contadores que ele informa (SMART).", "The state of the drive in words, with temperature, time on, data written, errors and all the counters it reports (SMART)."), "health"),
+            p(tx("Ver setores", "See sectors"), tx("Mostra o conteúdo bruto de cada setor, o menor pedaço do disco, para quem entende do assunto.", "Shows the raw content of each sector, the smallest piece of the disk, for those who know the subject."), "sectors"),
+            p(tx("Criar partição", "Create partition"), tx("Usa o espaço livre para fazer uma unidade nova, com tamanho, formato, nome e letra; também prepara um disco novo, ainda sem tabela.", "Uses free space to make a new drive, with size, format, name and letter; it also prepares a new disk that has no table yet."), "partitions"),
+            p(tx("Formatar e excluir", "Format and delete"), tx("Apagam tudo o que está na partição escolhida, depois de mostrar o antes e o depois e pedir que você digite o nome do disco.", "They erase everything on the chosen partition, after showing the before and after and asking you to type the name of the disk."), "partitions"),
+            p(tx("Redimensionar e trocar letra", "Resize and change letter"), tx("Aumenta ou diminui uma partição NTFS sem apagar os arquivos, ou muda a letra da unidade; atalhos que usam a letra antiga param de funcionar.", "Grows or shrinks an NTFS partition without erasing the files, or changes the letter of the drive; shortcuts that use the old letter stop working."), "partitions"),
+            p(tx("Clonar disco", "Clone a disk"), tx("Copia um disco ou uma partição para outro lugar e confere no fim se ficou igual; tudo o que havia no destino é apagado.", "Copies a disk or a partition to another place and checks at the end if it is the same; everything that was on the target is erased."), "clone"),
+            p(tx("Restaurar imagem", "Restore an image"), tx("Grava o arquivo de uma imagem em um disco ou em uma partição, no lugar de tudo o que havia ali.", "Writes the file of an image to a disk or a partition, in place of everything that was there."), "restore"),
+            p(tx("Reparar tabela", "Repair the table"), tx("Procura partições perdidas, conserta a tabela que diz onde cada uma começa e faz ou restaura um backup dela, com revisão antes de gravar.", "Looks for lost partitions, fixes the table that says where each one starts and makes or restores a backup of it, with a review before writing."), "guard"),
+            p(tx("Editar setores", "Edit sectors"), tx("Muda os bytes de um setor, com revisão e backup antes de gravar; um valor errado pode deixar o disco ilegível.", "Changes the bytes of a sector, with a review and a backup before writing; a wrong value may leave the disk unreadable."), "editor"),
+        ],
+    },
+    Tool {
+        id: "spacesniffer",
+        what: tx(
+            "Lê um disco ou uma pasta e desenha cada arquivo como um bloco: quanto maior o bloco, mais espaço ele ocupa. Daqui você abre, filtra e manda para a Lixeira o que não precisa mais.",
+            "Reads a drive or a folder and draws each file as a block: the larger the block, the more space it takes. From here you open, filter and send to the Recycle Bin what you no longer need.",
+        ),
+        when: tx(
+            "O disco encheu e você não sabe qual pasta ou jogo está ocupando tudo.",
+            "The drive is full and you do not know which folder or game is taking it all.",
+        ),
+        safe: tx(
+            "Ler não muda nada, e o que você tira daqui vai para a Lixeira, de onde pode voltar. Onde não há Lixeira, como em pendrives, o DarkHub se recusa a apagar; um arquivo que está só na nuvem também sai de lá.",
+            "Reading changes nothing, and what you take out of here goes to the Recycle Bin, from where it can come back. Where there is no bin, as on flash drives, DarkHub refuses to delete; a file that is only in the cloud is removed from there too.",
+        ),
+        parts: &[
+            p(tx("Discos e pastas", "Drives and folders"), tx("Escolha um disco inteiro, uma pasta comum, como Downloads, ou qualquer outra; também dá para soltar uma pasta na janela.", "Choose a whole drive, a common folder, such as Downloads, or any other one; you can also drop a folder on the window."), ""),
+            p(tx("Mapa", "Map"), tx("Os blocos aparecem enquanto o disco é lido; clique para ver um item e dê dois cliques em uma pasta para entrar nela.", "The blocks appear while the drive is read; click to see an item and double-click a folder to enter it."), ""),
+            p(tx("Lista dos maiores", "List of the largest"), tx("Troca o mapa por duas listas: o que há nesta pasta e os maiores arquivos em qualquer lugar dentro dela.", "Changes the map for two lists: what is in this folder and the largest files anywhere inside it."), ""),
+            p(tx("Tipo e Categoria", "Type and Category"), tx("Mudam as cores do mapa, por tipo de arquivo ou pelo que ele é, como jogos, programas e lixo; clique em um nome para destacar só ele.", "Change the colours of the map, by type of file or by what it is, such as games, programs and junk; click a name to highlight only that one."), ""),
+            p(tx("Filtrar", "Filter"), tx("Mostra só o que interessa, por nome, tamanho, data ou tipo, com exemplos prontos como Mais de 1 GB.", "Shows only what matters, by name, size, date or type, with ready examples such as Over 1 GB."), ""),
+            p(tx("Abrir e mostrar", "Open and show"), tx("Abre o item escolhido, mostra onde ele está, copia o caminho ou abre as propriedades do Windows.", "Opens the chosen item, shows where it is, copies its path or opens the Windows properties."), ""),
+            p(tx("Marcadores de cor", "Colour tags"), tx("Pinta um item de vermelho, amarelo, verde ou azul para achá-lo de novo enquanto você decide o que apagar.", "Paints an item red, yellow, green or blue to find it again while you decide what to delete."), ""),
+            p(tx("Mover para a Lixeira", "Move to the Recycle Bin"), tx("Tira o item do lugar depois de perguntar; o espaço só volta quando a Lixeira é esvaziada, o que a página Limpeza faz.", "Takes the item away after asking; the space only comes back when the Recycle Bin is emptied, which the Cleaner page does."), ""),
+            p(tx("Detalhe e espaço livre", "Detail and free space"), tx("Os botões + e - mostram blocos menores ou maiores, e o menu Mais desenha também o espaço livre do disco.", "The + and - buttons show smaller or larger blocks, and the More menu also draws the free space of the drive."), ""),
+            p(tx("Salvar planilha ou relatório", "Save spreadsheet or report"), tx("No menu Mais, guarda a lista do que ocupa espaço em um arquivo CSV ou TXT.", "In the More menu, keeps the list of what takes up space in a CSV or TXT file."), ""),
+            p(tx("Pausar e reler", "Pause and read again"), tx("Para a leitura e continua depois de onde estava, ou lê tudo outra vez para mostrar o que mudou.", "Stops the reading and goes on later from where it was, or reads it all once more to show what changed."), ""),
+        ],
+    },
+    Tool {
+        id: "usb",
+        what: tx(
+            "Mostra o que está ligado em cada porta USB, com a velocidade e a energia que cada aparelho usa. Também ejeta pendrives, desliga um aparelho sem tirar o cabo e controla o uso de pendrives no PC.",
+            "Shows what is plugged into each USB port, with the speed and the power each device uses. It also ejects flash drives, turns a device off without unplugging it and controls the use of flash drives on the PC.",
+        ),
+        when: tx(
+            "O HD externo está lento e você quer saber se ele está na porta certa.",
+            "The external drive is slow and you want to know if it is in the right port.",
+        ),
+        safe: tx(
+            "Regras e aparelhos desligados continuam assim depois de reiniciar, até você ligar de novo ou desfazer em O que mudei. Teclado e mouse voltam sozinhos em 20 segundos, e desligar um pendrive em uso perde o que não foi gravado.",
+            "Rules and devices turned off stay that way after a restart, until you turn them on again or undo it in What I changed. Keyboard and mouse come back by themselves in 20 seconds, and turning off a flash drive in use loses what was not yet written.",
+        ),
+        parts: &[
+            p(tx("Portas", "Ports"), tx("Um desenho das portas USB, ocupadas e livres, com o aparelho de cada uma e um aviso quando ele renderia mais em USB 3.", "A drawing of the USB ports, used and free, with the device in each one and a note when it would be faster in USB 3."), "ports"),
+            p(tx("Ejetar", "Eject"), tx("Prepara um pendrive ou HD externo para ser tirado sem perder arquivos, e avisa se ele ainda está em uso.", "Prepares a flash drive or external disk to be taken out without losing files, and tells you if it is still in use."), "ports"),
+            p(tx("Aparelhos conectados", "Connected devices"), tx("A chave de cada aparelho o desliga sem tirar o cabo, depois de perguntar, e o liga de novo quando você quiser.", "The switch of each device turns it off without unplugging it, after asking, and turns it on again when you want."), "ports"),
+            p(tx("Manter desligado", "Keep it off"), tx("Um teclado ou mouse desligado volta sozinho em 20 segundos, para você não ficar preso; este botão o deixa desligado de vez.", "A keyboard or mouse that was turned off comes back by itself in 20 seconds, so you are not locked out; this button leaves it off."), "ports"),
+            p(tx("Bloquear pendrives e HDs USB", "Block USB flash drives and disks"), tx("Os que forem conectados depois não abrem neste PC; teclado, mouse, controle e áudio continuam normais.", "The ones plugged in afterwards do not open on this PC; keyboard, mouse, controller and audio keep working."), "rules"),
+            p(tx("Pendrives só para leitura", "Flash drives read-only"), tx("Dá para abrir e copiar os arquivos dos que forem conectados depois, mas não para gravar neles.", "Files on the ones plugged in afterwards can be opened and copied, but nothing can be written to them."), "rules"),
+            p(tx("Economia de energia nas portas", "Power saving on the ports"), tx("Ligada, o Windows põe para dormir as portas paradas; desligada, mouse e controle não acordam com atraso, mas gasta um pouco mais de energia.", "On, Windows puts idle ports to sleep; off, mouse and controller do not wake up late, but it uses a little more power."), "rules"),
+            p(tx("Pendrives que passaram aqui", "Flash drives seen here"), tx("A lista dos pendrives e HDs que já foram ligados neste PC, com a data da última vez.", "The list of the flash drives and disks that were ever plugged into this PC, with the date of the last time."), "seen"),
+            p(tx("O que mudei", "What I changed"), tx("Cada regra ou aparelho que você mudou, com a data e um botão para desfazer.", "Each rule or device that you changed, with the date and a button to undo it."), "history"),
+        ],
+    },
+];

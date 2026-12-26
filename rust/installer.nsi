@@ -1,4 +1,6 @@
 ; Installer of the Rust edition. Made by package.ps1: makensis /DVERSION=x.y.z /DSTAGE=folder /DOUT=file installer.nsi
+; What the person sees is setup\ (Rust), which carries this one at its end and runs it with /S; the pages here only show where no
+; other window can be drawn.
 ; It is also the update of the Electron edition, whose updater runs it with "--updated --force-run": only the progress shows.
 Unicode true
 !include MUI2.nsh

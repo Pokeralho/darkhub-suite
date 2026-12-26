@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["app", "core", "crates/*"]
+members = ["app", "core", "setup", "crates/*"]
 
 [workspace.package]
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 edition = "2024"
 publish = false
 

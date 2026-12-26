@@ -17,13 +17,15 @@ pub struct Settings {
     /// Where the window was: left, top, right, bottom, in pixels.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
+    /// The first opening was seen.
+    pub welcomed: bool,
     /// Time of the last crash the user was told about, in seconds.
     pub crash_seen: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, close_to_tray: false, window: None, maximized: false, crash_seen: 0 }
+        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, welcomed: false, close_to_tray: false, window: None, maximized: false, crash_seen: 0 }
     }
 }
 
