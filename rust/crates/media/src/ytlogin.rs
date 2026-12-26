@@ -13,15 +13,15 @@ const START: &str = "https://accounts.google.com/ServiceLogin?service=youtube&co
 fn saved(tools: &Path) -> PathBuf {
     tools.join("youtube-session.bin")
 }
-fn open_file(tools: &Path) -> PathBuf {
-    tools.join("youtube-cookies.txt")
-}
+const OPEN: &str = "youtube-cookies";
 pub fn signed(tools: &Path) -> bool {
     saved(tools).is_file()
 }
 /// A download cut by a crash or power loss leaves the readable copy behind.
 pub fn sweep(tools: &Path) {
-    _ = std::fs::remove_file(open_file(tools));
+    for e in std::fs::read_dir(tools).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(OPEN) && n.ends_with(".txt"))) {
+        _ = std::fs::remove_file(e.path());
+    }
 }
 pub fn forget(tools: &Path) -> std::io::Result<()> {
     sweep(tools);
@@ -41,17 +41,19 @@ fn has_login(text: &str) -> bool {
 }
 
 /// The session as a file for yt-dlp, while it runs. yt-dlp writes there what YouTube renewed.
-pub struct Lent(PathBuf);
+pub struct Lent(PathBuf, PathBuf);
 impl Lent {
     pub fn file(&self) -> PathBuf {
-        open_file(&self.0)
+        self.1.clone()
     }
 }
 pub fn lend(tools: &Path) -> Result<Option<Lent>, Fail> {
     let fail = |e: String| Fail { code: "cookies-missing", detail: e };
     let Ok(b) = std::fs::read(saved(tools)) else { return Ok(None) };
     let text = sys::unprotect(&b).map_err(fail)?;
-    let l = Lent(tools.into());
+    // a search and a download may run together: each one has its own
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let l = Lent(tools.into(), tools.join(format!("{OPEN}-{}.txt", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
     std::fs::write(l.file(), text).map_err(|e| fail(e.to_string()))?;
     Ok(Some(l))
 }
@@ -61,7 +63,7 @@ impl Drop for Lent {
         if let Some(t) = std::fs::read_to_string(self.file()).ok().filter(|t| has_login(t) && signed(&self.0)) {
             _ = keep(&self.0, &t);
         }
-        sweep(&self.0);
+        _ = std::fs::remove_file(&self.1);
     }
 }
 
@@ -138,6 +140,7 @@ mod tests {
     #[test]
     fn session_is_locked_lent_renewed_and_forgotten() {
         let d = std::env::temp_dir().join(format!("dh-yt-login-{}", std::process::id()));
+        let open = |d: &Path| std::fs::read_dir(d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(OPEN));
         let c = |v| netscape([(".youtube.com", "/", true, 1_900_000_000, "LOGIN_INFO", v), (".youtube.com", "/", true, 0, "SAPISID", "s"), (".youtube.com", "/", true, 0, "bad", "a\tb")].into_iter());
         assert!(c("one").contains(".youtube.com\tTRUE\t/\tTRUE\t1900000000\tLOGIN_INFO\tone\n") && !c("one").contains("bad"));
         assert!(lend(&d).unwrap().is_none());
@@ -146,7 +149,7 @@ mod tests {
         let l = lend(&d).unwrap().unwrap();
         std::fs::write(l.file(), c("two")).unwrap();
         drop(l);
-        assert!(!open_file(&d).exists());
+        assert!(!open(&d));
         let l = lend(&d).unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(l.file()).unwrap(), c("two"), "what YouTube renewed is kept");
         std::fs::write(l.file(), "# empty\n").unwrap();
@@ -156,7 +159,7 @@ mod tests {
         forget(&d).unwrap();
         std::fs::write(l.file(), c("three")).unwrap();
         drop(l);
-        assert!(!signed(&d) && !open_file(&d).exists(), "signed out in the middle of a download");
+        assert!(!signed(&d) && !open(&d), "signed out in the middle of a download");
         std::fs::remove_dir_all(d).unwrap();
     }
 }

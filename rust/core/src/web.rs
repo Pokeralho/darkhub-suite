@@ -11,8 +11,14 @@ pub fn agent(limit: Duration) -> ureq::Agent {
     ureq::Agent::config_builder().https_only(true).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(limit)).user_agent("DarkHub").tls_config(tls).build().into()
 }
 
+/// For many small requests: the connections stay open between them.
+pub fn shared() -> &'static ureq::Agent {
+    static A: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| agent(Duration::from_secs(30)));
+    &A
+}
+
 pub fn get_text(url: &str) -> Result<String, String> {
-    agent(Duration::from_secs(30)).get(url).call().and_then(|mut r| r.body_mut().with_config().limit(32 << 20).read_to_string()).map_err(|e| e.to_string())
+    shared().get(url).call().and_then(|mut r| r.body_mut().with_config().limit(32 << 20).read_to_string()).map_err(|e| e.to_string())
 }
 
 pub fn get_json(url: &str) -> Result<serde_json::Value, String> {

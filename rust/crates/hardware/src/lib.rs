@@ -1,5 +1,6 @@
 //! See rust/PORTING.md.
 mod disk;
+mod disk_map;
 mod disk_page;
 mod driver;
 mod engine_text;
@@ -16,6 +17,7 @@ mod stress;
 mod testkit;
 mod undo;
 mod usb;
+mod usb_hub;
 mod usb_page;
 mod watch;
 

@@ -1,7 +1,11 @@
-//! File converter screen, its queue, and the archives.
-use crate::{docs, img, media, tool};
-use dh_core::{Cx, i18n::I18n, settings, sys, theme::{self, P}, ui::{self, Job}};
-use eframe::egui::{self, RichText, Ui};
+//! File converter: what each file can become, the queue, the archives and the screen.
+use crate::{docs, img, kind::{self, Family}, media, tool};
+use dh_core::work::{self, Stream};
+use dh_core::{Cx, i18n::I18n, proc, settings, sys, theme::{self, P}, ui::{self, Job}};
+use eframe::egui::{self, Color32, ColorImage, Context, FontId, Rect, Response, RichText, Role, Sense, TextureHandle, Ui, WidgetInfo, pos2, vec2};
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -9,42 +13,53 @@ use std::time::{Duration, Instant};
 
 type R<T> = Result<T, String>;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Kind {
     Image,
-    Audio,
     Video,
+    Audio,
     Document,
     Archive,
+    /// Folders and what nobody knows: they can go into an archive.
+    Other,
 }
 use Kind::*;
+const KINDS: [Kind; 6] = [Image, Video, Audio, Document, Archive, Other];
 
 const ARCHIVE: &[&str] = &["zip", "tar", "gz", "tgz", "bz2", "xz", "rar", "7z"];
-const TAGS: &[(&str, &str)] = &[("dds", "Games"), ("exr", "HDR"), ("hdr", "HDR")];
+const PACK: [&str; 2] = ["zip", "tar.gz"];
 
-fn kind(f: &Path) -> Kind {
-    let e = tool::ext(f);
-    let e = e.as_str();
-    if f.is_dir() || ARCHIVE.contains(&e) {
+/// By the name; `None` when it says nothing.
+pub fn kind(ext: &str) -> Option<Kind> {
+    let of = |l: &[&str]| l.contains(&ext);
+    Some(if of(ARCHIVE) {
         Archive
-    } else if [img::NATIVE, img::RAW, img::OTHER].iter().any(|l| l.contains(&e)) {
+    } else if of(img::NATIVE) || of(img::RAW) || of(img::OTHER) {
         Image
-    } else if media::AUDIO.contains(&e) {
+    } else if of(media::AUDIO) {
         Audio
-    } else if media::VIDEO.contains(&e) {
+    } else if of(media::VIDEO) {
         Video
-    } else {
+    } else if docs::inputs().contains(&ext) {
         Document
-    }
+    } else {
+        return None;
+    })
 }
 
-/// Image and Video would take a file of the other kind and give a single frame of it.
-fn fits(k: Kind, f: &Path) -> bool {
-    match k {
-        Image => !matches!(kind(f), Audio | Video),
-        Video => kind(f) != Image || tool::ext(f) == "gif",
-        _ => true,
-    }
+/// What a file can become, in the order of the lists. `office`: LibreOffice is here.
+fn formats(k: Kind, ext: &str, office: bool) -> Vec<&'static str> {
+    let mut l = match k {
+        Image if ext == "gif" => [img::OUTPUTS, &["mp4", "webm"]].concat(),
+        Image => img::OUTPUTS.to_vec(),
+        Video => media::VIDEO_OUT.iter().chain(media::AUDIO_OUT.iter().filter(|f| !media::VIDEO_OUT.contains(f))).copied().collect(),
+        Audio => media::AUDIO_OUT.to_vec(),
+        Document => docs::targets([ext].into_iter()).into_iter().filter(|to| office || !docs::by_office(ext, to)).collect(),
+        Archive => vec!["extract"],
+        Other => vec![],
+    };
+    l.extend(PACK);
+    l
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -63,9 +78,10 @@ enum State {
     Failed(String),
     Cancelled,
 }
-#[derive(Clone)]
+/// Files that go to the same format and place. `kind`: who does it.
 struct Order {
     kind: Kind,
+    ids: Vec<u32>,
     files: Vec<PathBuf>,
     dir: PathBuf,
     to: String,
@@ -74,9 +90,8 @@ struct Order {
     home: PathBuf,
 }
 
-/// Does the whole queue. A file that fails does not stop the others, and no file that exists is replaced.
-fn work(o: &Order, states: &Mutex<Vec<State>>, cancel: &AtomicBool) {
-    let set = |i: usize, s: State| states.lock().unwrap_or_else(|e| e.into_inner())[i] = s;
+/// A file that fails does not stop the others, and no file that exists is replaced. `set`: how each one is going.
+fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
     let began = Mutex::new(vec![None; o.files.len()]);
     let start = |i: usize| {
         began.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(Instant::now());
@@ -110,10 +125,6 @@ fn work(o: &Order, states: &Mutex<Vec<State>>, cancel: &AtomicBool) {
                     s.spawn(|| {
                         while let Some(f) = (!cancel.load(Relaxed)).then(|| next.fetch_add(1, Relaxed)).filter(|i| *i < o.files.len()) {
                             start(f);
-                            if !fits(Image, &o.files[f]) {
-                                end(f, Err("kind".into()));
-                                continue;
-                            }
                             // a strange picture that breaks a decoder must not take the queue with it
                             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| img::convert(&o.files[f], &tmp.0.join(format!("{f}.{}", o.to)), &o.image, cancel))).unwrap_or_else(|_| Err("panic".into()));
                             let r = r.and_then(|()| tool::place(&tmp.0.join(format!("{f}.{}", o.to)), &names[f]));
@@ -124,24 +135,19 @@ fn work(o: &Order, states: &Mutex<Vec<State>>, cancel: &AtomicBool) {
             });
         }
         Audio | Video => {
-            let hw = if o.media.encoder == "cpu" || o.kind == Audio { &[][..] } else { media::hardware() };
+            // none of these is made by the graphics card
+            let hw = if o.media.encoder == "cpu" || ["discord", "gif"].contains(&o.to.as_str()) || media::AUDIO_OUT.contains(&o.to.as_str()) { &[][..] } else { media::hardware() };
             for (i, f) in o.files.iter().enumerate() {
                 if cancel.load(Relaxed) {
                     break;
                 }
                 start(i);
                 let one = || -> R<Made> {
-                    if !fits(o.kind, f) {
-                        return Err("kind".into());
-                    }
-                    let p = media::probe(f, cancel)?;
-                    let plan = media::plan(f, &p, &o.to, &o.media, hw)?;
                     let tmp = tool::Temp::beside(&o.dir)?;
-                    let out = tmp.0.join(format!("out.{}", plan.ext));
-                    let how = media::run(&plan, p.seconds, &out, o.media.gentle, cancel, |a, part, speed| set(i, State::Working { how: a.how.clone(), gpu: a.gpu, part, speed }))?;
-                    let name = tool::free_name(&o.dir, &tool::stem(f), &plan.ext, &mut vec![]);
+                    let (out, how, lost) = media::convert(f, &o.to, &o.media, hw, &tmp.0, cancel, |a, part, speed| set(i, State::Working { how: a.how.clone(), gpu: a.gpu, part, speed }))?;
+                    let name = tool::free_name(&o.dir, &tool::stem(f), &tool::ext(&out), &mut vec![]);
                     tool::place(&out, &name)?;
-                    Ok(Made { files: vec![name], how: how.how, gpu: how.gpu, lost: plan.lost })
+                    Ok(Made { files: vec![name], how: how.how, gpu: how.gpu, lost })
                 };
                 end(i, one());
             }
@@ -157,7 +163,7 @@ fn work(o: &Order, states: &Mutex<Vec<State>>, cancel: &AtomicBool) {
                 all(e);
             }
         }
-        Archive if o.to == "extract" => {
+        _ if o.to == "extract" => {
             for (i, f) in o.files.iter().enumerate() {
                 if cancel.load(Relaxed) {
                     break;
@@ -166,20 +172,15 @@ fn work(o: &Order, states: &Mutex<Vec<State>>, cancel: &AtomicBool) {
                 end(i, extract(f, &o.dir, cancel).map(|d| files(vec![d])));
             }
         }
-        Archive => {
+        Archive | Other => {
             (0..o.files.len()).for_each(start);
             let r = compress(&o.files, &o.dir, &o.to, cancel);
             (0..o.files.len()).for_each(|i| end(i, r.clone().map(|p| files(vec![p]))));
         }
     }
-    if cancel.load(Relaxed) {
-        for s in states.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|s| matches!(s, State::Waiting | State::Working { .. })) {
-            *s = State::Cancelled;
-        }
-    }
 }
 
-// ---- archives, with the bsdtar that comes with Windows
+// ---- archives: written here, opened by the bsdtar that comes with Windows
 
 fn bsdtar(args: &[String], cancel: &AtomicBool) -> R<()> {
     let mut c = tool::gentle(&PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot")?).join(r"System32\tar.exe"));
@@ -187,39 +188,130 @@ fn bsdtar(args: &[String], cancel: &AtomicBool) -> R<()> {
     let o = tool::run(c, vec![], Duration::from_secs(6 * 3600), cancel)?;
     if o.ok() { Ok(()) } else { Err(o.why()) }
 }
-/// "-C folder name...". Files with the same name keep their folders: flat, one would replace the other when extracted.
-fn operands(files: &[PathBuf]) -> R<Vec<String>> {
-    // "-x" and "@y" would be read as options
-    let plain = |s: String| if s.starts_with(['-', '@']) { format!("./{s}") } else { s };
+/// The name of each one in the archive. Files with the same name keep their folders: flat, one would replace the other when extracted.
+fn names_inside(files: &[PathBuf]) -> R<Vec<String>> {
     let mut names: Vec<String> = files.iter().map(|f| tool::name(f).to_lowercase()).collect();
     names.sort();
-    if let Some(same) = names.windows(2).find(|w| w[0] == w[1]) {
-        let mut base = files[0].parent().ok_or("path")?;
-        while !files.iter().all(|f| f.starts_with(base)) {
-            base = base.parent().ok_or_else(|| format!("same-name: {}", same[0]))?;
-        }
-        let mut v = vec!["-C".into(), base.display().to_string()];
-        v.extend(files.iter().filter_map(|f| f.strip_prefix(base).ok()).map(|f| plain(f.display().to_string().replace('\\', "/"))));
-        return Ok(v);
+    let Some(same) = names.windows(2).find(|w| w[0] == w[1]) else {
+        return files.iter().map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| format!("path: {}", f.display()))).collect();
+    };
+    let mut base = files[0].parent().ok_or("path")?;
+    while !files.iter().all(|f| f.starts_with(base)) {
+        base = base.parent().ok_or_else(|| format!("same-name: {}", same[0]))?;
     }
-    let mut v = vec![];
-    let mut dir = None;
-    for f in files {
-        let d = f.parent().ok_or("path")?;
-        if dir != Some(d) {
-            v.extend(["-C".into(), d.display().to_string()]);
-            dir = Some(d);
+    Ok(files.iter().filter_map(|f| f.strip_prefix(base).ok()).map(|f| f.display().to_string().replace('\\', "/")).collect())
+}
+
+/// A file that is read until the button is pressed, and how much of it came.
+struct Watched<'a, T>(T, &'a AtomicBool, u64);
+impl<T: Read> Read for Watched<'_, T> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        if self.1.load(Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
         }
-        v.push(plain(tool::name(f)));
+        let n = self.0.read(b)?;
+        self.2 += n as u64;
+        Ok(n)
     }
-    Ok(v)
+}
+/// An archive being written. The tar.exe of Windows crashes on names outside the code page of the system, Japanese or an emoji.
+enum Pack {
+    Zip(Box<zip::ZipWriter<File>>),
+    Tar(tar::Builder<flate2::write::GzEncoder<std::io::BufWriter<File>>>),
+}
+impl Pack {
+    fn new(f: File, to: &str) -> Self {
+        if to == "zip" { Self::Zip(Box::new(zip::ZipWriter::new(f))) } else { Self::Tar(tar::Builder::new(flate2::write::GzEncoder::new(std::io::BufWriter::new(f), flate2::Compression::default()))) }
+    }
+    /// `at`: a file, a folder with all it has, or a link, which goes as a link (`top`: the one that was chosen goes as what it is).
+    /// `skip`: where the archive itself is being written, when that is inside the folder.
+    fn add(&mut self, at: &Path, name: &str, top: bool, skip: &Path, cancel: &AtomicBool) -> R<()> {
+        let e = |e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+        if cancel.load(Relaxed) {
+            return Err("cancelled".into());
+        }
+        let m = if top { at.metadata() } else { at.symlink_metadata() }.map_err(|x| e(&x))?;
+        let link = if m.is_symlink() { Some(std::fs::read_link(at).map_err(|x| e(&x))?.display().to_string()) } else { None };
+        let when = m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let size = if m.is_file() { m.len() } else { 0 };
+        let open = || File::open(at).map(|f| Watched(f.take(size), cancel, 0)).map_err(|x| e(&x));
+        match self {
+            Self::Zip(z) => {
+                use chrono::{Datelike, Timelike};
+                let d = chrono::DateTime::<chrono::Local>::from(when);
+                let d = zip::DateTime::from_date_and_time(d.year() as u16, d.month() as u8, d.day() as u8, d.hour() as u8, d.minute() as u8, d.second() as u8).unwrap_or_default();
+                let o = zip::write::SimpleFileOptions::default().last_modified_time(d).large_file(size > 0xf000_0000);
+                if let Some(to) = link {
+                    z.add_symlink(name, to, o).map_err(|x| e(&x))?;
+                } else if m.is_dir() {
+                    z.add_directory(name, o).map_err(|x| e(&x))?;
+                } else {
+                    let mut f = open()?;
+                    z.start_file(name, o).map_err(|x| e(&x))?;
+                    std::io::copy(&mut f, z).map_err(|x| e(&x))?;
+                }
+            }
+            Self::Tar(t) => {
+                let mut h = tar::Header::new_ustar();
+                h.set_entry_type(if link.is_some() { tar::EntryType::Symlink } else if m.is_dir() { tar::EntryType::Directory } else { tar::EntryType::Regular });
+                h.set_mode(if m.is_dir() { 0o755 } else { 0o644 });
+                h.set_mtime(when.duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+                h.set_size(size);
+                // the old header holds 100 letters without accents; the true name goes before it, as every program of today reads it
+                let short = |s: &str| s.chars().take(90).map(|c| if c.is_ascii() && c != '\\' && c != ':' { c } else { '_' }).collect::<String>();
+                h.set_path(short(name)).map_err(|x| e(&x))?;
+                let mut more = vec![("path", name.as_bytes())];
+                if let Some(to) = &link {
+                    h.set_link_name(short(to)).map_err(|x| e(&x))?;
+                    more.push(("linkpath", to.as_bytes()));
+                }
+                h.set_cksum();
+                t.append_pax_extensions(more).map_err(|x| e(&x))?;
+                if size > 0 {
+                    let mut f = open()?;
+                    t.append(&h, &mut f).map_err(|x| e(&x))?;
+                    if f.2 != size {
+                        return Err(e(&"changed while it was read"));
+                    }
+                } else {
+                    t.append(&h, std::io::empty()).map_err(|x| e(&x))?;
+                }
+            }
+        }
+        if m.is_dir() {
+            for x in std::fs::read_dir(at).map_err(|x| e(&x))? {
+                let x = x.map_err(|x| e(&x))?;
+                if x.file_name() != skip.file_name().unwrap_or_default() {
+                    self.add(&x.path(), &format!("{name}/{}", x.file_name().to_string_lossy()), false, skip, cancel)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn end(self) -> R<()> {
+        let s = |e: std::io::Error| e.to_string();
+        match self {
+            Self::Zip(z) => z.finish().map_err(|e| e.to_string())?,
+            Self::Tar(t) => t.into_inner().and_then(|g| g.finish()).and_then(|b| b.into_inner().map_err(|e| e.into_error())).map_err(s)?,
+        }
+        .sync_all()
+        .map_err(s)
+    }
 }
 fn compress(files: &[PathBuf], dir: &Path, to: &str, cancel: &AtomicBool) -> R<PathBuf> {
+    work::quiet();
     let tmp = tool::Temp::beside(dir)?;
     let out = tmp.0.join(format!("a.{to}"));
-    let mut a = vec!["-a".to_string(), "-c".into(), "-f".into(), out.display().to_string(), "--".into()];
-    a.extend(operands(files)?);
-    bsdtar(&a, cancel)?;
+    let mut pack = Pack::new(File::create_new(&out).map_err(|e| e.to_string())?, to);
+    let names = names_inside(files)?;
+    let whole = names.iter().any(|n| n.contains('/'));
+    for (f, name) in files.iter().zip(&names) {
+        // chosen together with the folder it is in: it already goes there, under this very name
+        if !whole || !files.iter().any(|x| f != x && f.starts_with(x)) {
+            pack.add(f, name, true, &tmp.0, cancel)?;
+        }
+    }
+    pack.end()?;
     let base = if files.len() == 1 { tool::stem(&files[0]) } else { files[0].parent().map(tool::name).filter(|n| !n.contains(['\\', '/', ':'])).unwrap_or_else(|| "DarkHub".into()) };
     let name = tool::free_name(dir, &base, to, &mut vec![]);
     tool::place(&out, &name)?;
@@ -236,13 +328,21 @@ fn extract(f: &Path, dir: &Path, cancel: &AtomicBool) -> R<PathBuf> {
     std::fs::create_dir(&at).map_err(|e| e.to_string())?;
     let r = bsdtar(&["-x".into(), "-f".into(), f.display().to_string(), "-C".into(), at.display().to_string()], cancel);
     if let Err(e) = r {
-        // a .gz with one plain file inside is not an archive for tar
-        if tool::ext(f) != "gz" || cancel.load(Relaxed) {
+        if cancel.load(Relaxed) {
             return Err(e);
         }
-        let mut i = flate2::read::MultiGzDecoder::new(std::fs::File::open(f).map_err(|e| e.to_string())?);
-        let mut o = std::fs::File::create(at.join(tool::stem(f))).map_err(|e| e.to_string())?;
-        std::io::copy(&mut i, &mut o).map_err(|_| e)?;
+        let again = || std::fs::remove_dir_all(&at).and_then(|()| std::fs::create_dir(&at)).map_err(|e| e.to_string());
+        again()?;
+        if unpack(f, &at, cancel).is_err() {
+            // a .gz with one plain file inside is not an archive for tar
+            if tool::ext(f) != "gz" || cancel.load(Relaxed) || tool::ext(Path::new(&tool::stem(f))) == "tar" {
+                return Err(e);
+            }
+            again()?;
+            let i = flate2::read::MultiGzDecoder::new(File::open(f).map_err(|e| e.to_string())?);
+            let mut o = File::create(at.join(tool::stem(f))).map_err(|e| e.to_string())?;
+            std::io::copy(&mut Watched(i, cancel, 0), &mut o).map_err(|_| e)?;
+        }
     }
     if let Ok(mark) = std::fs::read(format!("{}:Zone.Identifier", f.display())) {
         from_internet(&at, &mark);
@@ -250,6 +350,36 @@ fn extract(f: &Path, dir: &Path, cancel: &AtomicBool) -> R<PathBuf> {
     let to = tool::free_name(dir, &base, "", &mut vec![]);
     tool::place(&at, &to)?;
     Ok(to)
+}
+
+/// For what the bsdtar of Windows refuses: names outside the code page of the system.
+fn unpack(f: &Path, at: &Path, cancel: &AtomicBool) -> R<()> {
+    let s = |e: std::io::Error| e.to_string();
+    let mut file = std::io::BufReader::new(File::open(f).map_err(s)?);
+    if tool::ext(f) != "zip" {
+        let gz = std::io::BufRead::fill_buf(&mut file).map_err(s)?.starts_with(&[0x1f, 0x8b]);
+        let r: Box<dyn Read> = if gz { Box::new(flate2::read::MultiGzDecoder::new(file)) } else { Box::new(file) };
+        tar::Archive::new(Watched(r, cancel, 0)).unpack(at).map_err(s)?;
+        return std::fs::read_dir(at).map_err(s)?.next().map(|_| ()).ok_or_else(|| "empty".into());
+    }
+    let mut z = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for i in 0..z.len() {
+        let x = z.by_index(i).map_err(|e| e.to_string())?;
+        // nothing goes out of the folder, nor into a hidden stream of a file
+        let name = x.enclosed_name().filter(|n| !x.is_symlink() && !n.to_string_lossy().contains(':')).ok_or("path")?;
+        let (to, dir) = (at.join(name), x.is_dir());
+        std::fs::create_dir_all(if dir { &to } else { to.parent().ok_or("path")? }).map_err(s)?;
+        if dir {
+            continue;
+        }
+        let when = x.last_modified().and_then(|d| chrono::NaiveDate::from_ymd_opt(d.year().into(), d.month().into(), d.day().into())?.and_hms_opt(d.hour().into(), d.minute().into(), d.second().into())?.and_local_timezone(chrono::Local).earliest());
+        let mut o = File::create_new(&to).map_err(s)?;
+        std::io::copy(&mut Watched(x, cancel, 0), &mut o).map_err(s)?;
+        if let Some(d) = when {
+            let _ = o.set_modified(d.into());
+        }
+    }
+    Ok(())
 }
 
 /// What comes out of an archive of the internet is from the internet too: Windows warns before opening it.
@@ -274,419 +404,832 @@ fn from_internet(dir: &Path, mark: &[u8]) {
 
 // ---- screen
 
+/// Files that can become the same things, and what they will become. `key`: how the choice is remembered.
+struct Group {
+    key: String,
+    kind: Kind,
+    items: Vec<usize>,
+    formats: Vec<&'static str>,
+}
+struct Item {
+    id: u32,
+    file: PathBuf,
+    /// `None` while the first bytes are being read.
+    kind: Option<Kind>,
+    bytes: u64,
+    /// Length and size of the picture.
+    info: String,
+    picture: Option<TextureHandle>,
+    /// What it became, the last time.
+    made: String,
+}
+enum Fact {
+    Office(bool),
+    Kind { id: u32, kind: Option<Kind>, bytes: u64 },
+}
 #[derive(Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Prefs {
     image: img::Options,
     media: media::Options,
 }
+type States = BTreeMap<u32, State>;
 #[derive(Default)]
 pub struct Page {
     prefs: Prefs,
     saved: Option<Prefs>,
-    files: Vec<PathBuf>,
-    kind: Option<Kind>,
-    to: String,
+    items: Vec<Item>,
+    last: u32,
+    /// Files whose kind and picture were not asked for yet.
+    new: VecDeque<(u32, PathBuf)>,
+    unseen: VecDeque<(u32, PathBuf, Kind)>,
+    facts: Stream<Fact>,
+    looks: Stream<(u32, String, Option<ColorImage>)>,
+    no_office: bool,
+    group: String,
+    to: BTreeMap<String, String>,
+    /// `None`: each result beside its file.
     dir: Option<PathBuf>,
-    /// Chosen by the user, and not the folder of the first file.
-    dir_picked: bool,
-    office: bool,
-    /// The documents' formats depend on the queue.
-    formats: Vec<&'static str>,
-    states: Arc<Mutex<Vec<State>>>,
+    ask: ui::Ask<Vec<PathBuf>>,
+    ask_dir: ui::Ask<PathBuf>,
+    states: Arc<Mutex<States>>,
     cancel: Arc<AtomicBool>,
     job: Job<()>,
-    crashed: bool,
     hardware: Job<Vec<&'static str>>,
     cards: Option<Vec<&'static str>>,
+}
+
+/// The orders one after the other. In the end no file is left waiting.
+fn run(orders: &[Order], states: &Mutex<States>, cancel: &AtomicBool) {
+    let put = |id: u32, s: State| drop(states.lock().unwrap_or_else(|e| e.into_inner()).insert(id, s));
+    for o in orders {
+        if !cancel.load(Relaxed) {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(o, cancel, &|i, s| put(o.ids[i], s))));
+            if r.is_err() {
+                o.ids.iter().filter(|id| !matches!(states.lock().unwrap_or_else(|e| e.into_inner()).get(id), Some(State::Done { .. } | State::Failed(_)))).copied().collect::<Vec<_>>().into_iter().for_each(|id| put(id, State::Failed("panic".into())));
+            }
+        }
+    }
+    for s in states.lock().unwrap_or_else(|e| e.into_inner()).values_mut().filter(|s| matches!(s, State::Waiting | State::Working { .. })) {
+        *s = State::Cancelled;
+    }
+}
+
+/// The kind of a file whose name does not tell.
+fn inside(f: &Path) -> Kind {
+    match kind::probe(f).map(|k| (k.ty.family, k.ty.id)) {
+        Ok((Family::Image, _)) => Image,
+        Ok((Family::Audio, _)) => Audio,
+        Ok((Family::Video, _)) => Video,
+        Ok((_, "zip" | "rar" | "7z" | "gzip")) => Archive,
+        _ => Other,
+    }
+}
+fn clock(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+/// The line and the picture of a file in the list.
+pub fn look(f: &Path, k: Kind, side: u32, cancel: &AtomicBool) -> (String, Option<ColorImage>) {
+    let (size, seconds, i) = match k {
+        Image => img::small(f, side, cancel).map(|(i, size)| (size, 0.0, Some(i))),
+        Video | Audio => media::look(f, side, cancel).map(|(p, i)| (p.size(), p.seconds, i)),
+        _ => return Default::default(),
+    }
+    .unwrap_or_default();
+    let line = [size.map(|(w, h)| format!("{w} × {h}")), (seconds > 0.0).then(|| clock(seconds))];
+    let i = i.map(|i| i.to_rgba8()).map(|i| ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i));
+    (line.into_iter().flatten().collect::<Vec<_>>().join(" · "), i)
+}
+
+pub fn icon(k: Option<Kind>) -> &'static str {
+    match k { Some(Image) => "Image", Some(Video) => "Film", Some(Audio) => "Music", Some(Document) => "FileText", Some(Archive) => "FileArchive", Some(Other) => "Folder", None => "File" }
+}
+fn kind_name(t: &I18n, k: Kind) -> &str {
+    match k {
+        Image => t.tx("Imagens", "Pictures"),
+        Video => t.tx("Vídeos", "Videos"),
+        Audio => t.tx("Músicas e áudio", "Music and audio"),
+        Document => t.tx("Documentos", "Documents"),
+        Archive => t.tx("Compactados", "Archives"),
+        Other => t.tx("Pastas e outros", "Folders and others"),
+    }
+}
+/// What people want when they convert: format, icon, name of the purpose, and a few words.
+fn ideas(t: &I18n, k: Kind) -> Vec<(&'static str, &'static str, &str, &str)> {
+    match k {
+        Image => vec![
+            ("jpg", "FileImage", t.tx("Foto para tudo", "Photo for anything"), t.tx("Abre em qualquer lugar", "Opens anywhere")),
+            ("png", "Layers", t.tx("Sem perda", "Lossless"), t.tx("Guarda a transparência", "Keeps transparency")),
+            ("mp4", "Film", t.tx("Vídeo leve", "Light video"), t.tx("Bem menor que o GIF", "Much smaller than the GIF")),
+            ("webp", "Globe", t.tx("Para a web", "For the web"), t.tx("Leve em sites e chats", "Light in sites and chats")),
+            ("avif", "Package", t.tx("O menor arquivo", "The smallest file"), t.tx("Com boa qualidade", "With good quality")),
+            ("ico", "AppWindow", t.tx("Ícone do Windows", "Windows icon"), t.tx("16 a 256 pontos em um arquivo", "16 to 256 points in one file")),
+            ("dds", "Gamepad2", t.tx("Textura de jogo", "Game texture"), t.tx("BC1 a BC7, com mipmaps", "BC1 to BC7, with mipmaps")),
+        ],
+        Video => vec![
+            ("mp4", "PlayCircle", t.tx("Vídeo para tudo", "Video for anything"), t.tx("Celular, TV e navegador", "Phone, TV and browser")),
+            ("discord", "Send", t.tx("Pequeno para o Discord", "Small for Discord"), ""),
+            ("gif", "Image", t.tx("GIF animado", "Animated GIF"), t.tx("Para trechos curtos", "For short clips")),
+            ("mp3", "Music", t.tx("Só o som", "Only the sound"), t.tx("Tira a música do vídeo", "Takes the music out")),
+            ("mkv", "Layers", t.tx("Guardar tudo", "Keep everything"), t.tx("Todas as faixas e legendas", "All tracks and subtitles")),
+            ("webm", "Globe", t.tx("Para a web", "For the web"), t.tx("Leve em sites", "Light in sites")),
+        ],
+        Audio => vec![
+            ("mp3", "Music", t.tx("Toca em tudo", "Plays anywhere"), t.tx("Celular, carro e TV", "Phone, car and TV")),
+            ("flac", "Disc", t.tx("Sem perda", "Lossless"), t.tx("Igual ao original, comprimido", "Same as the original, compressed")),
+            ("opus", "Package", t.tx("O menor arquivo", "The smallest file"), t.tx("Ótimo para voz e chats", "Great for voice and chats")),
+            ("wav", "Sliders", t.tx("Para editar", "For editing"), t.tx("Sem compressão", "Uncompressed")),
+            ("m4a", "Headphones", t.tx("iPhone e Mac", "iPhone and Mac"), "AAC"),
+            ("ogg", "Gamepad2", t.tx("Jogos e mods", "Games and mods"), "Vorbis"),
+        ],
+        Document => vec![
+            ("pdf", "Printer", t.tx("Enviar ou imprimir", "Send or print"), t.tx("Fica igual em todo lugar", "Looks the same anywhere")),
+            ("docx", "Edit3", t.tx("Editar no Word", "Edit in Word"), t.tx("Também no Google Docs", "In Google Docs too")),
+            ("xlsx", "Edit3", t.tx("Editar no Excel", "Edit in Excel"), t.tx("Também no Google Planilhas", "In Google Sheets too")),
+            ("pptx", "Edit3", t.tx("Editar no PowerPoint", "Edit in PowerPoint"), t.tx("Também no Google Slides", "In Google Slides too")),
+            ("txt", "Type", t.tx("Só o texto", "Only the text"), t.tx("Sem formatação", "No formatting")),
+            ("png", "FileImage", t.tx("Em imagens", "As pictures"), t.tx("Uma por página", "One for each page")),
+            ("html", "Globe", t.tx("Página web", "Web page"), t.tx("Abre no navegador", "Opens in the browser")),
+            ("epub", "LibraryBig", t.tx("Livro digital", "E-book"), t.tx("Kindle e celular", "Kindle and phone")),
+            ("csv", "LayoutGrid", t.tx("Tabela simples", "Plain table"), t.tx("Para outros programas", "For other programs")),
+            ("json", "Brackets", t.tx("Dados JSON", "JSON data"), t.tx("Para programas", "For programs")),
+            ("odt", "FileText", "LibreOffice", t.tx("Texto OpenDocument", "OpenDocument text")),
+        ],
+        Archive => vec![("extract", "FolderOpen", t.tx("Extrair", "Extract"), t.tx("Cada um em uma pasta nova", "Each one in a new folder"))],
+        Other => vec![
+            ("zip", "FileArchive", t.tx("Compactar em ZIP", "Compress to ZIP"), t.tx("Abre em todo Windows", "Opens on any Windows")),
+            ("tar.gz", "Terminal", t.tx("Compactar em TAR.GZ", "Compress to TAR.GZ"), t.tx("Para Linux e servidores", "For Linux and servers")),
+        ],
+    }
+}
+fn label(t: &I18n, to: &str) -> String {
+    match to {
+        "discord" => "MP4".into(),
+        "extract" => t.tx("Pasta", "Folder").into(),
+        "alac" => "ALAC (M4A)".into(),
+        f => f.to_uppercase(),
+    }
+}
+/// A choice with an icon, what it is for and, at the right, its short name. The chosen one keeps its light.
+pub fn option(ui: &mut Ui, icon: &'static str, title: &str, line: &str, mark: &str, on: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, format!("{title}. {line} {mark}")));
+    if ui.is_rect_visible(r) {
+        let tint = ui::here(ui.ctx()).tint;
+        let hot = ui::surface(ui, r, &resp, tint, on);
+        ui::glyph_at(ui, icon, tint, Rect::from_center_size(pos2(r.left() + 32.0, r.center().y), vec2(38.0, 38.0)), if on { 1.0 } else { hot });
+        let m = ui::text_in(ui, mark, theme::mono(11.5), if on { P.strong } else { ui::quiet(hot) }, 90.0, 1);
+        let right = r.right() - 16.0 - m.size().x;
+        ui.painter().galley(pos2(right, r.center().y - m.size().y / 2.0), m, P.text);
+        let (x, w) = (r.left() + 62.0, right - 10.0 - r.left() - 62.0);
+        let a = ui::text_in(ui, title, theme::semibold(13.0), P.strong, w, 1);
+        let b = ui::text_in(ui, line, FontId::proportional(12.0), ui::quiet(hot), w, 1);
+        let y = r.center().y - (a.size().y + b.size().y + 2.0) / 2.0;
+        let second = y + a.size().y + 2.0;
+        ui.painter().galley(pos2(x, y), a, P.strong);
+        ui.painter().galley(pos2(x, second), b, P.muted);
+    }
+    resp
+}
+/// A picture cut to a square with round corners, or the icon while there is none.
+pub fn thumb(ui: &mut Ui, picture: Option<&TextureHandle>, icon: &'static str, size: egui::Vec2) {
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    match picture {
+        Some(p) => {
+            let s = p.resolution_vec2();
+            let part = (size / s).max_elem().recip() * size / s;
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+            egui::Image::new(p).uv(uv).corner_radius(8).paint_at(ui, r);
+        }
+        None => ui::glyph_at(ui, icon, ui::here(ui.ctx()).tint, Rect::from_center_size(r.center(), egui::Vec2::splat(size.min_elem().min(46.0))), 0.0),
+    }
 }
 
 fn why(t: &I18n, e: &str) -> String {
     match e.split(':').next().unwrap_or("") {
         "no-video" => t.tx("Este arquivo não tem vídeo.", "This file has no video.").into(),
         "no-audio" => t.tx("Este arquivo não tem som.", "This file has no sound.").into(),
-        "no-text" => t.tx("Este PDF não tem texto, só imagens. Converta para PNG e use o OCR de Imagem.", "This PDF has no text, only pictures. Convert it to PNG and use Image OCR.").into(),
-        "kind" => t.tx("Este arquivo é de outro tipo. Converta-o separado, na aba dele.", "This is a file of another kind. Convert it apart, on its own tab.").into(),
+        "too-long" => t.tx("O vídeo é longo demais para esse tamanho. Aumente o limite ou corte o vídeo.", "The video is too long for this size. Raise the limit or cut the video.").into(),
+        "no-text" => t.tx("Este PDF só tem imagens. Converta para PNG e use o OCR de imagem.", "This PDF has only pictures. Convert it to PNG and use the image OCR.").into(),
         "password" => t.tx("Este PDF pede senha.", "This PDF asks for a password.").into(),
         "office-missing" | "LibreOffice?" => t.t("conv.engine.loMissing").into(),
         "office" => t.tx("O LibreOffice não conseguiu abrir ou salvar este arquivo.", "LibreOffice could not open or save this file.").into(),
-        "same-name" => format!("{} {}", t.tx("Há dois arquivos com o mesmo nome em unidades diferentes. Compacte-os separadamente:", "Two files on different drives have the same name. Compress them separately:"), e.split_once(':').map_or("", |x| x.1)),
+        "same-name" => format!("{} {}", t.tx("Há dois arquivos com o mesmo nome em unidades diferentes. Compacte separado:", "Two files on different drives have the same name. Compress them apart:"), e.split_once(':').map_or("", |x| x.1)),
         "timeout" => t.tx("Demorou demais e foi interrompido.", "It took too long and was stopped.").into(),
         "text?" => t.tx("Este arquivo não é de texto.", "This is not a text file.").into(),
         x @ ("ffmpeg?" | "texconv?" | "dcraw_emu?" | "exiftool?") => format!("{} ({})", t.tx("Falta um componente do DarkHub. Reinstale o aplicativo.", "A DarkHub component is missing. Reinstall the app."), x.trim_end_matches('?')),
         "WebView2" => t.tx("O WebView2 do Windows não respondeu. Tente de novo.", "Windows' WebView2 did not answer. Try again.").into(),
-        "metadata" => t.tx("Os metadados não puderam ser copiados. Desmarque essa opção e tente de novo.", "The metadata could not be copied. Turn that option off and try again.").into(),
+        "metadata" => t.tx("Não deu para copiar os metadados. Desligue essa opção e tente de novo.", "The metadata could not be copied. Turn that option off and try again.").into(),
         x if x.starts_with("> ") => format!("{} ({})", t.tx("A imagem é grande demais para este formato.", "The picture is too large for this format."), x.trim_start_matches("> ")),
-        "panic" | "PDF?" | "PDF" | "EPUB" | "bitmap" | "page" | "size" => t.tx("Este arquivo está danificado ou usa um recurso que não é lido aqui.", "This file is damaged or uses something that cannot be read here.").into(),
+        x if ["panic", "PDF?", "PDF", "EPUB", "bitmap", "page", "size"].contains(&x) || ["could not be determined", "Invalid data found", "ormat error"].iter().any(|w| e.contains(w)) => t.tx("Este arquivo está danificado ou usa um recurso que não é lido aqui.", "This file is damaged or uses something that cannot be read here.").into(),
+        _ if tool::denied(e) => t.tx("O Windows não deixou ler o arquivo ou gravar nesta pasta. Escolha outra pasta embaixo.", "Windows did not allow reading the file or writing in this folder. Choose another folder below.").into(),
         _ => e.into(),
     }
 }
 
 impl Page {
-    fn choose(&mut self, k: Kind) {
-        self.kind = Some(k);
-        self.refresh();
-        let want = match k { Image => "png", Audio => "mp3", Video => "mp4", Document => "pdf", Archive => if self.files.iter().all(|f| ARCHIVE.contains(&tool::ext(f).as_str())) && !self.files.is_empty() { "extract" } else { "zip" } };
-        self.to = if self.formats.contains(&want) { want } else { self.formats.first().copied().unwrap_or("") }.into();
-    }
-    fn refresh(&mut self) {
-        self.office = tool::soffice().is_some();
-        if self.files.is_empty() && !self.dir_picked {
-            self.dir = None;
-        }
-        self.formats = match self.kind {
-            Some(Image) => img::OUTPUTS.to_vec(),
-            Some(Audio) => media::AUDIO_OUT.to_vec(),
-            Some(Video) => media::VIDEO_OUT.to_vec(),
-            Some(Document) => {
-                let e: Vec<String> = self.files.iter().map(|f| tool::ext(f)).collect();
-                docs::targets(e.iter().map(String::as_str))
-            }
-            Some(Archive) => vec!["zip", "tar.gz", "extract"],
-            None => vec![],
-        };
-        if !self.formats.contains(&self.to.as_str()) {
-            self.to = self.formats.first().copied().unwrap_or("").into();
-        }
-    }
     fn add(&mut self, v: Vec<PathBuf>) {
-        let first = self.files.is_empty();
         for f in v {
-            if !self.files.contains(&f) && f.exists() {
-                self.files.push(f);
+            if !self.items.iter().any(|i| i.file == f) {
+                self.last += 1;
+                self.new.push_back((self.last, f.clone()));
+                self.items.push(Item { id: self.last, kind: None, bytes: 0, info: String::new(), picture: None, made: String::new(), file: f });
             }
         }
-        let Some(f) = self.files.first() else { return };
-        if self.dir.is_none() {
-            self.dir = f.parent().map(Into::into);
-        }
-        if first {
-            self.choose(kind(&self.files[0].clone()));
-        }
-        self.refresh();
-        self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
-    fn start(&mut self, ctx: &egui::Context) {
-        let (Some(kind), Some(dir)) = (self.kind, self.dir.clone()) else { return };
-        let o = Order { kind, files: self.files.clone(), dir, to: self.to.clone(), image: self.prefs.image.clone(), media: self.prefs.media.clone(), home: settings::data_dir().join("converter") };
-        *self.states.lock().unwrap_or_else(|e| e.into_inner()) = vec![State::Waiting; o.files.len()];
+    /// The kinds of what is new, and then the pictures, each on its own thread.
+    fn learn(&mut self, ctx: &Context) {
+        for f in self.facts.poll() {
+            match f {
+                Fact::Office(there) => self.no_office = !there,
+                Fact::Kind { id, kind: None, .. } => self.items.retain(|i| i.id != id), // it is not there any more
+                Fact::Kind { id, kind: Some(k), bytes } => {
+                    if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+                        (i.kind, i.bytes) = (Some(k), bytes);
+                        self.unseen.push_back((id, i.file.clone(), k));
+                    }
+                }
+            }
+        }
+        for (id, info, picture) in self.looks.poll() {
+            if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+                i.info = info;
+                i.picture = picture.map(|p| ctx.load_texture(format!("conv-{id}"), p, Default::default()));
+            }
+        }
+        if !self.new.is_empty() && !self.facts.running() {
+            let l = std::mem::take(&mut self.new);
+            self.facts.start(ctx, move |out| {
+                for (id, f) in l {
+                    let m = f.metadata().ok();
+                    let k = m.as_ref().map(|m| if m.is_dir() { Other } else { kind(&tool::ext(&f)).unwrap_or_else(|| inside(&f)) });
+                    if !out.send(Fact::Kind { id, kind: k, bytes: m.filter(|m| m.is_file()).map_or(0, |m| m.len()) }) {
+                        return;
+                    }
+                }
+                out.send(Fact::Office(tool::soffice().is_some()));
+            });
+        }
+        if !self.unseen.is_empty() && !self.looks.running() {
+            let l = std::mem::take(&mut self.unseen).into();
+            self.looks.start(ctx, move |out| work::each(l, 2, |(id, f, k): (u32, PathBuf, Kind)| {
+                let (info, picture) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| look(&f, k, 96, out.flag()))).unwrap_or_default();
+                out.send((id, info, picture))
+            }));
+        }
+    }
+    fn groups(&self) -> Vec<Group> {
+        let mut v = vec![];
+        for k in KINDS {
+            let items: Vec<usize> = (0..self.items.len()).filter(|n| self.items[*n].kind == Some(k)).collect();
+            let ext = |n: &usize| tool::ext(&self.items[*n].file);
+            let common = |items: &[usize]| {
+                let mut all = items.iter().map(|n| formats(k, &ext(n), !self.no_office));
+                let first = all.next().unwrap_or_default();
+                all.fold(first, |mut a, b| { a.retain(|f| b.contains(f)); a })
+            };
+            let f = common(&items);
+            if items.is_empty() {
+            } else if k == Document && f.len() == PACK.len() {
+                // a table and a letter have nothing in common: one group for each extension
+                let by: BTreeMap<String, Vec<usize>> = items.iter().fold(BTreeMap::new(), |mut m, n| { m.entry(ext(n)).or_insert_with(Vec::new).push(*n); m });
+                v.extend(by.into_iter().map(|(key, items)| Group { formats: common(&items), key, kind: k, items }));
+            } else {
+                v.push(Group { key: format!("{k:?}"), kind: k, items, formats: f });
+            }
+        }
+        v
+    }
+    /// The chosen format, or the first idea that is not what the files already are.
+    fn goal(&self, t: &I18n, g: &Group) -> String {
+        if let Some(to) = self.to.get(&g.key).filter(|to| g.formats.contains(&to.as_str())) {
+            return to.clone();
+        }
+        let same = |to: &str| g.items.iter().all(|n| matches!((tool::ext(&self.items[*n].file).as_str(), to), (a, b) if a == b || (a, b) == ("jpeg", "jpg")));
+        let ideas = ideas(t, g.kind);
+        let all = || ideas.iter().map(|i| i.0).chain(g.formats.iter().copied()).filter(|f| g.formats.contains(f));
+        all().find(|f| !same(f)).or_else(|| all().next()).unwrap_or("zip").into()
+    }
+    /// What the button does: the files that are not yet what was chosen, or all of them again.
+    fn orders(&self, t: &I18n, again: bool) -> Vec<Order> {
+        let mut m: BTreeMap<(Kind, String, PathBuf), Vec<usize>> = BTreeMap::new();
+        for g in self.groups() {
+            let to = self.goal(t, &g);
+            let pack = PACK.contains(&to.as_str());
+            let kind = if pack { Other } else if g.kind == Image && ["mp4", "webm"].contains(&to.as_str()) { Video } else { g.kind };
+            let left: Vec<usize> = g.items.iter().copied().filter(|n| again || self.items[*n].made != to).collect();
+            for n in left {
+                let beside = |n: usize| self.items[n].file.parent().map(Path::to_path_buf).unwrap_or_default();
+                // one archive for all of them, beside the first
+                let dir = self.dir.clone().unwrap_or_else(|| if pack { m.keys().find(|k| (k.0, &k.1) == (Other, &to)).map_or_else(|| beside(n), |k| k.2.clone()) } else { beside(n) });
+                m.entry((kind, to.clone(), dir)).or_default().push(n);
+            }
+        }
+        m.into_iter().map(|((kind, to, dir), l)| Order {
+            kind, to, dir,
+            ids: l.iter().map(|n| self.items[*n].id).collect(),
+            files: l.iter().map(|n| self.items[*n].file.clone()).collect(),
+            image: self.prefs.image.clone(),
+            media: self.prefs.media.clone(),
+            home: settings::data_dir().join("converter"),
+        }).collect()
+    }
+    /// These are still to be converted: what is ready is not done twice.
+    fn undone(&mut self, of: impl Fn(&State) -> bool) {
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        self.items.iter_mut().filter(|i| states.get(&i.id).is_some_and(&of)).for_each(|i| i.made.clear());
+    }
+    fn start(&mut self, ctx: &Context, t: &I18n, again: bool) {
+        let orders = self.orders(t, again);
+        {
+            let mut s = self.states.lock().unwrap_or_else(|e| e.into_inner());
+            for o in &orders {
+                for id in &o.ids {
+                    s.insert(*id, State::Waiting);
+                    if let Some(i) = self.items.iter_mut().find(|i| i.id == *id) {
+                        // the archive of folders and the light video of a GIF belong to other kinds of work
+                        i.made = o.to.clone();
+                    }
+                }
+            }
+        }
         self.cancel = Arc::default();
-        self.crashed = false;
         let (s, c) = (self.states.clone(), self.cancel.clone());
         self.job.start(ctx, move || {
-            let _busy = dh_core::proc::Busy::new("a conversão de arquivos", "the file conversion");
-            work(&o, &s, &c)
+            let _busy = proc::Busy::new("a conversão de arquivos", "the file conversion");
+            run(&orders, &s, &c)
+        });
+    }
+    fn pick(&mut self, ctx: &Context, t: &I18n, k: Option<Kind>) {
+        let every = |k: Kind| match k {
+            Image => [img::NATIVE, img::RAW, img::OTHER].concat(),
+            Video => media::VIDEO.to_vec(),
+            Audio => media::AUDIO.to_vec(),
+            Document => docs::inputs(),
+            Archive => ARCHIVE.to_vec(),
+            Other => vec![],
+        };
+        let (name, l) = (k.map_or(t.t("conv.filterAll"), |k| kind_name(t, k)).to_string(), k.map_or_else(|| KINDS.into_iter().flat_map(every).collect(), every));
+        let title = t.t("conv.pickTitle").to_string();
+        self.ask.open(ctx, move |d| if l.is_empty() { d.pick_folders() } else { d.set_title(title).add_filter(name, &l).add_filter("*", &["*"]).pick_files() });
+    }
+
+    fn first(&mut self, ui: &mut Ui, t: &I18n) {
+        let ctx = ui.ctx().clone();
+        if ui::drop_zone(ui, "ArrowRightLeft", t.tx("Solte aqui o que você quer converter", "Drop here what you want to convert"), t.tx("Ou clique para escolher. Pode misturar tipos: nada sai do seu PC.", "Or click to choose. Kinds can be mixed: nothing leaves your PC.")).clicked() {
+            self.pick(&ctx, t, None);
+        }
+        ui.add_space(6.0);
+        let tint = ui::here(&ctx).tint;
+        let l = [
+            (Image, t.tx("Foto do iPhone, RAW, PSD e DDS para JPG, PNG, WebP e outros", "iPhone photo, RAW, PSD and DDS to JPG, PNG, WebP and others")),
+            (Video, t.tx("MP4, MKV, GIF ou pequeno para o Discord", "MP4, MKV, GIF or small for Discord")),
+            (Audio, t.tx("MP3, FLAC, WAV, Opus, M4A", "MP3, FLAC, WAV, Opus, M4A")),
+            (Document, t.tx("Word, Excel, PowerPoint, PDF, livros e tabelas", "Word, Excel, PowerPoint, PDF, books and tables")),
+            (Archive, t.tx("Extrair ZIP, RAR, 7Z e TAR", "Extract ZIP, RAR, 7Z and TAR")),
+            (Other, t.tx("Compactar em ZIP ou TAR.GZ", "Compress to ZIP or TAR.GZ")),
+        ];
+        ui::grid(ui, 270.0, l.len(), |ui, n| {
+            let (k, line) = l[n];
+            if ui::tile(ui, icon(Some(k)), tint, if k == Other { t.tx("Pastas", "Folders") } else { kind_name(t, k) }, line, None).clicked() {
+                self.pick(&ctx, t, Some(k));
+            }
         });
     }
 
-    fn queue(&mut self, ui: &mut Ui, t: &I18n) {
+    fn queue(&mut self, ui: &mut Ui, t: &I18n, groups: &[Group]) {
+        const TALL: f32 = 58.0;
         let busy = self.job.running();
-        ui.horizontal(|ui| {
-            ui::section(ui, &format!("{} ({})", t.t("conv.queue"), self.files.len()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !self.files.is_empty() && ui::button(ui, t.t("conv.clear"), !busy).clicked() {
-                    self.files.clear();
-                    self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                    self.refresh();
-                }
-                if ui::button(ui, t.t("conv.pick"), !busy).clicked() {
-                    let all: Vec<&str> = [img::NATIVE, img::RAW, img::OTHER, media::AUDIO, media::VIDEO, ARCHIVE].concat().into_iter().chain(docs::inputs()).collect();
-                    if let Some(v) = rfd::FileDialog::new().set_title(t.t("conv.pickTitle")).add_filter(t.t("conv.filterAll"), &all).add_filter("*", &["*"]).pick_files() {
-                        self.add(v);
-                    }
-                }
-                if matches!(self.kind, Some(Archive)) && ui::button(ui, t.tx("Selecionar pasta", "Select folder"), !busy).clicked() {
-                    if let Some(v) = rfd::FileDialog::new().pick_folders() {
-                        self.add(v);
-                    }
-                }
-            });
-        });
-        if self.files.is_empty() {
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| ui::help(ui, t.t("conv.drop")));
-            ui.add_space(24.0);
-        }
         let states = self.states.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut gone = None;
-        egui::ScrollArea::vertical().id_salt("conv-queue").max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, f) in self.files.iter().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        if !busy {
-                            let r = ui.add(egui::Button::image(ui::icon_image("X", 12.0, P.muted)).frame(false)).on_hover_text(t.t("conv.remove"));
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", t.t("conv.remove"), tool::name(f))));
-                            if r.clicked() {
-                                gone = Some(i);
-                            }
-                        }
-                        ui.add(egui::Label::new(RichText::new(tool::name(f)).color(P.strong)).truncate()).on_hover_text(f.display().to_string());
-                    });
-                    let badge = |how: &str, gpu: bool| match how {
+        let mut goals = vec![String::new(); self.items.len()];
+        for g in groups {
+            let to = self.goal(t, g);
+            g.items.iter().for_each(|n| goals[*n] = to.clone());
+        }
+        let (mut gone, mut go) = (None, None);
+        let ctx = ui.ctx().clone();
+        let fresh = ui::card(ui, |ui| {
+            // half a line more than fits says that there is more below
+            egui::ScrollArea::vertical().id_salt("conv-queue").max_height(TALL * if busy { 9.5 } else { 5.5 }).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (n, i) in self.items.iter().enumerate() {
+                    let state = states.get(&i.id).filter(|s| busy || i.made == goals[n] || **s == State::Cancelled);
+                    let how = |how: &str, gpu: bool| match how {
                         "" | "gif" => String::new(),
                         "copy" => t.t("conv.copyBadge").into(),
                         h => format!("{} {h}", t.t(if gpu { "conv.gpuBadge" } else { "conv.cpuBadge" })),
                     };
                     let line = |v: Vec<String>| v.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                    match states.get(i) {
-                        None | Some(State::Waiting) => {}
-                        Some(State::Cancelled) => drop(ui::help(ui, t.t("conv.cancelled"))),
-                        Some(State::Failed(e)) => drop(ui.colored_label(P.bad, why(t, e))),
-                        Some(State::Working { how, gpu, part, speed }) => {
-                            if let Some(p) = part {
-                                ui::bar(ui, *p, P.corona, ui.available_width());
-                            }
-                            ui::help(ui, &line(vec![
-                                part.map_or_else(|| t.t("conv.progress.encode").into(), |p| format!("{}%", t.num(f64::from(p) * 100.0, 0))),
-                                if *speed > 0.0 { t.t("conv.progress.speed").replace("{x}", &t.num(*speed, 1)) } else { String::new() },
-                                badge(how, *gpu),
-                            ]));
+                    let size = |b: u64| if b > 0 { t.bytes(b as f64) } else { String::new() };
+                    let (text, color) = match state {
+                        Some(State::Failed(e)) => (why(t, e), P.bad),
+                        Some(State::Done { made, bytes, seconds }) if made.lost => (line(vec![t.tx("Algumas legendas não cabem neste formato. O MKV guarda todas.", "Some subtitles do not fit this format. MKV keeps them all.").into(), size(*bytes), format!("{} s", t.num(*seconds, 1))]), P.warn),
+                        Some(State::Done { made, bytes, seconds }) => {
+                            let more = if made.files.len() > 1 { format!(" (+{})", made.files.len() - 1) } else { String::new() };
+                            (line(vec![format!("{}{more}", made.files.first().map(|f| tool::name(f)).unwrap_or_default()), if i.bytes > 0 && *bytes > 0 { format!("{} → {}", size(i.bytes), size(*bytes)) } else { size(*bytes) }, how(&made.how, made.gpu), format!("{} s", t.num(*seconds, 1))]), P.muted)
                         }
-                        Some(State::Done { made: Made { files, how, gpu, lost }, bytes, seconds }) => {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(P.ok, t.t("conv.ok"));
-                                let more = if files.len() > 1 { format!(" (+{})", files.len() - 1) } else { String::new() };
-                                if ui.link(format!("{}{more}", files.first().map(|f| tool::name(f)).unwrap_or_default())).on_hover_text(t.t("youtube.showInFolder")).clicked() {
-                                    if let Some(f) = files.first() {
-                                        sys::show_in_folder(f);
+                        Some(State::Working { how: h, gpu, speed, .. }) => (line(vec![t.t("conv.progress.encode").into(), if *speed > 0.0 { t.t("conv.progress.speed").replace("{x}", &t.num(*speed, 1)) } else { String::new() }, how(h, *gpu)]), P.muted),
+                        _ => (line(vec![size(i.bytes), i.info.clone()]), P.muted),
+                    };
+                    let name = tool::name(&i.file);
+                    let r = ui::row(ui, i.id, &format!("{name}. {text}"), false, TALL, |ui| {
+                        ui::at_right(ui, |ui| match state {
+                            Some(State::Done { made, .. }) => {
+                                if let Some(f) = made.files.first() && ui::icon_button(ui, "FolderOpen", t.tx("Mostrar na pasta", "Show in folder")).clicked() {
+                                    sys::show_in_folder(f);
+                                }
+                                ui::badge(ui, t.tx("Pronto", "Done"), if made.lost { P.warn } else { P.ok });
+                            }
+                            Some(State::Working { part, .. }) => drop(match part {
+                                Some(p) => ui::ring(ui, 42.0, Some(*p), ui::here(ui.ctx()).tint, &name, &format!("{:.0}%", p * 100.0)),
+                                None => ui::spinner(ui),
+                            }),
+                            Some(State::Waiting) => drop(ui::badge(ui, t.tx("Na fila", "Waiting"), P.muted)),
+                            s => {
+                                if !busy && ui::icon_button(ui, "X", t.t("conv.remove")).clicked() {
+                                    gone = Some(n);
+                                }
+                                match s {
+                                    Some(State::Failed(_)) => drop(ui::badge(ui, t.t("conv.error"), P.bad)),
+                                    Some(State::Cancelled) => drop(ui::badge(ui, t.t("conv.cancelled"), P.muted)),
+                                    _ if i.kind.is_none() => drop(ui::spinner(ui)),
+                                    _ => {
+                                        ui.label(RichText::new(label(t, &goals[n])).font(theme::mono(12.0)).color(P.text));
+                                        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                        ui::icon_at(ui, "ArrowRight", r.center(), 13.0, P.muted);
                                     }
                                 }
-                            });
-                            ui::help(ui, &line(vec![badge(how, *gpu), format!("{} s", t.num(*seconds, 1)), if *bytes > 0 { t.bytes(*bytes as f64) } else { String::new() }]));
-                            if *lost {
-                                ui.colored_label(P.warn, t.tx("Parte das legendas não cabe neste formato e ficou de fora. O MKV guarda todas.", "Some subtitles do not fit this format and were left out. MKV keeps them all."));
                             }
+                        });
+                        thumb(ui, i.picture.as_ref(), icon(i.kind), vec2(44.0, 44.0));
+                        ui.add_space(4.0);
+                        let wide = ui.available_width();
+                        let (a, b) = (ui::text_in(ui, &name, theme::medium(13.0), P.text, wide, 1), ui::text_in(ui, &text, FontId::proportional(12.0), color, wide, 1));
+                        let cut = a.elided || b.elided;
+                        let (r, resp) = ui.allocate_exact_size(vec2(wide, a.size().y + b.size().y + 3.0), Sense::hover());
+                        let y = r.top() + a.size().y + 3.0;
+                        ui.painter().galley(r.min, a, P.text);
+                        ui.painter().galley(pos2(r.left(), y), b, color);
+                        if cut {
+                            resp.on_hover_text(format!("{}\n{text}", i.file.display()));
                         }
+                    });
+                    if r.clicked() {
+                        go = Some(n);
                     }
-                });
-                ui.add_space(4.0);
-            }
-        });
-        if let Some(i) = gone {
-            self.files.remove(i);
-            self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            self.refresh();
-        }
-        ui.add_space(8.0);
-        ui.label(RichText::new(t.t("conv.outDir")).size(12.0).color(P.muted));
-        ui.horizontal(|ui| {
-            if ui::button(ui, t.t("conv.outDirPick"), !busy).clicked() {
-                let mut d = rfd::FileDialog::new().set_title(t.t("conv.outDirTitle"));
-                if let Some(p) = &self.dir {
-                    d = d.set_directory(p);
-                }
-                if let Some(d) = d.pick_folder() {
-                    (self.dir, self.dir_picked) = (Some(d), true);
-                }
-            }
-            ui.add(egui::Label::new(RichText::new(self.dir.as_ref().map_or_else(|| "--".into(), |d| d.display().to_string())).font(theme::mono(12.0)).color(P.soft)).truncate());
-        });
-    }
-
-    fn options(&mut self, ui: &mut Ui, t: &I18n) {
-        let to = self.to.clone();
-        let choice = |ui: &mut Ui, label: &str, now: &mut u32, list: &[(u32, String)]| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(label);
-                for (v, name) in list {
-                    dh_core::ui::choice(ui, now, *v, name);
                 }
             });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let more = ui::act(ui, "Plus", t.tx("Adicionar", "Add"), true).on_hover_text(t.tx("Ou solte mais arquivos aqui", "Or drop more files here")).clicked();
+                let folder = ui::act(ui, "FolderPlus", t.tx("Pasta", "Folder"), true).on_hover_text(t.tx("Uma pasta vira um arquivo ZIP", "A folder becomes a ZIP file")).clicked();
+                ui::at_right(ui, |ui| ui.label(RichText::new(format!("{} · {}", count(t, self.items.len()), t.bytes(self.items.iter().map(|i| i.bytes).sum::<u64>() as f64))).size(12.0).color(P.muted)));
+                (more, folder)
+            }).inner
+        });
+        if fresh.0 {
+            self.pick(&ctx, t, None);
+        }
+        if fresh.1 {
+            self.pick(&ctx, t, Some(Other));
+        }
+        if let Some(n) = go {
+            match states.get(&self.items[n].id) {
+                Some(State::Done { made: Made { files, .. }, .. }) if self.items[n].made == goals[n] => if let Some(f) = files.first() { sys::open_path(f); },
+                _ => if let Some(g) = groups.iter().find(|g| g.items.contains(&n)) { self.group = g.key.clone() },
+            }
+        }
+        if let Some(n) = gone {
+            let i = self.items.remove(n);
+            self.states.lock().unwrap_or_else(|e| e.into_inner()).remove(&i.id);
+        }
+    }
+
+    fn output(&mut self, ui: &mut Ui, t: &I18n, groups: &[Group]) {
+        let Some(at) = groups.iter().position(|g| g.key == self.group).or_else(|| (!groups.is_empty()).then_some(0)) else {
+            ui::grid(ui, 250.0, 6, |ui, _| drop(ui::skeleton(ui, vec2(ui.available_width(), 62.0))));
+            return;
         };
-        let (i, m) = (&mut self.prefs.image, &mut self.prefs.media);
-        match self.kind {
-            Some(Image) => {
-                if ["jpg", "webp", "avif"].contains(&to.as_str()) {
-                    if to != "jpg" {
-                        dh_core::ui::check(ui, &mut i.lossless, t.t("conv.opt.lossless"));
+        if groups.len() > 1 {
+            let names: Vec<String> = groups.iter().map(|g| format!("{} {}", if g.key == format!("{:?}", g.kind) { kind_name(t, g.kind).to_string() } else { g.key.to_uppercase() }, g.items.len())).collect();
+            let mut now = at;
+            ui::tabs_with(ui, &mut now, &groups.iter().zip(&names).enumerate().map(|(n, (g, s))| (n, icon(Some(g.kind)), s.as_str())).collect::<Vec<_>>());
+            self.group = groups[now].key.clone();
+            ui.add_space(4.0);
+        }
+        let g = groups.iter().find(|g| g.key == self.group).unwrap_or(&groups[at]);
+        let now = self.goal(t, g);
+        let mut to = now.clone();
+        let best: Vec<_> = ideas(t, g.kind).into_iter().filter(|i| g.formats.contains(&i.0)).take(6).collect();
+        ui::grid(ui, 250.0, best.len(), |ui, n| {
+            let (f, icon, title, line) = best[n];
+            let line = if f == "discord" { t.tx("Cabe em {n} MB", "Fits in {n} MB").replace("{n}", &t.num(self.prefs.media.limit, 0)) } else { line.into() };
+            if option(ui, icon, title, &line, &label(t, f), now == f).clicked() {
+                to = f.into();
+            }
+        });
+        if g.kind == Document && self.no_office {
+            ui::notice(ui, P.warn, t.t("conv.engine.loMissing"));
+        }
+        let rare = !best.iter().any(|i| i.0 == now);
+        let title = if rare { format!("{}: {}", t.tx("Todos os formatos", "All formats"), label(t, &now)) } else { t.tx("Todos os formatos", "All formats").into() };
+        ui::fold(title).id_salt("conv-all").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for f in &g.formats {
+                    if ui::pick(ui, now == *f, if *f == "discord" { "Discord".into() } else { label(t, f) }).on_hover_text(about(t, g.kind, f)).clicked() {
+                        to = (*f).into();
                     }
-                    ui.add_enabled_ui(to == "jpg" || !i.lossless, |ui| ui.horizontal(|ui| {
-                        let l = ui.label(t.t("conv.opt.quality"));
-                        ui.add(egui::Slider::new(&mut i.quality, 20..=100)).labelled_by(l.id);
-                    }));
                 }
-                if to == "jxl" {
-                    ui::help(ui, t.tx("Gravado sem perdas.", "Saved without loss."));
+            });
+            ui::help(ui, &about(t, g.kind, &now));
+        });
+        self.options(ui, t, g.kind, &now);
+        if to != now || rare {
+            self.to.insert(g.key.clone(), to);
+        }
+    }
+
+    fn options(&mut self, ui: &mut Ui, t: &I18n, k: Kind, to: &str) {
+        // the control of a line is laid out from the right
+        fn pills(ui: &mut Ui, now: &mut u32, list: &[(u32, String)]) {
+            for (v, name) in list.iter().rev() {
+                ui::choice(ui, now, *v, name);
+            }
+        }
+        fn list<T: PartialEq + Clone>(ui: &mut Ui, id: &str, now: &mut T, all: &[(T, String)]) {
+            let text = all.iter().find(|x| x.0 == *now).map_or("--", |x| &x.1);
+            ui::combo(id).selected_text(text).width(190.0).show_ui(ui, |ui| {
+                for (v, name) in all {
+                    ui::choice(ui, now, v.clone(), name);
+                }
+            });
+        }
+        let numbers = |l: &[u32], s: &str| l.iter().map(|v| (*v, format!("{v}{s}"))).collect::<Vec<_>>();
+        let (i, m) = (&mut self.prefs.image, &mut self.prefs.media);
+        let more = ui::fold(t.tx("Mais opções", "More options")).id_salt("conv-more");
+        let gif = to == "gif" && k == Video;
+        let sound = media::AUDIO_OUT.contains(&to);
+        if PACK.contains(&to) || ["extract"].contains(&to) || k == Document {
+        } else if k == Image && !["mp4", "webm"].contains(&to) {
+            if to == "jpg" || ["webp", "avif"].contains(&to) && !i.lossless {
+                ui::card(ui, |ui| ui::setting(ui, "Sliders", t.t("conv.opt.quality"), t.tx("Menos qualidade, menor o arquivo", "Less quality, smaller file"), |ui| {
+                    ui.add(egui::Slider::new(&mut i.quality, 20..=100));
+                }));
+            }
+            more.show(ui, |ui| {
+                if ["webp", "avif"].contains(&to) {
+                    ui::setting(ui, "Layers", t.t("conv.opt.lossless"), t.tx("Igual ao original, e maior", "Same as the original, and larger"), |ui| ui::switch(ui, &mut i.lossless, t.t("conv.opt.lossless")));
                 }
                 if to == "dds" {
-                    ui.horizontal(|ui| {
-                        let l = ui.label(t.t("conv.opt.ddsFormat"));
-                        dh_core::ui::combo("conv-dds").selected_text(t.t(&format!("conv.opt.dds.{}", i.dds))).width(230.0).show_ui(ui, |ui| {
-                            for d in img::DDS {
-                                dh_core::ui::choice(ui, &mut i.dds, d.to_string(), t.t(&format!("conv.opt.dds.{d}")));
-                            }
-                        }).response.labelled_by(l.id);
-                    });
-                    dh_core::ui::check(ui, &mut i.srgb, t.t("conv.opt.srgb"));
-                    dh_core::ui::check(ui, &mut i.mipmaps, t.t("conv.opt.mipmaps"));
+                    let all: Vec<_> = img::DDS.iter().map(|d| (d.to_string(), t.t(&format!("conv.opt.dds.{d}")).to_string())).collect();
+                    ui::setting(ui, "Gamepad2", t.t("conv.opt.ddsFormat"), "", |ui| list(ui, "conv-dds", &mut i.dds, &all));
+                    ui::setting(ui, "Palette", t.t("conv.opt.srgb"), "", |ui| ui::switch(ui, &mut i.srgb, t.t("conv.opt.srgb")));
+                    ui::setting(ui, "Layers", t.t("conv.opt.mipmaps"), "", |ui| ui::switch(ui, &mut i.mipmaps, t.t("conv.opt.mipmaps")));
                 }
                 if to != "ico" && to != "cur" {
-                    ui.label(t.t("conv.opt.resize"));
-                    ui.horizontal(|ui| {
-                        for (k, v) in [("conv.opt.width", &mut i.width), ("conv.opt.height", &mut i.height)] {
-                            let l = ui.label(t.t(k));
-                            ui.add(egui::DragValue::new(v).range(0..=30000).custom_formatter(|v, _| if v == 0.0 { "auto".into() } else { format!("{v}") }).custom_parser(|s| s.parse().ok().or(Some(0.0)))).labelled_by(l.id);
-                        }
-                    });
-                }
-                dh_core::ui::check(ui, &mut i.keep_metadata, t.t("conv.opt.keepMeta"));
-            }
-            Some(Video) if to == "gif" => {
-                let n = |l: &[u32]| l.iter().map(|v| (*v, v.to_string())).collect::<Vec<_>>();
-                choice(ui, t.t("conv.opt.gifFps"), &mut m.gif_fps, &n(&[10, 15, 20, 24]));
-                choice(ui, t.t("conv.opt.gifWidth"), &mut m.gif_width, &n(&[320, 480, 640, 800]));
-            }
-            Some(Video) if to != "mp3" => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t.t("conv.opt.preset"));
-                    for p in ["fast", "balanced", "high"] {
-                        dh_core::ui::choice(ui, &mut m.preset, p.into(), t.t(&format!("conv.opt.preset.{p}")));
-                    }
-                });
-                let list = |l: &[u32], s: &str| std::iter::once((0, t.t("conv.opt.source").to_string())).chain(l.iter().map(|v| (*v, format!("{v}{s}")))).collect::<Vec<_>>();
-                choice(ui, t.t("conv.opt.resolution"), &mut m.height, &list(&[2160, 1440, 1080, 720, 480], "p"));
-                choice(ui, t.t("conv.opt.fps"), &mut m.fps, &list(&[60, 30, 24], ""));
-                dh_core::ui::check(ui, &mut m.copy, t.t("conv.opt.copy"));
-                dh_core::ui::fold(t.tx("Avançado", "Advanced")).id_salt("conv-adv").show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(t.t("conv.opt.codec"));
-                        let l = media::codecs(&to);
-                        if !l.contains(&m.codec.as_str()) {
-                            m.codec = "auto".into();
-                        }
-                        dh_core::ui::choice(ui, &mut m.codec, "auto".into(), t.t("conv.opt.codecAuto"));
-                        if l.len() > 1 {
-                            for c in l {
-                                dh_core::ui::choice(ui, &mut m.codec, c.to_string(), c.to_uppercase());
+                    ui::setting(ui, "Expand", t.tx("Caber em", "Fit in"), t.tx("Largura e altura máximas. A proporção fica.", "Largest width and height. The proportion stays."), |ui| {
+                        for (n, v) in [&mut i.height, &mut i.width].into_iter().enumerate() {
+                            if n == 1 {
+                                ui.label("×");
                             }
+                            ui.add(egui::DragValue::new(v).range(0..=30000).custom_formatter(|v, _| if v == 0.0 { "auto".into() } else { format!("{v}") }).custom_parser(|s| s.parse().ok().or(Some(0.0))));
                         }
                     });
-                    ui.label(t.t("conv.opt.encoder"));
-                    for e in ["auto", "gpu", "cpu"] {
-                        ui.add_enabled_ui(e != "gpu" || self.cards.as_ref().is_none_or(|c| !c.is_empty()), |ui| dh_core::ui::radio(ui, &mut m.encoder, e.into(), t.t(&format!("conv.opt.encoder.{e}"))));
-                    }
-                    dh_core::ui::check(ui, &mut m.gentle, t.t("conv.opt.responsive"));
-                });
-            }
-            Some(Audio | Video) => {
-                if ["mp3", "aac", "m4a", "opus", "ogg", "wma", "ac3"].contains(&to.as_str()) {
-                    choice(ui, t.t("conv.opt.bitrate"), &mut m.bitrate, &[128, 192, 256, 320].map(|v| (v, format!("{v}k"))));
                 }
-                dh_core::ui::check(ui, &mut m.copy, t.t("conv.opt.copy"));
+                ui::setting(ui, "Tag", t.t("conv.opt.keepMeta"), t.tx("Desligado, o lugar e a data da foto não vão junto", "Off, the place and date of the photo stay out"), |ui| ui::switch(ui, &mut i.keep_metadata, t.t("conv.opt.keepMeta")));
+            });
+        } else if to == "discord" {
+            ui::card(ui, |ui| ui::setting(ui, "Send", t.tx("Tamanho máximo", "Largest size"), t.tx("O Discord grátis aceita 10 MB; com Nitro, 500 MB", "Free Discord takes 10 MB; with Nitro, 500 MB"), |ui| {
+                let mut n = m.limit as u32;
+                pills(ui, &mut n, &numbers(&[10, 25, 50, 100, 500], " MB"));
+                m.limit = f64::from(n);
+            }));
+        } else if gif {
+            ui::card(ui, |ui| {
+                ui::setting(ui, "Expand", t.t("conv.opt.gifWidth"), "", |ui| pills(ui, &mut m.gif_width, &numbers(&[320, 480, 640, 800], " px")));
+                ui::setting(ui, "Film", t.t("conv.opt.gifFps"), "", |ui| pills(ui, &mut m.gif_fps, &numbers(&[10, 15, 20, 24], "")));
+            });
+        } else {
+            let lossy = ["mp3", "aac", "m4a", "opus", "ogg", "wma", "ac3"].contains(&to);
+            if lossy {
+                ui::card(ui, |ui| ui::setting(ui, "Headphones", t.t("conv.opt.quality"), t.tx("Em kbit/s. 192 já soa como o original para quase todos", "In kbit/s. 192 already sounds like the original to most"), |ui| pills(ui, &mut m.bitrate, &numbers(&[128, 192, 256, 320], ""))));
+            } else if !sound {
+                ui::card(ui, |ui| ui::setting(ui, "Gauge", t.t("conv.opt.preset"), "", |ui| {
+                    for p in ["high", "balanced", "fast"] {
+                        ui::choice(ui, &mut m.preset, p.into(), t.t(&format!("conv.opt.preset.{p}")));
+                    }
+                }));
             }
-            _ => {}
+            let cards = self.cards.as_ref();
+            more.show(ui, |ui| {
+                if !sound {
+                    let list_of = |l: &[u32], s: &str| std::iter::once((0, t.t("conv.opt.source").to_string())).chain(numbers(l, s)).collect::<Vec<_>>();
+                    ui::setting(ui, "Expand", t.t("conv.opt.resolution"), "", |ui| list(ui, "conv-res", &mut m.height, &list_of(&[2160, 1440, 1080, 720, 480], "p")));
+                    ui::setting(ui, "Film", t.t("conv.opt.fps"), "", |ui| list(ui, "conv-fps", &mut m.fps, &list_of(&[60, 30, 24], "")));
+                    let codecs = media::codecs(to);
+                    if !codecs.contains(&m.codec.as_str()) {
+                        m.codec = "auto".into();
+                    }
+                    if codecs.len() > 1 {
+                        let all: Vec<_> = std::iter::once(("auto".to_string(), t.t("conv.opt.codecAuto").to_string())).chain(codecs.iter().map(|c| (c.to_string(), c.to_uppercase()))).collect();
+                        ui::setting(ui, "Cpu", t.t("conv.opt.codec"), "", |ui| list(ui, "conv-codec", &mut m.codec, &all));
+                    }
+                    let found = match cards {
+                        Some(c) if c.is_empty() => t.t("conv.engine.gpuNone").to_string(),
+                        Some(c) => t.t("conv.engine.gpuFound").replace("{list}", &c.join(", ")),
+                        None => String::new(),
+                    };
+                    let all: Vec<_> = ["auto", "gpu", "cpu"].into_iter().filter(|e| *e != "gpu" || cards.is_none_or(|c| !c.is_empty())).map(|e| (e.to_string(), t.t(&format!("conv.opt.encoder.{e}")).to_string())).collect();
+                    ui::setting(ui, "Gpu", t.t("conv.opt.encoder"), &found, |ui| list(ui, "conv-enc", &mut m.encoder, &all));
+                    ui::setting(ui, "Coffee", t.tx("Deixar o PC livre", "Keep the PC free"), t.tx("Converte com prioridade baixa", "Converts at low priority"), |ui| ui::switch(ui, &mut m.gentle, t.tx("Deixar o PC livre", "Keep the PC free")));
+                }
+                ui::setting(ui, "Copy", t.t("conv.opt.copy"), t.tx("Leva segundos e não perde qualidade", "Takes seconds and loses no quality"), |ui| ui::switch(ui, &mut m.copy, t.t("conv.opt.copy")));
+            });
         }
     }
 
-    fn output(&mut self, ui: &mut Ui, t: &I18n) {
+    fn foot(&mut self, ui: &mut Ui, t: &I18n, groups: &[Group]) {
         let busy = self.job.running();
-        ui::section(ui, t.t("conv.output"));
-        match (self.kind, &self.cards) {
-            (Some(Video), Some(c)) if c.is_empty() => drop(ui::help(ui, t.t("conv.engine.gpuNone"))),
-            (Some(Video), Some(c)) => drop(ui::help(ui, &t.t("conv.engine.gpuFound").replace("{list}", &c.join(", ")))),
-            (Some(Document), _) if !self.office => ui::notice(ui, P.warn, t.t("conv.engine.loMissing")),
-            _ => {}
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let left = groups.iter().map(|g| { let to = self.goal(t, g); g.items.iter().filter(|n| self.items[**n].made != to).count() }).sum::<usize>();
+        let (mut done, mut bad, mut part) = (0, 0, 0.0);
+        let mine: Vec<&State> = self.items.iter().filter_map(|i| states.get(&i.id)).collect();
+        for s in &mine {
+            match s {
+                State::Done { .. } => done += 1,
+                State::Failed(_) | State::Cancelled => bad += 1,
+                State::Working { part: p, .. } => part += p.unwrap_or(0.0),
+                State::Waiting => {}
+            }
         }
-        if self.formats.is_empty() {
-            ui::help(ui, t.t(if self.files.is_empty() { "conv.docPickFirst" } else { "conv.errNoTarget" }));
-            return;
-        }
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for f in &self.formats {
-                    let name = match *f {
-                        "extract" => t.t("conv.arc.extract").into(),
-                        f => TAGS.iter().find(|x| x.0 == f).map_or_else(|| f.to_uppercase(), |x| format!("{} ({})", f.to_uppercase(), x.1)),
+        let ctx = ui.ctx().clone();
+        let ready = !groups.is_empty() && !self.items.iter().any(|i| i.kind.is_none());
+        ui::dock(ui, "conv", |ui| {
+            if busy {
+                let all = mine.len().max(1) as f32;
+                ui::ring(ui, 40.0, Some(((done + bad) as f32 + part) / all), ui::here(&ctx).tint, t.t("conv.progress.encode"), &format!("{}/{}", done + bad, mine.len()));
+                ui.add_space(4.0);
+                let stopping = self.cancel.load(Relaxed);
+                ui.label(RichText::new(if stopping { t.t("conv.cancelling") } else { t.tx("Convertendo. Pode usar o PC normalmente.", "Converting. You can go on using the PC.") }).color(P.text));
+                ui::at_right(ui, |ui| if ui::act(ui, "X", t.t("conv.cancel"), !stopping).clicked() { self.cancel.store(true, Relaxed) });
+                return;
+            }
+            let ended = left == 0 && !mine.is_empty();
+            ui::at_right(ui, |ui| {
+                if ended {
+                    let first = self.items.iter().find_map(|i| match states.get(&i.id) { Some(State::Done { made, .. }) => made.files.first(), _ => None });
+                    if let Some(f) = first && ui::go(ui, "FolderOpen", t.tx("Abrir a pasta", "Open the folder"), true).clicked() {
+                        sys::show_in_folder(f);
+                    }
+                    if bad > 0 {
+                        if ui::act(ui, "RotateCcw", t.tx("Tentar de novo", "Try again"), true).on_hover_text(t.tx("Só o que falhou", "Only what failed")).clicked() {
+                            self.undone(|s| matches!(s, State::Failed(_)));
+                            self.start(&ctx, t, false);
+                        }
+                    } else if ui::act(ui, "RotateCcw", t.tx("Converter de novo", "Convert again"), true).clicked() {
+                        self.start(&ctx, t, true);
+                    }
+                    if ui::act(ui, "Plus", t.tx("Novos arquivos", "New files"), true).clicked() {
+                        self.clear();
+                    }
+                } else {
+                    let kinds: Vec<String> = groups.iter().map(|g| self.goal(t, g)).collect();
+                    let text = match (kinds.iter().all(|k| k == "extract"), kinds.iter().all(|k| PACK.contains(&k.as_str())), left) {
+                        (true, ..) => t.tx("Extrair", "Extract").to_string(),
+                        (_, true, _) => t.tx("Compactar", "Compress").to_string(),
+                        (.., 1) => t.tx("Converter", "Convert").to_string(),
+                        (.., n) => format!("{} {}", t.tx("Converter", "Convert"), count(t, n)),
                     };
-                    dh_core::ui::choice(ui, &mut self.to, f.to_string(), name);
+                    if ui::go(ui, "ArrowRightLeft", &text, ready).clicked() {
+                        self.start(&ctx, t, false);
+                    }
                 }
             });
-            let key = match (self.kind, self.to.as_str()) {
-                (Some(Document), f) => format!("conv.doc.{f}"),
-                (Some(Archive), "zip") => "conv.arc.zipDesc".into(),
-                (Some(Archive), "extract") => "conv.arc.extractDesc".into(),
-                (Some(Archive), _) => "conv.arc.targzDesc".into(),
-                (Some(Video), "gif") => "conv.fmt.vgif".into(),
-                (Some(Video), "mp3") => "conv.fmt.vmp3".into(),
-                (_, f) => format!("conv.fmt.{f}"),
-            };
-            ui::help(ui, t.t(&key));
-            ui.add_space(8.0);
-            self.options(ui, t);
-        });
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if busy {
-                dh_core::ui::spinner(ui);
-                let n = self.states.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| !matches!(s, State::Waiting | State::Working { .. })).count();
-                ui.label(format!("{} {n}/{}", t.t("conv.converting").replace("{n}", &self.files.len().to_string()), self.files.len()));
-                let stopping = self.cancel.load(Relaxed);
-                if ui::button(ui, t.t(if stopping { "conv.cancelling" } else { "conv.cancel" }), !stopping).clicked() {
-                    self.cancel.store(true, Relaxed);
+            if ended {
+                ui::badge(ui, &format!("{done} {}", t.tx(if done == 1 { "pronto" } else { "prontos" }, "done")), P.ok);
+                if bad > 0 {
+                    ui::badge(ui, &format!("{bad} {}", t.tx("sem converter", "not converted")), P.warn);
                 }
-            } else if ui::primary(ui, t.t("conv.convert"), !self.files.is_empty() && self.dir.is_some() && !self.to.is_empty()).clicked() {
-                self.start(&ui.ctx().clone());
+                return;
             }
+            if ui::act(ui, "Folder", t.tx("Salvar em", "Save in"), true).clicked() {
+                let at = self.dir.clone().or_else(|| self.items.first().and_then(|i| i.file.parent().map(Path::to_path_buf)));
+                let title = t.t("conv.outDirTitle").to_string();
+                self.ask_dir.open(&ctx, move |d| at.map_or(d.clone(), |p| d.set_directory(p)).set_title(title).pick_folder());
+            }
+            if self.dir.is_some() && ui::icon_button(ui, "X", t.tx("Voltar para a pasta de cada arquivo", "Back to the folder of each file")).clicked() {
+                self.dir = None;
+            }
+            let text = self.dir.as_ref().map_or_else(|| t.tx("Na pasta de cada arquivo", "In the folder of each file").into(), |d| d.display().to_string());
+            ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(P.soft)).truncate());
         });
-        let s = self.states.lock().unwrap_or_else(|e| e.into_inner());
-        if !busy && !s.is_empty() {
-            let ok = s.iter().filter(|s| matches!(s, State::Done { .. })).count();
-            ui::notice(ui, if ok == s.len() { P.ok } else { P.warn }, &t.t("conv.resultsCount").replace("{ok}", &ok.to_string()).replace("{total}", &s.len().to_string()));
-        }
-        if self.crashed {
-            ui::notice(ui, P.bad, t.tx("A conversão parou por um erro interno.", "The conversion stopped on an internal error."));
-        }
     }
+    fn clear(&mut self) {
+        self.items.clear();
+        self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.new.clear();
+        self.unseen.clear();
+        self.looks.stop();
+        self.to.clear();
+    }
+}
+fn count(t: &I18n, n: usize) -> String {
+    format!("{n} {}", if n == 1 { t.tx("arquivo", "file") } else { t.tx("arquivos", "files") })
+}
+fn about(t: &I18n, k: Kind, to: &str) -> String {
+    let key = match (k, to) {
+        (_, "discord") => return t.tx("MP4 que cabe no limite de envio do Discord", "MP4 that fits the upload limit of Discord").into(),
+        (_, "zip") => "conv.arc.zipDesc".into(),
+        (_, "extract") => "conv.arc.extractDesc".into(),
+        (_, "tar.gz") => "conv.arc.targzDesc".into(),
+        (Document, f) => format!("conv.doc.{f}"),
+        (Video, "gif") => "conv.fmt.vgif".into(),
+        (Video, "mp3") => "conv.fmt.vmp3".into(),
+        (_, f) => format!("conv.fmt.{f}"),
+    };
+    t.t(&key).into()
 }
 
 impl dh_core::Page for Page {
-    fn start(&mut self, _: &egui::Context) {
+    fn start(&mut self, _: &Context) {
         std::thread::spawn(tool::sweep);
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         let ctx = ui.ctx().clone();
-        ui::title(ui, t.t("conv.title"), t.t("conv.subtitle"));
         if self.saved.is_none() {
             self.prefs = settings::load("converter");
             self.saved = Some(self.prefs.clone());
         }
-        if let Some(r) = self.job.poll() {
-            self.crashed = r.is_err();
+        if self.job.poll().is_some() {
+            self.undone(|s| matches!(s, State::Cancelled)); // the button goes on with the rest
         }
         if let Some(Ok(v)) = self.hardware.poll() {
             self.cards = Some(v);
         }
-        if self.kind == Some(Video) && self.cards.is_none() && !self.hardware.running() {
+        if self.cards.is_none() && !self.hardware.running() && self.items.iter().any(|i| i.kind == Some(Video)) {
             self.hardware.start(&ctx, || media::hardware().to_vec());
         }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let picked = self.ask.poll().unwrap_or_default();
+        self.add([dropped, picked].concat());
+        if let Some(d) = self.ask_dir.poll() {
+            self.dir = Some(d);
+        }
+        self.learn(&ctx);
         let busy = self.job.running();
         if busy {
             ctx.request_repaint_after(Duration::from_millis(200));
-        } else {
-            let v: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-            if !v.is_empty() {
-                self.add(v);
+        }
+        ui::head(ui, t, |ui| {
+            if !self.items.is_empty() && !busy && ui::act(ui, "Trash2", t.t("conv.clear"), true).clicked() {
+                self.clear();
             }
-        }
-        let mut k = self.kind.unwrap_or(Image);
-        ui.add_enabled_ui(!busy, |ui| ui::tabs(ui, &mut k, &[(Image, t.t("conv.cat.image")), (Audio, t.t("conv.cat.audio")), (Video, t.t("conv.cat.video")), (Document, t.t("conv.cat.document")), (Archive, t.t("conv.cat.archive"))]));
-        if self.kind != Some(k) {
-            self.choose(k);
-        }
-        ui.add_space(6.0);
-        ui.columns(2, |c| {
-            ui::card(&mut c[0], |ui| self.queue(ui, t));
-            ui::card(&mut c[1], |ui| self.output(ui, t));
         });
+        if self.items.is_empty() {
+            return self.first(ui, t);
+        }
+        let groups = self.groups();
+        self.queue(ui, t, &groups);
+        ui.add_space(8.0);
+        if !busy {
+            // a file could have left the list on this frame
+            let groups = self.groups();
+            if self.items.is_empty() {
+                return;
+            }
+            self.output(ui, t, &groups);
+        }
+        let groups = self.groups();
+        self.foot(ui, t, &groups);
         if self.saved.as_ref() != Some(&self.prefs) && !ctx.input(|i| i.pointer.any_down()) {
-            let _ = settings::save("converter", &self.prefs);
+            if !cfg!(test) {
+                settings::save_later("converter", &self.prefs);
+            }
             self.saved = Some(self.prefs.clone());
         }
     }
-    /// Paths separated by "|" fill the queue.
+    /// "file:" and paths separated by "|" fill the queue.
     fn open_tab(&mut self, tab: &str) {
-        self.add(tab.split('|').map(PathBuf::from).filter(|p| p.is_absolute()).collect());
+        self.add(tab.strip_prefix("file:").unwrap_or(tab).split('|').map(PathBuf::from).filter(|p| p.is_absolute()).collect());
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        self.job.running().then(|| (t.tx("Convertendo", "Converting").into(), P.ok))
+    }
+    /// What is half done does not stay in the folder of the person.
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.cancel.store(true, Relaxed);
+        let mut job = std::mem::take(&mut self.job);
+        job.running().then(|| Box::new(move || {
+            for _ in 0..400 {
+                if job.poll().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }) as Box<dyn FnOnce() + Send>)
     }
 }
 
@@ -694,12 +1237,12 @@ impl dh_core::Page for Page {
 mod tests {
     use super::*;
     fn order(kind: Kind, files: Vec<PathBuf>, dir: &Path, to: &str) -> Order {
-        Order { kind, files, dir: dir.into(), to: to.into(), image: Default::default(), media: Default::default(), home: dir.join("home") }
+        Order { kind, ids: (0..files.len() as u32).collect(), files, dir: dir.into(), to: to.into(), image: Default::default(), media: Default::default(), home: dir.join("home") }
     }
     fn go(o: &Order) -> Vec<State> {
-        let s = Mutex::new(vec![State::Waiting; o.files.len()]);
-        work(o, &s, &AtomicBool::new(false));
-        s.into_inner().unwrap()
+        let s = Mutex::new(o.ids.iter().map(|id| (*id, State::Waiting)).collect());
+        run(std::slice::from_ref(o), &s, &AtomicBool::new(false));
+        s.into_inner().unwrap().into_values().collect()
     }
     fn first(s: &State) -> &Path {
         match s {
@@ -707,12 +1250,69 @@ mod tests {
             s => panic!("{s:?}"),
         }
     }
+    fn with(files: &[(&str, Kind)]) -> Page {
+        let mut p = Page::default();
+        p.add(files.iter().map(|f| f.0.into()).collect());
+        p.items.iter_mut().zip(files).for_each(|(i, f)| i.kind = Some(f.1));
+        p
+    }
 
     #[test]
     fn kinds() {
-        for (f, k) in [("a.NEF", Image), ("a.tar.gz", Archive), ("a.flac", Audio), ("a.TS", Video), ("a.docx", Document), ("a", Document)] {
-            assert_eq!(kind(Path::new(f)), k, "{f}");
+        for (e, k) in [("nef", Some(Image)), ("gz", Some(Archive)), ("flac", Some(Audio)), ("ts", Some(Video)), ("docx", Some(Document)), ("", None), ("dat", None)] {
+            assert_eq!(kind(e), k, "{e}");
         }
+        let t = tool::Temp::new().unwrap();
+        image::RgbImage::new(2, 2).save(t.0.join("a.png")).unwrap();
+        std::fs::rename(t.0.join("a.png"), t.0.join("a")).unwrap();
+        std::fs::write(t.0.join("b"), "nothing").unwrap();
+        assert_eq!((inside(&t.0.join("a")), inside(&t.0.join("b"))), (Image, Other), "by what is inside");
+        assert_eq!((clock(84.2), clock(3725.0)), ("1:24".into(), "1:02:05".into()));
+    }
+    /// Which formats are offered, which one is proposed, and what each file is sent to do.
+    #[test]
+    fn a_mixed_queue_is_sorted_by_itself() {
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        for l in [dh_core::i18n::Lang::Pt, dh_core::i18n::Lang::En] {
+            for (_, icon, ..) in KINDS.iter().flat_map(|k| ideas(&I18n::new(l), *k).into_iter().map(|i| (i.0, i.1)).collect::<Vec<_>>()).map(|i| (i.0, i.1)) {
+                assert!(ui::has_icon(icon), "{icon}");
+            }
+        }
+        let mut p = with(&[(r"C:\a\x.jpeg", Image), (r"C:\b\y.mp4", Video), (r"C:\a\z.gif", Image), (r"C:\b\n.json", Document), (r"C:\b\l.docx", Document)]);
+        let g = p.groups();
+        assert_eq!(g.iter().map(|g| (g.key.as_str(), g.items.len(), p.goal(&t, g))).collect::<Vec<_>>(), [("Image", 2, "jpg".to_string()), ("Video", 1, "discord".into()), ("docx", 1, "pdf".into()), ("json", 1, "csv".into())]);
+        assert!(!g[0].formats.contains(&"mp4") && g[0].formats.ends_with(&PACK));
+        // documents that share something stay together
+        assert_eq!(with(&[(r"C:\a.docx", Document), (r"C:\b.xlsx", Document)]).groups().len(), 1);
+        p.no_office = true;
+        assert!(!p.groups()[2].formats.contains(&"pdf"));
+        p.no_office = false;
+        // each beside its file, and what goes in an archive in only one, whatever its kind
+        for k in ["Image", "Video"] {
+            p.to.insert(k.into(), "zip".into());
+        }
+        let o = p.orders(&t, false);
+        let zip: Vec<_> = o.iter().filter(|o| o.to == "zip").collect();
+        assert!(zip.len() == 1 && zip[0].files.len() == 3 && zip[0].dir == Path::new(r"C:\a") && zip[0].kind == Other);
+        p.dir = Some(r"D:\out".into());
+        assert!(p.orders(&t, false).iter().all(|o| o.dir == Path::new(r"D:\out")));
+        // a GIF becomes a video with ffmpeg, and what was made is not made again
+        let mut p = with(&[(r"C:\a\z.gif", Image)]);
+        p.to.insert("Image".into(), "mp4".into());
+        assert_eq!(p.orders(&t, false)[0].kind, Video);
+        p.items[0].made = "mp4".into();
+        assert!(p.orders(&t, false).is_empty() && p.orders(&t, true).len() == 1);
+        // stopped half way: only the rest is still to be done
+        let mut p = with(&[(r"C:\a\1.png", Image), (r"C:\a\2.png", Image), (r"C:\a\3.png", Image)]);
+        p.to.insert("Image".into(), "webp".into());
+        for (i, s) in p.items.iter_mut().zip([State::Done { made: Made::default(), bytes: 1, seconds: 0.0 }, State::Failed("x".into()), State::Cancelled]) {
+            i.made = "webp".into();
+            p.states.lock().unwrap().insert(i.id, s);
+        }
+        p.undone(|s| matches!(s, State::Cancelled));
+        assert_eq!(p.orders(&t, false)[0].files, [Path::new(r"C:\a\3.png")]);
+        p.undone(|s| matches!(s, State::Failed(_)));
+        assert_eq!(p.orders(&t, false)[0].files.len(), 2);
     }
     #[test]
     fn a_queue_never_replaces_and_survives_a_bad_file() {
@@ -729,32 +1329,9 @@ mod tests {
         n.sort();
         assert_eq!(n, ["foto é (2).png", "foto é (3).png"]);
         assert_eq!(std::fs::read(&a).unwrap(), before);
-        let c = Mutex::new(vec![State::Waiting; 1]);
-        work(&order(Image, vec![a], &t.0, "jpg"), &c, &AtomicBool::new(true));
-        assert_eq!(c.into_inner().unwrap(), [State::Cancelled]);
-    }
-    #[test]
-    fn another_kind_is_refused_and_the_folder_follows_the_queue() {
-        let t = tool::Temp::new().unwrap();
-        let (a, sub) = (t.0.join("a.mp4"), t.0.join("sub"));
-        std::fs::create_dir(&sub).unwrap();
-        std::fs::write(&a, "x").unwrap();
-        std::fs::write(sub.join("b.png"), "x").unwrap();
-        assert_eq!(go(&order(Image, vec![a.clone()], &t.0, "png")), [State::Failed("kind".into())]);
-        assert_eq!(go(&order(Video, vec![sub.join("b.png")], &t.0, "mp4")), [State::Failed("kind".into())]);
-        assert!(fits(Video, Path::new("a.gif")) && fits(Audio, &a) && fits(Image, Path::new("no name")));
-        let mut p = Page::default();
-        for picked in [false, true] {
-            p.dir_picked = picked;
-            p.add(vec![a.clone()]);
-            assert_eq!(p.dir.as_deref(), Some(t.0.as_path()));
-            p.files.clear();
-            p.refresh();
-        }
-        assert_eq!(p.dir.as_deref(), Some(t.0.as_path()), "the chosen one stays");
-        (p.dir_picked, p.dir) = (false, None);
-        p.add(vec![sub.join("b.png")]);
-        assert_eq!(p.dir, Some(sub));
+        let c = Mutex::new(BTreeMap::from([(0, State::Waiting)]));
+        run(&[order(Image, vec![a], &t.0, "jpg")], &c, &AtomicBool::new(true));
+        assert_eq!(c.into_inner().unwrap()[&0], State::Cancelled);
     }
     #[test]
     fn the_mark_of_the_internet_goes_along() {
@@ -808,7 +1385,31 @@ mod tests {
         assert_eq!(std::fs::read(first(&x[0]).join("n.log")).unwrap(), b"plain");
         assert!(matches!(x[1], State::Failed(_)));
         assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !tool::name(&e.path()).starts_with('.')), "no leftovers");
-        assert_eq!(operands(&[r"C:\x\a.txt".into(), r"D:\x\a.txt".into()]).unwrap_err(), "same-name: a.txt");
+        assert_eq!(names_inside(&[r"C:\x\a.txt".into(), r"D:\x\a.txt".into()]).unwrap_err(), "same-name: a.txt");
+        // names that the tar.exe of Windows cannot take, more files than a command line holds, a folder with one of its own files,
+        // and the archive written inside the folder that is packed
+        let many = t.0.join("muitos");
+        std::fs::create_dir(&many).unwrap();
+        for i in 0..500 {
+            std::fs::write(many.join(format!("{}{i}", "comprido ".repeat(9))), "").unwrap();
+        }
+        std::fs::create_dir(many.join("日本 😀")).unwrap();
+        std::fs::write(many.join("日本 😀/Привет.txt"), "4").unwrap();
+        std::fs::write(many.join("muitos"), "5").unwrap();
+        for to in ["zip", "tar.gz"] {
+            let mut l: Vec<PathBuf> = std::fs::read_dir(&many).unwrap().flatten().map(|e| e.path()).collect();
+            let s = go(&order(Archive, l.clone(), &out, to));
+            let x = go(&order(Archive, vec![first(&s[0]).into()], &out, "extract"));
+            assert_eq!(std::fs::read_to_string(first(&x[0]).join("日本 😀/Привет.txt")).unwrap(), "4", "{to}");
+            assert_eq!(std::fs::read_dir(first(&x[0])).unwrap().count(), l.len());
+            l = vec![many.clone(), many.join("muitos")];
+            let s = go(&order(Archive, l, &many, to));
+            let z = first(&s[0]).to_path_buf();
+            let x = go(&order(Archive, vec![z.clone()], &out, "extract"));
+            assert_eq!(std::fs::read_to_string(first(&x[0]).join("muitos/muitos")).unwrap(), "5");
+            assert_eq!(std::fs::read_dir(first(&x[0]).join("muitos")).unwrap().count(), 502, "all of them and not the archive");
+            std::fs::remove_file(z).unwrap();
+        }
     }
     /// The whole screen: a file goes in, the format is chosen, the button is pressed and the result appears.
     #[test]
@@ -818,21 +1419,29 @@ mod tests {
         let a = t.0.join("a.png");
         image::RgbImage::new(20, 10).save(&a).unwrap();
         let mut p = Page { saved: Some(Prefs::default()), ..Default::default() };
-        dh_core::Page::open_tab(&mut p, &a.display().to_string());
-        let i = I18n::new(dh_core::i18n::Lang::Pt);
-        let mut h = crate::harness(p, i);
-        h.run_steps(3);
-        h.get_by_label("WEBP").click();
-        h.run_steps(2);
-        h.get_by_label("Converter agora").click();
-        for _ in 0..1500 { // up to 30 s: a busy PC starts the converter late
-            h.step();
-            if h.query_by_label("Concluído").is_some() {
-                break;
+        dh_core::Page::open_tab(&mut p, &format!("file:{}", a.display()));
+        let mut h = crate::harness(p, I18n::new(dh_core::i18n::Lang::Pt));
+        // up to 30 s: a busy PC starts the converter late
+        let until = |h: &mut egui_kittest::Harness<Page>, what: &str| {
+            for _ in 0..1500 {
+                h.step();
+                if h.query_by_label_contains(what).is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        h.get_by_label("a.webp");
+            panic!("{what}");
+        };
+        until(&mut h, "20 × 10");
+        h.get_by_label_contains("Para a web").click();
+        h.run_steps(2);
+        h.get_by_label("Converter").click();
+        until(&mut h, "1 pronto");
+        h.get_by_label_contains("a.webp");
         assert!(t.0.join("a.webp").is_file());
+        // another format: the button is back
+        h.get_by_label_contains("O menor arquivo").click();
+        h.run_steps(2);
+        h.get_by_label("Converter");
     }
 }

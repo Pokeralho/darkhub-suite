@@ -21,7 +21,6 @@ hmac.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 chrono.workspace = true
-rayon.workspace = true
 darkhub_cleaner.workspace = true
 winreg.workspace = true
 windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_RemoteDesktop"] }

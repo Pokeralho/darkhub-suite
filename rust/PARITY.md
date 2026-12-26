@@ -21,19 +21,21 @@ cd rust; cargo run --release
 
 | Tela | O que falta ou mudou |
 | --- | --- |
-| App | Abre sem administrador e pede quando a ação precisa |
-| Drivers | Intel: o site recusa o DarkHub, então o usuário baixa o pacote e o DarkHub confere a assinatura e instala. AMD: abre a ferramenta dela, como na edição Electron |
+| App | Só abre como administrador: o Windows pergunta ao abrir. O que ele abre para a pessoa (jogos, links, pastas) roda sem administrador |
+| Drivers | Intel: o site recusa o DarkHub, então o usuário baixa o pacote e o DarkHub confere a assinatura e instala. AMD: abre a ferramenta dela, como na edição Electron. NVIDIA: uma versão mais antiga abre o instalador dela |
 | Mapa de disco | Só move para a Lixeira; não há exclusão permanente |
 | DarkPacer, Overlay | CSS próprio: um subconjunto é desenhado, e a aba CSS lista o que não é. Ele sempre ganha do tema |
 | Benchmark de GPU | A cena abre em janela própria. O ranking online não tem servidor no ar |
 | Biblioteca | Nagle, DNS e QoS por jogo ficam no Ultra Low Latency |
+| Descriptografia | A mais: hash de qualquer arquivo |
+| Senhas | A mais: aviso de senha fraca ou repetida |
 | OCR | Tesseract ou o OCR do Windows (padrão, sem nota de confiança) |
 | Presets | Pacotes do Electron vêm com o que ele guardou para desfazer. Os que só valem como oficiais esperam a assinatura do Hub |
 | DarkHub SSH | Túneis trazidos do Electron não começam sozinhos |
 
 ## Vindo da edição Electron
 
-O instalador (`installer.nsi`) é a atualização do Electron: o atualizador dele o chama com `--updated --force-run`. Ele remove o programa antigo com o desinstalador dele, mantém `%APPDATA%\darkhub-suite`, usa a mesma pasta, troca a tarefa de início pelo valor em `Run` e reabre. Na primeira abertura:
+O instalador (`installer.nsi`) é a atualização do Electron: o atualizador dele o chama com `--updated --force-run`. Ele remove o programa antigo com o desinstalador dele, mantém `%APPDATA%\darkhub-suite`, usa a mesma pasta, mantém o início com o Windows numa tarefa agendada desta conta (abre já como administrador) e reabre. Na primeira abertura:
 
 - **Senhas**: o cofre é copiado e abre com a mesma senha mestra. Se o antigo mudar depois, o que falta vem ao desbloquear. Nada some daqui.
 - **Extensão do navegador**: os navegadores pareados continuam pareados.

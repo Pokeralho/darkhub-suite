@@ -310,7 +310,7 @@ async fn lab(name: &str, code: bool, authorized: Option<String>) -> Lab {
     let key = PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
     let again = (key.clone(), h.clone());
     let server = tokio::spawn(serve(l, key, h));
-    let env = Env { store: Arc::new(Mutex::new(Store::open(dir.join("vault.json")))), asks: Default::default(), wake: Arc::new(|| {}), logs: dir.join("logs"), interactive: true };
+    let env = Env { store: Arc::new(Store::open(dir.join("vault.json"))), asks: Default::default(), wake: Arc::new(|| {}), logs: dir.join("logs"), interactive: true };
     Lab { dir, port, env, seen, server, again }
 }
 impl Lab {
@@ -360,7 +360,7 @@ async fn host_keys_are_never_accepted_silently() {
     connect(&l.env, &l.host(), None).await.unwrap();
     assert!(lock(&asked).iter().all(|a| matches!(a, AskKind::Password { .. })), "a known key is not asked again");
     // the same address now has another key
-    lock(&l.env.store).change(|v| Ok(v.known_hosts[0].fingerprint_sha256 = "SHA256:outra".into())).unwrap();
+    l.env.store.change(|v| Ok(v.known_hosts[0].fingerprint_sha256 = "SHA256:outra".into())).unwrap();
     let e = connect(&quiet, &l.host(), None).await.err().unwrap();
     assert!(e.en.contains("changed"), "{e:?}");
     assert_eq!(l.env.vault().known_hosts[0].fingerprint_sha256, "SHA256:outra", "refusing changes nothing");
@@ -387,7 +387,7 @@ async fn logins() {
     let k = new_key(false, "t", "frase").unwrap();
     let l = lab("key", false, Some(fingerprint(read_key(&k, "frase").unwrap().public_key()))).await;
     let asked = l.person("wrong");
-    lock(&l.env.store).change(|v| v.put_credential(Credential { id: "k".into(), label: "k".into(), kind: "ssh_key".into(), ..Default::default() }, &k, "frase")).unwrap();
+    l.env.store.change(|v| v.put_credential(Credential { id: "k".into(), label: "k".into(), kind: "ssh_key".into(), ..Default::default() }, &k, "frase")).unwrap();
     connect(&l.env, &Host { credential_id: "k".into(), ..l.host() }, None).await.unwrap();
     assert_eq!(lock(&asked).len(), 1, "only the host key was asked");
 }
@@ -397,9 +397,9 @@ async fn jump_host_and_terminal() {
     let (a, b) = (lab("jump", false, None).await, lab("target", false, None).await);
     let env = &a.env;
     a.person("hunter2");
-    lock(&env.store).change(|v| v.put_host(Host { id: "a".into(), ..a.host() })).unwrap();
-    lock(&env.store).change(|v| v.put_snippet(Snippet { id: "s".into(), name: "s".into(), body: "uptime".into(), ..Default::default() })).unwrap();
-    lock(&env.store).change(|v| v.put_snippet(Snippet { name: "limpa".into(), body: "rm -rf {{pasta}}/*".into(), run_on_connect: true, ..Default::default() })).unwrap();
+    env.store.change(|v| v.put_host(Host { id: "a".into(), ..a.host() })).unwrap();
+    env.store.change(|v| v.put_snippet(Snippet { id: "s".into(), name: "s".into(), body: "uptime".into(), ..Default::default() })).unwrap();
+    env.store.change(|v| v.put_snippet(Snippet { name: "limpa".into(), body: "rm -rf {{pasta}}/*".into(), run_on_connect: true, ..Default::default() })).unwrap();
     let s = Session::ssh(env, Host { jump_host_id: "a".into(), log_session: true, startup_snippet_id: "s".into(), ..b.host() });
     s.resize(30, 100);
     let screen = || lock(&s.s).p.screen().contents();
@@ -521,7 +521,7 @@ async fn files() {
 async fn tunnels() {
     let l = lab("tunnel", false, None).await;
     l.person("hunter2");
-    lock(&l.env.store).change(|v| v.put_host(l.host())).unwrap();
+    l.env.store.change(|v| v.put_host(l.host())).unwrap();
     let echo = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let to = echo.local_addr().unwrap().port();
     let got = Arc::new(Mutex::new(vec![]));
@@ -586,7 +586,7 @@ async fn tunnels() {
     drop(r);
 
     // the server goes away and comes back: so does the tunnel, with the saved password and no questions
-    lock(&l.env.store).change(|v| {
+    l.env.store.change(|v| {
         v.put_credential(Credential { id: "c".into(), label: "c".into(), ..Default::default() }, "hunter2", "")?;
         v.put_host(Host { credential_id: "c".into(), ..l.host() })
     }).unwrap();
@@ -623,7 +623,7 @@ async fn a_copy_open_outside_does_not_go_over_the_change_of_someone_else() {
     let f = copy("a");
     let w = super::files::watch(r.clone(), "/home/x.conf".into(), f.clone(), known, || {});
     std::fs::write(&f, "mine 1").unwrap();
-    until("the first save", || std::fs::read_to_string(&there).unwrap() == "mine 1").await;
+    until("the first save", || std::fs::read_to_string(&there).is_ok_and(|t| t == "mine 1")).await;
     until("the time of it", || matches!(lock(&w.state).last, Ok(Some(_)))).await;
     std::fs::write(&there, "someone else").unwrap();
     std::fs::write(&f, "mine two").unwrap();
@@ -687,13 +687,13 @@ async fn screen() {
     let field = h.get_by_role(eframe::egui::accesskit::Role::PasswordInput);
     assert!(field.is_focused(), "{:?}", h.ctx.memory(|m| m.focused()));
     h.get_by_label(t.t("ssh.next")).click();
-    wait(&mut h, "SFTP");
+    wait(&mut h, "Arquivos");
     h.run_steps(5);
     h.event(eframe::egui::Event::Text("exit".into()));
     h.run_steps(3);
     std::thread::sleep(Duration::from_millis(200));
     h.run_steps(3);
-    h.get_by_label("SFTP").click();
+    h.get_by_label("Arquivos").click();
     wait(&mut h, "notas.txt");
     h.get_by_label("notas.txt").click();
     h.run_steps(2);
@@ -718,58 +718,44 @@ async fn screen() {
     assert!(!asks() && std::fs::read_to_string(l.dir.join("srv/home/notas.txt")).unwrap().contains("tres"));
 }
 
-/// `cargo test -p dh_network ssh::tests::pictures -- --ignored` with `DH_PICTURES=<folder>`: opens the screen
-/// against the server of the test, takes the pictures and closes.
+/// A server to look at the screen with: `DH_VAULT=<file>` gets a vault that leads to it, and it stays for `DH_SECS`.
+/// `cargo test -p dh_network a_server_for_pictures -- --ignored`, then `DarkHub --shot ssh`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
-async fn pictures() {
-    use dh_core::{Cx, Page, i18n, sensors::Sensors, theme};
-    use eframe::egui;
-    use winit::platform::windows::EventLoopBuilderExtWindows;
-    let dir = PathBuf::from(std::env::var_os("DH_PICTURES").expect("a folder"));
+async fn a_server_for_pictures() {
+    let file = PathBuf::from(std::env::var_os("DH_VAULT").expect("where the vault goes"));
     let l = lab("pictures", false, None).await;
     l.person("hunter2");
-    std::fs::write(l.dir.join("srv/home/notas.txt"), "um\ndois\n").unwrap();
-    std::fs::create_dir(l.dir.join("srv/home/site")).unwrap();
-    struct Viewer {
-        page: super::page::Ssh,
-        t: i18n::I18n,
-        s: Sensors,
-        step: usize,
-        dir: PathBuf,
-        env: Env,
-        host: Host,
+    let home = l.dir.join("srv/home");
+    for d in ["backups", "site", "logs"] {
+        std::fs::create_dir(home.join(d)).unwrap();
     }
-    impl eframe::App for Viewer {
-        fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-            let ctx = ui.ctx().clone();
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::P.panel).inner_margin(24)).show(ui, |ui| self.page.show(ui, &mut Cx { t: &self.t, sensors: &self.s, go: &mut None }));
-            ctx.request_repaint_after(Duration::from_millis(50));
-            // even turns take the picture, odd ones change the scene: a picture is of the frame after the request
-            if ctx.input(|i| i.time) < 1.5 * (self.step + 1) as f64 {
-                return;
-            }
-            let (scene, change) = (self.step / 2, self.step % 2 == 1);
-            self.step += 1;
-            if !change {
-                if scene > 0 {
-                    let f = self.dir.join(format!("ssh-{}.png", ["terminal", "sftp", "editor"][scene - 1]));
-                    ctx.request_screenshot(move |i| image::save_buffer(&f, i.as_raw(), i.width() as u32, i.height() as u32, image::ColorType::Rgba8).unwrap());
-                }
-            } else if scene == 3 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else {
-                self.page.scene(scene, &self.env, &self.host, &ctx);
-            }
+    for (n, size) in [("notas.txt", 0), ("deploy.sh", 812), ("backup-2026-12.tar.gz", 7_300_000), ("nginx.conf", 2_400), ("capa.png", 184_000), (".bashrc", 3_100)] {
+        std::fs::write(home.join(n), if size == 0 { b"um\ndois\n".to_vec() } else { vec![b'a'; size] }).unwrap();
+    }
+    connect(&l.env, &l.host(), None).await.unwrap(); // its key is known from here on
+    let known = l.env.vault().known_hosts.clone();
+    _ = std::fs::remove_file(&file);
+    Store::open(file.clone()).change(|v| {
+        v.imported = true;
+        v.known_hosts = known;
+        v.groups = vec![Group { id: "g".into(), name: "Produção".into(), ..Default::default() }];
+        v.put_host(Host { label: "Web".into(), os_icon: "ubuntu".into(), group_id: "g".into(), tags: vec!["nginx".into()], last_connected_at: (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339(), ..l.host() })?;
+        v.remember("h", "hunter2")?;
+        for (id, label, at, os, group, jump, days) in [("db", "Banco", "db.example.org", "debian", "g", "h", 2), ("nas", "NAS de casa", "192.0.2.20", "linux", "", "", 9), ("rt", "Roteador", "192.0.2.1", "network", "", "", 0), ("pi", "Raspberry da sala", "192.0.2.31", "raspberry", "", "", 40)] {
+            let when = if days == 0 { String::new() } else { (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339() };
+            v.put_host(Host { id: id.into(), label: label.into(), hostname: at.into(), username: "eu".into(), os_icon: os.into(), group_id: group.into(), jump_host_id: jump.into(), last_connected_at: when, ..Default::default() })?;
         }
-    }
-    let (page, env, host) = (super::page::Ssh::at(l.dir.join("ui.json"), l.dir.join("no-electron")), l.env.clone(), l.host());
-    let o = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1134.0, 780.0]), event_loop_builder: Some(Box::new(|b| _ = b.with_any_thread(true))), ..Default::default() };
-    eframe::run_native("DarkHub shot", o, Box::new(move |cc| {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
-        theme::install(&cc.egui_ctx);
-        Ok(Box::new(Viewer { page, t: i18n::I18n::new(i18n::Lang::Pt), s: Sensors::start(|| {}), step: 0, dir, env, host }))
-    })).unwrap();
+        v.put_credential(Credential { id: "k".into(), label: "Chave do notebook".into(), kind: "ssh_key".into(), ..Default::default() }, &new_key(false, "eu@notebook", "").unwrap(), "")?;
+        v.put_credential(Credential { id: "p".into(), label: "Senha do NAS".into(), kind: "password".into(), username: "eu".into(), ..Default::default() }, "x", "")?;
+        for (n, b, on) in [("Uso de disco", "df -h /", false), ("Atualizar pacotes", "sudo apt update\nsudo apt upgrade -y", false), ("Reiniciar serviço", "sudo systemctl restart {{servico}}", false), ("Espaço ao entrar", "free -h", true)] {
+            v.put_snippet(Snippet { name: n.into(), body: b.into(), run_on_connect: on, ..Default::default() })?;
+        }
+        v.put_tunnel(Tunnel { label: "Postgres".into(), host_id: "h".into(), kind: "local".into(), bind_port: 45432, target_host: "127.0.0.1".into(), target_port: 5432, ..Default::default() })?;
+        v.put_tunnel(Tunnel { label: "Navegar pela casa".into(), host_id: "nas".into(), kind: "dynamic".into(), bind_port: 45080, auto_start: false, ..Default::default() })
+    }).unwrap();
+    tokio::time::sleep(Duration::from_secs(std::env::var("DH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(100))).await;
+    _ = std::fs::remove_file(file);
 }
 
 /// Against the OpenSSH server of Windows: `DH_SSH_PASS` is the password of the local user `dhssh`.
@@ -781,7 +767,7 @@ async fn vm_windows_sshd() {
     let l = lab("real", false, None).await; // only for its folder and vault
     let asked = l.person(pass);
     let host = Host { id: "w".into(), label: "win".into(), hostname: "127.0.0.1".into(), port: 22, username: "dhssh".into(), ..Default::default() };
-    lock(&l.env.store).change(|v| v.put_host(host.clone())).unwrap();
+    l.env.store.change(|v| v.put_host(host.clone())).unwrap();
     let link = Arc::new(connect(&l.env, &host, None).await.unwrap());
     println!("asked {:?}", lock(&asked).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>());
     let (code, out, _) = link.exec("whoami", &[]).await.unwrap();
@@ -818,7 +804,7 @@ async fn vm_windows_sshd() {
     assert_eq!(r.read_text(&x.path).await.unwrap().text, "olá\n");
     // a new key, installed as a person would, is enough from now on
     let k = new_key(false, "dh", "frase").unwrap();
-    lock(&l.env.store).change(|v| v.put_credential(Credential { id: "k".into(), label: "k".into(), kind: "ssh_key".into(), ..Default::default() }, &k, "frase")).unwrap();
+    l.env.store.change(|v| v.put_credential(Credential { id: "k".into(), label: "k".into(), kind: "ssh_key".into(), ..Default::default() }, &k, "frase")).unwrap();
     let dot = join(&r.home, ".ssh");
     if !r.exists(&dot).await.unwrap() { r.mkdir(&dot).await.unwrap() }
     let auth = join(&dot, "authorized_keys");
@@ -843,7 +829,7 @@ async fn vm_windows_sshd() {
     until("the end", || !s.live()).await;
     println!("closed {:?}", s.status());
     // tunnels: here -> server -> its own port 22, and back
-    lock(&l.env.store).change(|v| v.put_host(by_key.clone())).unwrap();
+    l.env.store.change(|v| v.put_host(by_key.clone())).unwrap();
     for (kind, port) in [("local", 45122), ("remote", 45222), ("dynamic", 45322)] {
         let r = start_tunnel(&l.env, Tunnel { host_id: "w".into(), kind: kind.into(), bind_port: port, target_host: "127.0.0.1".into(), target_port: 22, ..Default::default() });
         until(kind, || *lock(&r.status) != TunStatus::Starting).await;

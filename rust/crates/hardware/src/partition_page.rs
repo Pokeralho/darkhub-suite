@@ -1,17 +1,14 @@
-//! Partitioning tab of Disk Studio: picks an operation, shows before and after, and asks for the disk name.
+//! Partitioning in Disk Studio: the map is what is chosen from, an operation shows how the disk will look while it is being filled
+//! in, and nothing is written before the review, which asks for the name of the disk.
 use crate::disk::{self, Slot};
-use crate::disk_page::{Segment, fs_color, map_bar};
+use crate::disk_map::{self, Piece};
 use crate::partition::*;
+use dh_core::drive::{self, Drive};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Stroke, StrokeKind, Ui, vec2};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Pick {
-    Part(u32),
-    Gap(u64),
-}
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Form {
     #[default]
@@ -22,17 +19,21 @@ enum Form {
 }
 
 struct Review {
-    plan: Option<Plan>,
-    /// The operation reads the plan by value: what the window shows afterwards.
-    name: String,
+    title: String,
+    /// The piece that changes.
+    at: Option<u64>,
+    /// What the window shows; the plan is given away when it runs.
     before: Disk,
     after: Disk,
-    verdict: Verdict,
+    planning: Job<Result<Plan, (&'static str, String)>>,
+    plan: Option<Plan>,
+    /// The answer of the rules; until then the window only shows what would change.
+    verdict: Option<Verdict>,
+    error: Option<(&'static str, String)>,
     typed: String,
     ack: bool,
     job: Job<Outcome>,
     done: Option<Outcome>,
-    title: String,
 }
 
 #[derive(Default)]
@@ -40,40 +41,34 @@ pub struct Partitions {
     listing: Option<Result<Listing, String>>,
     job: Job<Result<Listing, String>>,
     shown: Option<u32>,
-    pick: Option<Pick>,
+    /// The start of the chosen piece of the map.
+    pick: Option<u64>,
     form: Form,
-    mb: String,
+    mb: u64,
     fs: Option<Fs>,
     label: String,
     letter: Option<char>,
     full: bool,
     limits: Option<Result<(u64, u64), String>>,
     limits_job: Job<Result<(u64, u64), String>>,
-    planning: Job<Result<Plan, (&'static str, String)>>,
-    title: String,
-    error: Option<(&'static str, String)>,
     review: Option<Review>,
     /// A change was made: the rest of the page reads the disk again.
     pub changed: bool,
 }
 
-fn segments(t: &I18n, d: &Disk) -> Vec<Segment> {
-    let mut v: Vec<(u64, Segment)> = d.parts.iter().map(|p| {
-        let fs = p.fs.clone().unwrap_or_else(|| role_name(t, p.role));
-        let name = match p.letter {
-            Some(l) => format!("{l}: {fs}"),
-            None => fs.clone(),
-        };
-        (p.offset, Segment { id: p.number.map(u64::from), name, size: p.size, color: fs_color(if p.role == Role::Linux { "linux" } else { &fs }) })
-    }).collect();
-    v.extend(d.free.iter().map(|g| (g.offset, Segment { id: None, name: t.t("rescue.map.free").into(), size: g.size, color: P.panel })));
-    v.sort_by_key(|s| s.0);
-    v.into_iter().map(|s| s.1).collect()
-}
-fn role_name(t: &I18n, r: Role) -> String {
-    t.t(&format!("rescue.part.role.{}", r.id())).into()
+/// The map of a disk of the listing. The frame of the logical partitions is left out when it has any: it is not a place of its own.
+fn pieces(d: &Disk) -> Vec<Piece> {
+    let frame = |p: &Part| p.role == Role::Extended && d.parts.iter().any(|q| q.offset > p.offset && q.offset < p.offset + p.size);
+    let part = |p: &Part| drive::Part { number: p.number.unwrap_or(0), offset: p.offset, size: p.size, role: p.role, windows: p.windows, letter: p.letter, label: p.label.clone(), fs: p.fs.clone().unwrap_or_default(), free: p.free, ..Default::default() };
+    let mut l: Vec<Piece> = d.parts.iter().filter(|p| !frame(p)).map(|p| part(p).into()).collect();
+    l.extend(d.free.iter().map(|g| Piece { offset: g.offset, size: g.size, part: None }));
+    l.sort_by_key(|p| p.offset);
+    l
 }
 fn coded(t: &I18n, kind: &str, code: &str) -> String {
+    if code == "table_recoverable" {
+        return t.tx("Há restos de uma tabela de partições neste disco. Use antes \"Reparar tabela\" para tentar recuperar.", "This disk has remains of a partition table. First use \"Repair the table\" to try to recover it.").into();
+    }
     t.t(&format!("rescue.part.{kind}.{code}")).into()
 }
 
@@ -99,328 +94,376 @@ fn detail(t: &I18n, d: &str) -> String {
     };
     d.split(", ").map(one).collect::<Option<Vec<_>>>().map_or(d.into(), |v| v.join("\n"))
 }
+fn error_words(t: &I18n, code: &str, d: &str) -> String {
+    let text = detail(t, d);
+    // the general text for these says less than the detail
+    if code == "bad_op" && text != d { text } else { format!("{} {text}", coded(t, "err", code)).trim_end().into() }
+}
 
 impl Partitions {
     pub fn forget(&mut self) {
-        self.listing = None;
+        // also the reading that may be under way: it started before the change
+        (self.listing, self.job) = (None, Job::default());
+    }
+    /// A window of its own is open over the page.
+    pub fn asking(&self) -> bool {
+        self.review.is_some()
     }
 
-    fn start_plan(&mut self, ctx: &egui::Context, title: String, disk: u32, op: Op) {
-        self.title = title;
-        self.error = None;
-        self.planning.start(ctx, move || plan(&Windows, Req { disk, op }));
+    fn look(&mut self, ctx: &egui::Context, title: String, d: &Disk, op: Op) {
+        let req = Req { disk: d.number, op };
+        let mut r = Review { title, at: self.pick, before: d.clone(), after: predict(&req, d), planning: Job::default(), plan: None, verdict: None, error: None, typed: String::new(), ack: false, job: Job::default(), done: None };
+        let seen = fingerprint(d);
+        r.planning.start(ctx, move || plan(&Windows, req, &seen));
+        self.review = Some(r);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, t: &I18n, number: Option<u32>) {
+    /// `on`: `None` for the file of an image.
+    pub fn show(&mut self, ui: &mut Ui, t: &I18n, on: Option<&Drive>) {
         let ctx = ui.ctx().clone();
-        let Some(number) = number else {
+        let Some(on) = on else {
             ui::help(ui, t.t("rescue.part.image"));
             return;
         };
-        if self.shown != Some(number) {
-            (self.shown, self.pick, self.form, self.error) = (Some(number), None, Form::None, None);
+        if self.shown != Some(on.number) {
+            (self.shown, self.pick, self.form) = (Some(on.number), None, Form::None);
         }
-        if self.listing.is_none() && !self.job.running() {
+        // not while a change is reviewed or made: a failure to read would take its window away
+        if self.listing.is_none() && self.review.is_none() && !self.job.running() {
             self.job.start(&ctx, || Windows.list());
         }
         if let Some(r) = self.job.poll() {
             self.listing = Some(r.unwrap_or_else(|_| Err(String::new())));
         }
         if let Some(r) = self.limits_job.poll() {
-            self.limits = Some(r.unwrap_or_else(|_| Err(String::new())));
-        }
-        if let Some(r) = self.planning.poll() {
-            match r.unwrap_or(Err(("failed", String::new()))) {
-                Ok(p) => self.review = Some(Review { name: p.before.name.clone(), before: p.before.clone(), after: p.after.clone(), verdict: p.verdict.clone(), title: self.title.clone(), typed: String::new(), ack: false, job: Job::default(), done: None, plan: Some(p) }),
-                Err(e) => self.error = Some(e),
+            let r = r.unwrap_or_else(|_| Err(String::new()));
+            if let Ok((min, max)) = r {
+                self.mb = self.mb.clamp(min.div_ceil(MIB), (max / MIB).max(min.div_ceil(MIB)));
             }
+            self.limits = Some(r);
         }
-        let Some(l) = &self.listing else {
-            dh_core::ui::spinner(ui);
-            return;
-        };
-        let l = match l {
-            Ok(l) => l,
-            Err(e) => {
-                ui::notice(ui, P.bad, &format!("{} {e}", t.t("rescue.part.fail")));
+        let (d, used) = match &self.listing {
+            Some(Err(e)) => {
+                let text = format!("{} {e}", t.t("rescue.part.fail"));
+                if ui::waiting(ui, t, Some(text.trim_end()), 0, 0.0) {
+                    self.listing = None;
+                }
                 return;
             }
+            Some(Ok(l)) => match l.disks.iter().find(|d| d.number == on.number) {
+                Some(d) => (Some(d.clone()), l.used_letters.clone()),
+                None => {
+                    ui::help(ui, t.t("rescue.part.noDisk"));
+                    return;
+                }
+            },
+            // the map is there at once; what Windows still has to say comes after
+            None => (None, vec![]),
         };
-        let used = l.used_letters.clone();
-        let elevated = l.elevated;
-        let Some(d) = l.disks.iter().find(|d| d.number == number).cloned() else {
-            ui::help(ui, t.t("rescue.part.noDisk"));
-            return;
-        };
+        let l = d.as_ref().map_or_else(|| disk_map::pieces(&on.parts, on.size.unwrap_or(0)), pieces);
+        let empty = d.as_ref().is_some_and(|d| d.style == "RAW" && d.parts.is_empty());
         ui::card(ui, |ui| {
-            ui::section(ui, t.t("rescue.part.title"));
-            let sel = match self.pick {
-                Some(Pick::Part(n)) => Some(u64::from(n)),
-                _ => None,
-            };
-            if let Some(n) = map_bar(ui, t, &segments(t, &d), sel) {
-                (self.pick, self.form) = (Some(Pick::Part(n as u32)), Form::None);
-            }
-            ui.label(RichText::new(format!("{}  ·  {}  ·  {}  ·  {}", d.name, d.style, d.bus, t.bytes(d.size as f64))).font(theme::mono(11.5)).color(P.muted));
-            if d.view_only() {
-                ui.label(RichText::new(t.t("rescue.part.systemDisk")).color(P.warn));
-            } else if !elevated {
-                ui.label(RichText::new(t.t("rescue.part.notElevated")).color(P.warn));
-                ui::admin_gate(ui, t, "disk-rescue");
-            }
-            if d.parts.is_empty() && d.free.is_empty() {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                ui::section(ui, t.tx("Mapa do disco", "Map of the disk"));
+                ui::at_right(ui, |ui| disk_map::legend(ui, t, &l));
+            });
+            if l.is_empty() {
                 ui::help(ui, t.t("rescue.part.empty"));
+            }
+            if let Some(at) = disk_map::map(ui, t, &l, self.pick, d.is_some() && !empty) {
+                self.choose(d.as_ref(), at);
+            }
+            let Some(d) = &d else {
+                ui.horizontal(|ui| {
+                    ui::spinner(ui);
+                    ui::help(ui, t.tx("Conferindo letras, espaço e criptografia...", "Checking letters, space and encryption..."));
+                });
+                return;
+            };
+            if empty {
                 return;
             }
-            egui::Grid::new("parts").num_columns(7).spacing([20.0, 6.0]).striped(true).show(ui, |ui| {
-                for h in ["#", t.t("rescue.part.letter"), t.t("rescue.type"), t.t("rescue.fs"), "BitLocker", t.t("rescue.size"), t.t("rescue.part.free")] {
-                    ui.label(RichText::new(h).size(11.5).color(P.muted));
-                }
-                ui.end_row();
-                let mut rows: Vec<(u64, Result<&Part, &Gap>)> = d.parts.iter().map(|p| (p.offset, Ok(p))).chain(d.free.iter().map(|g| (g.offset, Err(g)))).collect();
-                rows.sort_by_key(|r| r.0);
-                for (_, r) in rows {
-                    let (pick, label) = match r {
-                        Ok(p) => (p.number.map(Pick::Part), p.number.map_or("-".into(), |n| n.to_string())),
-                        Err(g) => (Some(Pick::Gap(g.offset)), t.t("rescue.map.free").into()),
-                    };
-                    if dh_core::ui::pick(ui, self.pick == pick, label).clicked() {
-                        (self.pick, self.form, self.error) = (pick, Form::None, None);
-                        self.mb = if let Err(g) = r { (align(*g).size / MIB).to_string() } else { String::new() };
-                        self.label.clear();
-                        self.letter = None;
-                    }
-                    match r {
-                        Ok(p) => {
-                            ui.label(format!("{} {}", p.letter.map_or("-".into(), |l| format!("{l}:")), p.label));
-                            let mut role = role_name(t, p.role);
-                            if p.windows {
-                                role += " · Windows";
-                            }
-                            if p.pagefile {
-                                role += &format!(" · {}", t.t("rescue.part.pagefile"));
-                            }
-                            ui.label(RichText::new(role).color(P.soft));
-                            ui.label(p.fs.as_deref().unwrap_or("-"));
-                            ui.label(match p.bitlocker {
-                                BitLocker::On => t.t("rescue.part.bl.on"),
-                                BitLocker::Off => t.t("rescue.part.bl.off"),
-                                BitLocker::Unknown => t.t("rescue.part.bl.unknown"),
-                                BitLocker::NoVolume => "-",
-                            });
-                            ui.label(RichText::new(t.bytes(p.size as f64)).font(theme::mono(12.0)));
-                            ui.label(RichText::new(p.free.map_or("-".into(), |f| t.bytes(f as f64))).font(theme::mono(12.0)));
-                        }
-                        Err(g) => {
-                            for _ in 0..4 {
-                                ui.label("");
-                            }
-                            ui.label(RichText::new(t.bytes(g.size as f64)).font(theme::mono(12.0)));
-                            ui.label("");
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
+            match l.iter().find(|p| Some(p.offset) == self.pick) {
+                Some(p) => self.chosen(ui, t, d, p, &used),
+                None if d.view_only() => { ui::help(ui, t.tx("Clique em uma parte do mapa para ver os detalhes dela.", "Click a part of the map to see its details.")); }
+                None => { ui::help(ui, t.tx("Clique em uma partição ou em um espaço livre para ver o que dá para fazer.", "Click a partition or some free space to see what can be done.")); }
+            }
         });
-        if let Some((code, d)) = &self.error {
-            let text = detail(t, d);
-            // the general text for these says less than the detail
-            ui::notice(ui, P.bad, &if *code == "bad_op" && text != *d { text } else { format!("{} {text}", coded(t, "err", code)) });
-        }
-        if !d.view_only() {
-            self.actions(ui, t, &d, &used);
+        if let Some(d) = d.filter(|d| !d.view_only()) {
+            if empty {
+                self.init(ui, t, &d);
+            } else {
+                self.form(ui, t, &d, &used);
+            }
         }
         self.show_review(&ctx, t);
     }
 
-    fn actions(&mut self, ui: &mut Ui, t: &I18n, d: &Disk, used: &[char]) {
-        let ctx = ui.ctx().clone();
-        let idle = !self.planning.running() && disk::busy_with().is_none();
-        let review = t.t("rescue.part.review");
-        if d.style == "RAW" && d.parts.is_empty() {
-            ui::card(ui, |ui| {
-                ui::section(ui, t.t("rescue.part.init.title"));
-                ui::help(ui, t.t("rescue.part.init.help"));
-                if ui::primary(ui, t.t("rescue.part.init.action"), idle).clicked() {
-                    self.start_plan(&ctx, t.t("rescue.part.init.action").into(), d.number, Op::Init);
-                }
-            });
-            return;
+    fn choose(&mut self, d: Option<&Disk>, at: u64) {
+        // a late answer about the sizes of another partition would change the one that is typed here
+        (self.pick, self.form, self.limits_job) = (Some(at), Form::None, Job::default());
+        if let Some(g) = d.and_then(|d| d.free.iter().find(|g| g.offset == at)) {
+            self.mb = align(*g).size / MIB;
+            (self.label, self.letter) = Default::default();
         }
-        match self.pick {
-            Some(Pick::Gap(o)) => {
-                let Some(g) = d.free.iter().find(|g| g.offset == o).map(|g| align(*g)) else { return };
-                ui::card(ui, |ui| {
-                    ui::section(ui, t.t("rescue.part.op.create"));
-                    let max = g.size / MIB;
-                    self.size_field(ui, t, 16, max);
-                    self.fs_fields(ui, t);
-                    self.letter_field(ui, t, used, true);
-                    let mb = self.mb.trim().parse().ok().filter(|m: &u64| (16..=max).contains(m));
-                    if ui::primary(ui, review, idle && mb.is_some()).clicked() {
-                        let op = Op::Create { offset: g.offset, size: mb.unwrap_or(0) * MIB, fs: self.fs.unwrap_or(Fs::Ntfs), label: self.label.clone(), letter: self.letter };
-                        self.start_plan(&ctx, t.t("rescue.part.op.create").into(), d.number, op);
-                    }
-                });
+    }
+
+    /// What the chosen piece is, and what can be done with it.
+    fn chosen(&mut self, ui: &mut Ui, t: &I18n, d: &Disk, piece: &Piece, used: &[char]) {
+        let ctx = ui.ctx().clone();
+        let part = d.parts.iter().find(|p| piece.part.is_some() && p.offset == piece.offset);
+        let mut l = vec![];
+        if let Some(p) = part {
+            l.extend([disk_map::role_name(t, p.role).to_string(), p.fs.clone().unwrap_or_default()]);
+        }
+        l.push(t.bytes(piece.size as f64));
+        if let Some(p) = part {
+            l.extend(p.free.map(|f| t.tx("{n} livres", "{n} free").replace("{n}", &t.bytes(f as f64))));
+            l.extend(p.pagefile.then(|| t.t("rescue.part.pagefile").to_string()));
+            let lock = match p.bitlocker {
+                BitLocker::On => t.t("rescue.part.bl.on"),
+                BitLocker::Off => t.t("rescue.part.bl.off"),
+                BitLocker::Unknown => t.t("rescue.part.bl.unknown"),
+                BitLocker::NoVolume => "",
+            };
+            l.extend((!lock.is_empty()).then(|| format!("BitLocker: {lock}")));
+            l.extend(p.number.map(|n| t.tx("partição {n}", "partition {n}").replace("{n}", &n.to_string())));
+        }
+        l.retain(|s| !s.is_empty());
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 38.0), Layout::left_to_right(Align::Center), |ui| ui::lines(ui, &disk_map::title(t, piece), &l.join("  ·  ")));
+        let Some(p) = part.filter(|_| !d.view_only()) else { return };
+        let Some(number) = p.number else { return };
+        let was = self.form;
+        ui.horizontal(|ui| {
+            for (f, icon, k) in [(Form::Format, "Eraser", "format"), (Form::Resize, "Expand", "resize"), (Form::Letter, "Type", "letter")] {
+                let on = self.form == f;
+                let text = coded(t, "op", k);
+                let r = ui::act(ui, icon, &text, true);
+                if on {
+                    ui.painter().rect_stroke(r.rect, 8.0, Stroke::new(1.0, P.corona.gamma_multiply(0.65)), StrokeKind::Inside);
+                }
+                r.ctx.accesskit_node_builder(r.id, |n| n.set_selected(on));
+                if r.clicked() {
+                    self.form = if on { Form::None } else { f };
+                }
             }
-            Some(Pick::Part(number)) => {
-                let Some(p) = d.parts.iter().find(|p| p.number == Some(number)) else { return };
-                ui::card(ui, |ui| {
-                    ui::section(ui, &format!("{} #{number} {}", t.t("rescue.part.selected"), p.letter.map_or(String::new(), |l| format!("({l}:)"))));
-                    let was = self.form;
-                    ui.horizontal_wrapped(|ui| {
-                        for (f, k) in [(Form::Format, "format"), (Form::Resize, "resize"), (Form::Letter, "letter")] {
-                            let label = format!("rescue.part.op.{k}");
-                            if dh_core::ui::pick(ui, self.form == f, t.t(&label)).clicked() {
-                                self.form = f;
-                            }
-                        }
-                        if ui::danger(ui, t.t("rescue.part.op.delete"), idle).clicked() {
-                            self.start_plan(&ctx, format!("{} #{number}", t.t("rescue.part.op.delete")), d.number, Op::Delete { part: number });
-                        }
-                    });
-                    let fixed = if p.fs.as_deref() != Some("NTFS") { Some("resize_ntfs_only") } else { (p.bitlocker == BitLocker::On).then_some("bitlocker") };
-                    if was != self.form {
-                        self.mb = (p.size / MIB).to_string();
-                        self.label = p.label.clone();
-                        self.letter = ('D'..='Z').find(|l| !used.contains(l));
-                        if self.form == Form::Resize && fixed.is_none() {
-                            self.limits = None;
-                            let disk = d.number;
-                            self.limits_job.start(&ctx, move || Windows.limits_of(disk, number));
-                        }
-                    }
-                    let op = match self.form {
-                        Form::None => return,
-                        Form::Format => {
-                            self.fs_fields(ui, t);
-                            dh_core::ui::check(ui, &mut self.full, t.t("rescue.part.fullFormat"));
-                            Some(Op::Format { part: number, fs: self.fs.unwrap_or(Fs::Ntfs), label: self.label.clone(), full: self.full })
-                        }
-                        Form::Resize if fixed.is_some() => {
-                            ui::notice(ui, P.warn, &coded(t, "block", fixed.unwrap_or_default()));
-                            None
-                        }
-                        Form::Resize => match self.limits.clone() {
-                            None => {
-                                dh_core::ui::spinner(ui);
-                                None
-                            }
-                            Some(Err(e)) => {
-                                ui::notice(ui, P.bad, &format!("{} {e}", t.t("rescue.part.limitsFail")));
-                                None
-                            }
-                            Some(Ok((min, max))) => {
-                                let (min, max) = (min.div_ceil(MIB), max / MIB);
-                                self.size_field(ui, t, min, max);
-                                self.mb.trim().parse().ok().filter(|m| (min..=max).contains(m)).map(|m: u64| Op::Resize { part: number, size: m * MIB })
-                            }
-                        },
-                        Form::Letter => {
-                            self.letter_field(ui, t, used, false);
-                            self.letter.map(|letter| Op::Letter { part: number, letter })
-                        }
-                    };
-                    if ui::primary(ui, review, idle && op.is_some()).clicked() {
-                        let k = match self.form { Form::Format => "format", Form::Resize => "resize", _ => "letter" };
-                        if let Some(op) = op {
-                            self.start_plan(&ctx, format!("{} #{number}", coded(t, "op", k)), d.number, op);
-                        }
-                    }
-                });
+            if ui::risk(ui, "Trash2", t.t("rescue.part.op.delete"), !disk::busy()).clicked() {
+                self.look(&ctx, format!("{} {}", t.t("rescue.part.op.delete"), disk_map::title(t, piece)), d, Op::Delete { part: number });
             }
-            None => {
-                ui::help(ui, t.tx("Escolha uma partição ou um espaço livre na lista para ver o que dá para fazer.", "Pick a partition or free space in the list to see what can be done."));
+        });
+        if was != self.form {
+            self.mb = p.size / MIB;
+            self.label = p.label.clone();
+            self.letter = ('D'..='Z').find(|l| !used.contains(l));
+            if self.form == Form::Resize && fixed(p).is_none() {
+                self.limits = None;
+                let disk = d.number;
+                self.limits_job.start(&ctx, move || Windows.limits_of(disk, number));
             }
         }
     }
 
-    fn size_field(&mut self, ui: &mut Ui, t: &I18n, min: u64, max: u64) {
-        ui.horizontal(|ui| {
-            let l = ui.label(format!("{}: {} - {}", t.t("rescue.part.sizeMb"), t.num(min as f64, 0), t.num(max as f64, 0)));
-            ui.add(egui::TextEdit::singleline(&mut self.mb).desired_width(120.0).font(theme::mono(12.5))).labelled_by(l.id);
+    fn init(&mut self, ui: &mut Ui, t: &I18n, d: &Disk) {
+        let ctx = ui.ctx().clone();
+        ui::card(ui, |ui| {
+            ui::section(ui, t.t("rescue.part.init.title"));
+            ui::help(ui, t.tx("Este disco ainda não tem uma tabela de partições. Prepará-lo grava uma tabela GPT vazia, e depois dá para criar partições. Se ele tinha arquivos, use antes \"Reparar tabela\" para procurar as partições perdidas.", "This disk has no partition table yet. Preparing it writes an empty GPT, and then partitions can be created. If it had files, first use \"Repair the table\" to look for the lost partitions."));
+            if ui::go(ui, "Plus", t.t("rescue.part.init.action"), !disk::busy()).clicked() {
+                self.look(&ctx, t.t("rescue.part.init.action").into(), d, Op::Init);
+            }
         });
     }
-    fn fs_fields(&mut self, ui: &mut Ui, t: &I18n) {
-        ui.horizontal(|ui| {
-            let fs = self.fs.get_or_insert(Fs::Ntfs);
-            ui.label(t.t("rescue.fs"));
-            let r = dh_core::ui::combo("fs").selected_text(fs.name()).show_ui(ui, |ui| {
-                for f in Fs::ALL {
-                    dh_core::ui::choice(ui, fs, f, f.name());
+
+    /// The fields of the operation, with the disk as it would be.
+    fn form(&mut self, ui: &mut Ui, t: &I18n, d: &Disk, used: &[char]) {
+        let ctx = ui.ctx().clone();
+        let Some(at) = self.pick else { return };
+        let gap = d.free.iter().find(|g| g.offset == at).map(|g| align(*g));
+        let part = d.parts.iter().find(|p| p.offset == at && p.number.is_some());
+        let title = match (gap, part, self.form) {
+            (Some(_), ..) => t.t("rescue.part.op.create").to_string(),
+            (_, Some(_), Form::Format) => coded(t, "op", "format"),
+            (_, Some(_), Form::Resize) => coded(t, "op", "resize"),
+            (_, Some(_), Form::Letter) => coded(t, "op", "letter"),
+            _ => return,
+        };
+        let title = match part.filter(|_| gap.is_none()) {
+            Some(p) => format!("{title} {}", p.letter.map_or(format!("#{}", p.number.unwrap_or(0)), |l| format!("{l}:"))),
+            None => title,
+        };
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui::section(ui, &title);
+            let op = if let Some(g) = gap {
+                let max = g.size / MIB;
+                self.size_field(ui, t, MIN_PARTITION / MIB, max);
+                self.fs_field(ui, t);
+                ui.horizontal(|ui| {
+                    self.label_field(ui, t);
+                    ui.add_space(14.0);
+                    self.letter_field(ui, t, used, true);
+                });
+                Some(Op::Create { offset: g.offset, size: self.mb * MIB, fs: self.fs.unwrap_or(Fs::Ntfs), label: self.label.clone(), letter: self.letter })
+            } else {
+                let Some(p) = part else { return };
+                let number = p.number.unwrap_or(0);
+                match self.form {
+                    Form::Format => {
+                        self.fs_field(ui, t);
+                        self.label_field(ui, t);
+                        ui::check(ui, &mut self.full, t.t("rescue.part.fullFormat"));
+                        Some(Op::Format { part: number, fs: self.fs.unwrap_or(Fs::Ntfs), label: self.label.clone(), full: self.full })
+                    }
+                    Form::Resize => match (fixed(p), self.limits.clone()) {
+                        (Some(why), _) => {
+                            ui::notice(ui, P.warn, &coded(t, "block", why));
+                            None
+                        }
+                        (None, None) => {
+                            ui.horizontal(|ui| {
+                                ui::spinner(ui);
+                                ui::help(ui, t.tx("Vendo até onde ela pode ir...", "Finding out how far it can go..."));
+                            });
+                            None
+                        }
+                        (None, Some(Err(e))) => {
+                            ui::notice(ui, P.bad, format!("{} {e}", t.t("rescue.part.limitsFail")).trim_end());
+                            None
+                        }
+                        (None, Some(Ok((min, max)))) => {
+                            self.size_field(ui, t, min.div_ceil(MIB), max / MIB);
+                            (self.mb != p.size / MIB).then_some(Op::Resize { part: number, size: self.mb * MIB })
+                        }
+                    },
+                    _ => {
+                        self.letter_field(ui, t, used, false);
+                        self.letter.map(|letter| Op::Letter { part: number, letter })
+                    }
                 }
-            }).response;
-            crate::name(&r, egui::Role::ComboBox, t.t("rescue.fs"));
-            let l = ui.label(t.t("rescue.part.label"));
-            ui.add(egui::TextEdit::singleline(&mut self.label).char_limit(fs.max_label()).desired_width(180.0)).labelled_by(l.id);
+            };
+            if let Some(op @ (Op::Create { .. } | Op::Resize { .. })) = &op {
+                ui::help(ui, t.tx("Vai ficar assim", "It will look like this"));
+                ui.push_id("after", |ui| disk_map::map(ui, t, &pieces(&predict(&Req { disk: d.number, op: op.clone() }, d)), self.pick, false));
+            }
+            if ui::go(ui, "Check", t.tx("Revisar antes de aplicar", "Review before applying"), op.is_some() && !disk::busy()).clicked() && let Some(op) = op {
+                self.look(&ctx, title.clone(), d, op);
+            }
+        });
+    }
+
+    fn size_field(&mut self, ui: &mut Ui, t: &I18n, min: u64, max: u64) {
+        ui.horizontal(|ui| {
+            let l = ui.label(t.t("rescue.size"));
+            ui.spacing_mut().slider_width = (ui.available_width() - 330.0).max(160.0);
+            ui.add_enabled(max > min, egui::Slider::new(&mut self.mb, min..=max.max(min)).suffix(" MB")).labelled_by(l.id);
+            ui.label(RichText::new(t.bytes((self.mb * MIB) as f64)).font(theme::semibold(14.0)).color(P.strong));
+            ui::help(ui, &t.tx("de {a} a {b}", "from {a} to {b}").replace("{a}", &t.bytes((min * MIB) as f64)).replace("{b}", &t.bytes((max * MIB) as f64)));
+        });
+    }
+    fn fs_field(&mut self, ui: &mut Ui, t: &I18n) {
+        let fs = self.fs.get_or_insert(Fs::Ntfs);
+        ui.horizontal(|ui| {
+            ui.label(t.tx("Sistema de arquivos", "File system"));
+            for f in Fs::ALL {
+                ui::choice(ui, fs, f, f.name());
+            }
+            ui::help(ui, match fs {
+                Fs::Ntfs => t.tx("Para Windows, programas e jogos.", "For Windows, programs and games."),
+                Fs::ExFat => t.tx("Para pendrives usados também em Mac, TV e câmera.", "For sticks also used on a Mac, a TV or a camera."),
+                Fs::Fat32 => t.tx("Para aparelhos antigos: até 32 GB, e arquivos de até 4 GB.", "For old devices: up to 32 GB, and files up to 4 GB."),
+            });
+        });
+    }
+    fn label_field(&mut self, ui: &mut Ui, t: &I18n) {
+        ui.horizontal(|ui| {
+            let l = ui.label(t.tx("Nome", "Name"));
+            ui.add(egui::TextEdit::singleline(&mut self.label).char_limit(self.fs.unwrap_or(Fs::Ntfs).max_label()).hint_text(t.tx("opcional", "optional")).desired_width(200.0)).labelled_by(l.id);
         });
     }
     fn letter_field(&mut self, ui: &mut Ui, t: &I18n, used: &[char], auto: bool) {
         ui.horizontal(|ui| {
-            ui.label(t.t(if auto { "rescue.part.letter" } else { "rescue.part.newLetter" }));
-            let r = dh_core::ui::combo("letter").selected_text(self.letter.map_or(t.t("rescue.part.autoLetter").into(), |l| format!("{l}:"))).show_ui(ui, |ui| {
+            ui.label(if auto { t.tx("Letra", "Letter") } else { t.t("rescue.part.newLetter") });
+            let r = ui::combo("letter").selected_text(self.letter.map_or(t.t("rescue.part.autoLetter").into(), |l| format!("{l}:"))).show_ui(ui, |ui| {
                 if auto {
-                    dh_core::ui::choice(ui, &mut self.letter, None, t.t("rescue.part.autoLetter"));
+                    ui::choice(ui, &mut self.letter, None, t.t("rescue.part.autoLetter"));
                 }
                 for l in ('D'..='Z').filter(|l| !used.contains(l)) {
-                    dh_core::ui::choice(ui, &mut self.letter, Some(l), format!("{l}:"));
+                    ui::choice(ui, &mut self.letter, Some(l), format!("{l}:"));
                 }
             }).response;
-            crate::name(&r, egui::Role::ComboBox, t.t("rescue.part.letter"));
+            crate::name(&r, egui::Role::ComboBox, t.tx("Letra", "Letter"));
         });
     }
 
     fn show_review(&mut self, ctx: &egui::Context, t: &I18n) {
         let Some(r) = &mut self.review else { return };
+        if let Some(p) = r.planning.poll() {
+            match p.unwrap_or(Err(("failed", String::new()))) {
+                Ok(p) => {
+                    (r.before, r.after, r.verdict) = (p.before.clone(), p.after.clone(), Some(p.verdict.clone()));
+                    r.plan = Some(p);
+                }
+                Err(e) => r.error = Some(e),
+            }
+        }
         if let Some(o) = r.job.poll() {
             r.done = Some(o.unwrap_or(Outcome { error: Some("failed"), ..Default::default() }));
         }
         let busy = r.job.running();
         let mut close = false;
         let m = ui::modal(ctx, egui::Id::unique("partition review")).show(ctx, |ui| {
-            ui.set_width(640.0);
-            ui::section(ui, &r.title);
-            ui.label(&r.name);
-            if r.done.as_ref().is_none_or(|d| d.untouched) && !busy {
-                ui::help(ui, t.t("rescue.part.modal.sub"));
+            ui.set_width((ctx.content_rect().width() - 120.0).min(780.0));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                ui::glyph(ui, "SlidersHorizontal", ui::here(ctx).tint, 40.0);
+                ui.add_space(6.0);
+                let still = r.done.as_ref().is_none_or(|d| d.untouched) && !busy;
+                ui::lines(ui, &r.title, &format!("{}{}", r.before.name, if still { format!("  ·  {}", t.t("rescue.part.modal.sub")) } else { String::new() }));
+            });
+            // what was refused will not look like anything
+            let refused = r.verdict.as_ref().is_some_and(|v| !v.blockers.is_empty());
+            for (k, d) in [("rescue.part.modal.before", &r.before), ("rescue.part.modal.after", &r.after)].into_iter().filter(|_| !refused) {
+                ui.label(RichText::new(t.t(k)).font(theme::medium(12.5)).color(P.soft));
+                ui.push_id(k, |ui| disk_map::map(ui, t, &pieces(d), r.at, false));
             }
-            for (k, d) in [("rescue.part.modal.before", &r.before), ("rescue.part.modal.after", &r.after)] {
-                ui::help(ui, t.t(k));
-                map_bar(ui, t, &segments(t, d), None);
-            }
-            if !r.verdict.blockers.is_empty() {
-                let mut text = t.t("rescue.part.modal.blocked").to_string();
-                for b in &r.verdict.blockers {
-                    text += &format!("\n{}", coded(t, "block", b));
+            match (&r.verdict, &r.error) {
+                (_, Some((code, d))) => ui::notice(ui, P.bad, &error_words(t, code, d)),
+                (None, _) => {
+                    ui.horizontal(|ui| {
+                        ui::spinner(ui);
+                        ui::help(ui, t.tx("Conferindo o disco antes de liberar...", "Checking the disk before allowing it..."));
+                    });
                 }
-                ui::notice(ui, P.bad, &text);
-            } else if r.done.is_none() {
-                for w in &r.verdict.warnings {
-                    ui.label(RichText::new(coded(t, "warn", w)).color(P.warn));
-                }
-                if r.verdict.data_loss {
-                    ui.add_enabled(!busy, dh_core::ui::Check::new(&mut r.ack, t.t("rescue.part.modal.ack")));
-                }
-                let l = ui.label(format!("{} {}", t.t("rescue.part.modal.type"), r.name));
-                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut r.typed).desired_width(f32::INFINITY)).labelled_by(l.id);
-                let ready = r.typed == r.name && (r.ack || !r.verdict.data_loss) && !busy;
-                if ui::danger(ui, t.t("rescue.part.modal.apply"), ready).clicked() {
-                    if let Some(p) = r.plan.take() {
-                        let (typed, ack) = (r.typed.clone(), r.ack);
-                        r.job.start(ctx, move || {
-                            let Some(_slot) = Slot::take("partition") else {
-                                return Outcome { error: Some("job_running"), untouched: true, ..Default::default() };
-                            };
-                            let _awake = disk::Awake::new();
-                            apply(&Windows, p, &typed, ack)
+                (Some(v), _) if !v.blockers.is_empty() => {
+                    ui.label(RichText::new(t.t("rescue.part.modal.blocked")).font(theme::semibold(13.5)).color(P.strong));
+                    for b in &v.blockers {
+                        ui.horizontal(|ui| {
+                            ui::icon(ui, "Lock", 14.0, P.bad);
+                            ui.add(egui::Label::new(coded(t, "block", b)).wrap());
                         });
                     }
                 }
+                (Some(v), _) if r.done.is_none() => {
+                    for w in &v.warnings {
+                        ui.horizontal(|ui| {
+                            ui::icon(ui, "AlertTriangle", 14.0, P.warn);
+                            ui.add(egui::Label::new(coded(t, "warn", w)).wrap());
+                        });
+                    }
+                    if v.data_loss {
+                        ui.add_enabled(!busy, ui::Check::new(&mut r.ack, t.t("rescue.part.modal.ack")));
+                    }
+                    let l = ui.label(format!("{} {}", t.t("rescue.part.modal.type"), r.before.name));
+                    ui.add_enabled(!busy, egui::TextEdit::singleline(&mut r.typed).desired_width(f32::INFINITY)).labelled_by(l.id);
+                }
+                _ => {}
             }
             if busy {
-                ui.label(RichText::new(t.t("rescue.part.modal.running")).color(P.warn));
-                dh_core::ui::spinner(ui);
+                ui.horizontal(|ui| {
+                    ui::spinner(ui);
+                    ui.label(t.t("rescue.part.modal.running"));
+                });
             }
             if let Some(o) = &r.done {
                 let mut text = o.error.map_or(t.t("rescue.part.modal.done").into(), |c| coded(t, "err", c));
@@ -435,10 +478,26 @@ impl Partitions {
                 }
                 ui::notice(ui, if o.error.is_none() { P.ok } else { P.bad }, &text);
             }
-            close = ui::button(ui, t.t("rescue.close"), !busy).clicked();
+            ui.horizontal(|ui| {
+                if let Some(v) = r.verdict.as_ref().filter(|v| v.blockers.is_empty() && r.done.is_none()) {
+                    let ready = r.typed == r.before.name && (r.ack || !v.data_loss) && !busy;
+                    if ui::risk(ui, "Check", t.t("rescue.part.modal.apply"), ready).clicked() && let Some(p) = r.plan.take() {
+                        let (typed, ack) = (r.typed.clone(), r.ack);
+                        r.job.start(ctx, move || {
+                            let Some(_slot) = Slot::take("partition", &format!("disk:{}", p.before.number)) else {
+                                return Outcome { error: Some("job_running"), untouched: true, ..Default::default() };
+                            };
+                            let _awake = disk::Awake::new();
+                            apply(&Windows, p, &typed, ack)
+                        });
+                    }
+                }
+                close = ui::button(ui, t.t("rescue.close"), !busy).clicked();
+            });
         });
         if (close || m.should_close()) && !busy {
-            let changed = r.done.is_some();
+            // also when it could not be planned: what is on screen may not be there any more
+            let changed = r.done.is_some() || r.error.is_some();
             self.review = None;
             if changed {
                 (self.listing, self.pick, self.form, self.changed) = (None, None, Form::None, true);
@@ -447,14 +506,85 @@ impl Partitions {
     }
 }
 
+
+/// Why its size can never change.
+fn fixed(p: &Part) -> Option<&'static str> {
+    if p.fs.as_deref() != Some("NTFS") { Some("resize_ntfs_only") } else { (p.bitlocker == BitLocker::On).then_some("bitlocker") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dh_core::i18n::Lang;
+    use egui_kittest::{Harness, kittest::Queryable};
+    const G: u64 = 1 << 30;
+
+    fn part(number: u32, offset: u64, size: u64, role: Role) -> Part {
+        Part { number: Some(number), offset, size, guid: String::new(), logical: false, role, letter: Some('E'), is_boot: false, is_system: false, fs: Some("NTFS".into()), label: "Fotos".into(), free: Some(size / 2), volume: None, bitlocker: BitLocker::Off, pagefile: false, windows: false }
+    }
+    fn disk(parts: Vec<Part>) -> Disk {
+        Disk { number: 7, name: "WDC WD20EZRZ".into(), serial: String::new(), unique_id: String::new(), guid: String::new(), bus: "SATA".into(), style: "GPT".into(), size: 1000 * G, sector: 512, is_boot: false, is_system: false, offline: false, read_only: false, clustered: false, unread: false, free: free_gaps(&parts, 1000 * G, "GPT"), parts }
+    }
+    fn screen(d: Disk) -> Harness<'static, Partitions> {
+        let (t, mut first) = (I18n::new(Lang::Pt), true);
+        let on = Drive { number: 7, table: "GPT", size: Some(d.size), ..Default::default() };
+        let page = Partitions { listing: Some(Ok(Listing { elevated: true, used_letters: vec!['C', 'E'], disks: vec![d] })), shown: Some(7), ..Default::default() };
+        let mut h = Harness::builder().with_size([1026.0, 900.0]).build_ui_state(
+            move |ui, p: &mut Partitions| {
+                if std::mem::take(&mut first) {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install(ui.ctx());
+                }
+                p.show(ui, &t, Some(&on));
+            },
+            page,
+        );
+        h.run_steps(3);
+        h
+    }
+    #[test]
+    fn choosing_shows_what_can_be_done() {
+        let mut h = screen(disk(vec![part(1, MIB, 600 * G, Role::Basic)]));
+        assert!(h.query_by_label("Formatar").is_none(), "nothing is chosen yet");
+        h.get_by_label_contains("E:  Fotos").click();
+        h.run_steps(3);
+        h.get_by_label("Formatar").click();
+        h.run_steps(3);
+        h.get_by_label("Nome");
+        h.get_by_label("Revisar antes de aplicar");
+        // free space goes straight to a new partition, with the disk as it will be under it
+        h.get_by_label_contains("Não alocado, 400 GB").click();
+        h.run_steps(3);
+        h.get_by_label("Vai ficar assim");
+        assert!(h.query_by_label("Formatar").is_none());
+        assert!(h.state().review.is_none(), "looking changes nothing");
+    }
+    #[test]
+    fn a_disk_with_an_efi_partition_offers_nothing() {
+        let mut efi = part(1, MIB, G, Role::Esp);
+        (efi.letter, efi.label) = (None, String::new());
+        let mut h = screen(disk(vec![efi, part(2, 2 * G, 600 * G, Role::Basic)]));
+        for name in ["E:  Fotos", "Não alocado"] {
+            h.get_all_by_label_contains(name).last().unwrap().click();
+            h.run_steps(3);
+            for what in ["Formatar", "Redimensionar", "Excluir", "Trocar letra", "Revisar antes de aplicar"] {
+                assert!(h.query_by_label_contains(what).is_none(), "{name}: {what}");
+            }
+        }
+    }
+    #[test]
+    fn the_map_is_in_the_order_of_the_disk() {
+        let l = pieces(&disk(vec![part(1, MIB, 100 * G, Role::Basic), part(2, 300 * G, 100 * G, Role::Basic)]));
+        assert_eq!(l.iter().map(|p| p.part.is_some()).collect::<Vec<_>>(), [true, false, true, false]);
+        assert!(l.windows(2).all(|w| w[0].offset + w[0].size <= w[1].offset));
+    }
     #[test]
     fn details_in_words() {
-        let t = I18n::new(dh_core::i18n::Lang::En);
+        let t = I18n::new(Lang::En);
         assert_eq!(detail(&t, "size:1048576, letter:1048576"), "A partition has another size (at 1.0 MB).\nA partition has another letter (at 1.0 MB).");
         assert!(detail(&t, "label").starts_with("The name is too long"));
         assert_eq!((detail(&t, "Access denied, really."), detail(&t, "")), ("Access denied, really.".into(), String::new()));
+        assert!(error_words(&t, "bad_op", "label").starts_with("The name is too long"));
+        assert!(error_words(&t, "failed", "Really.").ends_with(" Really."));
     }
 }

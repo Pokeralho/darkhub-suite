@@ -1,7 +1,7 @@
 //! Installing and updating programs: winget, the publisher's own installer when the catalogue is behind, and the
 //! Storytold programs from GitHub. Nothing downloaded here runs before its hash or signature is checked.
 use crate::stage;
-use dh_core::{proc, sys, web};
+use dh_core::{i18n::I18n, proc, settings, sys, web};
 use regex::Regex;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -32,8 +32,10 @@ pub fn exe() -> Option<PathBuf> {
     l.into_iter().rev().map(|(_, n)| base.join(n).join("winget.exe")).find(|p| p.is_file())
 }
 
-fn command() -> Result<std::process::Command, String> {
-    Ok(proc::hidden(exe().ok_or("winget-missing")?))
+/// With the rights of DarkHub, or with those of the person.
+fn command(person: bool) -> Result<std::process::Command, String> {
+    let exe = exe().ok_or("winget-missing")?;
+    Ok(if person { proc::for_user(exe) } else { proc::hidden(exe) })
 }
 
 /// The part of a line a terminal would still show, or None for spinners and progress bars.
@@ -46,7 +48,10 @@ pub fn shown(line: &str) -> Option<String> {
 
 /// Runs winget: exit code and everything it said.
 fn run(args: &[&str], silence: Duration, stop: &AtomicBool, line: &mut dyn FnMut(String)) -> Result<(i32, String), String> {
-    let mut c = command()?;
+    run_as(false, args, silence, stop, line)
+}
+fn run_as(person: bool, args: &[&str], silence: Duration, stop: &AtomicBool, line: &mut dyn FnMut(String)) -> Result<(i32, String), String> {
+    let mut c = command(person)?;
     c.args(args);
     let mut all = String::new();
     let r = proc::run(c, None, silence, stop, |l| {
@@ -62,6 +67,35 @@ fn run(args: &[&str], silence: Duration, stop: &AtomicBool, line: &mut dyn FnMut
         Err(proc::Stop::Silent(e)) => Err(format!("timeout {e}")),
         Err(proc::Stop::NotStarted(e)) => Err(e),
     }
+}
+
+/// The program refuses an administrator, and DarkHub always is one.
+const NO_ADMIN: i32 = 0x8A15_0056_u32 as i32;
+/// `go(false)` as administrator, and once more as the person (`go(true)`) when the program refuses that.
+fn twice(line: &mut dyn FnMut(String), mut go: impl FnMut(bool, &mut dyn FnMut(String)) -> Result<(i32, String), String>) -> Result<(i32, String), String> {
+    let first = go(false, line)?;
+    if first.0 != NO_ADMIN {
+        return Ok(first);
+    }
+    line(I18n::new(settings::lang()).tx("Este programa não aceita administrador. Instalando com a sua conta.", "This program refuses administrator. Installing it with your account.").into());
+    go(true, line)
+}
+
+// ---------- what is here
+
+/// Ids of the programs that winget finds on this PC. It needs some fifteen seconds for that.
+pub fn there() -> Result<Vec<String>, String> {
+    let d = stage::Dir::new()?;
+    let f = d.path().join("there.json");
+    let mut c = command(false)?;
+    proc::gentle(&mut c).args(["export", "--source", "winget", AGREE[1], "-o"]).arg(&f);
+    let said = proc::output(c, Duration::from_secs(120)); // it also complains about each program that it does not know
+    let b = std::fs::read(&f).map_err(|e| said.err().unwrap_or(e.to_string()))?;
+    serde_json::from_slice(settings::no_bom(&b)).map(|v| exported(&v)).map_err(|e| e.to_string())
+}
+fn exported(v: &serde_json::Value) -> Vec<String> {
+    let all = |v: &serde_json::Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
+    all(v, "Sources").iter().flat_map(|s| all(s, "Packages")).filter_map(|p| Some(p["PackageIdentifier"].as_str()?.into())).collect()
 }
 
 // ---------- updates
@@ -139,7 +173,8 @@ pub fn update(id: &str, stop: &AtomicBool, line: &mut dyn FnMut(String)) -> Resu
     }
     let before = list(true, stop)?;
     let _busy = busy();
-    let (code, _) = run(&["upgrade", "-e", "--id", id, "--source", "winget", "--silent", "--accept-package-agreements", "--include-unknown", AGREE[0], AGREE[1]], SILENCE, stop, line)?;
+    let args = ["upgrade", "-e", "--id", id, "--source", "winget", "--silent", "--accept-package-agreements", "--include-unknown", AGREE[0], AGREE[1]];
+    let (code, _) = twice(line, |person, line| run_as(person, &args, SILENCE, stop, line))?;
     let old = before.iter().find(|u| u.id == id).map(|u| u.version.clone());
     // "Unknown" stays on the list after updating too: there only winget itself can tell
     if old.as_ref().is_some_and(|v| !v.contains(|c: char| c.is_ascii_digit())) {
@@ -192,7 +227,7 @@ fn known(code: i32) -> Option<Outcome> {
         0x8A15_0105 | 0x8007_0070 => ("Falta espaço no disco. Libere espaço e tente de novo.", "The disk is full. Free some space and try again."),
         0x8A15_0106 => ("Falta memória. Feche outros programas e tente de novo.", "There is not enough memory. Close other programs and try again."),
         0x8A15_0107 | 0x8007_2EE0..=0x8007_2F9F => ("Sem conexão com o servidor. Confira a internet e tente de novo.", "No connection to the server. Check the internet and try again."),
-        0x8A15_0056 => ("Este programa não aceita ser instalado por administrador. Abra o DarkHub normalmente, sem administrador, e instale de novo.", "This program refuses to be installed as administrator. Open DarkHub normally, not as administrator, and install again."),
+        0x8A15_0056 => ("Este programa não aceita administrador, e com a sua conta ele também não foi instalado.", "This program refuses administrator, and with your account it was not installed either."),
         0x8A15_0010 | 0x8A15_0113 => ("O programa não tem versão para este Windows ou processador.", "The program has no version for this Windows or processor."),
         0x8A15_010F => ("Uma política deste PC bloqueia a instalação.", "A policy on this PC blocks the installation."),
         0x8A15_0104 | 0x8A15_0110 | 0x8A15_006B => ("Um componente de que o programa precisa não foi instalado. Instale as bibliotecas desta lista e tente de novo.", "A component the program needs was not installed. Install the libraries on this list and try again."),
@@ -241,7 +276,7 @@ pub fn install(id: &str, stop: &AtomicBool, line: &mut dyn FnMut(String)) -> Out
         if let Some(f) = &folder {
             args.extend(["--location", f]);
         }
-        run(&args, SILENCE, stop, line).and_then(|(code, out)| {
+        twice(line, |person, line| run_as(person, &args, SILENCE, stop, line)).and_then(|(code, out)| {
             Ok(match outcome(code, &out) {
                 Outcome::Hash => {
                     // the publisher replaced the file and winget's catalogue still has the old hash
@@ -430,6 +465,25 @@ mod tests {
         }
         assert!(matches!(installer_result(Some(1618)), Outcome::Known(..)));
         assert!(location("Blizzard.BattleNet").unwrap().ends_with("Battle.net") && location("Valve.Steam").is_none());
+    }
+    #[test]
+    fn what_refuses_administrator_is_tried_as_the_person() {
+        for (codes, tries, end) in [(vec![0], vec![false], 0), (vec![NO_ADMIN, 0], vec![false, true], 0), (vec![NO_ADMIN, NO_ADMIN], vec![false, true], NO_ADMIN), (vec![5], vec![false], 5)] {
+            let (mut said, mut as_person, mut codes) = (vec![], vec![], codes.into_iter());
+            let r = twice(&mut |l| said.push(l), |person, _| {
+                as_person.push(person);
+                Ok((codes.next().unwrap(), String::new()))
+            });
+            assert_eq!((r.unwrap().0, &as_person, said.len()), (end, &tries, tries.len() - 1));
+        }
+        assert!(matches!(outcome(NO_ADMIN, ""), Outcome::Known(..)));
+        assert!(twice(&mut |_| (), |_, _| Err("cancelled".into())).is_err());
+    }
+    #[test]
+    fn reads_what_winget_found() {
+        let v = serde_json::json!({ "Sources": [{ "Packages": [{ "PackageIdentifier": "Git.Git" }, { "x": 1 }] }, { "Packages": [{ "PackageIdentifier": "7zip.7zip" }] }, {}] });
+        assert_eq!(exported(&v), ["Git.Git", "7zip.7zip"]);
+        assert!(exported(&serde_json::Value::Null).is_empty());
     }
     #[test]
     fn only_known_forms_of_ids() {

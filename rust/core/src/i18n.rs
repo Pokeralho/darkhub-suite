@@ -1,5 +1,6 @@
 //! Strings shared with the Electron edition (exported by `rust/export-assets.mjs`).
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
@@ -27,52 +28,61 @@ impl Template {
     }
 }
 
+/// One language, read from the program once.
+fn catalogue(lang: Lang) -> &'static HashMap<String, String> {
+    static PT: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static EN: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let load = |s: &str| serde_json::from_str(s).expect("bundled strings are valid JSON");
+    match lang {
+        Lang::Pt => PT.get_or_init(|| load(include_str!("../assets/i18n/pt-BR.json"))),
+        Lang::En => EN.get_or_init(|| load(include_str!("../assets/i18n/en-US.json"))),
+    }
+}
+
+/// A clone costs nothing: work on another thread takes one, with the imported translation.
+#[derive(Clone)]
 pub struct I18n {
     pub lang: Lang,
-    pt: HashMap<String, String>,
-    en: HashMap<String, String>,
     /// A translation the user imported: wins over the built-in one.
     /// The texts live until the app closes, because `tx` gives them out like the ones written in the code.
-    custom: HashMap<String, &'static str>,
+    custom: Arc<HashMap<String, &'static str>>,
 }
 
 impl I18n {
     pub fn new(lang: Lang) -> Self {
-        let load = |s: &str| serde_json::from_str(s).expect("bundled strings are valid JSON");
-        Self { lang, pt: load(include_str!("../assets/i18n/pt-BR.json")), en: load(include_str!("../assets/i18n/en-US.json")), custom: HashMap::new() }
+        Self { lang, custom: Default::default() }
     }
     /// JSON object of key and text. A file with nothing of DarkHub is refused (`Err("")`) and what was in use stays.
     pub fn import(&mut self, json: &[u8]) -> Result<usize, String> {
-        let m: HashMap<String, String> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        let m: HashMap<String, String> = serde_json::from_slice(crate::settings::no_bom(json)).map_err(|e| e.to_string())?;
         let own = Template::load().texts;
-        let known: Vec<_> = m.into_iter().filter(|(k, v)| (self.en.contains_key(k) || own.contains(k)) && !v.trim().is_empty()).collect();
+        let known: Vec<_> = m.into_iter().filter(|(k, v)| (catalogue(Lang::En).contains_key(k) || own.contains(k)) && !v.trim().is_empty()).collect();
         if known.is_empty() {
             return Err(String::new());
         }
-        self.custom = known.into_iter().map(|(k, v)| (k, &*v.leak())).collect();
+        self.custom = Arc::new(known.into_iter().map(|(k, v)| (k, &*v.leak())).collect());
         Ok(self.custom.len())
     }
     pub fn imported(&self) -> bool {
         !self.custom.is_empty()
     }
     pub fn clear_import(&mut self) {
-        self.custom.clear();
+        self.custom = Default::default();
     }
     /// The English texts, as a model to translate.
     pub fn model(&self) -> String {
         let own = Template::load();
-        let mut m: std::collections::BTreeMap<_, _> = self.en.iter().filter(|(k, _)| !own.unused.contains(*k)).collect();
+        let mut m: std::collections::BTreeMap<_, _> = catalogue(Lang::En).iter().filter(|(k, _)| !own.unused.contains(*k)).collect();
         m.extend(own.texts.iter().map(|s| (s, s)));
         serde_json::to_string_pretty(&m).unwrap_or_default()
     }
     /// The key of every shared text.
-    pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.en.keys()
+    pub fn keys(&self) -> impl Iterator<Item = &'static String> {
+        catalogue(Lang::En).keys()
     }
     /// A string of the shared catalogue; the key itself shows up when it does not exist (caught by the tests).
     pub fn t<'a>(&'a self, key: &'a str) -> &'a str {
-        let d = if self.lang == Lang::Pt { &self.pt } else { &self.en };
-        self.custom.get(key).copied().or_else(|| d.get(key).map(String::as_str)).unwrap_or(key)
+        self.custom.get(key).copied().or_else(|| catalogue(self.lang).get(key).map(String::as_str)).unwrap_or(key)
     }
     /// A string that only this edition has. Translations find it by the English text.
     pub fn tx<'a>(&self, pt: &'a str, en: &'a str) -> &'a str {
@@ -133,8 +143,8 @@ mod tests {
     }
     #[test]
     fn catalogues_have_the_same_keys() {
-        let i = I18n::new(Lang::Pt);
-        assert!(i.pt.len() > 6000);
-        assert!(i.pt.keys().all(|k| i.en.contains_key(k)) && i.pt.len() == i.en.len());
+        let (pt, en) = (catalogue(Lang::Pt), catalogue(Lang::En));
+        assert!(pt.len() > 6000);
+        assert!(pt.keys().all(|k| en.contains_key(k)) && pt.len() == en.len());
     }
 }

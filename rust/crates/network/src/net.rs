@@ -142,6 +142,60 @@ pub fn stats(samples: &[Option<f64>]) -> Stats {
     }
 }
 
+/// From 0 (great) to 3 (bad).
+pub fn rank(v: f64, steps: [f64; 3]) -> usize {
+    steps.iter().filter(|s| v > **s).count()
+}
+pub const PING: [f64; 3] = [30.0, 60.0, 100.0];
+/// Above 5 ms a game stutters.
+pub const JITTER: [f64; 3] = [2.0, 5.0, 15.0];
+pub const LOSS: [f64; 3] = [0.0, 1.0, 2.0];
+
+/// What the last answers say about the connection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Health {
+    Reading,
+    /// No adapter carries the internet.
+    Off,
+    /// Nothing answers; whether the router still does.
+    Silent { router: bool },
+    /// Only this server does not answer.
+    Server,
+    /// Packets get lost; whether already on the way to the router.
+    Losing { home: bool },
+    /// The time changes from one answer to the next.
+    Shaky { home: bool },
+    /// Steady; the rank of its ping.
+    Fine(usize),
+}
+/// `there`: Windows has an adapter for the internet. `rest`: other servers answer. Oldest answer first.
+pub fn health(there: bool, router: &[Option<f64>], net: &[Option<f64>], rest: bool) -> Health {
+    let silent = |l: &[Option<f64>]| l.len() >= 3 && l[l.len() - 3..].iter().all(Option::is_none);
+    if !there {
+        return Health::Off;
+    }
+    if silent(net) {
+        return if rest { Health::Server } else { Health::Silent { router: !router.is_empty() && !silent(router) } };
+    }
+    let (n, r) = (stats(net), stats(router));
+    let Some(ping) = n.median else { return Health::Reading };
+    // a router that never answers a ping is common, and not a fault
+    // one lost answer in the first seconds is chance; two are not
+    if (n.sent >= 20 || n.sent - n.got > 1) && n.loss > LOSS[2] {
+        return Health::Losing { home: r.got > 0 && r.loss > LOSS[2] };
+    }
+    if n.got >= 10 && n.jitter.is_some_and(|j| j > JITTER[1]) {
+        return Health::Shaky { home: r.jitter.is_some_and(|j| j > JITTER[1]) };
+    }
+    Health::Fine(rank(ping, PING))
+}
+
+/// Time to a server now: the median of three.
+pub fn quick(host: &str, tcp: bool) -> Option<f64> {
+    let ip = resolve(host).ok()?;
+    stats(&[(); 3].map(|_| probe(ip, tcp).ok().flatten())).median
+}
+
 #[derive(Clone, Debug)]
 pub struct Hop {
     pub n: u8,
@@ -173,6 +227,21 @@ pub fn trace(ip: IpAddr, max: u8, cancel: &AtomicBool, mut each: impl FnMut(Hop)
         }
     }
     Ok(())
+}
+
+/// The hop where most of the time is added, and how much. A router that answers late by itself does not count: only what every
+/// hop after it also takes.
+pub fn slowest(hops: &[Hop]) -> Option<(usize, f64)> {
+    let mut least = f64::INFINITY;
+    let mut from: Vec<Option<f64>> = hops.iter().rev().map(|h| {
+        let ms = h.ms.iter().flatten().copied().reduce(f64::min)?;
+        least = least.min(ms);
+        Some(least)
+    }).collect();
+    from.reverse();
+    let mut before = 0.0;
+    let added = from.into_iter().enumerate().filter_map(|(i, v)| v.map(|v| (i, v - std::mem::replace(&mut before, v))));
+    added.max_by(|a, b| a.1.total_cmp(&b.1)).filter(|a| a.1 >= 5.0)
 }
 
 /// Largest payload that passes: `fits` answers for one size. None when not even the smallest does.
@@ -250,10 +319,10 @@ pub fn parse_ports(s: &str) -> Result<Vec<u16>, Say> {
     if v.is_empty() { Err(say!("Informe ao menos uma porta.", "Enter at least one port.")) } else { Ok(v.into_iter().collect()) }
 }
 
-pub fn scan(host: &str, ports: &[u16], cancel: &AtomicBool) -> Result<Vec<(u16, Port)>, Say> {
+/// Each port is handed over as soon as it answers, from several threads.
+pub fn scan(host: &str, ports: &[u16], cancel: &AtomicBool, each: impl Fn(u16, Port) + Sync) -> Result<(), Say> {
     let ip = resolve(host)?;
     let next = AtomicU64::new(0);
-    let out = Mutex::new(vec![]);
     std::thread::scope(|s| {
         for _ in 0..32.min(ports.len()) {
             s.spawn(|| {
@@ -264,14 +333,22 @@ pub fn scan(host: &str, ports: &[u16], cancel: &AtomicBool) -> Result<Vec<(u16, 
                         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Port::Closed,
                         Err(_) => Port::Silent,
                     };
-                    lock(&out).push((p, r));
+                    each(p, r);
                 }
             });
         }
     });
-    let mut v = out.into_inner().unwrap_or_else(|e| e.into_inner());
-    v.sort_by_key(|x| x.0);
-    Ok(v)
+    Ok(())
+}
+/// What usually answers there.
+pub fn service(port: u16) -> &'static str {
+    const KNOWN: &[(u16, &str)] = &[
+        (20, "FTP"), (21, "FTP"), (22, "SSH"), (23, "Telnet"), (25, "SMTP"), (53, "DNS"), (67, "DHCP"), (80, "HTTP"), (110, "POP3"), (135, "RPC"), (139, "NetBIOS"), (143, "IMAP"),
+        (443, "HTTPS"), (445, "SMB"), (465, "SMTPS"), (554, "RTSP"), (587, "SMTP"), (631, "IPP"), (853, "DNS TLS"), (993, "IMAPS"), (995, "POP3S"), (1433, "SQL Server"), (1883, "MQTT"),
+        (3000, "Web"), (3306, "MySQL"), (3389, "RDP"), (5000, "Web"), (5432, "PostgreSQL"), (5900, "VNC"), (6379, "Redis"), (7777, "Terraria / ARK"), (8000, "Web"), (8080, "HTTP"),
+        (8096, "Jellyfin"), (8123, "Home Assistant"), (8443, "HTTPS"), (9100, "Printer"), (25565, "Minecraft"), (27015, "Steam / Source"), (27017, "MongoDB"), (32400, "Plex"),
+    ];
+    KNOWN.iter().find(|k| k.0 == port).map_or("", |k| k.1)
 }
 
 // ---------------------------------------------------------------- load: speed and bufferbloat
@@ -367,23 +444,44 @@ fn rate(up: bool, cancel: &AtomicBool, mut live: impl FnMut(f64)) -> Result<f64,
     Ok(mbps)
 }
 
-pub fn speed(state: &Mutex<Speed>, cancel: &AtomicBool) -> Result<(), Say> {
+/// `live` gets every step on the way.
+pub fn speed(cancel: &AtomicBool, mut live: impl FnMut(&Speed)) -> Result<Speed, Say> {
     let ip = resolve("speed.cloudflare.com")?;
     let run = |tcp| -> Result<_, Say> { Ok(stats(&(0..5).map(|_| probe(ip, tcp)).collect::<Result<Vec<_>, _>>()?).median) };
     let ping = match run(false)? {
         None => run(true)?, // ping blocked: the time to open a connection is one round trip too
         p => p,
     };
-    *lock(state) = Speed { phase: 1, ping, ..Default::default() };
-    let d = rate(false, cancel, |v| lock(state).down = Some(v))?;
-    {
-        let mut s = lock(state);
-        (s.down, s.phase) = (Some(d), 2);
-    }
-    let u = rate(true, cancel, |v| lock(state).up = Some(v))?;
-    let mut s = lock(state);
-    (s.up, s.phase) = (Some(u), 3);
-    Ok(())
+    let mut s = Speed { phase: 1, ping, ..Default::default() };
+    live(&s);
+    s.down = Some(rate(false, cancel, |v| live(&Speed { down: Some(v), ..s.clone() }))?);
+    s.phase = 2;
+    live(&s);
+    s.up = Some(rate(true, cancel, |v| live(&Speed { up: Some(v), ..s.clone() }))?);
+    s.phase = 3;
+    Ok(s)
+}
+
+/// A finished test: seconds since 1970, milliseconds, and megabits per second down and up.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Ran {
+    pub at: i64,
+    pub ping: Option<f64>,
+    pub down: f64,
+    pub up: f64,
+}
+const RAN: &str = "network-speed";
+/// The tests of before, the newest first.
+pub fn ran() -> Vec<Ran> {
+    settings::load(RAN)
+}
+pub fn add_ran(l: &mut Vec<Ran>, s: &Speed, at: i64) {
+    let (Some(down), Some(up)) = (s.down, s.up) else { return };
+    l.insert(0, Ran { at, ping: s.ping, down, up });
+    l.truncate(30);
+}
+pub fn save_ran(l: &Vec<Ran>) {
+    settings::save_later(RAN, l);
 }
 
 /// Letter for the ping added under load. Lost packets hurt a game as much as late ones, so they cap it.
@@ -410,28 +508,29 @@ pub struct Bloat {
     pub lost: f64,
 }
 
-/// Ping at rest, then with downloads and with uploads at full speed.
-pub fn bloat(host: &str, cancel: &AtomicBool) -> Result<Bloat, Say> {
+/// Ping at rest, then with downloads and with uploads at full speed. `live` gets each ping and in which of the three it was.
+pub fn bloat(host: &str, cancel: &AtomicBool, live: impl Fn(u8, Option<f64>)) -> Result<Bloat, Say> {
     let ip = resolve(host)?;
-    let sample = |n: usize, gap: u64| -> Result<Vec<Option<f64>>, Say> {
+    let sample = |phase: u8, n: usize, gap: u64| -> Result<Vec<Option<f64>>, Say> {
         let mut v = vec![];
         for _ in 0..n {
             if cancel.load(Relaxed) {
                 return Err(say!("Cancelado.", "Cancelled."));
             }
             v.push(probe(ip, false)?);
+            live(phase, v[v.len() - 1]);
             std::thread::sleep(Duration::from_millis(gap));
         }
         Ok(v)
     };
-    let idle = stats(&sample(15, 200)?);
+    let idle = stats(&sample(0, 15, 200)?);
     let Some(rest) = idle.median else { return Err(say!("{} não respondeu ao ping. Escolha outro host.", "{} did not answer the ping. Choose another host.", host)) };
     let under = |up: bool| -> Result<(Stats, f64), Say> {
         let (stop, bytes) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
         let err = load(up, 4, &stop, &bytes);
         std::thread::sleep(Duration::from_millis(1500));
         let (t, base) = (Instant::now(), bytes.load(Relaxed));
-        let r = sample(40, 200);
+        let r = sample(1 + u8::from(up), 40, 200);
         let mbps = (bytes.load(Relaxed) - base) as f64 * 8e-6 / t.elapsed().as_secs_f64();
         stop.store(true, Relaxed);
         let r = stats(&r?);
@@ -514,22 +613,27 @@ fn dns_time(server: &str) -> Option<f64> {
     }
 }
 
-/// Index in `DNS` and median time of the first address, fastest first. Left out when either address answers less than
-/// half the time: both would be used.
-pub fn dns_compare() -> Vec<(usize, f64)> {
-    let mut v: Vec<_> = std::thread::scope(|s| {
-        let h: Vec<_> = DNS.iter().map(|d| s.spawn(|| {
-            let time = |ip| {
-                dns_time(ip); // the first question only warms the server's cache
-                stats(&[dns_time(ip), dns_time(ip), dns_time(ip)])
-            };
-            let (one, two) = (time(d.ip[0]), time(d.ip[1]));
-            if two.got >= 2 { one } else { Stats::default() }
-        })).collect();
-        h.into_iter().enumerate().filter_map(|(i, h)| h.join().ok().filter(|s| s.got >= 2).and_then(|s| Some((i, s.median?)))).collect()
+/// Hands over the position in `DNS` and the median time of the first address, as each one is known. `None` when either address
+/// answers less than half the time: both would be used.
+pub fn dns_compare(each: impl Fn(usize, Option<f64>) + Sync) {
+    let time = |ip| {
+        dns_time(ip); // the first question only warms the server's cache
+        stats(&[dns_time(ip), dns_time(ip), dns_time(ip)])
+    };
+    std::thread::scope(|s| {
+        for (i, d) in DNS.iter().enumerate() {
+            let each = &each;
+            s.spawn(move || {
+                let (one, two) = (time(d.ip[0]), time(d.ip[1]));
+                each(i, one.median.filter(|_| one.got >= 2 && two.got >= 2));
+            });
+        }
     });
-    v.sort_by(|a, b| a.1.total_cmp(&b.1));
-    v
+}
+/// The one of the list that a connection uses now, by the servers that Windows asks.
+pub fn dns_in_use(servers: &[String]) -> Option<usize> {
+    let first = servers.first()?;
+    DNS.iter().position(|d| d.ip.contains(&first.as_str()))
 }
 
 // ---------------------------------------------------------------- adapters
@@ -732,7 +836,8 @@ pub fn undo_file() -> Undo {
 
 const PS: Duration = Duration::from_secs(120);
 fn elevated() -> Result<(), Say> {
-    dh_core::sys::elevated().then_some(()).ok_or_else(|| say!("Precisa de administrador.", "Needs administrator."))
+    // only a copy made for development runs without it
+    dh_core::sys::elevated().then_some(()).ok_or_else(|| say!("Esta cópia do DarkHub não está como administrador.", "This copy of DarkHub is not running as administrator."))
 }
 fn ps(script: &str) -> Result<String, Say> {
     proc::ps(&format!("$ErrorActionPreference='Stop'\n{script}"), PS).map_err(Say::from)
@@ -1074,17 +1179,24 @@ pub fn tweak(t: Tweak, want: &str) -> Result<Say, Say> {
         return Ok(say!("Nada a mudar: já está assim ou o adaptador não tem essa opção.", "Nothing to change: it is already so, or the adapter does not have this option."));
     }
     let mut u = undo_file();
-    let saved = u.tweaks.entry(t.id().into()).or_default();
-    for b in before {
-        // only the oldest value is the original
-        if !saved.iter().any(|s| s.name == b.name || !b.guid.is_empty() && s.guid == b.guid) {
-            saved.push(b);
-        }
-    }
+    remember(u.tweaks.entry(t.id().into()).or_default(), before);
     settings::save(UNDO, &u)?;
     write(t, &ops).map_err(|(_, why)| both(&why, |w| format!("Não foi aplicado em: {w}."), |w| format!("Not applied on: {w}.")))?;
     let names = ops.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ");
     Ok(say!("Aplicado e conferido em: {}.", "Applied and checked on: {}.", names))
+}
+
+/// Only the oldest value of each is the original. Another card with the name of one that is gone is another card.
+fn remember(saved: &mut Vec<Before>, before: Vec<Before>) {
+    for b in before {
+        if !saved.iter().any(|s| if s.guid.is_empty() || b.guid.is_empty() { s.name == b.name } else { s.guid == b.guid }) {
+            saved.push(b);
+        }
+    }
+}
+/// Is there a card where this would still change something?
+pub fn more(t: Tweak, st: &State) -> bool {
+    plan(t, "", st).is_ok_and(|p| !p.0.is_empty())
 }
 
 /// Each saved value goes back on its own; what fails stays saved for another try.
@@ -1221,7 +1333,7 @@ pub fn reset_stack() -> Result<Say, Say> {
     let _busy = proc::Busy::new("a redefinição da rede", "the network reset");
     // routes and addresses as they are now: `netsh -f` can read this file
     let file = settings::data_dir().join("network-before-reset.txt");
-    let dump = ps("netsh.exe -c interface dump")?;
+    let dump = ps(r"& ([Environment]::SystemDirectory + '\netsh.exe') -c interface dump")?;
     settings::write_atomic(&file, dump.as_bytes())?;
     let file = file.display();
     system("netsh.exe", &["winsock", "reset"], 60)?;
@@ -1263,14 +1375,66 @@ mod tests {
         assert_eq!((grade(0.0, 0.0), grade(30.0, 2.5), grade(500.0, 0.0), grade(1.0, 8.0), grade(70.0, 5.0), grade(0.0, 50.0)), ("A+", "B", "F", "B", "C", "F"));
     }
     #[test]
+    fn the_connection_in_one_word() {
+        let l = |v: &[f64], n: usize| v.iter().cycle().take(n).map(|x| (*x > 0.0).then_some(*x)).collect::<Vec<_>>();
+        let home = l(&[1.0], 60);
+        for (router, net, rest, want) in [
+            (home.clone(), l(&[18.0, 19.0], 60), false, Health::Fine(0)),
+            (home.clone(), l(&[150.0], 60), false, Health::Fine(3)),
+            // a router that never answers is not a fault
+            (l(&[0.0], 60), l(&[18.0], 60), false, Health::Fine(0)),
+            (home.clone(), l(&[18.0, 0.0, 0.0, 0.0], 60), false, Health::Silent { router: true }),
+            (l(&[1.0, 0.0, 0.0, 0.0], 60), l(&[0.0], 3), false, Health::Silent { router: false }),
+            (home.clone(), l(&[0.0], 5), true, Health::Server),
+            (home.clone(), l(&[0.0, 18.0, 18.0, 18.0, 18.0], 60), false, Health::Losing { home: false }),
+            (l(&[0.0, 1.0, 1.0], 60), l(&[0.0, 18.0, 18.0, 18.0, 18.0], 60), false, Health::Losing { home: true }),
+            (home.clone(), l(&[18.0, 40.0], 60), false, Health::Shaky { home: false }),
+            (l(&[1.0, 30.0], 60), l(&[18.0, 40.0], 60), false, Health::Shaky { home: true }),
+            // one lost answer among the first ones says nothing yet
+            (vec![], l(&[18.0, 0.0, 18.0], 3), false, Health::Fine(0)),
+            (home.clone(), l(&[18.0, 18.0, 18.0, 0.0], 8), false, Health::Losing { home: false }),
+            (vec![], vec![], false, Health::Reading),
+        ] {
+            assert_eq!(health(true, &router, &net, rest), want, "{router:?} {net:?}");
+        }
+        assert_eq!(health(false, &home, &home, false), Health::Off);
+        assert_eq!([0.0, 0.5, 2.0, 2.1].map(|v| rank(v, LOSS)), [0, 1, 2, 3]);
+    }
+    #[test]
+    fn the_hop_that_adds_the_time() {
+        let hops = |v: &[f64]| v.iter().enumerate().map(|(i, ms)| Hop { n: i as u8 + 1, ip: None, ms: [(*ms > 0.0).then_some(*ms), None, None], last: false }).collect::<Vec<_>>();
+        // the third one is only slow to answer by itself; the way gets longer at the fifth
+        assert_eq!(slowest(&hops(&[1.0, 8.0, 90.0, 9.0, 40.0, 0.0, 42.0])), Some((4, 31.0)));
+        assert_eq!((slowest(&hops(&[1.0, 2.0, 3.0])), slowest(&[])), (None, None));
+    }
+    #[test]
+    fn tests_of_speed_are_kept() {
+        let mut l = vec![];
+        for n in 0..40 {
+            add_ran(&mut l, &Speed { phase: 3, ping: None, down: Some(f64::from(n)), up: Some(1.0) }, i64::from(n));
+        }
+        add_ran(&mut l, &Speed { down: Some(1.0), ..Default::default() }, 99);
+        assert_eq!((l.len(), l[0].at, l[29].at), (30, 39, 10), "the newest first, and never one that was cut short");
+        assert_eq!(serde_json::from_str::<Vec<Ran>>(&serde_json::to_string(&l).unwrap()).unwrap(), l);
+    }
+    #[test]
+    fn the_dns_in_use_is_found_in_the_list() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!((dns_in_use(&l(&["8.8.4.4", "8.8.8.8"])), dns_in_use(&l(&["192.168.0.1", "1.1.1.1"])), dns_in_use(&[])), (Some(1), None, None));
+        assert!(DNS.iter().all(|d| d.ip.iter().all(|i| dns::usable(i))));
+        assert_eq!((service(443), service(4)), ("HTTPS", ""));
+    }
+    #[test]
     fn local_echo_and_ports() {
         assert!(matches!(echo(HERE, 64, 32, Duration::from_secs(1)), Ok(Echo::Reply(ms)) if ms < 50.0));
         assert!(matches!(echo("::1".parse().unwrap(), 64, 32, Duration::from_secs(1)), Ok(Echo::Reply(_))));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let p = l.local_addr().unwrap().port();
         let free = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
-        let r = scan("127.0.0.1", &[p, free], &AtomicBool::new(false)).unwrap();
-        assert!(r.contains(&(p, Port::Open)) && !r.contains(&(free, Port::Open)));
+        let r = Mutex::new(vec![]);
+        scan("127.0.0.1", &[p, free], &AtomicBool::new(false), |p, k| lock(&r).push((p, k))).unwrap();
+        let r = lock(&r);
+        assert!(r.contains(&(p, Port::Open)) && !r.contains(&(free, Port::Open)) && r.len() == 2);
         let mut hops = vec![];
         trace(HERE, 5, &AtomicBool::new(false), |h| hops.push(h)).unwrap();
         assert!(hops.len() == 1 && hops[0].last);
@@ -1299,6 +1463,13 @@ mod tests {
         let old: Vec<Before> = serde_json::from_str(r#"[{"name":"Ether'net","value":"1"},{"name":"B","value":"3"}]"#).unwrap();
         assert!(script(Tweak::Flow, &old).contains("$_.Name -eq 'Ether''net'"));
         assert_eq!(unconfirmed("0|!gone\n1|3\n", &old), [(0, "gone".to_string())]);
+        // another card with the name of one that is gone keeps its own value; the first value of a card stays
+        let kept = |guid: &str, value: &str| Before { name: "Ethernet".into(), value: value.into(), guid: guid.into() };
+        let mut v = vec![kept("{A}", "1")];
+        remember(&mut v, vec![kept("{A}", "0"), kept("{B}", "3")]);
+        assert_eq!(v.iter().map(|b| (b.guid.as_str(), b.value.as_str())).collect::<Vec<_>>(), [("{A}", "1"), ("{B}", "3")]);
+        remember(&mut v, vec![kept("", "9")]);
+        assert!(v.len() == 2 && more(Tweak::Interrupts, &st()) && !more(Tweak::Flow, &st()));
         let (_, b) = plan(Tweak::Qos, "cs2.exe", &st()).unwrap();
         assert!(!script(Tweak::Qos, &b).contains("New-NetQosPolicy"), "undo only removes");
         for t in [Tweak::Interrupts, Tweak::Power, Tweak::Qos] {
@@ -1333,15 +1504,15 @@ mod tests {
         let ip = resolve("one.one.one.one").unwrap();
         println!("ping {:?}", probe(ip, false));
         println!("tcp {:?}", probe(ip, true));
-        println!("ports {:?} no such name {:?}", scan("one.one.one.one", &[53, 443, 81], &AtomicBool::new(false)), resolve("nao-existe.invalid"));
+        println!("no such name {:?}", resolve("nao-existe.invalid"));
+        scan("one.one.one.one", &[53, 443, 81], &AtomicBool::new(false), |p, k| println!("port {p} {k:?}")).unwrap();
         trace(ip, 20, &AtomicBool::new(false), |h| println!("{h:?}")).unwrap();
         println!("mtu {:?}", mtu("1.1.1.1"));
-        println!("dns {:?}", dns_compare().iter().map(|(i, m)| (DNS[*i].name, m)).collect::<Vec<_>>());
+        dns_compare(|i, ms| println!("dns {} {ms:?}", DNS[i].name));
         println!("{:#?}", adapters().unwrap());
         println!("{:#?}", state());
-        println!("{:?}", bloat("1.1.1.1", &AtomicBool::new(false)));
-        // Download only: the upload half of `speed` sends data out, and tests never upload.
-        println!("down {:?}", rate(false, &AtomicBool::new(false), |_| ()));
+        // `speed` and `bloat` also send data out, and tests never upload
+        println!("steam {:?}", quick("api.steampowered.com", true));
     }
     #[test]
     #[ignore = "changes Windows: only in the test VM"]

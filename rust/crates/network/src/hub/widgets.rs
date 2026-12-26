@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const WIDGETS: nav::Widgets = nav::Widgets { show, hidden };
 
-fn icon(name: &str) -> &'static str {
+pub fn icon(name: &str) -> &'static str {
     match name {
         "chart" => "Activity",
         "gauge" => "Gauge",
@@ -70,16 +70,38 @@ struct Cards {
     /// Which list of packages, and in which language.
     of: Option<(u64, Lang)>,
     all: Vec<Card>,
+    /// Counts the times the dashboard was left: who came back soon finds the cards as they were.
+    visit: u32,
+    away: bool,
 }
 // a browser belongs to the thread of the window
 thread_local!(static CARDS: RefCell<Cards> = RefCell::default());
 
+/// The dashboard was left: the cards are quiet, and after a while they use no memory.
 fn hidden() {
-    CARDS.with_borrow_mut(|c| c.all.iter_mut().for_each(|c| c.frame = None));
+    let mine = CARDS.with_borrow_mut(|c| {
+        c.all.iter_mut().for_each(|c| if let Some(Ok(f)) = &mut c.frame { f.web.hide() });
+        c.visit += u32::from(!c.away);
+        (!std::mem::replace(&mut c.away, true) && c.all.iter().any(|c| c.frame.is_some())).then_some(c.visit)
+    });
+    let Some(mine) = mine else { return };
+    crate::web::after_rest(move || {
+        if CARDS.with_borrow(|c| c.away && c.visit == mine) {
+            end();
+        }
+        true
+    });
+}
+/// Closes every card now: DarkHub is closing, and they go before its window.
+pub fn end() {
+    // closing a browser lets Windows deliver other messages, so nothing is borrowed meanwhile
+    let old: Vec<_> = CARDS.with_borrow_mut(|c| c.all.iter_mut().filter_map(|c| c.frame.take()).collect());
+    drop(old);
 }
 fn show(ui: &mut Ui, cx: &mut Cx) {
     let Some(l) = LIVE.get() else { return };
     CARDS.with_borrow_mut(|c| {
+        c.away = false;
         let of = Some((l.hub.change.load(Relaxed), cx.t.lang));
         if c.of != of {
             let same_lang = c.of.is_some_and(|o| o.1 == cx.t.lang);
@@ -118,6 +140,7 @@ fn show(ui: &mut Ui, cx: &mut Cx) {
 }
 fn draw(ui: &mut Ui, cx: &mut Cx, hub: &std::sync::Arc<Hub>, c: &mut Card, busy: &mut bool) {
     ui.horizontal_wrapped(|ui| {
+        ui::icon(ui, super::preview::icon(&c.pkg), 16.0, P.soft);
         ui.label(RichText::new(&c.title).font(theme::medium(13.0)).color(P.strong));
         ui.label(RichText::new(format!("· {}", c.name)).color(P.muted).size(12.5));
     });

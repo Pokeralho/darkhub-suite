@@ -14,12 +14,15 @@ impl Process {
     pub fn open(pid: u32, rights: PROCESS_ACCESS_RIGHTS) -> Result<Self, String> {
         unsafe { OpenProcess(rights, false, pid) }.map(Self).map_err(|e| e.message())
     }
-    /// Lower-case file name, asked again right before acting: a number can already belong to another program.
-    pub fn name(&self) -> Option<String> {
+    pub fn path(&self) -> Option<String> {
         let mut b = [0u16; 1024];
         let mut n = b.len() as u32;
         unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n) }.ok()?;
-        String::from_utf16_lossy(&b[..n as usize]).rsplit('\\').next().map(str::to_lowercase)
+        Some(String::from_utf16_lossy(&b[..n as usize]))
+    }
+    /// Lower-case file name, asked again right before acting: a number can already belong to another program.
+    pub fn name(&self) -> Option<String> {
+        self.path()?.rsplit('\\').next().map(str::to_lowercase)
     }
 }
 impl Drop for Process {

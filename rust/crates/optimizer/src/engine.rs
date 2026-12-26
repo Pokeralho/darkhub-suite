@@ -61,7 +61,7 @@ pub struct Entry {
     pub owners: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Default, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct Journal {
     /// The Electron edition's undo records were already read.
@@ -130,7 +130,7 @@ pub struct Engine {
     /// The journal file could not be read and was set aside.
     pub broken: bool,
     /// The journal is there but could not be read: nothing may change, or the way back would be replaced.
-    unread: bool,
+    pub unread: bool,
     /// Another copy of DarkHub holds the journal: this one only reads.
     pub other_open: bool,
 }
@@ -196,13 +196,19 @@ impl Engine {
         self.journal.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn save(&self, j: &Journal) -> Result<(), String> {
+    /// Without the records nothing may change: not even back to the Windows default, that another item may be using.
+    fn may_write(&self) -> Result<(), String> {
         if self.unread {
-            return Err(format!("{} could not be read. Reopen DarkHub", self.file.display()));
+            return Err("the journal could not be read".into());
         }
         if self.other_open {
             return Err("another DarkHub window is open".into());
         }
+        Ok(())
+    }
+
+    fn save(&self, j: &Journal) -> Result<(), String> {
+        self.may_write()?;
         let b = serde_json::to_vec_pretty(j).map_err(|e| e.to_string())?;
         dh_core::settings::write_atomic(&self.file, &b).map_err(|e| format!("{}: {e}", self.file.display()))
     }
@@ -252,8 +258,12 @@ impl Engine {
 
     /// Reads the state of every item. `fast` leaves out what needs PowerShell: those items come back as `Unknown("")`.
     pub fn status(&self, fast: bool) -> HashMap<String, Status> {
-        let facts = self.sys.facts();
-        let plans: Vec<(&Item, Vec<Want>)> = self.cat.items.iter().map(|i| (i, if i.action { vec![] } else { self.cat.wants(i, &facts, &*self.sys) })).collect();
+        self.status_for(&self.cat.items.iter().collect::<Vec<_>>(), &self.sys.facts(), fast)
+    }
+
+    /// The same for some items.
+    pub fn status_for(&self, items: &[&Item], facts: &Facts, fast: bool) -> HashMap<String, Status> {
+        let plans: Vec<(&Item, Vec<Want>)> = items.iter().map(|i| (*i, if i.action { vec![] } else { self.cat.wants(i, facts, &*self.sys) })).collect();
         let mut all: Vec<Setting> = plans.iter().flat_map(|(_, w)| w.iter().map(|w| w.on.clone())).collect();
         let mut seen = HashSet::new();
         all.retain(|s| seen.insert(s.clone()) && !(fast && crate::win::slow(s)));
@@ -263,11 +273,14 @@ impl Engine {
     }
 
     pub fn status_of(&self, id: &str) -> Option<Status> {
-        let item = self.cat.get(id)?;
-        let wants = self.cat.wants(item, &self.sys.facts(), &*self.sys);
-        let on: Vec<Setting> = wants.iter().map(|w| w.on.clone()).collect();
-        let now = on.iter().cloned().zip(self.sys.read(&on)).collect();
-        Some(judge(item, &wants, &now, &self.journal()))
+        self.status_for(&[self.cat.get(id)?], &self.sys.facts(), false).remove(id)
+    }
+
+    /// The items that share a setting with one of these, themselves included: their states change together.
+    pub fn near(&self, ids: &[&str], facts: &Facts) -> Vec<&'static Item> {
+        let on = |i: &Item| self.cat.wants(i, facts, &*self.sys).into_iter().map(|w| w.on);
+        let these: Vec<Setting> = ids.iter().filter_map(|id| self.cat.get(id)).flat_map(on).collect();
+        self.cat.items.iter().filter(|i| !i.action && (ids.contains(&i.id.as_str()) || on(i).any(|s| these.iter().any(|x| same(x, &s))))).collect()
     }
 
     pub fn holds(&self, owner: &str) -> bool {
@@ -326,8 +339,10 @@ impl Engine {
         if !self.sys.elevated() && todo.iter().any(|(w, _)| needs_admin(&w.on)) {
             return Err("administrator".into());
         }
-        {
-            let mut j = self.journal();
+        // on a copy: when it cannot be written, nothing changes in Windows and nothing may show as changed
+        let before = {
+            let mut live = self.journal();
+            let mut j = live.clone();
             for (w, now) in &todo {
                 let made = match &w.on {
                     Setting::Reg { key, .. } => self.made(key, &j)?,
@@ -353,7 +368,8 @@ impl Engine {
                 }
             }
             self.save(&j)?;
-        }
+            std::mem::replace(&mut *live, j)
+        };
         let mut out = Outcome::default();
         let mut wrote = vec![];
         for (w, now) in &todo {
@@ -379,9 +395,9 @@ impl Engine {
         if !out.failed.is_empty() {
             if !keep || out.changed == 0 {
                 let why = out.failed.iter().map(|(s, e)| format!("{s}: {e}")).collect::<Vec<_>>().join("; ");
-                return Err(match self.undo_now(id) {
-                    Ok(u) if u.failed.is_empty() => why,
-                    Ok(u) => format!("{why}. Not restored: {}", u.failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")),
+                return Err(match self.take_back(before.entries, &todo) {
+                    Ok(left) if left.is_empty() => why,
+                    Ok(left) => format!("{why}. Not restored: {}", left.join(", ")),
                     Err(e) => format!("{why}. Not restored: {e}"),
                 });
             }
@@ -392,6 +408,39 @@ impl Engine {
         Ok(out)
     }
 
+    /// After a failure: every setting as it was found, also one that another item had set, and the records of before with it.
+    /// Returns the settings that Windows did not give back; their new records stay, so that undoing can be tried again.
+    fn take_back(&self, before: Vec<Entry>, todo: &[(Want, Option<Val>)]) -> Result<Vec<String>, String> {
+        let mut j = self.journal();
+        let new = std::mem::replace(&mut j.entries, before);
+        let mut left = vec![];
+        for (w, now) in todo.iter().rev() {
+            let Some(e) = new.iter().rfind(|e| same(&e.on, &w.on)) else { continue };
+            if let Err(why) = self.restore(&Entry { prev: now.clone(), ..e.clone() }) {
+                j.entries.retain(|x| !same(&x.on, &w.on));
+                j.entries.extend(new.iter().filter(|x| same(&x.on, &w.on)).cloned());
+                left.push(format!("{}: {why}", w.on));
+            } else if let (Setting::Reg { key, .. }, Some(made)) = (&e.on, &e.made) {
+                // a key that is not empty stays
+                left.extend(self.drop_keys(key, made).into_iter().map(|(k, why)| format!("{k}: {why}")));
+            }
+        }
+        self.save(&j).map(|()| left)
+    }
+
+    /// The keys DarkHub created go away once nothing is left in them. Returns the ones Windows refused.
+    fn drop_keys(&self, key: &str, made: &str) -> Vec<(String, String)> {
+        let (mut k, mut failed) = (key, vec![]);
+        while k.get(..made.len()).is_some_and(|p| p.eq_ignore_ascii_case(made)) {
+            if let Err(e) = self.sys.drop_empty_key(k) {
+                failed.push((k.into(), e));
+            }
+            let Some((up, _)) = k.rsplit_once('\\') else { break };
+            k = up;
+        }
+        failed
+    }
+
     /// Puts back exactly what was there before the item, except what another applied item still uses.
     pub fn undo(&self, id: &str) -> Result<Outcome, String> {
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -399,9 +448,7 @@ impl Engine {
     }
 
     fn undo_now(&self, id: &str) -> Result<Outcome, String> {
-        if self.other_open {
-            return Err("another DarkHub window is open".into());
-        }
+        self.may_write()?;
         let mut j = self.journal();
         let mut out = Outcome::default();
         let mine: Vec<Entry> = j.owned(id).cloned().collect();
@@ -437,16 +484,8 @@ impl Engine {
                 Err(why) => out.failed.push((e.on.to_string(), why)),
             }
         }
-        // the keys DarkHub created go away once nothing is left in them
         for (key, made) in keys {
-            let mut k = key.as_str();
-            while k.get(..made.len()).is_some_and(|p| p.eq_ignore_ascii_case(&made)) {
-                if let Err(e) = self.sys.drop_empty_key(k) {
-                    out.failed.push((k.into(), e));
-                }
-                let Some((up, _)) = k.rsplit_once('\\') else { break };
-                k = up;
-            }
+            out.failed.extend(self.drop_keys(&key, &made));
         }
         self.save(&j)?;
         drop(j);
@@ -480,6 +519,7 @@ impl Engine {
 
     /// For what is on but was not switched on by DarkHub: the values of a standard Windows.
     pub fn reset(&self, id: &str) -> Result<Outcome, String> {
+        self.may_write()?;
         let item = self.cat.get(id).ok_or("unknown item")?;
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         let wants = self.cat.wants(item, &self.sys.facts(), &*self.sys);
@@ -552,7 +592,7 @@ pub fn engine() -> &'static Engine {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = dh_core::settings::data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        // Two copies of the app would overwrite each other's journal. After "Reopen as administrator" the old one takes a moment to close.
+        // Two copies of the app would overwrite each other's journal. After an update the old one takes a moment to close.
         let lock = || std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(dir.join("optimizer-journal.lock"));
         let held = (0..60).find_map(|_| lock().map_err(|_| std::thread::sleep(std::time::Duration::from_millis(250))).ok());
         let mut e = Engine::new(crate::catalog::catalog(), Box::new(crate::win::Win), dir.join("optimizer-journal.json"));
@@ -747,7 +787,7 @@ pub mod tests {
     }
 
     /// Puts every setting of the item in a state that is not what it asks for. 0: nothing exists; 1: other values, other type; 2: half already right.
-    fn prepare(f: &Arc<Fake>, item: &Item, variant: usize) {
+    pub fn prepare(f: &Arc<Fake>, item: &Item, variant: usize) {
         for (s, _) in &item.services {
             f.put(&format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{s}"), "Start", Val::Reg { kind: 4, data: vec![2, 0, 0, 0] });
         }
@@ -844,32 +884,77 @@ pub mod tests {
             }
         }
     }
+    /// The pretend Windows, and somebody who sees every write before it happens and can refuse it.
+    struct Watched<F>(Arc<Fake>, F);
+    impl<F: Fn(&Setting, Option<&Val>) -> Result<(), String> + Send + Sync> Sys for Watched<F> {
+        fn read(&self, on: &[Setting]) -> Vec<Read> { self.0.read(on) }
+        fn write(&self, on: &Setting, to: Option<&Val>) -> Result<(), String> { self.1(on, to).and_then(|()| self.0.write(on, to)) }
+        fn key_exists(&self, k: &str) -> Result<bool, String> { self.0.key_exists(k) }
+        fn drop_empty_key(&self, k: &str) -> Result<(), String> { self.0.drop_empty_key(k) }
+        fn delete_tree(&self, k: &str) -> Result<(), String> { self.0.delete_tree(k) }
+        fn live(&self, _: &str) -> Result<(), String> { Ok(()) }
+        fn facts(&self) -> Facts { self.0.facts() }
+        fn elevated(&self) -> bool { true }
+    }
+
     #[test]
     fn a_failure_reports_and_restores_at_once() {
         // the first write works, the second is refused, undoing is allowed again
-        struct Once(Arc<Fake>, Mutex<usize>);
-        impl Sys for Once {
-            fn read(&self, on: &[Setting]) -> Vec<Read> { self.0.read(on) }
-            fn write(&self, on: &Setting, to: Option<&Val>) -> Result<(), String> {
-                let mut n = self.1.lock().unwrap();
-                *n += 1;
-                if *n == 2 { Err("refused".into()) } else { self.0.write(on, to) }
-            }
-            fn key_exists(&self, k: &str) -> Result<bool, String> { self.0.key_exists(k) }
-            fn drop_empty_key(&self, k: &str) -> Result<(), String> { self.0.drop_empty_key(k) }
-            fn delete_tree(&self, k: &str) -> Result<(), String> { self.0.delete_tree(k) }
-            fn live(&self, _: &str) -> Result<(), String> { Ok(()) }
-            fn facts(&self) -> Facts { self.0.facts() }
-            fn elevated(&self) -> bool { true }
-        }
+        let n = Mutex::new(0);
         let dir = Dir::new("once");
         let f = Fake::new(26100);
         let before = f.w.lock().unwrap().clone();
-        let e = Engine::new(catalog(), Box::new(Once(f.clone(), Mutex::new(0))), dir.0.join("journal.json"));
+        let once = Watched(f.clone(), move |_: &Setting, _: Option<&Val>| {
+            let mut n = n.lock().unwrap();
+            *n += 1;
+            if *n == 2 { Err("refused".into()) } else { Ok(()) }
+        });
+        let e = Engine::new(catalog(), Box::new(once), dir.0.join("journal.json"));
         let why = e.apply("group:kernelCore").unwrap_err();
         assert!(why.contains("refused") && !why.contains("Not restored"), "{why}");
         assert_eq!(*f.w.lock().unwrap(), before);
         assert!(e.applied().is_empty());
+    }
+
+    /// Every item: before a value changes, what is there now is already in the journal on the disk, and it stays there until it is back.
+    #[test]
+    fn the_old_value_is_on_disk_before_anything_changes() {
+        let (mut items, seen) = (0, Arc::new(Mutex::new(0)));
+        for item in catalog().items.iter().filter(|i| !i.action) {
+            let dir = Dir::new("order");
+            let f = Fake::new(26100);
+            prepare(&f, item, 1);
+            if catalog().wants(item, &f.facts, &f).is_empty() {
+                continue;
+            }
+            let (file, world, count) = (dir.0.join("journal.json"), f.clone(), seen.clone());
+            let strict = Watched(f.clone(), move |on: &Setting, to: Option<&Val>| {
+                let j: Journal = serde_json::from_slice(&std::fs::read(&file).expect("a journal")).unwrap();
+                let e = j.entries.iter().find(|e| same(&e.on, on)).unwrap_or_else(|| panic!("{on} changes without a record"));
+                let now = world.read(std::slice::from_ref(on)).remove(0).unwrap();
+                assert!(e.prev == now || e.prev.as_ref() == to, "{on}: {:?} is recorded, {now:?} is there", e.prev);
+                *count.lock().unwrap() += 1;
+                Ok(())
+            });
+            let e = Engine::new(catalog(), Box::new(strict), dir.0.join("journal.json"));
+            e.apply(&item.id).unwrap_or_else(|x| panic!("{}: {x}", item.id));
+            assert!(e.undo(&item.id).unwrap().failed.is_empty(), "{}", item.id);
+            items += 1;
+        }
+        assert!(items > 100 && *seen.lock().unwrap() > 2 * items, "{items} items, {} writes", seen.lock().unwrap());
+    }
+
+    /// Tweaks that set the same thing are read again together.
+    #[test]
+    fn neighbours_share_a_setting() {
+        let dir = Dir::new("near");
+        let f = Fake::new(26100);
+        let e = dir.engine(&f);
+        let near = |id: &str| e.near(&[id], &f.facts).iter().map(|i| i.id.as_str()).collect::<Vec<_>>();
+        assert!(near("optimizer:taskbarTweaks").contains(&"tweak:taskbarEndTask") && near("tweak:taskbarEndTask").contains(&"optimizer:taskbarTweaks"));
+        assert!(near("tweak:preferIPv4").contains(&"tweak:disableIPv6") && near("group:hags").contains(&"group:hags-off"));
+        assert_eq!(near("tweak:longPaths"), ["tweak:longPaths"]);
+        assert!(near("optimizer:flushDns").is_empty());
     }
 
     #[test]
@@ -902,6 +987,41 @@ pub mod tests {
         assert_eq!(e.applied(), ["optimizer:powerPlanUltimate"]);
         e.undo("optimizer:powerPlanUltimate").unwrap();
         assert_eq!(f.w.lock().unwrap().pieces["power"], "a1841308-3541-4fab-bc81-f71556f20b4a");
+    }
+
+    /// The new choice fails: the one that was on stays on, with its record.
+    #[test]
+    fn a_failure_keeps_what_another_item_had_set() {
+        let dir = Dir::new("takeover");
+        let f = Fake::new(26100);
+        let (mine, high) = ("a1841308-3541-4fab-bc81-f71556f20b4a", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+        let power = || f.w.lock().unwrap().pieces["power"].clone();
+        f.w.lock().unwrap().pieces.insert("power".into(), mine.into());
+        let no = Watched(f.clone(), |_: &Setting, to: Option<&Val>| if to == Some(&Val::Text("ultimate".into())) { Err("refused".into()) } else { Ok(()) });
+        let e = Engine::new(catalog(), Box::new(no), dir.0.join("journal.json"));
+        e.apply("optimizer:powerPlanHighPerformance").unwrap();
+        let why = e.apply("optimizer:powerPlanUltimate").unwrap_err();
+        assert!(why.contains("refused") && !why.contains("Not restored"), "{why}");
+        assert_eq!((power().as_str(), e.applied()), (high, vec!["optimizer:powerPlanHighPerformance".to_string()]));
+        // the file says the same
+        dir.engine(&f).undo("optimizer:powerPlanHighPerformance").unwrap();
+        assert_eq!(power(), mine);
+    }
+
+    /// The record cannot be written: Windows is not touched, and nothing shows as changed or loses its way back.
+    #[test]
+    fn without_a_record_nothing_changes() {
+        let dir = Dir::new("norecord");
+        let f = Fake::new(26100);
+        f.w.lock().unwrap().pieces.insert("power".into(), "a1841308-3541-4fab-bc81-f71556f20b4a".into());
+        dir.engine(&f).apply("optimizer:powerPlanHighPerformance").unwrap();
+        let mut e = dir.engine(&f);
+        e.other_open = true;
+        let (before, held) = (f.w.lock().unwrap().clone(), e.records("optimizer:powerPlanHighPerformance"));
+        assert!(e.apply("optimizer:powerPlanUltimate").is_err() && e.apply("tweak:showFileExtensions").is_err() && e.reset("optimizer:classicContextMenu").is_err());
+        assert_eq!(*f.w.lock().unwrap(), before);
+        assert_eq!((e.applied(), e.records("optimizer:powerPlanHighPerformance")), (vec!["optimizer:powerPlanHighPerformance".to_string()], held));
+        assert!(!e.status_of("tweak:showFileExtensions").unwrap().ours);
     }
 
     #[test]
@@ -969,6 +1089,13 @@ pub mod tests {
 
     #[test]
     fn a_broken_journal_is_kept_aside() {
+        // there, but not readable: it is left alone, and nothing changes without it
+        let (locked, f) = (Dir::new("unread"), Fake::new(26100));
+        std::fs::create_dir_all(locked.0.join("journal.json")).unwrap();
+        let e = locked.engine(&f);
+        assert!(e.unread && !e.broken && e.apply("tweak:showFileExtensions").is_err() && e.reset("tweak:showFileExtensions").is_err());
+        assert_eq!(*f.w.lock().unwrap(), World::default());
+        assert!(e.applied().is_empty());
         let dir = Dir::new("broken");
         std::fs::create_dir_all(&dir.0).unwrap();
         std::fs::write(dir.0.join("journal.json"), "{oops").unwrap();

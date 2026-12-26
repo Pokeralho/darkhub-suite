@@ -292,9 +292,14 @@ impl EpiIntegration {
             beginning: Instant::now()
                 .checked_sub(web_time::Duration::from_secs_f64(egui_ctx.time()))
                 .unwrap_or_else(Instant::now),
-            is_first_frame: true,
+            is_first_frame: native_options.viewport.visible != Some(false), // DarkHub: asked to start hidden, it stays hidden
             egui_ctx,
         }
+    }
+
+    /// DarkHub: the window is still hidden because nothing was drawn on it yet.
+    pub fn is_first_frame(&self) -> bool {
+        self.is_first_frame
     }
 
     /// If `true`, it is time to close the native window.

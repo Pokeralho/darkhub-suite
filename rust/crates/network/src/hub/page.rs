@@ -2,18 +2,21 @@
 use super::catalog::Download;
 use super::frame::Frame;
 use super::mcp::Mcp;
-use super::model::{self, Problem, Risk};
-use super::{Hub, Preview, Record, SHIPPED, ext, hub};
-use crate::{Say, lock, say};
+use super::model::{self, Problem};
+use super::{Hub, Preview, Record, SHIPPED, ext, hardware, hub, preview, widgets};
+use crate::sites::{Rest, shape, tool};
+use crate::{Say, bits, lock, say};
 use dh_core::i18n::{I18n, Lang};
 use dh_core::nav::plain;
-use dh_core::theme::P;
-use dh_core::ui::{self, Job};
+use dh_core::theme::{self, P};
+use dh_core::ui::{self, Ask, Job};
 use dh_core::{Cx, settings, sys};
-use eframe::egui::{self, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, TextEdit, Ui, pos2, vec2};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 pub(super) struct Live {
     pub(super) hub: Arc<Hub>,
@@ -34,6 +37,7 @@ fn begin(ctx: &egui::Context) {
             let wait = h.import(&old);
             _ = h.ctx.set(c.clone());
             let mcp = Mcp::new(h.clone(), settings::data_dir().join("mcp.json"));
+            hardware(); // asked for while drawing
             _ = LIVE.set(Live { hub: h.clone(), mcp });
             c.request_repaint();
             if !wait.is_empty() {
@@ -62,7 +66,7 @@ fn questions(ui: &mut Ui) {
         WINDOW.store(h, Relaxed);
     }
     let Some(l) = LIVE.get() else { return };
-    super::widgets::publish(&l.hub);
+    widgets::publish(&l.hub);
     let mut q = lock(&l.hub.asks);
     // whoever asked gave up waiting
     q.retain(|a| !a.over.load(Relaxed));
@@ -79,79 +83,34 @@ fn question(ctx: &egui::Context, t: &I18n, a: &super::Ask) -> Option<bool> {
         ui::section(ui, a.title.of(t));
         ui::help(ui, &format!("{} {}. {}", t.t("hub.mcp.asks"), a.who, t.tx("Nada muda se você recusar.", "Nothing changes if you decline.")));
         if let Some(p) = &a.preview {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| preview(ui, t, p, None));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 230.0).clamp(200.0, 460.0)).show(ui, |ui| {
+                preview::title(ui, t, &p.pkg, 46.0, &badges(t, p, None));
+                about(ui, t, &p.pkg);
+                preview::changes(ui, t, p);
+            });
         }
         ui.add_space(8.0);
+        // "no" is the easy one: what asks is a program
         ui.horizontal(|ui| (ui::button(ui, t.t("hub.mcp.deny"), true).clicked(), ui::button(ui, t.t("hub.mcp.allow"), true).clicked())).inner
     });
     // Esc or a click outside is a no, never a yes
     if m.inner.0 || m.should_close() { Some(false) } else { m.inner.1.then_some(true) }
 }
-
-fn risk(ui: &mut Ui, t: &I18n, r: Risk) {
-    let (k, c) = [("low", P.ok), ("medium", P.warn), ("high", P.bad)][r as usize];
-    ui.label(RichText::new(t.t(&format!("hub.risk.{k}"))).color(c));
-}
-fn preview(ui: &mut Ui, t: &I18n, p: &Preview, tier: Option<&str>) {
-    let s = |k: &str| p.pkg[k].as_str().unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
-        ui::section(ui, &model::text(&p.pkg["name"], t.lang));
-        risk(ui, t, p.risk);
-        ui.label(RichText::new(tier.unwrap_or(t.t("hub.tierLocal"))).color(P.muted));
-    });
-    ui::help(ui, &format!("{}  v{}  {} @{}", s("id"), s("version"), t.t("hub.by"), p.pkg["author"]["github"].as_str().unwrap_or_default()));
-    let d = model::text(&p.pkg["description"], t.lang);
-    if !d.is_empty() {
-        ui.label(d);
-    }
-    if let Some(why) = &p.not_for {
-        ui::notice(ui, P.warn, &format!("{}: {why}", t.t("hub.notFor")));
-    }
+fn badges(t: &I18n, p: &Preview, from: Option<&str>) -> Vec<(String, Color32)> {
+    let (r, c) = preview::risk(t, p.risk);
+    let mut all = vec![(r.to_string(), c), (from.unwrap_or(t.t("hub.tierLocal")).to_string(), P.muted)];
     if let Some(v) = &p.installed {
-        ui.label(RichText::new(format!("{} (v{v})", t.t("hub.isInstalled"))).color(P.ok));
+        all.push((format!("{} (v{v})", t.t("hub.isInstalled")), P.ok));
     }
-    let is_ext = p.pkg["type"] == "extension";
-    if is_ext {
-        ui::help(ui, t.t("ext.previewHint"));
-    }
-    ui.add_space(4.0);
-    for r in &p.rows {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(&r.group).color(P.muted).size(12.5));
-            ui.label(RichText::new(&r.title).color(P.strong));
-            if is_ext {
-                ui.label(RichText::new(&r.target).color(P.muted));
-                return;
-            }
-            let (word, c) = if r.missing { ("hub.missing", P.muted) } else if r.done { ("hub.already", P.ok) } else { ("hub.willChange", P.corona) };
-            ui.label(RichText::new(t.t(word)).color(c).size(12.5));
-        });
-        if !is_ext {
-            let now = r.current.as_deref().unwrap_or(if r.missing { "--" } else { t.t("hub.absent") });
-            ui.label(RichText::new(if r.done || r.missing { now.to_string() } else { format!("{now}  ->  {}", r.target) }).font(dh_core::theme::mono(12.0)).color(P.soft));
-        }
-        if !r.note.is_empty() {
-            ui::help(ui, &r.note);
-        }
-    }
-    if !p.skipped.is_empty() {
-        ui.collapsing(format!("{} ({})", t.t("hub.skipped"), p.skipped.len()), |ui| {
-            for r in &p.skipped {
-                ui.label(format!("{}: {} ({})", r.group, r.title, r.target));
-            }
-        });
-    }
-    if !p.findings.is_empty() {
-        ui.collapsing(format!("{} ({})", t.t("ext.findings"), p.findings.len()), |ui| {
-            for f in p.findings.iter().take(20) {
-                ui.label(RichText::new(format!("{}:{}  {}", f.file, f.line, t.tx(f.pt, f.en))).color(if f.high { P.warn } else { P.soft }));
-            }
-        });
-    }
-    for u in p.pkg["evidence"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        if ui.link(u).clicked() {
-            sys::open_url(u);
-        }
+    all
+}
+fn about(ui: &mut Ui, t: &I18n, pkg: &Value) {
+    let d = model::text(&pkg["description"], t.lang);
+    if !d.is_empty() {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(d).color(P.soft)).wrap());
+        ui.add_space(4.0);
     }
 }
 
@@ -176,7 +135,33 @@ enum Tab {
     Ai,
 }
 
+/// What the server and the disk say, read on another thread.
 #[derive(Default)]
+struct Look {
+    updates: Vec<(String, String)>,
+    /// Address of the catalogue, and whether what it signs may count as official.
+    server: (String, bool),
+}
+#[derive(Default)]
+struct Ai {
+    on: bool,
+    url: String,
+    token: String,
+    error: Option<Say>,
+    /// For Claude Desktop, ready to paste.
+    desktop: String,
+}
+fn read_ai(m: &Mcp) -> Ai {
+    let bridge = sys::bundled("electron/services/DarkHub.Mcp.exe");
+    let desktop = serde_json::to_string_pretty(&json!({ "mcpServers": { "darkhub": { "command": bridge, "args": ["--config", m.file()] } } })).expect("plain data");
+    let on = lock(&m.on).is_some();
+    let error = lock(&m.error).clone();
+    Ai { on, url: m.url(), token: m.token(), error, desktop }
+}
+
+/// Extension, "pages" or "widgets", and which one.
+type Open = (String, &'static str, usize);
+
 pub struct Page {
     tab: Tab,
     q: String,
@@ -186,28 +171,52 @@ pub struct Page {
     online: Option<Result<(Vec<Value>, u64), Say>>,
     search: Job<Result<Value, Say>>,
     more: bool,
+    /// When what was typed goes to the online catalogue.
+    due: Option<f64>,
     server: Option<String>,
-    updates: Vec<(String, String)>,
-    look: Job<Vec<(String, String)>>,
+    look: Job<Look>,
+    known: Look,
     list: (u64, Vec<Record>),
     own: Vec<Value>,
     work: Job<Got>,
+    /// The package being read, for the head of its page.
+    opening: Option<Value>,
     view: Option<View>,
-    /// Bring the package that was just opened into sight.
-    reveal: bool,
     msg: Option<Result<Say, Say>>,
     paste: Option<String>,
+    /// Frames until the field has the keyboard: the click that opened it still belongs to the tile.
+    focus: u8,
     export: Option<(String, String, Option<String>)>,
+    file: Ask<PathBuf>,
+    folder: Ask<PathBuf>,
+    /// Where a package is saved; it goes with the question.
+    save: Ask<(PathBuf, String)>,
     remove: Option<Record>,
+    ai: Job<Ai>,
+    mcp: Option<Ai>,
     token: bool,
     ask_token: bool,
-    frame: Option<Result<Frame, String>>,
-    /// Extension, "pages" or "widgets", and which one.
-    open: Option<(String, &'static str, usize)>,
+    /// The browser of the extension that is open, or was until a moment ago.
+    frame: Rest<Frame>,
+    framed: Option<Open>,
+    failed: Option<String>,
+    said: bool,
+    console: bool,
+    open: Option<Open>,
     /// It came from the menu: there is no list to go back to.
     direct: bool,
     /// Asked for by `open_tab`, before the packages were read.
     want: Option<Want>,
+}
+impl Default for Page {
+    fn default() -> Self {
+        Self {
+            tab: Tab::default(), q: String::new(), kind: String::new(), sort: String::new(), any_pc: false, online: None, search: Job::default(), more: false, due: None, server: None,
+            look: Job::default(), known: Look::default(), list: (0, vec![]), own: vec![], work: Job::default(), opening: None, view: None, msg: None, paste: None, focus: 0, export: None,
+            file: Ask::default(), folder: Ask::default(), save: Ask::default(), remove: None, ai: Job::default(), mcp: None, token: false, ask_token: false,
+            frame: Rest::new(), framed: None, failed: None, said: false, console: false, open: None, direct: false, want: None,
+        }
+    }
 }
 enum Want {
     /// Menu id of the screen of an extension.
@@ -222,20 +231,35 @@ impl Page {
         self.work.start(ui.ctx(), move || LIVE.get().map_or(Got::None, |l| f(&l.hub)));
     }
     fn inspect(&mut self, ui: &Ui, pkg: Value, lang: Lang) {
+        self.opening = Some(pkg.clone());
         self.run(ui, move |h| {
             let got = h.inspect(&pkg, false, lang);
             Got::View(Box::new(Ok(View { pkg, got, online: None })))
         });
     }
-    fn online_preview(&mut self, ui: &Ui, id: String, lang: Lang) {
-        self.run(ui, move |h| Got::View(Box::new(h.download(&id, "latest").map(|d| {
+    /// `item`: what is already known of it.
+    fn online_preview(&mut self, ui: &Ui, item: Value, lang: Lang) {
+        let id = item["id"].as_str().unwrap_or_default().to_string();
+        self.opening = Some(item);
+        self.run(ui, move |h| Got::View(Box::new(h.download(&id, "latest").map_err(|e| Say::new(format!("Não foi possível abrir o pacote {id}. {}", e.pt), format!("Could not open the package {id}. {}", e.en))).map(|d| {
             let got = h.inspect(&d.pkg, d.official, lang);
             View { pkg: d.pkg.clone(), got, online: Some(Arc::new(d)) }
         }))));
     }
+    /// A package somebody has: of any size, it is not read whole just to be refused.
+    fn read(&mut self, ui: &Ui, f: PathBuf, lang: Lang) {
+        self.run(ui, move |h| {
+            let big = f.metadata().is_ok_and(|m| m.len() > 3 << 20);
+            let s = if big { Err(say!("Pacote maior que 2 MB.", "Package larger than 2 MB.")) } else { std::fs::read_to_string(&f).map_err(Say::from) };
+            Got::View(Box::new(s.and_then(|s| model::parse(&s)).map(|pkg| {
+                let got = h.inspect(&pkg, false, lang);
+                View { pkg, got, online: None }
+            })))
+        });
+    }
     fn find(&mut self, ui: &Ui, more: bool) {
         let from = if more && let Some(Ok(o)) = &self.online { o.0.len() } else { 0 };
-        self.more = more;
+        (self.more, self.due) = (more, None);
         let (q, kind, sort) = (self.q.trim().to_string(), self.kind.clone(), self.sort.clone());
         self.search.start(ui.ctx(), move || match LIVE.get() {
             Some(l) => l.hub.search(&[("q", &q), ("type", &kind), ("sort", &sort), ("offset", &from.to_string()), ("limit", "30")]),
@@ -244,23 +268,23 @@ impl Page {
     }
     fn answers(&mut self, ui: &Ui, l: &Live) {
         match self.work.poll() {
-            Some(Ok(Got::View(v))) => match *v {
-                Ok(v) => (self.view, self.reveal) = (Some(v), true),
-                Err(e) => self.msg = Some(Err(e)),
-            },
+            Some(Ok(Got::View(v))) => {
+                self.opening = None;
+                match *v {
+                    Ok(v) => self.view = Some(v),
+                    Err(e) => self.msg = Some(Err(e)),
+                }
+            }
             Some(Ok(Got::Done(r))) => {
-                self.msg = Some(r);
                 // the preview shows how everything is now
-                if let Some(v) = self.view.take() {
-                    let msg = self.msg.take();
-                    let official = v.online.as_ref().is_some_and(|d| d.official);
+                if let Some((pkg, online)) = self.view.as_ref().map(|v| (v.pkg.clone(), v.online.clone())) {
                     let lang = crate::lang();
                     self.run(ui, move |h| {
-                        let got = h.inspect(&v.pkg, official, lang);
-                        Got::View(Box::new(Ok(View { got, ..v })))
+                        let got = h.inspect(&pkg, online.as_ref().is_some_and(|d| d.official), lang);
+                        Got::View(Box::new(Ok(View { pkg, got, online })))
                     });
-                    self.msg = msg;
                 }
+                self.msg = Some(r);
             }
             Some(Ok(Got::Export(r))) => match r {
                 Ok(p) => {
@@ -270,98 +294,183 @@ impl Page {
                 }
                 Err(e) => self.msg = Some(Err(e)),
             },
-            Some(Err(())) => self.msg = Some(Err(say!("A operação parou no meio. Confira a aba Instalados.", "The operation stopped halfway. Check the Installed tab."))),
+            Some(Err(())) => {
+                self.opening = None;
+                self.msg = Some(Err(say!("A operação parou no meio. Confira a aba Instalados.", "The operation stopped halfway. Check the Installed tab.")));
+            }
             _ => {}
         }
         if let Some(r) = self.search.poll() {
             let r = r.unwrap_or_else(|()| Err(say!("A busca parou.", "The search stopped.")));
-            let old = if self.more { self.online.take().and_then(Result::ok).map(|o| o.0).unwrap_or_default() } else { vec![] };
-            self.online = Some(r.map(|v| (old.into_iter().chain(v["items"].as_array().cloned().unwrap_or_default()).collect(), v["total"].as_u64().unwrap_or(0))));
+            match r {
+                // the next part did not come: what is already there stays
+                Err(e) if self.more && matches!(self.online, Some(Ok(_))) => self.msg = Some(Err(e)),
+                r => {
+                    let old = if self.more { self.online.take().and_then(Result::ok).map(|o| o.0).unwrap_or_default() } else { vec![] };
+                    self.online = Some(r.map(|v| (old.into_iter().chain(v["items"].as_array().cloned().unwrap_or_default()).collect(), v["total"].as_u64().unwrap_or(0))));
+                }
+            }
         }
         if let Some(Ok(u)) = self.look.poll() {
-            self.updates = u;
+            self.known = u;
+        }
+        if let Some(Ok(a)) = self.ai.poll() {
+            self.mcp = Some(a);
+        }
+        // a file chosen during an installation waits for it: another job would lose its answer
+        if !self.work.running()
+            && let Some((f, s)) = self.save.poll()
+        {
+            self.run(ui, move |_| Got::Done(std::fs::write(&f, s).map(|()| say!("Salvo em {}", "Saved to {}", f.display())).map_err(Say::from)));
+        }
+        if !self.work.running()
+            && let Some(f) = self.file.poll()
+        {
+            self.read(ui, f, crate::lang());
+        }
+        if !self.work.running()
+            && let Some(f) = self.folder.poll()
+        {
+            let f = f.display().to_string();
+            self.run(ui, move |h| Got::Done(h.dev_load(&f, true).map(|_| say!("Extensão carregada. Ela recarrega sozinha quando um arquivo muda.", "Extension loaded. It reloads by itself when a file changes."))));
         }
         let n = l.hub.change.load(Relaxed) + 1;
         if self.list.0 != n {
+            let what = |l: &[Record]| l.iter().map(|r| [r.pkg["id"].to_string(), r.pkg["version"].to_string()]).collect::<Vec<_>>();
+            let was = (self.list.0 > 0).then(|| what(&self.list.1));
             self.list = (n, l.hub.list());
-            let h = l.hub.clone();
-            self.look.start(ui.ctx(), move || h.updates().unwrap_or_default()); // offline: no updates to show
-            // an extension changed or went away while it was open
-            if let (Some(o), Some(Ok(f))) = (&self.open, &self.frame) && let r = self.list.1.iter().find(|r| r.pkg["id"] == o.0.as_str()) && r.is_none_or(|r| r.pkg != f.pkg) {
-                self.frame = None;
-                if r.is_none() {
-                    self.open = None;
+            // an installation writes the list at every step: the server is asked only when a package came or went
+            if was != Some(what(&self.list.1)) {
+                let h = l.hub.clone();
+                self.look.start(ui.ctx(), move || {
+                    let s = h.server();
+                    Look { server: (s.url.clone(), s.trusted()), updates: h.updates().unwrap_or_default() } // offline: no updates to show
+                });
+            }
+            // an extension changed or went away while its browser was there
+            if let Some(o) = &self.framed {
+                let r = self.list.1.iter().find(|r| r.pkg["id"] == o.0.as_str());
+                if r.is_none_or(|r| self.frame.it.borrow().as_ref().is_some_and(|f| r.pkg != f.pkg)) {
+                    if r.is_none() && self.open.as_ref() == Some(o) {
+                        self.open = None;
+                    }
+                    self.close_frame();
                 }
             }
         }
     }
-
-    fn package(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
-        let Some(v) = &self.view else { return };
-        let busy = self.work.running();
-        let (mut install, mut update, mut close, mut save, mut remove) = (false, false, false, false, false);
-        let top = ui.cursor().min;
-        ui::card(ui, |ui| {
-            match &v.got {
-                Err(e) => {
-                    ui::section(ui, t.t("hub.invalid"));
-                    for p in e {
-                        ui.horizontal_wrapped(|ui| (ui.label(RichText::new(&p.path).font(dh_core::theme::mono(12.0)).color(P.muted)), ui.label(p.say.of(t))));
-                    }
-                }
-                Ok(p) => {
-                    let tier = v.online.as_ref().map(|d| t.t(match d.source["tier"].as_str() {
-                        Some("official") => "hub.tier.official",
-                        Some("verified") => "hub.tier.verified",
-                        _ => "hub.tier.community",
-                    }));
-                    let own = self.own.iter().any(|o| *o == v.pkg).then(|| t.tx("vem com o DarkHub", "comes with DarkHub"));
-                    preview(ui, t, p, tier.or(own));
-                    ui.add_space(6.0);
-                    ui::help(ui, t.t("hub.safety"));
-                    if v.online.is_some() {
-                        ui::help(ui, t.t("hub.signed"));
-                    }
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                if let Ok(p) = &v.got {
-                    if let Some(old) = &p.installed {
-                        let new = p.pkg["version"].as_str().unwrap_or_default();
-                        if v.online.is_some() && model::order(new, old).is_gt() && (!p.admin || sys::elevated()) {
-                            update = ui::primary(ui, &format!("{} v{new}", t.t("hub.update")), !busy && p.applicable).clicked();
-                        }
-                        remove = ui::button(ui, t.t("hub.uninstall"), !busy).clicked();
-                    } else if !p.admin || sys::elevated() {
-                        let n = p.rows.iter().filter(|r| !r.done && !r.missing).count();
-                        let label = if p.pkg["type"] == "extension" { t.t("hub.install").to_string() } else { format!("{} ({n} {})", t.t("hub.install"), t.t("hub.changes")) };
-                        install = ui::primary(ui, &label, !busy && p.applicable).clicked();
-                    }
-                    save = ui::button(ui, t.t("hub.saveFile"), true).clicked();
-                    if v.online.is_some() && ui::button(ui, t.t("hub.onSite"), true).clicked() {
-                        sys::open_url(&format!("{}/p/{}", l.hub.server().url, p.pkg["id"].as_str().unwrap_or_default()));
-                    }
-                }
-                close = ui::button(ui, t.t("hub.close"), true).clicked();
-                if busy {
-                    dh_core::ui::spinner(ui);
-                }
-            });
-            if v.got.as_ref().is_ok_and(|p| p.admin) {
-                ui::admin_gate(ui, t, "presets");
-            }
-        });
-        if std::mem::take(&mut self.reveal) {
-            ui.scroll_to_rect(egui::Rect::from_min_max(top, ui.min_rect().max), Some(egui::Align::TOP));
+    fn close_frame(&mut self) {
+        (self.framed, self.failed, self.said) = (None, None, false);
+        let old = self.frame.it.borrow_mut().take();
+        drop(old);
+    }
+    /// Off the screen, and gone after a while.
+    fn rest(&mut self) {
+        self.said = false;
+        if let Some(f) = &mut *self.frame.it.borrow_mut() {
+            f.web.hide();
         }
-        ui.add_space(8.0);
-        let (pkg, online) = (v.pkg.clone(), v.online.clone());
+        self.frame.leave(|_| true);
+    }
+    fn open_ext(&mut self, o: Open, direct: bool) {
+        if self.framed.as_ref() != Some(&o) {
+            self.close_frame();
+        }
+        self.frame.come();
+        (self.open, self.direct, self.failed, self.msg) = (Some(o), direct, None, None);
+    }
+
+    /// The page of one package. It is read before it is there, so the head comes first.
+    fn package(&mut self, ui: &mut Ui, t: &I18n) {
+        let busy = self.work.running();
+        let mut back = ui::small(ui, (ui::icon_image("ArrowLeft", 14.0, P.soft), t.tx("Voltar", "Back"))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.memory(|m| m.focused().is_none()) && self.remove.is_none();
+        back &= !busy || self.view.is_none();
+        ui.add_space(4.0);
+        bits::said(ui, t, &mut self.msg);
+        let pkg = self.view.as_ref().map(|v| &v.pkg).or(self.opening.as_ref()).cloned().unwrap_or_default();
+        let from = self.view.as_ref().and_then(|v| v.online.as_ref()).map(|d| t.t(match d.source["tier"].as_str() {
+            Some("official") => "hub.tier.official",
+            Some("verified") => "hub.tier.verified",
+            _ => "hub.tier.community",
+        })).or(self.own.contains(&pkg).then(|| t.tx("vem com o DarkHub", "comes with DarkHub")));
+        let is_ext = pkg["type"] == "extension";
+        let (mut install, mut update, mut save, mut remove, mut run) = (false, false, false, false, false);
+        let got = self.view.as_ref().and_then(|v| v.got.as_ref().ok());
+        ui::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.set_min_height(66.0);
+                ui::at_right(ui, |ui| {
+                    if let (Some(v), Some(p)) = (&self.view, got) {
+                        bits::dots(ui, t.tx("Mais", "More"), |ui| {
+                            save |= bits::item(ui, "Save", t.t("hub.saveFile"));
+                            if let Some(hub) = v.online.as_ref().and_then(|d| d.source["hub"].as_str())
+                                && bits::item(ui, "ExternalLink", t.t("hub.onSite"))
+                            {
+                                sys::open_url(&format!("{hub}/p/{}", p.pkg["id"].as_str().unwrap_or_default()));
+                            }
+                        });
+                        if let Some(old) = &p.installed {
+                            let new = p.pkg["version"].as_str().unwrap_or_default();
+                            let newer = v.online.is_some() && model::order(new, old).is_gt();
+                            if newer {
+                                update = ui::go(ui, "Download", &format!("{} v{new}", t.t("hub.update")), !busy && p.applicable).clicked();
+                            } else if is_ext {
+                                run = ui::go(ui, "AppWindow", t.tx("Abrir", "Open"), !busy).clicked();
+                            }
+                            remove = ui::act(ui, if is_ext { "Trash2" } else { "Undo2" }, if is_ext { t.tx("Remover", "Remove") } else { t.t("hub.uninstall") }, !busy).clicked();
+                        } else {
+                            install = ui::go(ui, "Download", t.t("hub.install"), !busy && p.applicable).clicked();
+                        }
+                    }
+                    if busy && self.view.is_some() {
+                        ui::spinner(ui);
+                    }
+                });
+                ui.vertical(|ui| {
+                    let b = got.map(|p| badges(t, p, from)).unwrap_or_default();
+                    preview::title(ui, t, &pkg, 56.0, &b);
+                });
+            });
+            about(ui, t, &pkg);
+        });
+        ui.add_space(4.0);
+        match self.view.as_ref().map(|v| &v.got) {
+            Some(Ok(p)) => {
+                if let Some(r) = self.list.1.iter().find(|r| r.pkg["id"] == p.pkg["id"]) {
+                    trouble(ui, t, r);
+                }
+                preview::changes(ui, t, p);
+                ui.add_space(4.0);
+                let promise = |ui: &mut Ui, icon: &'static str, s: &str| ui.horizontal(|ui| {
+                    ui::icon(ui, icon, 15.0, P.muted);
+                    ui::help(ui, s);
+                });
+                if !is_ext {
+                    promise(ui, "Undo2", t.t("hub.safety"));
+                }
+                if self.view.as_ref().is_some_and(|v| v.online.is_some()) {
+                    promise(ui, "Fingerprint", t.t("hub.signed"));
+                }
+            }
+            Some(Err(e)) => preview::refused(ui, t, e),
+            None => {
+                ui.horizontal(|ui| (ui::spinner(ui), ui.label(RichText::new(t.t("hub.reading")).color(P.muted))));
+                for _ in 0..4 {
+                    ui::skeleton(ui, vec2(ui.available_width(), 46.0));
+                }
+            }
+        }
         if save {
-            self.save(&pkg);
+            self.keep(ui, &pkg);
         }
         if remove {
-            self.remove = l.hub.record(pkg["id"].as_str().unwrap_or_default());
+            self.remove = self.list.1.iter().find(|r| r.pkg["id"] == pkg["id"]).cloned();
         }
+        if run {
+            self.open_ext((pkg["id"].as_str().unwrap_or_default().into(), first(&pkg), 0), false);
+        }
+        let online = self.view.as_ref().and_then(|v| v.online.clone());
         if update && let Some(d) = online.clone() {
             // what the user has just seen, not whatever is newest by now
             self.run(ui, move |h| Got::Done(h.update_online(&d, "DarkHub")));
@@ -372,235 +481,340 @@ impl Page {
                 None => h.install(&pkg, false, Value::Null, false),
             }));
         }
-        if close {
-            self.view = None;
+        if back {
+            (self.view, self.opening, self.msg) = (None, None, None);
+            if busy {
+                self.work = Job::default(); // only reading: nobody waits for it now
+            }
         }
     }
-    fn save(&mut self, pkg: &Value) {
+    fn keep(&mut self, ui: &Ui, pkg: &Value) {
         let name = format!("{}.darkhub.json", pkg["id"].as_str().unwrap_or("preset"));
-        if let Some(f) = rfd::FileDialog::new().set_file_name(name).add_filter("DarkHub", &["json"]).save_file() {
-            let r = std::fs::write(&f, serde_json::to_string_pretty(pkg).expect("plain data") + "\n");
-            self.msg = Some(r.map(|()| say!("Salvo em {}", "Saved to {}", f.display())).map_err(Say::from));
-        }
+        let text = serde_json::to_string_pretty(pkg).expect("plain data") + "\n";
+        self.save.open(ui.ctx(), move |d| Some((d.set_file_name(name).add_filter("DarkHub", &["json"]).save_file()?, text)));
     }
 
-    fn catalog(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
+    fn catalog(&mut self, ui: &mut Ui, t: &I18n) {
         if self.online.is_none() && !self.search.running() {
             self.find(ui, false);
         }
+        this_pc(ui, t);
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            let r = ui.add(TextEdit::singleline(&mut self.q).hint_text(t.t("hub.searchPh")).char_limit(100).desired_width(320.0));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t.t("hub.searchLabel")));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let pick = |ui: &mut Ui, id: &str, name: &str, v: &mut String, all: &[(&str, &str)]| {
-                let was = v.clone();
-                let now = all.iter().find(|a| a.0 == *v).map_or("", |a| a.1);
-                let r = dh_core::ui::combo(id).selected_text(t.t(now)).show_ui(ui, |ui| all.iter().for_each(|a| _ = dh_core::ui::choice(ui, v, a.0.into(), t.t(a.1))));
-                crate::named(&r.response, name);
-                *v != was
-            };
-            let a = pick(ui, "hub-type", t.tx("Tipo", "Type"), &mut self.kind, &[("", "hub.allTypes"), ("preset", "hub.type.preset"), ("module", "hub.type.module"), ("extension", "hub.type.extension")]);
-            let offline = matches!(self.online, Some(Err(_)));
-            let b = !offline && pick(ui, "hub-sort", t.tx("Ordem", "Order"), &mut self.sort, &[("", "hub.sort.popular"), ("trending", "hub.sort.trending"), ("top", "hub.sort.top"), ("new", "hub.sort.new")]);
-            if ui::button(ui, if offline { t.tx("Tentar o catálogo online", "Try the online catalogue") } else { t.t("hub.searchBtn") }, !self.search.running()).clicked() || !offline && (enter || a || b) {
-                self.find(ui, false);
+            let was = self.kind.clone();
+            for (k, name) in [("", t.t("hub.allTypes")), ("preset", "Presets"), ("module", t.tx("Módulos", "Modules")), ("extension", t.tx("Extensões", "Extensions"))] {
+                if ui::pick(ui, self.kind == k, name).clicked() {
+                    self.kind = k.into();
+                }
+            }
+            let mut again = was != self.kind;
+            if matches!(self.online, Some(Ok(_))) {
+                ui.add_space(8.0);
+                let all = [("", "hub.sort.popular"), ("trending", "hub.sort.trending"), ("top", "hub.sort.top"), ("new", "hub.sort.new")];
+                let was = self.sort.clone();
+                let now = all.iter().find(|a| a.0 == self.sort).map_or("", |a| a.1);
+                let r = ui::combo("hub-sort").selected_text(t.t(now)).show_ui(ui, |ui| all.iter().for_each(|a| _ = ui::choice(ui, &mut self.sort, a.0.into(), t.t(a.1))));
+                crate::named(&r.response, t.tx("Ordem", "Order"));
+                again |= was != self.sort;
+                if again {
+                    self.find(ui, false);
+                }
             }
             if self.search.running() {
-                dh_core::ui::spinner(ui);
+                ui::spinner(ui);
             }
         });
-        let mut wish = None;
-        match &self.online {
-            Some(Err(e)) => { ui::help(ui, t.tx("O catálogo online não está disponível agora. A lista abaixo vem com o DarkHub e funciona sem ele.", "The online catalogue is not available now. The list below comes with DarkHub and works without it.")).on_hover_text(e.of(t)); }
-            Some(Ok((items, total))) => {
-                let mut fits = !self.any_pc;
-                if dh_core::ui::check(ui, &mut fits, t.t("hub.onlyFits")).changed() {
-                    self.any_pc = !fits;
-                }
-                let shown: Vec<&Value> = items.iter().filter(|i| self.any_pc || i["fits"] != false).collect();
-                if shown.is_empty() {
-                    ui::help(ui, t.t("hub.empty"));
-                }
-                for i in shown {
-                    let tier = t.t(&format!("hub.tier.{}", i["tier"].as_str().unwrap_or("community"))).to_string();
-                    let rate = &i["rating"];
-                    let note = if rate["count"].as_u64().unwrap_or(0) > 0 { format!("{} ({})", t.num(rate["avg"].as_f64().unwrap_or(0.0), 1), rate["count"]) } else { t.t("hub.noRatings").into() };
-                    if item(ui, t, i, &format!("{tier}  {note}  {} {}", i["installs"].as_u64().unwrap_or(0), t.t("hub.installs")), i["installedVersion"].is_string()) {
-                        wish = Some(Err(i["id"].as_str().unwrap_or_default().to_string()));
-                    }
-                }
-                if (items.len() as u64) < *total && ui::button(ui, t.t("hub.more"), !self.search.running()).clicked() {
-                    wish = Some(Err(String::new()));
-                }
-            }
-            None => {}
+        ui.add_space(4.0);
+        // what is typed goes to the server when the person stops
+        if let Some(d) = self.due {
+            let left = d - ui.input(|i| i.time);
+            if left <= 0.0 && !self.search.running() { self.find(ui, false) } else { ui.ctx().request_repaint_after(Duration::from_secs_f64(left.max(0.05))) }
         }
-        ui.add_space(8.0);
-        ui::section(ui, t.tx("Vêm com o DarkHub", "Come with DarkHub"));
+
         let q = plain(self.q.trim());
-        for p in &self.own {
+        let own: Vec<(&Value, bool)> = self.own.iter().filter(|p| {
             let hay = plain(&format!("{} {} {} {}", p["id"], model::text(&p["name"], t.lang), model::text(&p["description"], t.lang), p["tags"]));
-            let kind = p["type"].as_str().unwrap_or_default();
-            if !hay.contains(&q) || !self.kind.is_empty() && self.kind != kind {
-                continue;
-            }
-            if item(ui, t, p, t.t(&format!("hub.type.{kind}")), self.list.1.iter().any(|r| r.pkg["id"] == p["id"])) {
-                wish = Some(Ok(p.clone()));
-            }
-        }
-        let lang = t.lang;
-        match wish {
-            Some(Ok(p)) => self.inspect(ui, p, lang),
-            Some(Err(id)) if id.is_empty() => self.find(ui, true),
-            Some(Err(id)) => self.online_preview(ui, id, lang),
-            None => {}
-        }
-        ui.collapsing(t.tx("Servidor do catálogo (desenvolvimento)", "Catalogue server (development)"), |ui| {
-            let mut now = self.server.take().unwrap_or_else(|| {
-                let s = l.hub.server();
-                if s.url == super::catalog::OFFICIAL { String::new() } else { s.url }
-            });
-            ui.horizontal(|ui| {
-                let label = ui.label(t.t("hub.serverUrl"));
-                ui.add(TextEdit::singleline(&mut now).hint_text(t.t("hub.serverHint")).desired_width(280.0)).labelled_by(label.id);
-                if ui::button(ui, t.t("hub.save"), !self.work.running()).clicked() {
-                    let url = now.clone();
-                    self.online = None;
-                    self.run(ui, move |h| Got::Done(h.set_server(&url).map(|()| say!("Servidor trocado.", "Server changed."))));
+            hay.contains(&q) && (self.kind.is_empty() || p["type"] == self.kind.as_str())
+        }).map(|p| (p, model::mismatch(&p["when"], hardware()).is_none())).collect();
+        let items: &[Value] = if let Some(Ok(o)) = &self.online { &o.0 } else { &[] };
+        // the same package twice in one page would be a puzzle
+        let own: Vec<_> = own.into_iter().filter(|(p, _)| !items.iter().any(|i| i["id"] == p["id"])).collect();
+        let hidden = items.iter().filter(|i| i["fits"] == false).count() + own.iter().filter(|o| !o.1).count();
+        let shown: Vec<&Value> = items.iter().filter(|i| self.any_pc || i["fits"] != false).collect();
+        let own: Vec<_> = own.into_iter().filter(|o| self.any_pc || o.1).collect();
+        let not_here = || (t.t("hub.notFor").to_string(), P.warn);
+        let mut wish = None;
+        if !shown.is_empty() {
+            ui::grid(ui, 300.0, shown.len(), |ui, n| {
+                let i = shown[n];
+                let mut notes = vec![];
+                if let Some(k @ ("official" | "verified")) = i["tier"].as_str() {
+                    notes.push((t.t(&format!("hub.tier.{k}")).to_string(), P.corona));
+                }
+                if let Some(k @ ("medium" | "high")) = i["risk"].as_str() {
+                    notes.push((t.t(&format!("hub.risk.{k}")).to_string(), if k == "high" { P.bad } else { P.warn }));
+                }
+                if i["fits"] == false {
+                    notes.push(not_here());
+                }
+                let rate = &i["rating"];
+                if rate["count"].as_u64().unwrap_or(0) > 0 {
+                    notes.push((format!("{} / 5 ({})", t.num(rate["avg"].as_f64().unwrap_or(0.0), 1), rate["count"]), P.muted));
+                }
+                if let Some(n) = i["installs"].as_u64().filter(|n| *n > 0) {
+                    notes.push((format!("{n} {}", t.t("hub.installs")), P.muted));
+                }
+                if preview::tile(ui, t, i, &notes, self.list.1.iter().any(|r| r.pkg["id"] == i["id"]), i["fits"] != false) {
+                    wish = Some((i.clone(), true));
                 }
             });
-            self.server = Some(now);
-            let s = l.hub.server();
-            if s.url != super::catalog::OFFICIAL {
-                ui::help(ui, t.t(if s.trusted() { "hub.customTrusted" } else { "hub.customServer" }));
+            if let Some(Ok((all, total))) = &self.online && (all.len() as u64) < *total {
+                let mut more = false;
+                ui::middle(ui, |ui| more = ui::button(ui, t.t("hub.more"), !self.search.running()).clicked());
+                if more {
+                    wish = Some((Value::Null, true));
+                }
             }
-        });
+        }
+        if !own.is_empty() {
+            if !shown.is_empty() {
+                ui.add_space(6.0);
+                ui::section(ui, t.tx("Vêm com o DarkHub", "Come with DarkHub"));
+            }
+            ui::grid(ui, 300.0, own.len(), |ui, n| {
+                let (p, fits) = own[n];
+                let mut notes = vec![];
+                match model::check(p, false) {
+                    Ok(r) if r > model::Risk::Low => notes.push((preview::risk(t, r).0.to_string(), preview::risk(t, r).1)),
+                    _ => {}
+                }
+                if !fits {
+                    notes.push(not_here());
+                }
+                notes.push(match p["type"].as_str() {
+                    Some("extension") => (t.tx("abre no DarkHub", "opens in DarkHub").into(), P.muted),
+                    _ => (format!("{} {}", p["items"].as_array().map_or(0, Vec::len), t.t("hub.items")), P.muted),
+                });
+                if preview::tile(ui, t, p, &notes, self.list.1.iter().any(|r| r.pkg["id"] == p["id"]), fits) {
+                    wish = Some((p.clone(), false));
+                }
+            });
+        }
+        if shown.is_empty() && own.is_empty() && !self.search.running() {
+            ui::empty(ui, "Search", t.t("hub.empty"), t.tx("Tente outra palavra ou outro tipo.", "Try another word or another type."), |_| {});
+        }
+        ui.add_space(4.0);
+        if hidden > 0 {
+            let words = match (self.any_pc, hidden) {
+                (true, _) => t.t("hub.onlyFits").to_string(),
+                (_, 1) => t.tx("Mostrar também 1 que não serve neste PC", "Also show 1 that does not fit this PC").into(),
+                (_, n) => t.tx("Mostrar também {} que não servem neste PC", "Also show {} that do not fit this PC").replace("{}", &n.to_string()),
+            };
+            if ui::more(ui, &words).clicked() {
+                self.any_pc = !self.any_pc;
+            }
+        }
+        let mut retry = false;
+        if let Some(Err(e)) = &self.online {
+            ui.horizontal(|ui| {
+                ui::icon(ui, "Cloud", 14.0, P.faint);
+                ui::help(ui, t.tx("O catálogo online não respondeu. Estes vêm com o DarkHub e funcionam sem ele.", "The online catalogue did not answer. These come with DarkHub and work without it.")).on_hover_text(e.of(t));
+                retry = !self.search.running() && ui::small(ui, t.tx("Tentar de novo", "Try again")).clicked();
+            });
+        }
+        if retry {
+            self.find(ui, false);
+        }
+        match wish {
+            Some((Value::Null, _)) => self.find(ui, true),
+            Some((i, true)) => self.online_preview(ui, i, t.lang),
+            Some((p, false)) => self.inspect(ui, p, t.lang),
+            None => {}
+        }
     }
 
     fn installed(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
-        if l.hub.broken {
-            ui::notice(ui, P.bad, t.tx("A lista de pacotes não pôde ser lida e foi guardada como installed.broken.json. O que os pacotes mudaram continua mudado.", "The package list could not be read and was kept as installed.broken.json. What the packages changed is still changed."));
+        if l.hub.unread {
+            ui::notice(ui, P.bad, t.tx("A lista de pacotes não pôde ser lida: outro programa está usando o arquivo. Ela não foi apagada. Até o DarkHub ser aberto de novo, nada é instalado nem removido.", "The package list could not be read: another program is using the file. It was not deleted. Until DarkHub is opened again, nothing is installed or removed."));
+        } else if l.hub.broken {
+            ui::notice(ui, P.bad, t.tx("Uma parte da lista de pacotes não pôde ser lida e foi guardada numa cópia ao lado dela. O que esses pacotes mudaram continua mudado.", "A part of the package list could not be read and was kept in a copy beside it. What those packages changed is still changed."));
         }
         let wait = lock(&l.hub.waiting).join(", ");
         if !wait.is_empty() {
             ui::notice(ui, P.warn, &format!("{} {wait}", t.tx("Pacotes oficiais da edição Electron que ainda não vieram, porque a assinatura não pôde ser conferida no Hub. O DarkHub tenta de novo quando abrir com internet:", "Official packages of the Electron edition that have not come yet, because the signature could not be checked at the Hub. DarkHub tries again when it opens with internet:")));
         }
         if self.list.1.is_empty() {
-            ui::help(ui, t.t("hub.none"));
+            let mut go = false;
+            ui::empty(ui, "Package", t.tx("Nada instalado ainda", "Nothing installed yet"), t.tx("O que você instalar aparece aqui, com um botão que devolve tudo ao que era.", "What you install shows up here, with a button that puts everything back."), |ui| go = ui::go(ui, "LayoutGrid", t.tx("Ver o catálogo", "See the catalogue"), true).clicked());
+            if go {
+                self.tab = Tab::Catalog;
+            }
+            return;
         }
         let busy = self.work.running();
-        for r in self.list.1.clone() {
+        let all = std::mem::take(&mut self.list.1); // back below: a copy of every package in every frame is a lot
+        for r in &all {
             let id = r.pkg["id"].as_str().unwrap_or_default().to_string();
+            let new = self.known.updates.iter().find(|u| u.0 == id).map(|u| u.1.clone());
+            let mut open = None;
+            let (mut see, mut update, mut remove) = (false, false, false);
             ui::card(ui, |ui| ui.push_id(&id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(model::text(&r.pkg["name"], t.lang)).color(P.strong));
-                    risk(ui, t, r.risk);
-                    if r.source["dev"].is_string() {
-                        ui.label(RichText::new(t.t("ext.devBadge")).color(P.warn));
-                    }
-                });
-                let when = chrono::DateTime::parse_from_rfc3339(&r.at).map_or("--".into(), |d| d.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string());
-                ui::help(ui, &format!("{id}  v{}  {when}", r.pkg["version"].as_str().unwrap_or_default()));
-                if let Some(p) = &r.problem {
-                    ui::notice(ui, P.warn, &format!("{} {p}", t.tx("Incompleto; remova para voltar ao que era:", "Incomplete; remove it to go back:")));
-                }
-                if let Some(l) = super::import::lost_note(&r.lost) {
-                    ui::help(ui, l.of(t));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if r.is_ext() {
-                        for kind in ["pages", "widgets"] {
-                            for (n, c) in r.pkg["contributes"][kind].as_array().into_iter().flatten().enumerate() {
-                                let name = model::text(&c["title"], t.lang);
-                                let label = if kind == "pages" { format!("{} {name}", t.tx("Abrir", "Open")) } else { format!("{} {name}", t.tx("Cartão", "Card")) };
-                                if ui::button(ui, &label, true).clicked() {
-                                    self.open = Some((id.clone(), kind, n));
-                                    self.direct = false;
-                                    self.frame = None;
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.set_min_height(46.0);
+                    ui::at_right(ui, |ui| {
+                        bits::dots(ui, t.tx("Mais", "More"), |ui| {
+                            see |= bits::item(ui, "Eye", if r.is_ext() { t.tx("O que ela pode fazer", "What it can do") } else { t.tx("O que ele mudou", "What it changed") });
+                            if r.is_ext() {
+                                for (kind, icon) in [("pages", "AppWindow"), ("widgets", "LayoutGrid")] {
+                                    for (n, c) in r.pkg["contributes"][kind].as_array().into_iter().flatten().enumerate() {
+                                        let name = model::text(&c["title"], t.lang);
+                                        let label = if kind == "pages" { format!("{} {name}", t.tx("Abrir", "Open")) } else { format!("{} {name}", t.tx("Abrir o cartão", "Open the card")) };
+                                        if bits::item(ui, icon, &label) {
+                                            open = Some((id.clone(), if kind == "pages" { "pages" } else { "widgets" }, n));
+                                        }
+                                    }
                                 }
+                                remove |= !busy && bits::item(ui, "Trash2", t.tx("Remover a extensão", "Remove the extension"));
                             }
+                        });
+                        if r.is_ext() {
+                            if ui::act(ui, "AppWindow", t.tx("Abrir", "Open"), true).clicked() {
+                                open = Some((id.clone(), first(&r.pkg), 0));
+                            }
+                        } else {
+                            remove |= ui::act(ui, "Undo2", t.t("hub.uninstall"), !busy).clicked();
                         }
-                    }
-                    if let Some((_, v)) = self.updates.iter().find(|u| u.0 == id)
-                        && ui::button(ui, &format!("{} v{v}", t.t("hub.update")), !busy).clicked()
-                    {
-                        // the preview shows what the new version changes, with the button that updates
-                        self.tab = Tab::Catalog;
-                        self.online_preview(ui, id.clone(), t.lang);
-                    }
-                    if ui::button(ui, t.t("hub.uninstall"), !busy && (sys::elevated() || !l.hub.undo_needs_admin(&r))).clicked() {
-                        self.remove = Some(r.clone());
-                    }
+                        if let Some(v) = &new {
+                            update = ui::act(ui, "Download", &format!("{} v{v}", t.t("hub.update")), !busy).clicked();
+                        }
+                    });
+                    ui::glyph(ui, preview::icon(&r.pkg), ui::here(ui.ctx()).tint, 46.0);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add(egui::Label::new(RichText::new(model::text(&r.pkg["name"], t.lang)).font(theme::semibold(14.5)).color(P.strong)).truncate());
+                            if r.source["dev"].is_string() {
+                                ui::badge(ui, t.t("ext.devBadge"), P.warn);
+                            }
+                            if r.risk > model::Risk::Low {
+                                let (s, c) = preview::risk(t, r.risk);
+                                ui::badge(ui, s, c);
+                            }
+                        });
+                        ui.add(egui::Label::new(RichText::new(format!("{} · v{} · {}", preview::kind(t, &r.pkg), r.pkg["version"].as_str().unwrap_or_default(), bits::moment(&r.at))).size(12.0).color(P.muted)).truncate()).on_hover_text(&id);
+                    });
                 });
-                if !sys::elevated() && l.hub.undo_needs_admin(&r) {
-                    ui::admin_gate(ui, t, "presets");
-                }
+                trouble(ui, t, r);
             }));
+            if see {
+                self.inspect(ui, r.pkg.clone(), t.lang);
+            }
+            if update {
+                // its page shows what the new version changes, with the button that updates
+                self.online_preview(ui, r.pkg.clone(), t.lang);
+            }
+            if remove {
+                self.remove = Some(r.clone());
+            }
+            if let Some(o) = open {
+                self.open_ext(o, false);
+            }
         }
+        self.list.1 = all;
     }
 
-    fn file(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
+    fn create(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
         let lang = t.lang;
-        let mut read = None;
-        ui.horizontal_wrapped(|ui| {
-            if ui::button(ui, t.t("hub.open"), true).clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter("DarkHub", &["json"]).pick_file()
-            {
-                // a file of any size is not read whole just to be refused
-                let big = f.metadata().is_ok_and(|m| m.len() > 3 << 20);
-                read = Some(if big { Err(say!("Pacote maior que 2 MB.", "Package larger than 2 MB.")) } else { std::fs::read_to_string(&f).map_err(Say::from) });
-            }
-            if ui::button(ui, t.t("hub.paste"), true).clicked() {
-                self.paste = Some(String::new());
-            }
-            if ui::button(ui, t.t("hub.exportMine"), true).clicked() {
-                self.export = Some((t.t("hub.myPc").into(), String::new(), None));
+        // a form takes the place of the drop area, so that both fit in a small window
+        let form = self.paste.is_some() || self.export.is_some();
+        if !form && ui::drop_zone(ui, "FileCode", t.t("hub.open"), t.tx("Solte um arquivo .darkhub.json aqui ou clique para escolher", "Drop a .darkhub.json file here or click to choose")).clicked() {
+            self.file.open(ui.ctx(), |d| d.add_filter("DarkHub", &["json"]).pick_file());
+        }
+        ui.add_space(4.0);
+        ui::grid(ui, 300.0, 2, |ui, n| {
+            let tint = ui::here(ui.ctx()).tint;
+            if n == 0 {
+                if ui::tile(ui, "Sliders", tint, t.t("hub.exportMine"), t.tx("Os ajustes que estão ligados neste PC, num arquivo para guardar ou compartilhar", "The tweaks that are on in this PC, in a file to keep or to share"), None).clicked() {
+                    (self.export, self.paste) = (Some((t.t("hub.myPc").into(), String::new(), None)), None);
+                }
+            } else if ui::tile(ui, "Clipboard", tint, t.t("hub.paste"), t.tx("O texto de um pacote, como o que o Claude escreve", "The text of a package, such as what Claude writes"), None).clicked() {
+                (self.paste, self.export) = (Some(String::new()), None);
+                self.focus = 2;
             }
         });
         if let Some(p) = &mut self.paste {
-            ui::help(ui, t.t("hub.pasteHint"));
-            let r = egui::ScrollArea::vertical().id_salt("hub-paste").max_height(220.0).show(ui, |ui| ui.add(TextEdit::multiline(p).code_editor().desired_rows(8).desired_width(f32::INFINITY))).inner;
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, t.t("hub.paste")));
-            let (go, no) = ui.horizontal(|ui| (ui::button(ui, t.t("hub.check"), !p.trim().is_empty()).clicked(), ui::button(ui, t.t("hub.cancel"), true).clicked())).inner;
+            let (mut go, mut no) = (false, false);
+            ui::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui::section(ui, t.t("hub.paste"));
+                ui::help(ui, t.t("hub.pasteHint"));
+                let r = egui::ScrollArea::vertical().id_salt("hub-paste").max_height(220.0).show(ui, |ui| ui.add(TextEdit::multiline(p).code_editor().desired_rows(8).desired_width(f32::INFINITY))).inner;
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, t.t("hub.paste")));
+                if self.focus > 0 {
+                    self.focus -= 1;
+                    if self.focus == 0 { r.request_focus() } else { ui.ctx().request_repaint() }
+                }
+                ui.horizontal(|ui| {
+                    go = ui::go(ui, "Check", t.t("hub.check"), !p.trim().is_empty() && !self.work.running()).clicked();
+                    no = ui::button(ui, t.t("hub.cancel"), true).clicked();
+                });
+            });
             if go {
-                read = Some(Ok(std::mem::take(p)));
-            }
-            if go || no {
+                match model::parse(p) {
+                    Ok(p) => {
+                        self.paste = None;
+                        self.inspect(ui, p, lang);
+                    }
+                    Err(e) => self.msg = Some(Err(e)), // what was pasted stays, to be corrected
+                }
+            } else if no {
                 self.paste = None;
             }
-        }
-        match read.map(|r| r.and_then(|s| model::parse(&s))) {
-            Some(Ok(p)) => self.inspect(ui, p, lang),
-            Some(Err(e)) => self.msg = Some(Err(e)),
-            None => {}
         }
         if let Some(mut e) = self.export.take() {
             let (name, github, text) = &mut e;
             let (mut go, mut close, mut open, mut save) = (false, false, false, false);
+            let busy = self.work.running();
             ui::card(ui, |ui| {
-                ui::section(ui, t.t("hub.exportTitle"));
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui::at_right(ui, |ui| close = ui::icon_button(ui, "X", t.t("hub.close")).clicked());
+                    ui::section(ui, t.t("hub.exportTitle"));
+                });
                 ui::help(ui, t.t("hub.exportHint"));
-                let a = ui.label(t.t("hub.exportName"));
-                ui.add(TextEdit::singleline(name).char_limit(60)).labelled_by(a.id);
-                let a = ui.label(t.t("hub.exportGithub"));
-                ui.add(TextEdit::singleline(github).char_limit(39)).labelled_by(a.id);
-                ui::help(ui, t.tx("Opcional. Só é preciso para publicar no Hub.", "Optional. Only needed to publish on the Hub."));
+                ui::grid(ui, 240.0, 2, |ui, n| {
+                    let (label, v, max) = if n == 0 { (t.t("hub.exportName"), &mut *name, 60) } else { (t.t("hub.exportGithub"), &mut *github, 39) };
+                    let a = ui.label(RichText::new(label).size(12.5).color(P.soft));
+                    ui.add(TextEdit::singleline(v).char_limit(max).desired_width(f32::INFINITY)).labelled_by(a.id);
+                    if n == 1 {
+                        ui::help(ui, t.tx("Opcional. Só é preciso para publicar no Hub.", "Optional. Only needed to publish on the Hub."));
+                    }
+                });
                 if let Some(s) = text {
-                    egui::ScrollArea::vertical().id_salt("hub-export").max_height(220.0).show(ui, |ui| ui.add(TextEdit::multiline(&mut s.as_str()).code_editor().desired_width(f32::INFINITY)));
+                    let r = egui::ScrollArea::vertical().id_salt("hub-export").max_height(220.0).show(ui, |ui| ui.add(TextEdit::multiline(&mut s.as_str()).code_editor().desired_width(f32::INFINITY))).inner;
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, t.t("hub.exportTitle")));
                 }
                 ui.horizontal_wrapped(|ui| {
-                    go = ui::button(ui, t.t("hub.generate"), !self.work.running()).clicked();
                     if let Some(s) = text {
-                        if ui::button(ui, t.t("hub.copy"), true).clicked() {
+                        save = ui::go(ui, "Save", t.t("hub.saveFile"), true).clicked();
+                        if ui::act(ui, "Copy", t.t("hub.copy"), true).clicked() {
                             ui.ctx().copy_text(s.clone());
                         }
-                        save = ui::button(ui, t.t("hub.saveFile"), true).clicked();
                         open = ui::button(ui, t.t("hub.openAsPackage"), true).clicked();
                         if matches!(self.online, Some(Ok(_))) && !github.trim().is_empty() && ui::button(ui, t.t("hub.publish"), true).clicked() {
-                            sys::open_url(&format!("{}/publish", l.hub.server().url));
+                            sys::open_url(&format!("{}/publish", self.known.server.0));
                         }
+                        go = ui::act(ui, "RefreshCw", t.t("hub.generate"), !busy).clicked();
+                    } else {
+                        go = ui::go(ui, "Sliders", t.t("hub.generate"), !busy).clicked();
                     }
-                    close = ui::button(ui, t.t("hub.close"), true).clicked();
+                    if busy {
+                        ui::spinner(ui);
+                    }
                 });
             });
             let pkg = text.as_ref().and_then(|s| model::parse(s).ok());
@@ -612,7 +826,7 @@ impl Page {
             }
             if let Some(p) = pkg {
                 if save {
-                    self.save(&p);
+                    self.keep(ui, &p);
                 } else if open {
                     self.inspect(ui, p, lang);
                 }
@@ -621,140 +835,284 @@ impl Page {
                 self.export = Some(e);
             }
         }
-        ui.collapsing(t.tx("Desenvolver uma extensão", "Develop an extension"), |ui| {
-            ui::help(ui, t.t("ext.devHint"));
-            if ui::button(ui, t.t("ext.devLoad"), !self.work.running()).clicked()
-                && let Some(f) = rfd::FileDialog::new().pick_folder()
-            {
-                let f = f.display().to_string();
-                self.run(ui, move |h| Got::Done(h.dev_load(&f, true).map(|_| say!("Extensão carregada. Ela recarrega sozinha quando um arquivo muda.", "Extension loaded. It reloads by itself when a file changes."))));
-            }
-            let mut stop = None;
-            for (f, e) in lock(&l.hub.dev).iter() {
-                ui.horizontal(|ui| {
-                    ui.label(f);
-                    if ui::button(ui, t.t("ext.devStop"), true).clicked() {
+        ui.add_space(4.0);
+        ui::fold(t.tx("Para quem desenvolve", "For developers")).show(ui, |ui| self.develop(ui, t, l));
+    }
+
+    fn develop(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
+        let busy = self.work.running() || self.folder.running();
+        let pick = ui::setting(ui, "Puzzle", t.t("ext.devLoad"), t.t("ext.devHint"), |ui| ui::act(ui, "FolderOpen", t.tx("Escolher pasta", "Choose a folder"), !busy).clicked());
+        if pick {
+            self.folder.open(ui.ctx(), |d| d.pick_folder());
+        }
+        let mut stop = None;
+        for (f, e) in lock(&l.hub.dev).iter() {
+            ui.horizontal(|ui| {
+                ui::at_right(ui, |ui| {
+                    if ui::small(ui, t.t("ext.devStop")).clicked() {
                         stop = Some(f.clone());
                     }
                 });
-                if let Some(e) = e {
-                    ui.label(RichText::new(e.of(t)).color(P.warn));
-                }
+                ui.add_space(40.0);
+                ui::icon(ui, "FolderOpen", 14.0, P.muted);
+                ui.add(egui::Label::new(RichText::new(f).font(theme::mono(12.0)).color(P.soft)).truncate());
+            });
+            if let Some(e) = e {
+                ui.label(RichText::new(e.of(t)).color(P.warn));
             }
-            if let Some(f) = stop
-                && let Err(e) = l.hub.dev_drop(&f)
-            {
-                self.msg = Some(Err(e));
-            }
+        }
+        if let Some(f) = stop {
+            self.run(ui, move |h| h.dev_drop(&f).map_or_else(|e| Got::Done(Err(e)), |()| Got::None));
+        }
+        ui.add_space(8.0);
+        let mut now = self.server.take().unwrap_or_else(|| if self.known.server.0 == super::catalog::OFFICIAL { String::new() } else { self.known.server.0.clone() });
+        let other = !self.known.server.0.is_empty() && self.known.server.0 != super::catalog::OFFICIAL;
+        let help = if other { t.t(if self.known.server.1 { "hub.customTrusted" } else { "hub.customServer" }) } else { t.t("hub.serverHint") };
+        let save = ui::setting(ui, "Server", t.tx("Servidor do catálogo", "Catalogue server"), help, |ui| {
+            let go = ui::button(ui, t.t("hub.save"), !busy).clicked();
+            let r = ui.add(TextEdit::singleline(&mut now).hint_text("https://").desired_width(220.0));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t.t("hub.serverUrl")));
+            go
         });
+        if save {
+            let url = now.clone();
+            (self.online, self.list.0) = (None, 0);
+            self.run(ui, move |h| {
+                let r = h.set_server(&url).map(|()| say!("Servidor trocado.", "Server changed."));
+                h.change.fetch_add(1, Relaxed); // read again who it is
+                Got::Done(r)
+            });
+        } else if !self.known.server.0.is_empty() {
+            self.server = Some(now);
+        }
     }
 
-    fn ai(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
-        let m = &l.mcp;
+    fn assistants(&mut self, ui: &mut Ui, t: &I18n, l: &Live) {
+        let busy = self.ai.running();
+        if self.mcp.is_none() && !busy {
+            let m = l.mcp.clone();
+            self.ai.start(ui.ctx(), move || read_ai(&m));
+        }
+        let Some(a) = &self.mcp else {
+            ui::skeleton(ui, vec2(ui.available_width(), 74.0));
+            return;
+        };
+        let mut on = a.on;
         ui::card(ui, |ui| {
-            ui::section(ui, t.t("hub.mcp.title"));
-            ui::help(ui, t.t("hub.mcp.hint"));
-            let mut on = lock(&m.on).is_some();
-            if dh_core::ui::check(ui, &mut on, t.t("hub.mcp.enable")).changed() {
-                m.set(on);
-            }
-            ui.label(if on { format!("{} {}", t.t("hub.mcp.running"), m.url()) } else { t.t("hub.mcp.stopped").into() });
-            if let Some(e) = &*lock(&m.error) {
+            ui.set_width(ui.available_width());
+            ui::setting(ui, "Bot", t.t("hub.mcp.enable"), t.t("hub.mcp.hint"), |ui| {
+                ui.add_enabled_ui(!busy, |ui| ui::switch(ui, &mut on, t.t("hub.mcp.enable")));
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(40.0);
+                if a.on {
+                    ui::badge(ui, t.t("hub.mcp.running"), P.ok);
+                    ui.label(RichText::new(&a.url).font(theme::mono(12.0)).color(P.soft));
+                } else {
+                    ui::badge(ui, t.t("hub.mcp.stopped"), P.muted);
+                }
+                ui::tip(ui, t.t("hub.mcp.tools"));
+            });
+            if let Some(e) = &a.error {
                 ui::notice(ui, P.bad, e.of(t));
             }
-            ui::help(ui, t.t("hub.mcp.tools"));
         });
-        ui::card(ui, |ui| {
-            let line = |token: &str| format!("claude mcp add --transport http darkhub {} --header \"Authorization: Bearer {token}\"", m.url());
-            let show = |ui: &mut Ui, s: &str| ui.add(egui::Label::new(RichText::new(s).font(dh_core::theme::mono(12.0)).color(P.soft)).wrap());
-            ui::section(ui, "Claude Code");
-            let shown = if self.token { m.token() } else { "<token>".into() };
-            show(ui, &line(&shown));
-            ui.horizontal_wrapped(|ui| {
-                if ui::button(ui, t.t("hub.copy"), true).clicked() {
-                    ui.ctx().copy_text(line(&m.token()));
-                }
-                if ui::button(ui, t.t(if self.token { "hub.mcp.hideToken" } else { "hub.mcp.showToken" }), true).clicked() {
-                    self.token = !self.token;
-                }
-                if ui::button(ui, t.t("hub.mcp.regen"), true).clicked() {
-                    self.ask_token = true;
-                }
+        if on != a.on {
+            let m = l.mcp.clone();
+            self.ai.start(ui.ctx(), move || {
+                m.set(on);
+                read_ai(&m)
             });
-            ui.add_space(8.0);
-            ui::section(ui, "Claude Desktop");
-            let bridge = sys::bundled("electron/services/DarkHub.Mcp.exe");
-            let c = serde_json::to_string_pretty(&json!({ "mcpServers": { "darkhub": { "command": bridge, "args": ["--config", m.file()] } } })).expect("plain data");
-            show(ui, &c);
-            if ui::button(ui, t.tx("Copiar configuração", "Copy configuration"), true).clicked() {
-                ui.ctx().copy_text(c);
+        }
+        let line = |token: &str| format!("claude mcp add --transport http darkhub {} --header \"Authorization: Bearer {token}\"", a.url);
+        let beside = ui.available_width() >= 850.0;
+        ui::grid(ui, 420.0, 2, |ui, n| ui::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if beside {
+                ui.set_min_height(186.0);
             }
-        });
-    }
-
-    /// Before the old token stops working.
-    fn token_question(&mut self, ui: &Ui, t: &I18n, l: &Live) {
+            let code = |ui: &mut Ui, s: &str| egui::Frame::new().fill(P.bg).corner_radius(9).inner_margin(10).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(RichText::new(s).font(theme::mono(11.5)).color(P.soft)).wrap());
+            });
+            if n == 0 {
+                ui::section(ui, "Claude Code");
+                ui::help(ui, t.tx("Cole este comando no terminal, uma vez.", "Paste this command in the terminal, once."));
+                code(ui, &line(if self.token { &a.token } else { "<token>" }));
+                ui.horizontal_wrapped(|ui| {
+                    if ui::act(ui, "Copy", t.tx("Copiar com o token", "Copy with the token"), true).clicked() {
+                        ui.ctx().copy_text(line(&a.token));
+                    }
+                    let name = t.t(if self.token { "hub.mcp.hideToken" } else { "hub.mcp.showToken" });
+                    if ui::icon_button(ui, if self.token { "EyeOff" } else { "Eye" }, name).clicked() {
+                        self.token = !self.token;
+                    }
+                    if ui::icon_button(ui, "RefreshCw", t.t("hub.mcp.regen")).clicked() {
+                        self.ask_token = true;
+                    }
+                });
+            } else {
+                ui::section(ui, "Claude Desktop");
+                ui::help(ui, t.tx("Vai no arquivo de configuração dele, em Desenvolvedor.", "It goes in its configuration file, under Developer."));
+                code(ui, &a.desktop);
+                if ui::act(ui, "Copy", t.tx("Copiar configuração", "Copy configuration"), true).clicked() {
+                    ui.ctx().copy_text(a.desktop.clone());
+                }
+            }
+        }));
+        // before the old token stops working
         if self.ask_token && let Some(yes) = ui::confirm(ui.ctx(), t, "hub-token", &format!("{}?", t.t("hub.mcp.regen")), t.tx("Os assistentes já conectados param de funcionar até receberem o token novo.", "Assistants that are already connected stop working until they get the new token."), t.t("hub.mcp.regen")) {
             self.ask_token = false;
             if yes {
-                l.mcp.renew();
+                let m = l.mcp.clone();
+                self.ai.start(ui.ctx(), move || {
+                    m.renew();
+                    read_ai(&m)
+                });
             }
         }
     }
 
-    /// An open extension takes the whole page.
+    /// An open extension takes the whole page: one line, and the rest is hers.
     fn extension(&mut self, ui: &mut Ui, cx: &mut Cx, l: &Live) {
-        let t = cx.t;
+        let (t, ctx) = (cx.t, ui.ctx().clone());
         let Some((id, kind, n)) = self.open.clone() else { return };
         let Some(r) = self.list.1.iter().find(|r| r.pkg["id"] == id.as_str()) else {
             self.open = None;
             return;
         };
-        ui::title(ui, &model::text(&r.pkg["name"], t.lang), &model::text(&r.pkg["contributes"][kind][n]["title"], t.lang));
-        let mut back = false;
+        let slot = self.frame.it.clone();
+        let mut slot = slot.borrow_mut();
+        let failed = self.failed.clone().or(slot.as_ref().and_then(|f| f.web.failed()));
+        let waits = failed.is_none() && slot.as_ref().is_none_or(|f| f.web.loading());
+        let (mut back, mut reload, mut say) = (false, false, None);
+        ui.add_space(-12.0);
         ui.horizontal(|ui| {
-            back = !self.direct && ui::button(ui, t.tx("Voltar", "Back"), true).clicked();
-            if ui::button(ui, t.t("ext.reload"), true).clicked() {
-                self.frame = None;
+            ui.set_height(32.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if !self.direct {
+                back = tool(ui, "ArrowLeft", t.tx("Voltar", "Back"), true, &mut say);
+            }
+            ui::icon(ui, preview::icon(&r.pkg), 20.0, ui::here(&ctx).tint);
+            ui.add_space(4.0);
+            ui.label(RichText::new(model::text(&r.pkg["name"], t.lang)).font(theme::semibold(16.0)).color(P.strong));
+            ui.add_space(10.0);
+            reload = tool(ui, "RefreshCw", t.t("ext.reload"), true, &mut say);
+            if tool(ui, "Terminal", t.t("ext.console"), true, &mut say) {
+                self.console = !self.console;
+            }
+            ui.add_space(8.0);
+            if waits {
+                ui::spinner(ui);
+            }
+            let title = model::text(&r.pkg["contributes"][kind][n]["title"], t.lang);
+            let title = if title == model::text(&r.pkg["name"], t.lang) { String::new() } else { title };
+            ui.label(RichText::new(say.map_or(title, String::from)).size(12.5).color(P.muted));
+            if r.source["dev"].is_string() {
+                ui::badge(ui, t.t("ext.devBadge"), P.warn);
             }
         });
-        ui.collapsing(t.t("ext.console"), |ui| {
-            let logs = lock(&l.hub.logs);
-            let all = logs.get(&id).map_or(&[][..], |l| &l[..]);
-            if all.is_empty() {
-                ui::help(ui, t.t("ext.consoleEmpty"));
-            }
-            egui::ScrollArea::vertical().max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
-                for (level, s) in all {
-                    ui.label(RichText::new(s).font(dh_core::theme::mono(12.0)).color(match *level {
-                        "error" => P.bad,
-                        "warn" => P.warn,
-                        _ => P.soft,
-                    }));
+        if self.console {
+            ui::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let logs = lock(&l.hub.logs);
+                let all = logs.get(&id).map_or(&[][..], |l| &l[..]);
+                if all.is_empty() {
+                    ui::help(ui, t.t("ext.consoleEmpty"));
                 }
+                egui::ScrollArea::vertical().max_height(140.0).stick_to_bottom(true).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (level, s) in all {
+                        ui.label(RichText::new(s).font(theme::mono(12.0)).color(match *level {
+                            "error" => P.bad,
+                            "warn" => P.warn,
+                            _ => P.soft,
+                        }));
+                    }
+                });
             });
-        });
-        if back {
-            (self.open, self.frame) = (None, None);
+        }
+        let area = {
+            let (c, top) = (ui.clip_rect(), ui.cursor().top());
+            let full = Rect::from_min_max(pos2(ui.max_rect().left() - 14.0, top), pos2(ui.max_rect().right() + 14.0, (c.bottom() - 12.0).max(top + 300.0)));
+            ui.allocate_exact_size(vec2(ui.available_width(), (full.height() - 34.0).max(0.0)), Sense::hover());
+            full.intersect(Rect::from_min_max(pos2(c.left() + 8.0, top), pos2(c.right() - 8.0, f32::INFINITY)))
+        };
+        if let Some(e) = &failed {
+            let mut u = ui.new_child(egui::UiBuilder::new().id_salt("failed").max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
+            u.add_space((area.height() * 0.5 - 130.0).max(0.0));
+            ui::empty(&mut u, "Puzzle", t.t("ext.loadError"), e, |ui| reload |= ui::go(ui, "RefreshCw", t.t("common.retry"), true).clicked());
+        }
+        if back || reload {
+            drop(slot);
+            if back {
+                self.open = None;
+                self.rest();
+            } else {
+                self.close_frame();
+            }
+            ctx.request_repaint();
             return;
         }
-        let f = self.frame.get_or_insert_with(|| Frame::open(ui.ctx(), &l.hub, &id, kind, n, t.lang));
-        let f = match f {
-            Ok(f) => f,
-            Err(e) => return ui::notice(ui, P.bad, &format!("{}: {e}", t.t("ext.loadError"))),
-        };
+        if slot.is_none() && failed.is_none() {
+            shape(ui, area);
+            if crate::web::window().is_none() {
+                ctx.request_repaint_after(Duration::from_millis(200)); // the window is not on screen yet
+            } else if !std::mem::replace(&mut self.said, true) {
+                ctx.request_repaint();
+            } else {
+                self.framed = self.open.clone();
+                match Frame::open(&ctx, &l.hub, &id, kind, n, t.lang) {
+                    Ok(f) => *slot = Some(f),
+                    Err(e) => self.failed = Some(e),
+                }
+                ctx.request_repaint();
+            }
+            return;
+        }
+        let Some(f) = &mut *slot else { return };
         if f.sensors() {
             *lock(&l.hub.sensors) = ext::readings(&cx.sensors.snapshot());
         }
         f.deliver();
-        if let Some(e) = f.web.failed() {
-            ui::notice(ui, P.bad, &format!("{}: {e}", t.t("ext.loadError")));
+        if failed.is_none() {
+            f.web.place(&ctx, area);
         }
-        let size = vec2(ui.available_width(), (ui.clip_rect().bottom() - ui.cursor().top() - 24.0).max(320.0));
-        let (at, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        f.web.place(ui.ctx(), at);
         f.wishes(cx);
     }
+}
+
+/// What is wrong with something installed, and what removing it would leave.
+fn trouble(ui: &mut Ui, t: &I18n, r: &Record) {
+    if let Some(p) = &r.problem {
+        ui::notice(ui, P.warn, &format!("{} {p}", t.tx("Incompleto; remova para voltar ao que era:", "Incomplete; remove it to go back:")));
+    }
+    if let Some(l) = super::import::lost_note(&r.lost) {
+        ui::help(ui, l.of(t));
+    }
+}
+/// What an extension opens with: its screen, or its card when it only has that.
+fn first(pkg: &Value) -> &'static str {
+    if pkg["contributes"]["pages"][0].is_object() { "pages" } else { "widgets" }
+}
+/// What the conditions of the packages are compared with.
+fn this_pc(ui: &mut Ui, t: &I18n) {
+    let hw = hardware();
+    let laptop = hw.chassis == "laptop";
+    let mut all = vec![t.t(if laptop { "hub.hw.laptop" } else { "hub.hw.desktop" }).to_string(), format!("Windows {}", hw.os_build)];
+    if hw.darkos {
+        all[1] = format!("DarkOS ({})", all[1]);
+    }
+    all.extend(hw.cpu_vendor.map(|v| if v == "intel" { "Intel".to_string() } else { "AMD".into() }));
+    all.extend(hw.gpu_names.first().cloned());
+    all.push(format!("{} GB", hw.ram_gb));
+    if hw.net_wired {
+        all.push(t.tx("internet por cabo", "wired connection").into());
+    }
+    ui.horizontal(|ui| {
+        ui::icon(ui, if laptop { "Laptop" } else { "Monitor" }, 15.0, P.muted);
+        ui.add(egui::Label::new(RichText::new(format!("{} {}", t.tx("Este PC:", "This PC:"), all.join(" · "))).size(12.5).color(P.muted)).truncate()).on_hover_text(t.t("hub.thisPc"));
+    });
 }
 
 /// The form every package id has; anything else in a link is ignored.
@@ -762,35 +1120,11 @@ fn package_id(s: &str) -> bool {
     let part = |p: &str, max: usize| (2..=max).contains(&p.len()) && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     s.split_once('.').is_some_and(|(a, b)| part(a, 39) && part(b, 63))
 }
-/// One package in a list. Clicked?
-fn item(ui: &mut Ui, t: &I18n, p: &Value, note: &str, installed: bool) -> bool {
-    let name = model::text(&p["name"], t.lang);
-    ui::card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.set_min_width(ui.available_width());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui::button(ui, t.tx("Ver", "View"), true);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {name}", t.tx("Ver", "View"))));
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&name).color(P.strong));
-                        ui.label(RichText::new(note).color(P.muted).size(12.5));
-                        if installed {
-                            ui.label(RichText::new(t.t("hub.isInstalled")).color(P.ok).size(12.5));
-                        }
-                    });
-                    ui::help(ui, &model::text(&p["description"], t.lang));
-                });
-                r.clicked()
-            }).inner
-        }).inner
-    })
-}
 
 /// The app is closing: the browsers of the dashboard go before their window.
 impl Drop for Page {
     fn drop(&mut self) {
-        (super::WIDGETS.hidden)();
+        widgets::end();
     }
 }
 impl dh_core::Page for Page {
@@ -798,7 +1132,7 @@ impl dh_core::Page for Page {
         begin(ctx);
     }
     fn hidden(&mut self, _: &mut Cx) {
-        self.frame = None;
+        self.rest();
         if self.direct {
             self.open = None;
         }
@@ -826,8 +1160,8 @@ impl dh_core::Page for Page {
         let t = cx.t;
         begin(ui.ctx());
         let Some(l) = LIVE.get() else {
-            ui::title(ui, t.t("hub.title"), t.t("hub.subtitle"));
-            dh_core::ui::spinner(ui);
+            ui::head(ui, t, |_| {});
+            ui::grid(ui, 300.0, 6, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), 142.0)));
             return;
         };
         if self.own.is_empty() {
@@ -836,49 +1170,76 @@ impl dh_core::Page for Page {
         self.answers(ui, l);
         match self.want.take() {
             Some(Want::Screen(s)) => {
-                self.open = super::widgets::screens(&self.list.1).find(|x| x.0 == s).map(|x| (x.1.to_string(), "pages", x.2));
-                (self.frame, self.direct) = (None, self.open.is_some());
-                if self.open.is_none() {
-                    self.msg = Some(Err(t.t("ext.notInstalled").to_string().into()));
+                let o = widgets::screens(&self.list.1).find(|x| x.0 == s).map(|x| (x.1.to_string(), "pages", x.2));
+                match o {
+                    Some(o) => self.open_ext(o, true),
+                    None => (self.open, self.msg) = (None, Some(Err(t.t("ext.notInstalled").to_string().into()))),
                 }
             }
             // one thing at a time: an installation in progress ends first
             Some(w @ Want::Preview(_)) if self.work.running() => self.want = Some(w),
             Some(Want::Preview(id)) => {
-                (self.open, self.frame, self.view, self.tab) = (None, None, None, Tab::Catalog);
-                self.online_preview(ui, id, t.lang);
+                if self.open.take().is_some() {
+                    self.rest();
+                }
+                (self.view, self.tab) = (None, Tab::Catalog);
+                // one that comes with DarkHub needs no internet
+                match self.own.iter().find(|p| p["id"] == id.as_str()).cloned() {
+                    Some(p) => self.inspect(ui, p, t.lang),
+                    None => self.online_preview(ui, json!({ "id": id, "name": id }), t.lang),
+                }
             }
             None => {}
         }
         if self.open.is_some() {
             return self.extension(ui, cx, l);
         }
-        ui::title(ui, t.t("hub.title"), t.t("hub.subtitle"));
-        ui::tabs(ui, &mut self.tab, &[(Tab::Catalog, t.t("hub.tab.catalog")), (Tab::Installed, t.t("hub.tab.installed")), (Tab::File, t.t("hub.tab.file")), (Tab::Ai, t.t("hub.tab.ai"))]);
-        ui.add_space(6.0);
-        match &self.msg {
-            Some(Ok(m)) => ui::notice(ui, P.ok, m.of(t)),
-            Some(Err(m)) => ui::notice(ui, P.bad, m.of(t)),
-            None => {}
+        if self.view.is_some() || self.opening.is_some() {
+            self.package(ui, t);
+        } else {
+            ui::head(ui, t, |ui| {
+                if self.tab == Tab::Catalog {
+                    let r = ui::search(ui, &mut self.q, t.t("hub.searchLabel"), 220.0);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.due = Some(0.0);
+                    } else if r.changed() && matches!(self.online, Some(Ok(_))) {
+                        self.due = Some(ui.input(|i| i.time) + 0.5);
+                    }
+                }
+            });
+            bits::said(ui, t, &mut self.msg);
+            let have = match self.list.1.len() {
+                0 => t.t("hub.tab.installed").to_string(),
+                n => format!("{} ({n})", t.t("hub.tab.installed")),
+            };
+            let was = self.tab;
+            let mut tab = was;
+            ui::side(ui, &mut tab, &[(Tab::Catalog, "LayoutGrid", t.t("hub.tab.catalog")), (Tab::Installed, "Package", &have), (Tab::File, "Upload", t.tx("Criar e importar", "Create and import")), (Tab::Ai, "Bot", t.t("hub.tab.ai"))], |ui, tab| match tab {
+                Tab::Catalog => self.catalog(ui, t),
+                Tab::Installed => self.installed(ui, t, l),
+                Tab::File => self.create(ui, t, l),
+                Tab::Ai => self.assistants(ui, t, l),
+            });
+            // a button inside may have changed it too
+            if tab != was {
+                self.tab = tab;
+            }
+            if let Some(f) = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))) && !self.work.running() {
+                self.read(ui, f, t.lang);
+            }
         }
-        if self.work.running() && self.view.is_none() {
-            ui.horizontal(|ui| (dh_core::ui::spinner(ui), ui.label(t.t("hub.reading"))));
-        }
-        if matches!(self.tab, Tab::Catalog | Tab::File) {
-            self.package(ui, t, l);
-        }
-        match self.tab {
-            Tab::Catalog => self.catalog(ui, t, l),
-            Tab::Installed => self.installed(ui, t, l),
-            Tab::File => self.file(ui, t, l),
-            Tab::Ai => self.ai(ui, t, l),
-        }
-        self.token_question(ui, t, l);
         if let Some(r) = &self.remove {
             let name = model::text(&r.pkg["name"], t.lang);
-            let text = if r.is_ext() { t.tx("A extensão e os dados que ela guardou são apagados. Isso não tem volta.", "The extension and the data it kept are deleted. There is no way back.").to_string() } else { format!("{} {}", r.undo.len(), t.tx("mudanças voltam ao valor de antes do pacote.", "changes go back to the value before the package.")) };
+            let text = if r.is_ext() { t.tx("A extensão e os dados que ela guardou são apagados. Isso não tem volta.", "The extension and the data it kept are deleted. There is no way back.").to_string() } else {
+                match r.undo.len() {
+                    0 if !r.lost.is_empty() => t.tx("O pacote sai da lista, sem mudar nada no Windows.", "The package leaves the list, and nothing changes in Windows.").into(),
+                    0 => t.tx("Nada precisa voltar: o pacote só sai da lista.", "Nothing has to go back: the package only leaves the list.").into(),
+                    1 => t.tx("1 mudança volta ao valor de antes do pacote.", "1 change goes back to the value before the package.").into(),
+                    n => format!("{n} {}", t.tx("mudanças voltam ao valor de antes do pacote.", "changes go back to the value before the package.")),
+                }
+            };
             let text = super::import::lost_note(&r.lost).map_or(text.clone(), |l| format!("{text}\n{}", l.of(t)));
-            if let Some(yes) = ui::confirm(ui.ctx(), t, "hub-remove", &format!("{} {name}?", t.tx("Remover", "Remove")), &text, t.t("hub.uninstall")) {
+            if let Some(yes) = ui::confirm(ui.ctx(), t, "hub-remove", &format!("{} {name}?", t.tx("Remover", "Remove")), &text, if r.is_ext() { t.tx("Remover", "Remove") } else { t.t("hub.uninstall") }) {
                 let id = r.pkg["id"].as_str().unwrap_or_default().to_string();
                 self.remove = None;
                 if yes {
@@ -888,7 +1249,6 @@ impl dh_core::Page for Page {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

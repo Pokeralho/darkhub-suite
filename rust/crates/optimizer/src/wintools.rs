@@ -57,10 +57,15 @@ pub fn set_feature(id: &str, on: bool) -> Result<bool, String> {
 
 pub fn open_panel(id: &str) -> Result<(), String> {
     let (_, exe, args) = catalog().panels.iter().find(|p| p.0 == id).ok_or("unknown panel")?;
-    std::process::Command::new(win::system32(exe)).args(args).spawn().map(drop).map_err(|e| e.to_string())
+    // in its own folder: a panel left open in the one of DarkHub would stop an update
+    std::process::Command::new(win::system32(exe)).args(args).current_dir(win::system32("")).spawn().map(drop).map_err(|e| e.to_string())
 }
 
-/// Id, script, limit in seconds. A `DH|` line carries the result.
+/// `$w`: winget itself. The shortcut in the folder of the person, or one from PATH, must not run with the rights of DarkHub: any
+/// program could have put another one there. Under Program Files only Windows writes.
+const WINGET: &str = r#"$w=@(Get-AppxPackage Microsoft.DesktopAppInstaller|Where-Object InstallLocation|Sort-Object {[version]$_.Version}|ForEach-Object{Join-Path $_.InstallLocation 'winget.exe'}|Where-Object{$_.StartsWith("$env:ProgramFiles\WindowsApps\",'OrdinalIgnoreCase') -and (Test-Path -LiteralPath $_)})|Select-Object -Last 1"#;
+
+/// Id, script, limit in seconds. A `DH|` line carries the result, and `<winget>` stands for the above.
 const ACTIONS: [(&str, &str, u64); 6] = [
     ("resetWindowsUpdate", r#"foreach($s in 'wuauserv','bits','cryptsvc','msiserver','usosvc'){Stop-Service $s -Force -ErrorAction SilentlyContinue}
 foreach($d in "$env:SystemRoot\SoftwareDistribution","$env:SystemRoot\System32\catroot2"){
@@ -74,11 +79,11 @@ Start-Sleep 2
 if((Get-Service wuauserv).Status -ne 'Running'){Start-Service wuauserv}
 if((Get-Service wuauserv).Status -ne 'Running'){throw 'wuauserv did not start'}"#, 300),
     ("repairWinget", r"Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe
-$w=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
-if(-not (Test-Path -LiteralPath $w)){throw 'winget.exe is still missing'}
+<winget>
+if(-not $w){throw 'winget.exe is still missing'}
 $v=& $w --version;if($LASTEXITCODE -ne 0){throw 'winget does not answer'};'DH|'+$v", 300),
     ("cleanupComponentStore", r"$d=$env:SystemDrive.TrimEnd(':');$b=(Get-PSDrive $d).Free
-$o=& dism.exe /Online /Cleanup-Image /StartComponentCleanup /NoRestart;if($LASTEXITCODE -notin 0,3010){throw ('DISM '+$LASTEXITCODE+': '+(@($o | Where-Object {$_}) | Select-Object -Last 1))}
+$o=& (Join-Path $env:SystemRoot 'System32\dism.exe') /Online /Cleanup-Image /StartComponentCleanup /NoRestart;if($LASTEXITCODE -notin 0,3010){throw ('DISM '+$LASTEXITCODE+': '+(@($o | Where-Object {$_}) | Select-Object -Last 1))}
 'DH|'+[math]::Max(0,(Get-PSDrive $d).Free-$b)", 3600),
     ("removeEdge", r#"$app="${env:ProgramFiles(x86)}\Microsoft\Edge\Application"
 $setup=@(Resolve-Path "$app\*\Installer\setup.exe" -ErrorAction SilentlyContinue)|Select-Object -Last 1
@@ -90,8 +95,9 @@ if($made){New-Item -ItemType File -Path $stub -Force|Out-Null}
 try{Start-Process $setup.Path -ArgumentList '--uninstall --system-level --force-uninstall' -Wait}
 finally{if($made){Remove-Item -LiteralPath $stub -Force -ErrorAction SilentlyContinue}}
 if(Test-Path -LiteralPath "$app\msedge.exe"){throw 'msedge.exe is still there'}"#, 600),
-    ("installEdge", r#"$w=Get-Command winget.exe -ErrorAction SilentlyContinue;if(-not $w){throw 'winget not found'}
-& $w.Source install --id Microsoft.Edge -e --silent --scope machine --accept-package-agreements --accept-source-agreements|Out-Null
+    ("installEdge", r#"<winget>
+if(-not $w){throw 'winget not found'}
+& $w install --id Microsoft.Edge -e --silent --scope machine --accept-package-agreements --accept-source-agreements|Out-Null
 if(-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")){throw 'msedge.exe did not appear'}"#, 900),
     ("decryptSystemDrive", r"$v=Get-BitLockerVolume -MountPoint $env:SystemDrive
 if($v.VolumeStatus -ne 'FullyDecrypted'){Disable-BitLocker -MountPoint $env:SystemDrive|Out-Null;$v=Get-BitLockerVolume -MountPoint $env:SystemDrive}
@@ -111,12 +117,13 @@ pub fn run(e: &Engine, id: &str) -> Result<String, String> {
             let on = Setting::Reg { key: PASSWORDLESS.into(), name: "DevicePasswordLessBuildVersion".into() };
             e.apply_as(AUTOLOGON, vec![Want { on, to: Val::Reg { kind: 4, data: vec![0; 4] }, usual: None }])?;
         }
-        return std::process::Command::new(win::system32("netplwiz.exe")).spawn().map(|_| String::new()).map_err(|e| e.to_string());
+        return std::process::Command::new(win::system32("netplwiz.exe")).current_dir(win::system32("")).spawn().map(|_| String::new()).map_err(|e| e.to_string());
     }
     let (_, script, limit) = ACTIONS.iter().find(|a| a.0 == id).ok_or("unknown action")?;
+    let script = script.replace("<winget>", WINGET);
     let out = proc::ps(&format!("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n{script}"), Duration::from_secs(*limit)).inspect_err(|_| {
         if id == "repairWinget" {
-            dh_core::sys::open_url("ms-windows-store://pdp/?productid=9NBLGGH4NNS1");
+            dh_core::sys::open_address("ms-windows-store://pdp/?productid=9NBLGGH4NNS1");
         }
     })?;
     Ok(out.lines().filter_map(|l| l.trim().strip_prefix("DH|")).next_back().unwrap_or_default().into())
@@ -263,6 +270,7 @@ mod tests {
             assert_ne!(t.t(&k), k);
             assert!(*id == "autologon" || ACTIONS.iter().any(|a| a.0 == *id));
         }
+        assert!(ACTIONS.iter().all(|a| !a.1.contains("winget.exe'") && !a.1.contains("Get-Command")), "winget only by its real place");
         assert!(catalog().panels.iter().all(|p| t.t(&format!("wintools.panel.{}", p.0)) != format!("wintools.panel.{}", p.0) && win::system32(&p.1).is_file()));
     }
 
@@ -272,6 +280,9 @@ mod tests {
         let f = features().unwrap();
         println!("{f:?}");
         assert!(f.values().any(|s| *s != Feature::Missing));
+        let w = proc::ps(&format!("$ErrorActionPreference='Stop';{WINGET};$w"), Duration::from_secs(60)).unwrap();
+        println!("{w}");
+        assert!(w.is_empty() || w.to_lowercase().contains(r"\windowsapps\microsoft.desktopappinstaller_") && w.ends_with("winget.exe") && !w.to_lowercase().contains("appdata"), "{w}");
         println!("{:?}", diagnose_update().unwrap());
     }
 }

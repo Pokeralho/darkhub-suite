@@ -9,7 +9,8 @@ type R<T> = Result<T, String>;
 
 pub const AUDIO: &[&str] = &["mp3", "wav", "flac", "aac", "m4a", "ogg", "oga", "opus", "wma", "aiff", "aif", "ac3", "eac3", "dts", "amr", "ape", "wv", "mka"];
 pub const VIDEO: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "wmv", "flv", "ts", "m2ts", "mts", "m4v", "mpg", "mpeg", "vob", "3gp", "ogv", "asf", "f4v", "rm", "rmvb", "divx"];
-pub const VIDEO_OUT: &[&str] = &["mp4", "mkv", "webm", "mov", "m4v", "ts", "avi", "wmv", "flv", "gif", "mp3"];
+/// "discord" is an MP4 that is not larger than `Options::limit`.
+pub const VIDEO_OUT: &[&str] = &["discord", "mp4", "mkv", "webm", "mov", "m4v", "ts", "avi", "wmv", "flv", "gif", "mp3"];
 pub const AUDIO_OUT: &[&str] = &["mp3", "flac", "wav", "m4a", "aac", "opus", "ogg", "wma", "aiff", "ac3", "alac"];
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -29,10 +30,12 @@ pub struct Options {
     pub bitrate: u32,
     pub gif_fps: u32,
     pub gif_width: u32,
+    /// Megabytes that a "discord" video may have.
+    pub limit: f64,
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { codec: "auto".into(), preset: "balanced".into(), height: 0, fps: 0, encoder: "auto".into(), copy: true, gentle: true, bitrate: 320, gif_fps: 15, gif_width: 480 }
+        Self { codec: "auto".into(), preset: "balanced".into(), height: 0, fps: 0, encoder: "auto".into(), copy: true, gentle: true, bitrate: 320, gif_fps: 15, gif_width: 480, limit: 10.0 }
     }
 }
 
@@ -73,6 +76,7 @@ pub struct Video {
     index: u32,
     codec: String,
     pix: String,
+    width: u32,
     height: u32,
     /// A side with an odd number of pixels, which most encoders refuse.
     odd: bool,
@@ -92,6 +96,9 @@ pub struct Probe {
 impl Probe {
     fn video(&self) -> Option<&Video> {
         self.videos.iter().find(|v| !v.cover)
+    }
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.video().map(|v| (v.width, v.height)).filter(|s| s.0 > 0)
     }
 }
 /// The stream list that `ffmpeg -i` prints.
@@ -113,7 +120,7 @@ pub fn parse(text: &str) -> Probe {
             "Video" => {
                 let size = get(&size);
                 let (w, h) = size.split_once('x').map_or((0, 0), |(w, h)| (w.parse().unwrap_or(0), h.parse().unwrap_or(0)));
-                p.videos.push(Video { index, codec, pix: get(&pix), height: h, odd: (w | h) & 1 == 1, fps: get(&fps).parse().unwrap_or(0.0), cover: rest.contains("(attached pic)"), hdr: rest.contains("smpte2084") || rest.contains("arib-std-b67") });
+                p.videos.push(Video { index, codec, pix: get(&pix), width: w, height: h, odd: (w | h) & 1 == 1, fps: get(&fps).parse().unwrap_or(0.0), cover: rest.contains("(attached pic)"), hdr: rest.contains("smpte2084") || rest.contains("arib-std-b67") });
             }
             "Audio" => p.audio.push((index, codec)),
             "Subtitle" => p.subs.push((index, codec)),
@@ -201,6 +208,52 @@ fn sound(codec: &str, kbps: u32) -> Vec<String> {
     vec![enc.into(), "-b:a".into(), format!("{}k", kbps.min(max))]
 }
 
+/// What fits in `bytes`: kbit/s of picture and of sound, how much of each side stays, and frames per second. `None`: too long for them.
+fn budget(v: &Video, seconds: f64, sound: bool, bytes: f64) -> Option<(f64, f64, f64, f64)> {
+    let all = bytes * 0.96 * 8.0 / 1000.0 / seconds;
+    let ear = match all { _ if !sound => 0.0, 700.0.. => 128.0, 350.0.. => 96.0, _ => 64.0 };
+    let eye = (all - ear).min(9000.0);
+    if seconds <= 0.0 || eye < 120.0 {
+        return None;
+    }
+    // sixty frames take almost twice the bits of thirty, and with less than this for each pixel the picture falls to squares
+    let fps = if v.fps > 31.0 && eye < 3000.0 { 30.0 } else { v.fps.max(1.0) };
+    let side = (eye * 1000.0 / fps / 0.04 / (f64::from(v.width) * f64::from(v.height)).max(1.0)).sqrt();
+    Some((eye, ear, side.min(1.0), fps))
+}
+/// H.264 and AAC, which every chat plays by itself, of at most `o.limit`. Without the place and the names a phone writes in its videos.
+fn small(file: &Path, p: &Probe, o: &Options, threads: usize) -> R<Plan> {
+    let (v, sound) = (p.video().ok_or("no-video")?, p.audio.first());
+    let bytes = o.limit * 1e6;
+    let mut a = vec!["-i".to_string(), file.display().to_string(), "-map".into(), format!("0:{}", v.index)];
+    a.extend(sound.iter().flat_map(|s| ["-map".to_string(), format!("0:{}", s.0)]));
+    let ready = v.codec == "h264" && v.pix.starts_with("yuv420p") && sound.is_none_or(|s| s.1 == "aac") && file.metadata().is_ok_and(|m| m.len() as f64 <= bytes);
+    if ready && o.copy {
+        a.extend(strings(["-c", "copy"]));
+    } else {
+        let (eye, ear, side, fps) = budget(v, p.seconds, sound.is_some(), bytes).ok_or("too-long")?;
+        let mut f = vec![];
+        if fps < v.fps {
+            f.push(format!("fps={fps}"));
+        }
+        // of the frame as it comes, already turned: a phone video lies on its side in the file
+        f.push(format!("scale=trunc(iw*{side:.4}/2)*2:trunc(ih*{side:.4}/2)*2:flags=lanczos"));
+        if v.hdr {
+            f.push("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv".into());
+        }
+        let speed = match o.preset.as_str() { "fast" => "veryfast", "high" => "slow", _ => "medium" };
+        a.extend(["-vf", &f.join(","), "-c:v", "libx264", "-preset", speed, "-b:v", &format!("{eye:.0}k"), "-maxrate", &format!("{:.0}k", eye * 1.5), "-bufsize", &format!("{:.0}k", eye * 2.0), "-pix_fmt", "yuv420p"].map(String::from));
+        if threads > 0 {
+            a.extend(["-threads".into(), threads.to_string()]);
+        }
+        if sound.is_some() {
+            a.extend(["-c:a", "aac", "-ac", "2", "-b:a", &format!("{ear:.0}k")].map(String::from));
+        }
+    }
+    a.extend(strings(["-movflags", "+faststart", "-map_metadata", "-1", "-map_chapters", "-1"]));
+    Ok(Plan { ext: "mp4".into(), lost: false, attempts: vec![Attempt { how: if ready && o.copy { "copy" } else { "libx264" }.into(), gpu: false, args: a }] })
+}
+
 /// Everything before the output file. `hw`: the encoders that work.
 pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Plan> {
     let threads = if o.gentle { (std::thread::available_parallelism().map_or(2, |n| n.get()) * 3 / 4).max(2) } else { 0 };
@@ -254,6 +307,9 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
         return one(if copy { "copy" } else { "" }, a, if to == "alac" { "m4a" } else { to });
     }
 
+    if to == "discord" {
+        return small(file, p, o, threads);
+    }
     let v = p.video().ok_or("no-video")?;
     if to == "gif" {
         // never wider than the video, nor with more frames than it has
@@ -374,11 +430,48 @@ fn progress(text: &str) -> Option<(f64, f64)> {
 }
 
 pub fn probe(file: &Path, cancel: &AtomicBool) -> R<Probe> {
-    let mut c = dh_core::proc::hidden(tool::ffmpeg().ok_or("ffmpeg?")?);
+    let mut c = tool::gentle(&tool::ffmpeg().ok_or("ffmpeg?")?);
     c.args(["-hide_banner", "-nostdin", "-i"]).arg(file);
     let o = tool::run(c, vec![], Duration::from_secs(60), cancel)?;
     let p = parse(&o.stderr);
     if p.videos.is_empty() && p.audio.is_empty() { Err(tool::last_lines(&o.stderr, 1)) } else { Ok(p) }
+}
+/// What a list shows of a file: how long it is and a picture of at most `side` points, a frame or the cover of a song.
+pub fn look(file: &Path, side: u32, cancel: &AtomicBool) -> R<(Probe, Option<image::DynamicImage>)> {
+    let ff = tool::ffmpeg().ok_or("ffmpeg?")?;
+    let (mut p, mut picture) = (Probe::default(), None);
+    // two seconds in, because many videos start black; covers and very short ones have only the beginning
+    for at in ["2", "0"] {
+        let mut c = tool::gentle(&ff);
+        c.args(["-hide_banner", "-nostdin", "-ss", at, "-i"]).arg(file);
+        c.args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf", &format!("scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease"), "-c:v", "png", "-f", "image2pipe", "-"]);
+        let o = tool::run(c, vec![], Duration::from_secs(60), cancel)?;
+        p = parse(&o.stderr);
+        if p.videos.is_empty() && p.audio.is_empty() {
+            return Err(tool::last_lines(&o.stderr, 1));
+        }
+        picture = image::load_from_memory(&o.stdout).ok();
+        if picture.is_some() || p.videos.is_empty() {
+            break;
+        }
+    }
+    Ok((p, picture))
+}
+/// One file, whole, into `dir`: what was made, how, and whether subtitles stayed out.
+pub fn convert(file: &Path, to: &str, o: &Options, hw: &[&str], dir: &Path, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<(std::path::PathBuf, Attempt, bool)> {
+    let p = probe(file, cancel)?;
+    let mut now = o.clone();
+    loop {
+        let plan = plan(file, &p, to, &now, hw)?;
+        let out = dir.join(format!("out.{}", plan.ext));
+        let how = run(&plan, p.seconds, &out, o.gentle, cancel, &mut tell)?;
+        let part = out.metadata().map_or(0.0, |m| m.len() as f64) / (o.limit * 1e6);
+        if to != "discord" || part <= 1.0 {
+            return Ok((out, how, plan.lost));
+        }
+        // the encoder missed: again with less, until it fits or is too little for a picture
+        now.limit *= 0.95 / part;
+    }
 }
 
 /// Runs the attempts until one works. `tell(how, on the GPU, fraction, speed)`.
@@ -386,7 +479,7 @@ pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicB
     let ff = tool::ffmpeg().ok_or("ffmpeg?")?;
     let mut why = String::new();
     for a in &plan.attempts {
-        let mut c = if gentle { tool::gentle(&ff) } else { dh_core::proc::hidden(&ff) };
+        let mut c = if gentle { tool::gentle(&ff) } else { dh_core::proc::for_user(&ff) };
         c.args(["-hide_banner", "-nostdin", "-y"]).args(&a.args).args(["-progress", "pipe:1", "-nostats", "-loglevel", "error"]).arg(out);
         let live = Live::default();
         let stop = AtomicBool::new(false);
@@ -450,20 +543,64 @@ mod tests {
         assert!(say(&plan(f, &p, "alac", &o, &[]).unwrap())[0].contains("0:5 -c:v copy -disposition:v:0 attached_pic"));
         assert!(plan(f, &p, "avi", &o, &[]).unwrap().lost, "the screen says that the subtitles stayed out");
         assert_eq!(plan(f, &Probe::default(), "mp4", &o, &[]).unwrap_err(), "no-video");
+        // 10 MB for a minute and a half: thirty frames of a smaller picture, with the colours of a common screen
+        let s = say(&plan(f, &p, "discord", &o, &nv).unwrap());
+        assert!(s.len() == 1 && s[0].contains("fps=30,scale=trunc(iw*0.26") && s[0].contains("tonemap=hable") && s[0].contains("-b:v 721k") && s[0].contains("-b:a 128k -movflags +faststart -map_metadata -1"), "{s:?}");
+        assert_eq!(plan(f, &Probe { seconds: 4000.0, ..parse(TEXT) }, "discord", &o, &nv).unwrap_err(), "too-long");
+        // a short clip of a game stays as smooth and as large as it is
+        let game = Video { width: 1920, height: 1080, fps: 60.0, ..Default::default() };
+        assert_eq!(budget(&game, 10.0, true, 1e7).map(|b| (b.2, b.3)), Some((1.0, 60.0)));
+        assert!(budget(&game, 0.0, true, 1e7).is_none());
         assert_eq!(progress("out_time_us=1\nspeed=1x\nprogress=continue\nout_time_us=2500000\nspeed=3.5x\nprogress=end\n"), Some((2.5, 3.5)));
         assert_eq!(progress("out_time_us=N/A\n"), None);
+    }
+    fn make(dir: &Path, a: &[&str]) {
+        let mut c = tool::gentle(&tool::ffmpeg().unwrap());
+        c.current_dir(dir).args(["-y", "-loglevel", "error"]).args(a);
+        let o = tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap();
+        assert!(o.ok(), "{}", o.why());
+    }
+    /// Noise does not compress: the first try is too large, and the next one is not.
+    #[test]
+    fn a_video_for_a_chat_never_passes_the_limit() {
+        let no = AtomicBool::new(false);
+        let t = tool::Temp::new().unwrap();
+        make(&t.0, &["-f", "lavfi", "-i", "nullsrc=s=640x360:r=60:d=4,geq=random(1)*255:128:128", "-f", "lavfi", "-i", "sine=d=4", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-metadata", "location=-23.5-046.6/", "clip.mp4"]);
+        let f = t.0.join("clip.mp4");
+        assert!(f.metadata().unwrap().len() > 2_000_000);
+        let o = Options { limit: 0.4, preset: "fast".into(), ..Default::default() };
+        let seen = std::sync::Mutex::new(vec![]);
+        let (out, how, _) = convert(&f, "discord", &o, &[], &t.0, &no, |_, part, _| seen.lock().unwrap().extend(part)).unwrap();
+        let p = probe(&out, &no).unwrap();
+        println!("{} bytes, {:?}", out.metadata().unwrap().len(), p.size());
+        assert!(out.metadata().unwrap().len() <= 400_000 && how.how == "libx264");
+        assert!(p.video().unwrap().codec == "h264" && p.audio[0].1 == "aac" && (p.seconds - 4.0).abs() < 0.3 && p.size().unwrap().0 <= 640);
+        assert!(seen.into_inner().unwrap().iter().all(|p| (0.0..1.0).contains(p)));
+        // one that already fits is only copied, without the place where it was taken
+        std::fs::copy(&out, t.0.join("small.mp4")).unwrap();
+        assert_eq!(convert(&t.0.join("small.mp4"), "discord", &o, &[], &t.0, &no, |_, _, _| {}).unwrap().1.how, "copy");
+        // what the list shows, also of a song with a cover and of a video shorter than the place of the picture
+        let (p, i) = look(&f, 200, &no).unwrap();
+        assert_eq!((p.size(), i.map(|i| (i.width(), i.height()))), (Some((640, 360)), Some((200, 113))));
+        make(&t.0, &["-f", "lavfi", "-i", "sine=d=1", "a.wav"]);
+        make(&t.0, &["-f", "lavfi", "-i", "testsrc=s=64x64:d=0.1", "-frames:v", "1", "a.jpg"]);
+        make(&t.0, &["-i", "a.wav", "-i", "a.jpg", "-map", "0", "-map", "1", "-c:v", "copy", "-disposition:v", "attached_pic", "song.flac"]);
+        for (name, there) in [("song.flac", true), ("a.wav", false)] {
+            let (p, i) = look(&t.0.join(name), 200, &no).unwrap();
+            assert!((p.seconds - 1.0).abs() < 0.1 && p.size().is_none() && i.is_some() == there, "{name}");
+        }
+        assert!(look(&t.0.join("nope.mp4"), 200, &no).is_err());
+        // cancelled in the middle
+        let stop = AtomicBool::new(false);
+        let e = convert(&f, "webm", &Options { copy: false, encoder: "cpu".into(), preset: "high".into(), ..Default::default() }, &[], &t.0, &stop, |_, _, _| stop.store(true, Relaxed)).unwrap_err();
+        assert_eq!(e, "cancelled");
     }
     /// Every output format, with the real ffmpeg, from a small video with sound, subtitles and a cover.
     #[test]
     fn every_format_works() {
         let no = AtomicBool::new(false);
         let t = tool::Temp::new().unwrap();
-        let ff = |a: &[&str]| {
-            let mut c = dh_core::proc::hidden(tool::ffmpeg().unwrap());
-            c.current_dir(&t.0).args(["-y", "-loglevel", "error"]).args(a);
-            let o = tool::run(c, vec![], Duration::from_secs(60), &no).unwrap();
-            assert!(o.ok(), "{}", o.why());
-        };
+        let ff = |a: &[&str]| make(&t.0, a);
         std::fs::write(t.0.join("s.srt"), "1\n00:00:00,100 --> 00:00:00,800\nOlá\n").unwrap();
         ff(&["-f", "lavfi", "-i", "testsrc=s=320x240:r=30:d=1", "-f", "lavfi", "-i", "sine=d=1", "-i", "s.srt", "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", "-metadata", "title=Olá", "in.mkv"]);
         ff(&["-f", "lavfi", "-i", "sine=d=1", "a.wav"]);

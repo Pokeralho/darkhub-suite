@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 dh_core.workspace = true
+dh_optimizer.workspace = true
 darkhub_disk_rescue = { path = "../../../native_disk" }
 eframe.workspace = true
 serde.workspace = true

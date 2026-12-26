@@ -38,18 +38,27 @@ pub struct Palette {
     pub ok: Color32,
     pub warn: Color32,
     pub bad: Color32,
+    /// The eye that wakes up: only the iris of an icon under attention and the big eye of the home page.
+    pub iris: Color32,
+    /// Hues that only say what something is, never how it is: the sections of the menu and the parts of the PC.
+    pub rose: Color32,
+    pub peach: Color32,
+    pub lime: Color32,
+    pub teal: Color32,
+    pub sky: Color32,
+    pub violet: Color32,
 }
 
 pub static P: LazyLock<Palette> = LazyLock::new(|| Palette {
     bg: oklch(0.128, 0.003, 80.0),
     panel: oklch(0.158, 0.004, 80.0),
-    card: oklch(0.180, 0.004, 80.0),
-    raised: oklch(0.225, 0.005, 80.0),
-    line: oklch(0.250, 0.005, 80.0),
-    line_strong: oklch(0.34, 0.005, 80.0),
+    card: oklch(0.195, 0.004, 80.0),
+    raised: oklch(0.245, 0.005, 80.0),
+    line: oklch(0.285, 0.005, 80.0),
+    line_strong: oklch(0.37, 0.005, 80.0),
     faint: oklch(0.47, 0.005, 80.0),
-    muted: oklch(0.605, 0.006, 80.0),
-    soft: oklch(0.67, 0.005, 80.0),
+    muted: oklch(0.63, 0.006, 80.0),
+    soft: oklch(0.70, 0.005, 80.0),
     text: oklch(0.885, 0.003, 80.0),
     strong: oklch(0.975, 0.002, 80.0),
     corona: oklch(0.925, 0.029, 88.0),
@@ -58,7 +67,24 @@ pub static P: LazyLock<Palette> = LazyLock::new(|| Palette {
     ok: oklch(0.79, 0.15, 153.0),
     warn: oklch(0.83, 0.15, 80.0),
     bad: oklch(0.71, 0.17, 22.0),
+    iris: oklch(0.60, 0.225, 22.0),
+    rose: oklch(0.79, 0.095, 0.0),
+    peach: oklch(0.81, 0.090, 55.0),
+    lime: oklch(0.83, 0.095, 122.0),
+    teal: oklch(0.81, 0.085, 185.0),
+    sky: oklch(0.79, 0.090, 240.0),
+    violet: oklch(0.77, 0.100, 298.0),
 });
+/// One hue per part of the PC, the same on every page.
+pub mod part {
+    use super::{Color32, P};
+    pub fn cpu() -> Color32 { P.sky }
+    pub fn gpu() -> Color32 { P.violet }
+    pub fn ram() -> Color32 { P.peach }
+    pub fn disk() -> Color32 { P.teal }
+    pub fn net() -> Color32 { P.lime }
+    pub fn heat() -> Color32 { P.rose }
+}
 
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
@@ -73,16 +99,25 @@ pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
 
-pub fn install(ctx: &egui::Context) {
+/// Read once: every window drawn over a game has a context of its own.
+fn fonts() -> FontDefinitions {
     let mut f = FontDefinitions::default();
-    let mut add = |name: &str, bytes: &'static [u8]| {
-        f.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    // A number that changes must not push what is beside it. Red Hat has digits of equal width right after its usual ones,
+    // and egui does not turn features of a font on: the character map points at them, and the 9 gets the width of the others.
+    let mut add = |name: &str, bytes: &'static [u8], even: &[(usize, u16, u16)]| {
+        let mut b = bytes.to_vec();
+        for (at, was, now) in even {
+            let here = &mut b[*at..at + 2];
+            assert_eq!(here, was.to_be_bytes(), "{name} is another version of the font");
+            here.copy_from_slice(&now.to_be_bytes());
+        }
+        f.font_data.insert(name.into(), Arc::new(FontData::from_owned(b)));
     };
-    add("text", include_bytes!("../assets/fonts/RedHatText-400.ttf"));
-    add("text-500", include_bytes!("../assets/fonts/RedHatText-500.ttf"));
-    add("text-600", include_bytes!("../assets/fonts/RedHatText-600.ttf"));
-    add("display-600", include_bytes!("../assets/fonts/RedHatDisplay-600.ttf"));
-    add("mono", include_bytes!("../assets/fonts/RedHatMono-400.ttf"));
+    add("text", include_bytes!("../assets/fonts/RedHatText-400.ttf"), &[(1760, 180, 190)]);
+    add("text-500", include_bytes!("../assets/fonts/RedHatText-500.ttf"), &[(1760, 180, 190), (1476, 613, 600)]);
+    add("text-600", include_bytes!("../assets/fonts/RedHatText-600.ttf"), &[(1760, 180, 190), (1476, 630, 600)]);
+    add("display-600", include_bytes!("../assets/fonts/RedHatDisplay-600.ttf"), &[(1752, 178, 188), (1468, 622, 600)]);
+    add("mono", include_bytes!("../assets/fonts/RedHatMono-400.ttf"), &[]);
     // Symbols, Cyrillic, CJK... that Red Hat does not draw come from Windows' own fonts
     let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
     let mut system = vec![];
@@ -100,7 +135,12 @@ pub fn install(ctx: &egui::Context) {
     f.families.insert(FontFamily::Name("semibold".into()), chain("text-600", &base));
     f.families.insert(FontFamily::Name("display".into()), chain("display-600", &base));
     f.families.insert(FontFamily::Monospace, chain("mono", &base_mono));
-    ctx.set_fonts(f);
+    f
+}
+
+pub fn install(ctx: &egui::Context) {
+    static FONTS: LazyLock<FontDefinitions> = LazyLock::new(fonts);
+    ctx.set_fonts(FONTS.clone());
     ctx.set_theme(egui::Theme::Dark);
     ctx.add_plugin(crate::motion::Overlays::default());
 
@@ -148,6 +188,7 @@ pub fn install(ctx: &egui::Context) {
         // slider rails, check boxes and radio buttons: visible on a card
         v.widgets.inactive.bg_fill = P.line_strong;
         v.slider_trailing_fill = true;
+        v.disabled_alpha = 0.7; // what cannot be used now can still be read
     });
 }
 
@@ -166,9 +207,22 @@ mod tests {
         (x + 0.05) / (y + 0.05)
     }
     #[test]
+    fn digits_have_one_width() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear(); // new fonts count from the next pass on
+        let mut all = vec![];
+        ctx.run_ui(Default::default(), |ui| {
+            for f in [FontId::proportional(20.0), medium(20.0), semibold(20.0), display(20.0), mono(20.0)] {
+                all.push(('0'..='9').map(|c| ui.ctx().fonts_mut(|x| x.glyph_width(&f, c))).collect::<Vec<f32>>());
+            }
+        }).textures_delta.clear();
+        assert!(all.iter().all(|w| w[0] > 5.0 && w.iter().all(|x| (x - w[0]).abs() < 0.02)), "{all:?}");
+    }
+    #[test]
     fn text_is_readable_on_every_surface() {
-        for bg in [P.bg, P.panel, P.card] {
-            for fg in [P.muted, P.soft, P.text, P.strong, P.ok, P.warn, P.bad] {
+        for bg in [P.bg, P.panel, P.card, P.raised] {
+            for fg in [P.muted, P.soft, P.text, P.strong, P.ok, P.warn, P.bad, P.rose, P.peach, P.lime, P.teal, P.sky, P.violet] {
                 assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}: {}", contrast(fg, bg));
             }
         }

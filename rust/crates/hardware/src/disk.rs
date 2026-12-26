@@ -5,31 +5,38 @@ use dh_core::proc::Busy;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 pub const CARVE_TYPES: [&str; 14] = ["jpg", "png", "gif", "bmp", "heic", "pdf", "docx", "xlsx", "pptx", "zip", "7z", "sqlite", "mp4", "mov"];
 
-/// Kind of the job that is running and its last progress event.
-static JOB: Mutex<Option<(&'static str, Value)>> = Mutex::new(None);
-fn job() -> std::sync::MutexGuard<'static, Option<(&'static str, Value)>> {
+/// The long work that is going on.
+#[derive(Clone)]
+pub struct Now {
+    pub kind: &'static str,
+    /// The disk it works on, as the page calls it.
+    pub on: String,
+    /// The last event of the engine about how far it is.
+    pub event: Value,
+}
+static JOB: Mutex<Option<Now>> = Mutex::new(None);
+fn job() -> std::sync::MutexGuard<'static, Option<Now>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
 }
-pub fn busy_with() -> Option<&'static str> {
-    job().as_ref().map(|j| j.0)
-}
-pub fn progress() -> Option<(&'static str, Value)> {
+pub fn now() -> Option<Now> {
     job().clone()
+}
+pub fn busy() -> bool {
+    job().is_some()
 }
 
 /// The job slot; released when dropped, also when the work panics.
 pub struct Slot(#[allow(dead_code)] Busy);
 impl Slot {
-    pub fn take(kind: &'static str) -> Option<Slot> {
+    pub fn take(kind: &'static str, on: &str) -> Option<Slot> {
         let mut j = job();
         if j.is_some() {
             return None;
         }
-        *j = Some((kind, Value::Null));
+        *j = Some(Now { kind, on: on.into(), event: Value::Null });
         Some(Slot(match kind {
             "clone" => Busy::new("a cópia de um disco, e o destino fica pela metade", "a disk copy, leaving the target half done"),
             "carve" => Busy::new("a recuperação de arquivos", "the recovery of files"),
@@ -51,17 +58,17 @@ pub fn engine<S: AsRef<str>>(args: &[S]) -> Value {
     disk_core::execute(&argv, Arc::new(|_| {})).1
 }
 
-/// A long command. Events other than progress (`found`) go to `event`.
-pub fn stream(kind: &'static str, args: &[String], event: impl Fn(&Value) + Send + Sync + 'static) -> Value {
-    let Some(_slot) = Slot::take(kind) else { return json!({ "ok": false, "code": "busy" }) };
+/// A long command on the disk that the page calls `on`. Events other than progress (`found`) go to `event`.
+pub fn stream(kind: &'static str, on: &str, args: &[String], event: impl Fn(&Value) + Send + Sync + 'static) -> Value {
+    let Some(_slot) = Slot::take(kind, on) else { return json!({ "ok": false, "code": "busy" }) };
     let _awake = Awake::new();
     disk_core::execute(args, Arc::new(move |v| {
         if v["event"] == "progress" {
             if let Some(j) = job().as_mut() {
                 // the block map comes only now and then: keep the last one
-                let map = if v["map"].is_null() { (j.1["map"].take(), j.1["map_bytes"].take()) } else { (v["map"].clone(), v["bytes"].clone()) };
-                j.1 = v.clone();
-                (j.1["map"], j.1["map_bytes"]) = map;
+                let map = if v["map"].is_null() { (j.event["map"].take(), j.event["map_bytes"].take()) } else { (v["map"].clone(), v["bytes"].clone()) };
+                j.event = v.clone();
+                (j.event["map"], j.event["map_bytes"]) = map;
             }
         } else {
             event(v);
@@ -157,7 +164,7 @@ impl Repair {
             return json!({ "ok": false, "code": "disk_changed" });
         }
         args.push(id_arg(&self.id));
-        if args[0] == "rebuild-mbr" { stream("repair", &args, |_| {}) } else { exclusive("repair", &args) }
+        if args[0] == "rebuild-mbr" { stream("repair", &self.target, &args, |_| {}) } else { exclusive("repair", &args) }
     }
     pub fn preview(&self) -> Value {
         self.run([self.args.clone(), vec!["--dry-run".into()]].concat())
@@ -195,7 +202,7 @@ impl Repair {
 
 /// A short command that writes: it also holds the slot, so it never meets a copy or a partition operation.
 fn exclusive(kind: &'static str, args: &[String]) -> Value {
-    match Slot::take(kind) {
+    match Slot::take(kind, "") {
         Some(_slot) => engine(args),
         None => json!({ "ok": false, "code": "busy" }),
     }
@@ -263,34 +270,14 @@ impl Copy {
             }
             Ok(a)
         };
-        go().map_or_else(|code| json!({ "ok": false, "code": code }), |a| stream("clone", &a, |_| {}))
-    }
-}
-
-/// Health counters through the Storage module (SATA and NVMe). Read only. Matched by disk number, never by model:
-/// two equal drives must not swap their readings.
-pub fn smart() -> Result<Vec<Value>, String> {
-    const SCRIPT: &str = "
-$ErrorActionPreference = 'SilentlyContinue'
-@(Get-PhysicalDisk | Sort-Object { [int]$_.DeviceId } | ForEach-Object {
-  $r = $_ | Get-StorageReliabilityCounter
-  [pscustomobject]@{
-    number = [int]$_.DeviceId; model = $_.FriendlyName; health = [string]$_.HealthStatus; mediaType = [string]$_.MediaType; bus = [string]$_.BusType
-    firmware = $_.FirmwareVersion; size = [uint64]$_.Size
-    temperature = $r.Temperature; wear = $r.Wear; powerOnHours = $r.PowerOnHours
-    readErrorsUncorrected = $r.ReadErrorsUncorrected; writeErrorsUncorrected = $r.WriteErrorsUncorrected; startStopCycles = $r.StartStopCycleCount
-  }
-}) | ConvertTo-Json -Compress -Depth 3";
-    let s = dh_core::proc::ps(SCRIPT, Duration::from_secs(45))?;
-    match serde_json::from_str(&s).map_err(|e| e.to_string())? {
-        Value::Array(a) => Ok(a),
-        v => Ok(vec![v]),
+        go().map_or_else(|code| json!({ "ok": false, "code": code }), |a| stream("clone", &self.target, &a, |_| {}))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dh-disk-{}-{name}", std::process::id()));
@@ -333,14 +320,8 @@ mod tests {
         let c = Copy { source: a.display().to_string(), target: b.display().to_string(), to_image: true, verify: true, ..Default::default() };
         assert_eq!(c.check()["bytes"], 4 << 20);
         assert!(!b.exists(), "checking writes nothing");
-        // tests share the one job slot: wait for it
-        let r = loop {
-            let r = c.run("", &Value::Null);
-            if r["code"] != "busy" {
-                break r;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let _turn = crate::testkit::alone();
+        let r = c.run("", &Value::Null);
         assert_eq!((r["ok"].as_bool(), r["verified"].as_bool()), (Some(true), Some(true)), "{r}");
         assert_eq!(std::fs::read(&b).unwrap(), bytes);
 
@@ -362,14 +343,10 @@ mod tests {
 
     #[test]
     fn one_long_job_at_a_time() {
-        let s = loop {
-            if let Some(s) = Slot::take("carve") {
-                break s;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(busy_with(), Some("carve"));
-        assert_eq!(stream("clone", &["clone".into()], |_| {})["code"], "busy");
+        let _turn = crate::testkit::alone();
+        let s = Slot::take("carve", "a disk");
+        assert_eq!(now().map(|n| (n.kind, n.on)), Some(("carve", "a disk".into())));
+        assert_eq!(stream("clone", "", &["clone".into()], |_| {})["code"], "busy");
         drop(s);
     }
 
@@ -384,11 +361,24 @@ mod tests {
         println!("{}", v["drives"].as_array().unwrap().iter().map(|d| format!("{} {} {}\n", d["index"], d["model"], d["is_system"])).collect::<String>());
     }
 
+    /// What the app reads by itself against Windows' own counters, which without administrator say less.
     #[test]
     fn health_of_this_pc() {
-        let s = smart().unwrap();
-        println!("{}", serde_json::to_string_pretty(&s).unwrap());
-        assert!(!s.is_empty());
+        const SCRIPT: &str = "@(Get-PhysicalDisk | ForEach-Object { $r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; [pscustomobject]@{ n = [int]$_.DeviceId; health = $_.CimInstanceProperties['HealthStatus'].Value; bus = [string]$_.BusType; firmware = $_.FirmwareVersion; ssd = [string]$_.MediaType; temp = $r.Temperature; wear = $r.Wear; hours = $r.PowerOnHours } }) | ConvertTo-Json -Compress";
+        let v: Value = serde_json::from_str(&dh_core::proc::ps(SCRIPT, Duration::from_secs(90)).unwrap()).unwrap();
+        println!("{v}");
+        let own = dh_core::drive::drives();
+        for w in v.as_array().map_or(vec![&v], |a| a.iter().collect()) {
+            let d = own.iter().find(|d| w["n"] == d.number).unwrap();
+            assert_eq!((d.bus, d.firmware.as_str()), (w["bus"].as_str().unwrap(), w["firmware"].as_str().unwrap().trim()));
+            assert!(w["ssd"] == "Unspecified" || d.ssd == Some(w["ssd"] == "SSD"));
+            assert_eq!(d.state().0 == dh_core::drive::State::Failing, w["health"] == 2);
+            for (theirs, ours) in [(&w["temp"], d.temp.map(f64::from)), (&w["wear"], d.used.map(f64::from)), (&w["hours"], d.smart.as_ref().and_then(|s| s.hours).map(|h| h as f64))] {
+                if let Some(t) = theirs.as_f64().filter(|t| *t > 0.0) {
+                    assert!(ours.is_some_and(|o| (o - t).abs() <= 3.0), "{w} {d:?}");
+                }
+            }
+        }
     }
 
     fn id(t: &str) -> String {
@@ -475,11 +465,11 @@ $z=New-Item T:\z -ItemType Directory; Copy-Item T:\f1.png,T:\f2.jpg T:\z; Compre
         let files: Vec<_> = std::fs::read_dir(r"T:\").unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).map(|p| (p.file_name().unwrap().to_owned(), hash(&p))).collect();
         // a file deleted before Windows writes it out never reaches the disk
         ask(r"Write-VolumeCache T; Remove-Item T:\* -Recurse -Force; Format-Volume -DriveLetter T -FileSystem NTFS -Confirm:$false; Start-Sleep 1");
-        let refused = stream("carve", &["carve".into(), t.clone(), "--out".into(), r"T:\rec".into()], |_| {});
+        let refused = stream("carve", "", &["carve".into(), t.clone(), "--out".into(), r"T:\rec".into()], |_| {});
         assert_eq!(refused["code"], "same_disk", "{refused}");
         let found = Arc::new(Mutex::new(0));
         let f2 = found.clone();
-        let r = ok(stream("carve", &["carve", &t, "--out", &out.join("rec").display().to_string(), "--types", "jpg,png,zip"].map(String::from), move |_| *f2.lock().unwrap() += 1));
+        let r = ok(stream("carve", "", &["carve", &t, "--out", &out.join("rec").display().to_string(), "--types", "jpg,png,zip"].map(String::from), move |_| *f2.lock().unwrap() += 1));
         let mut back = vec![];
         let mut dirs = vec![out.join("rec")];
         while let Some(d) = dirs.pop() {
@@ -534,8 +524,8 @@ $z=New-Item T:\z -ItemType Directory; Copy-Item T:\f1.png,T:\f2.jpg T:\z; Compre
         assert_eq!(r["verified"], true, "{r}");
         println!("image back: {}", ask("Update-HostStorageCache; $v=Get-Volume T; \"$($v.FileSystem) $(Get-Content T:\\a.txt) $(chkdsk T: | Out-Null; $LASTEXITCODE)\""));
 
-        println!("{}", serde_json::to_string(&smart().unwrap()).unwrap());
-        let s = ok(stream("surface", &["surface-test".into(), t.clone(), "--part".into(), part.unwrap().to_string()], |_| {}));
+        println!("{:?}", dh_core::drive::drives());
+        let s = ok(stream("surface", "", &["surface-test".into(), t.clone(), "--part".into(), part.unwrap().to_string()], |_| {}));
         println!("surface {} bad {} complete {}", s["blocks"], s["bad"], s["complete"]);
         // the disk of Windows
         for r in [Repair::new("disk:0", &id("disk:0"), "gpt", &["restore-gpt", "--mode", "auto"]), Repair::new("disk:0", &id("disk:0"), "x", &["write-sector", "--lba", "40", "--hex", &"00".repeat(512)])] {

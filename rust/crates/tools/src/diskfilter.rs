@@ -1,15 +1,17 @@
 //! What a file is (type by extension, category by path) and the filter language of the disk map.
 //! Clauses joined by ";" must all match: `*.iso`, `\folder`, `>100mb`, `m<1week`, `:class:video`, `:attr:h-r`, `:red`; a leading "|" inverts.
+use crate::diskplan::{TOP, key};
 use crate::diskscan::Node;
 use dh_core::i18n::I18n;
+use std::collections::HashMap;
 
 pub const CLASSES: [(&str, &[&str]); 9] = [
     ("video", &["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "m2ts", "mts", "mpg", "mpeg"]),
     ("audio", &["mp3", "wav", "flac", "aac", "ogg", "wma", "m4a", "opus"]),
     ("image", &["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "psd", "tif", "tiff", "heic", "raw", "cr2", "nef", "dds"]),
-    ("archive", &["zip", "rar", "7z", "tar", "gz", "xz", "zst", "iso", "img", "cab", "pak", "vpk", "bsa", "ba2", "wim", "esd"]),
+    ("archive", &["zip", "rar", "7z", "tar", "gz", "xz", "zst", "iso", "img", "cab", "pak", "vpk", "bsa", "ba2", "wim", "esd", "swm"]),
     ("program", &["exe", "dll", "msi", "msix", "appx", "bat", "cmd", "ps1", "sys", "ocx", "so"]),
-    ("code", &["js", "ts", "tsx", "jsx", "json", "py", "rs", "cpp", "c", "h", "cs", "java", "go", "html", "css", "xml", "yml", "yaml", "map", "pdb", "obj", "lib"]),
+    ("code", &["js", "ts", "tsx", "jsx", "json", "py", "rs", "cpp", "c", "h", "cs", "java", "go", "html", "css", "xml", "yml", "yaml", "map", "pdb", "obj", "lib", "rlib", "rmeta", "o", "a", "class", "jar", "wasm"]),
     ("document", &["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "txt", "md", "csv", "rtf", "epub"]),
     ("data", &["vhd", "vhdx", "vmdk", "vdi", "qcow2", "db", "sqlite", "mdf", "ldf", "bak", "dmp", "log", "etl", "evtx", "tmp", "cache", "bin", "dat"]),
     ("other", &[]),
@@ -64,8 +66,8 @@ pub fn category<S: AsRef<str>>(segs: &[S], dir: bool) -> usize {
             return SYSTEM;
         }
     }
-    // before the caches, so node_modules\.cache stays here
-    if has(&["node_modules", ".git", ".svn", ".hg", "__pycache__", ".venv", "venv", ".gradle", ".m2", ".nuget", ".cargo", ".rustup", ".next", ".nuxt", ".turbo", ".parcel-cache", ".pytest_cache", ".mypy_cache", ".tox", "bower_components", ".vs", ".idea", ".angular", ".expo", ".cache", "npm-cache", ".pnpm-store", ".yarn", ".android", ".dotnet", "vcpkg"]) || ["pdb", "obj", "ilk", "pch", "ipch", "tlog"].contains(&ext) {
+    // before the caches, so node_modules\.cache stays here; what cargo builds is in target\debug or target\<system>\release
+    if s.iter().position(|x| *x == "target").is_some_and(|i| s[i..].iter().take(3).any(|x| ["debug", "release"].contains(x))) || has(&["node_modules", ".git", ".svn", ".hg", "__pycache__", ".venv", "venv", ".gradle", ".m2", ".nuget", ".cargo", ".rustup", ".next", ".nuxt", ".turbo", ".parcel-cache", ".pytest_cache", ".mypy_cache", ".tox", "bower_components", ".vs", ".idea", ".angular", ".expo", ".cache", "npm-cache", ".pnpm-store", ".yarn", ".android", ".dotnet", "vcpkg"]) || ["pdb", "obj", "ilk", "pch", "ipch", "tlog", "rlib", "rmeta", "o", "a", "bc", "dwo", "class", "jar", "wasm"].contains(&ext) {
         return 5;
     }
     let folders = if dir { &s[..] } else { &s[..s.len() - 1] };
@@ -81,7 +83,7 @@ pub fn category<S: AsRef<str>>(segs: &[S], dir: bool) -> usize {
     if ["program files", "program files (x86)", "programdata"].contains(&top) || has(&["windowsapps"]) || s.iter().position(|x| *x == "appdata").is_some_and(|i| s.len() > i + 1) {
         return 1;
     }
-    if ["zip", "7z", "rar", "iso", "img", "msi", "msix", "msixbundle", "appx", "appxbundle", "cab", "tar", "gz", "tgz", "bz2", "xz", "zst", "dmg"].contains(&ext) || ext == "exe" && (has(&["downloads"]) || ["setup", "install", "update"].iter().any(|x| name.contains(x))) {
+    if ["zip", "7z", "rar", "iso", "img", "msi", "msix", "msixbundle", "appx", "appxbundle", "cab", "tar", "gz", "tgz", "bz2", "xz", "zst", "dmg", "wim", "esd", "swm", "msu", "vhd", "vhdx", "vmdk", "vdi", "qcow2"].contains(&ext) || ext == "exe" && (has(&["downloads"]) || ["setup", "install", "update"].iter().any(|x| name.contains(x))) {
         return 4;
     }
     let personal = ["documents", "pictures", "videos", "music", "desktop", "downloads", "onedrive", "my documents", "saved pictures", "camera roll", "screenshots"];
@@ -109,6 +111,11 @@ enum What {
 }
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Filter(Vec<(bool, What)>);
+
+struct On<'a> {
+    now: u32,
+    tags: &'a HashMap<u64, u8>,
+}
 
 /// `*` and `?`, both already in lower case.
 fn mask(m: &str, s: &str) -> bool {
@@ -187,29 +194,26 @@ impl Filter {
         self.0.is_empty()
     }
 
-    /// A tree with only the files that match, and the folders that still have one. `now` in seconds since 1970.
-    pub fn apply(&self, root: &Node, now: u32) -> Node {
+    /// A tree with only the files that match, and the folders that still have one. `now` in seconds since 1970; `tags` are the
+    /// colours of the person by `diskplan::key`, and what is inside a coloured folder has its colour.
+    pub fn apply(&self, root: &Node, now: u32, tags: &HashMap<u64, u8>) -> Node {
         let inside = segments(&root.name).iter().fold(0, |m, s| m | self.folders(s));
-        self.keep(root, now, inside, root.tag).unwrap_or_else(|| Node { size: 0, files: 0, ..Self::shell(root) })
-    }
-    fn shell(n: &Node) -> Node {
-        Node { name: n.name.clone(), size: n.size, files: n.files, attr: n.attr, times: n.times, dir: n.dir, tag: n.tag, cloud: n.cloud, children: vec![] }
+        self.keep(root, &On { now, tags }, inside, TOP, 0).unwrap_or_else(|| root.bare().with(vec![]))
     }
     /// Which folder clauses this name answers, one bit each.
     fn folders(&self, name: &str) -> u64 {
         self.0.iter().take(64).enumerate().filter(|(_, (_, w))| matches!(w, What::Folder(m) if mask(m, name))).map(|(i, _)| 1 << i).sum()
     }
-    fn keep(&self, n: &Node, now: u32, inside: u64, tag: u8) -> Option<Node> {
-        if !n.dir {
-            return self.file(n, now, inside, tag).then(|| Self::shell(n));
+    fn keep(&self, n: &Node, on: &On, inside: u64, id: u64, tag: u8) -> Option<Node> {
+        if !n.dir() {
+            return self.file(n, on.now, inside, tag).then(|| n.bare());
         }
-        let children: Vec<Node> = n.children.iter().filter_map(|c| self.keep(c, now, if c.dir { inside | self.folders(&c.name.to_lowercase()) } else { inside }, if c.tag > 0 { c.tag } else { tag })).collect();
-        if children.is_empty() {
-            return None;
-        }
-        let mut out = Node { children, ..Self::shell(n) };
-        out.add_up();
-        Some(out)
+        let list: Vec<Node> = n.here().filter_map(|(_, c)| {
+            // without colours nobody needs the keys
+            let id = if on.tags.is_empty() { 0 } else { key(id, &c.name) };
+            self.keep(c, on, if c.dir() { inside | self.folders(&c.name.to_lowercase()) } else { inside }, id, on.tags.get(&id).copied().unwrap_or(tag))
+        }).collect();
+        (!list.is_empty()).then(|| n.bare().with(list))
     }
     fn file(&self, f: &Node, now: u32, inside: u64, tag: u8) -> bool {
         let cmp = |op, a: f64, b: f64, near: f64| match op { '>' => a > b, '<' => a < b, _ => (a - b).abs() <= near };
@@ -217,10 +221,10 @@ impl Filter {
             not ^ match w {
                 What::Name(m) => mask(m, &f.name.to_lowercase()),
                 What::Folder(_) => i < 64 && inside >> i & 1 == 1,
-                What::Size(op, n) => cmp(*op, f.size as f64, *n, 0.0),
+                What::Size(op, n) => cmp(*op, f.size() as f64, *n, 0.0),
                 What::Age(k, op, s) => cmp(*op, f64::from(now) - f64::from(if f.times[*k] > 0 { f.times[*k] } else { f.times[0] }), *s, 86400.0),
                 What::Tag(t) => t.contains(&tag),
-                What::Class(c) => class_of(&f.name) == *c,
+                What::Class(c) => f.class() == *c,
                 What::Attr(need, without) => f.attr & need == *need && f.attr & without == 0,
             }
         })
@@ -230,6 +234,7 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diskscan::tests::{file, folder};
     use dh_core::i18n::Lang;
 
     #[test]
@@ -239,6 +244,7 @@ mod tests {
             ("D:\\SteamLibrary\\steamapps\\common\\a.pak", false, "games"), ("C:\\Program Files\\A\\a.exe", false, "programs"), ("C:\\Users\\me\\AppData\\Local\\A\\Cache\\f", false, "junk"), ("C:\\Users\\me\\AppData\\Local\\A\\f", false, "programs"),
             ("C:\\p\\node_modules\\.cache\\x", false, "dev"), ("C:\\Users\\me\\Downloads\\a.zip", false, "archives"), ("C:\\Users\\me\\Downloads\\a.exe", false, "archives"), ("C:\\Users\\me\\Videos", true, "personal"), ("E:\\a.mkv", false, "personal"),
             ("C:\\ProgramData\\Microsoft\\Windows\\WER\\x", true, "junk"), ("C:\\ProgramData\\Microsoft", true, "system"), ("E:\\cache", false, "other"), ("\\\\nas\\share\\Temp\\a", false, "junk"), ("C:\\", true, "other"),
+            ("D:\\a\\target\\debug\\deps\\x.exe", false, "dev"), ("D:\\a\\target\\x86_64-pc-windows-msvc\\release", true, "dev"), ("D:\\a\\target\\x.dat", false, "other"), ("D:\\vm\\os.qcow2", false, "archives"),
         ] {
             assert_eq!(CATEGORIES[category(&segments(p), dir)], want, "{p}");
         }
@@ -249,15 +255,17 @@ mod tests {
     fn clauses() {
         let t = I18n::new(Lang::En);
         let now = 2_000_000_000;
-        let f = |name: &str, size, age: u32, attr| Node { name: name.into(), size, files: 1, attr, times: [now - age, now - age * 2, 0], ..Default::default() };
-        let mut root = Node { name: "D:\\Stuff".into(), dir: true, ..Default::default() };
-        let mut sub = Node { name: "Old Temp".into(), dir: true, tag: 1, children: vec![f("a.iso", 2 << 30, 90 * 86400, 0x20), f("b.txt", 10, 3600, 0x22)], ..Default::default() };
-        sub.add_up();
-        root.children = vec![sub, f("Movie.MKV", 5 << 30, 86400 * 400, 1)];
-        root.add_up();
+        let f = |name: &str, size, age: u32, attr| {
+            let mut n = file(name, size);
+            (n.attr, n.times) = (attr, [now - age, now - age * 2, 0]);
+            n
+        };
+        let sub = folder("Old Temp", vec![f("a.iso", 2 << 30, 90 * 86400, 0x20), f("b.txt", 10, 3600, 0x22)]);
+        let root = folder("D:\\Stuff", vec![sub, f("Movie.MKV", 5 << 30, 86400 * 400, 1)]);
+        let tags = HashMap::from([(key(TOP, "Old Temp"), 1)]);
         let got = |q: &str| {
             let mut v = vec![];
-            Filter::parse(q, &t).unwrap().apply(&root, now).each("".as_ref(), &mut |_, n| v.push(n.name.to_string()));
+            Filter::parse(q, &t).unwrap().apply(&root, now, &tags).each("".as_ref(), &mut |_, n| v.push(n.name.to_string()));
             v.sort();
             v.join(" ")
         };
@@ -270,8 +278,8 @@ mod tests {
         for q in [">x", ":class:nope", ":attr:z", ":purple", "\\", "m<5", "<<5mb", ">5parsecs"] {
             assert!(Filter::parse(q, &t).is_err(), "{q}");
         }
-        let v = Filter::parse(">1gb;<3gb", &t).unwrap().apply(&root, now);
-        assert_eq!((v.size, v.files, v.children.len()), (2 << 30, 1, 1));
+        let v = Filter::parse(">1gb;<3gb", &t).unwrap().apply(&root, now, &tags);
+        assert_eq!((v.size(), v.files(), v.list().len(), v.done()), (2 << 30, 1, 1, true));
         assert!(mask("*a*b", "xxaxxbxb") && !mask("*a*b", "xxaxxbxc") && mask("**", ""));
     }
 }

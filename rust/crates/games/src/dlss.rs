@@ -1,7 +1,8 @@
-//! DLSS runtimes of each game kept at NVIDIA's newest version, the DLSS 5 Autopilot (official release) and the removal of
+//! NVIDIA's DLSS files of each game kept at the newest version, the DLSS 5 Autopilot (official release) and the removal of
 //! old DarkHub DLSS 5 installs.
 use crate::fsx::{self, Res, fail};
-use dh_core::{settings, web};
+use crate::upscale::{self, Get, Known, Want, name_of};
+use dh_core::{settings, sys, web};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,61 +14,8 @@ const LOG: &str = "darkhub-dlss-update.json";
 const NGX: &str = r"SOFTWARE\NVIDIA Corporation\Global\NGXCore";
 static BUSY: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Dll {
-    pub file: PathBuf,
-    pub kind: &'static str,
-    pub version: Option<String>,
-    pub kept: bool,
-    pub x64: bool,
-}
-impl Dll {
-    /// DLSS 1: later versions speak another language, and the game would lose DLSS.
-    pub fn first(&self) -> bool {
-        self.version.as_deref().and_then(|v| v.split('.').next()?.parse::<u32>().ok()).is_some_and(|v| v < 2)
-    }
-    pub fn behind(&self, latest: &str) -> bool {
-        self.x64 && !self.first() && self.version.as_deref().is_some_and(|v| fsx::older(v, latest))
-    }
-}
-
-fn kind(name: &str) -> Option<&'static str> {
-    match name.to_lowercase().as_str() {
-        "nvngx_dlss.dll" => Some("DLSS"),
-        "nvngx_dlssd.dll" => Some("Ray Reconstruction"),
-        "nvngx_dlssg.dll" => Some("Frame Generation"),
-        _ => None,
-    }
-}
-
-/// DLSS files of a game and the anti-cheat found near it.
-pub fn scan(dir: &Path) -> (Vec<Dll>, Option<String>) {
-    let v = files(dir).into_iter().filter_map(|f| {
-        let k = kind(&f.file_name()?.to_string_lossy())?;
-        Some(Dll { kind: k, version: fsx::file_version(&f), kept: kept(&f).is_file(), x64: fsx::is_x64(&f), file: f })
-    }).collect();
-    (v, fsx::anticheat_near(dir))
-}
-/// Every file: Unreal keeps DLSS under Engine\Plugins, and some games under Content, so nothing is skipped by name.
-fn files(dir: &Path) -> Vec<PathBuf> {
-    let (mut v, mut todo, mut left) = (vec![], vec![(dir.to_path_buf(), 0)], 200_000);
-    while let Some((d, n)) = todo.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            if left == 0 {
-                return v;
-            }
-            left -= 1;
-            let Ok(t) = e.file_type() else { continue };
-            if t.is_file() && e.file_name().to_string_lossy().to_lowercase().starts_with("nvngx_dlss") {
-                v.push(e.path());
-            } else if t.is_dir() && n < 9 {
-                todo.push((e.path(), n + 1)); // links report neither: they are not followed
-            }
-        }
-    }
-    v
-}
-fn kept(f: &Path) -> PathBuf {
+/// Where the file that the game brought is kept.
+pub fn kept(f: &Path) -> PathBuf {
     PathBuf::from(format!("{}{KEPT}", f.display()))
 }
 
@@ -75,10 +23,11 @@ fn kept(f: &Path) -> PathBuf {
 pub fn latest() -> Res<(String, String)> {
     let v = fsx::github("https://api.github.com/repos/NVIDIA/DLSS/releases/latest")?;
     let tag = v["tag_name"].as_str().unwrap_or("").to_string();
-    match tag.strip_prefix('v') {
-        Some(n) if n.contains('.') && n.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) => Ok((tag.clone(), n.to_string())),
-        _ => Err(fail("Versão inesperada no repositório da NVIDIA:", "Unexpected version in NVIDIA's repository:").with(tag)),
-    }
+    Ok((tag.clone(), number(&tag)?.into()))
+}
+/// "v310.9.16" is 310.9.16. The tag goes into a folder and an address: nothing else passes.
+fn number(tag: &str) -> Res<&str> {
+    tag.strip_prefix('v').filter(|n| n.contains('.') && n.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).ok_or_else(|| fail("Versão inesperada no repositório da NVIDIA:", "Unexpected version in NVIDIA's repository:").with(tag))
 }
 
 fn nvidia(f: &Path) -> bool {
@@ -86,15 +35,21 @@ fn nvidia(f: &Path) -> bool {
 }
 
 /// NVIDIA's own DLL, downloaded once. The signature is checked every time it is used, not only on download.
-fn official(tag: &str, name: &str) -> Res<PathBuf> {
-    let f = settings::data_dir().join("dlss").join(tag).join(name);
+pub fn official(tag: &str, name: &str, stop: &AtomicBool, mut say: impl FnMut(u64, u64)) -> Res<PathBuf> {
+    number(tag)?;
+    let all = settings::data_dir().join("dlss");
+    let f = all.join(tag).join(name);
     if f.is_file() && nvidia(&f) {
         return Ok(f);
     }
-    web::download(&format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{tag}/lib/Windows_x86_64/rel/{name}"), &f, None, 300 << 20, &AtomicBool::new(false), |_, _| {}).map_err(|e| fail("O download falhou:", "The download failed:").with(e))?;
+    web::download(&format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{tag}/lib/Windows_x86_64/rel/{name}"), &f, None, 300 << 20, stop, |n, all| say(n, all.unwrap_or(0))).map_err(|e| fail("O download falhou:", "The download failed:").with(e))?;
     if !nvidia(&f) {
         let _ = std::fs::remove_file(&f);
         return Err(fail("O arquivo baixado não tem a assinatura da NVIDIA e foi descartado:", "The downloaded file is not signed by NVIDIA and was discarded:").with(name));
+    }
+    // up to 120 MB of each older release
+    for e in std::fs::read_dir(all).into_iter().flatten().flatten().filter(|e| e.file_name() != *tag) {
+        let _ = std::fs::remove_dir_all(e.path());
     }
     Ok(f)
 }
@@ -126,36 +81,46 @@ fn swap(file: &Path, new: &Path, ours: Option<&str>) -> Res<()> {
 }
 
 fn history(dir: &Path) -> Vec<Value> {
-    std::fs::read(dir.join(LOG)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["history"].as_array().cloned()).unwrap_or_default()
+    let mut h = std::fs::read(dir.join(LOG)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["history"].as_array().cloned()).unwrap_or_default();
+    // a store that moves a game keeps the name of its folder: the files are where the log is now
+    let name = dir.file_name().unwrap_or_default();
+    for u in h.iter_mut().filter_map(|h| h["updated"].as_array_mut()).flatten() {
+        let Some(f) = u["file"].as_str().map(PathBuf::from).filter(|f| !fsx::inside(f, dir)) else { continue };
+        let parts: Vec<_> = f.components().collect();
+        if let Some(n) = parts.iter().rposition(|p| p.as_os_str().eq_ignore_ascii_case(name)) {
+            u["file"] = dir.join(parts[n + 1..].iter().collect::<PathBuf>()).display().to_string().into();
+        }
+    }
+    h
 }
 fn last(history: &[Value], file: &Path) -> Option<String> {
     let f = file.to_string_lossy();
     history.iter().rev().flat_map(|h| h["updated"].as_array().into_iter().flatten()).find(|u| u["file"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&f)))?["sha256"].as_str().map(String::from)
 }
 
-/// Updates what is behind. Games with anti-cheat only when `force`.
-pub fn update(dir: &Path, force: bool) -> Res<usize> {
+/// Puts NVIDIA's newest files where the game has older ones; `get` brings them. Games with anti-cheat only when `force`.
+pub fn update(dir: &Path, force: bool, known: &Known, get: Get) -> Res<usize> {
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-    let (tag, ver) = latest()?;
-    let (dlls, ac) = scan(dir);
-    if let (Some(a), false) = (ac, force) {
+    if let (Some(a), false) = (fsx::anticheat_near(dir), force) {
         return Err(fail("Este jogo tem anti-cheat, que pode tratar a DLL trocada como trapaça:", "This game has an anti-cheat, which may treat the replaced DLL as cheating:").with(a));
     }
     fsx::close_game(dir)?;
     let mut done = vec![];
-    let log = dir.join(LOG);
     let mut h = history(dir);
-    let r = dlls.iter().filter(|d| d.behind(&ver)).try_for_each(|d| {
-        let name = d.file.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        let new = official(&tag, &name)?;
-        swap(&d.file, &new, last(&h, &d.file).as_deref())?;
-        done.push(serde_json::json!({ "file": d.file, "from": d.version, "to": ver, "sha256": web::sha256_file(&new)? }));
+    let r = upscale::parts(dir).iter().filter(|p| known.behind(p)).try_for_each(|p| {
+        let new = get(&Want::Dlss(name_of(&p.file)))?;
+        let to = fsx::file_version(&new).unwrap_or_default();
+        // a release has one number, but not every file in it is new
+        if p.version.as_deref().is_some_and(|v| fsx::older(v, &to)) {
+            swap(&p.file, &new, last(&h, &p.file).as_deref())?;
+            done.push(serde_json::json!({ "file": p.file, "from": p.version, "to": to, "sha256": web::sha256_file(&new)? }));
+        }
         Ok(())
     });
     if !done.is_empty() {
         h.push(serde_json::json!({ "at": chrono::Utc::now().to_rfc3339(), "updated": done }));
         // without it a restore still works: it only cannot tell that the game was updated since
-        let _ = std::fs::write(log, serde_json::to_vec_pretty(&serde_json::json!({ "tool": "DarkHub", "history": h })).unwrap_or_default());
+        let _ = std::fs::write(dir.join(LOG), serde_json::to_vec_pretty(&serde_json::json!({ "tool": "DarkHub", "history": h })).unwrap_or_default());
     }
     r.map(|()| done.len())
 }
@@ -166,10 +131,9 @@ pub fn restore(dir: &Path) -> Res<(usize, usize)> {
     fsx::close_game(dir)?;
     let h = history(dir);
     let (mut n, mut newer) = (0, 0);
-    for f in files(dir) {
-        let s = f.to_string_lossy();
-        // also when the swapped DLL itself is gone
-        let Some(game) = s.strip_suffix(KEPT).map(PathBuf::from).filter(|g| kind(&g.file_name().unwrap_or_default().to_string_lossy()).is_some()) else { continue };
+    // also when the swapped DLL itself is gone
+    for f in upscale::find(dir, |n| n.starts_with("nvngx_dlss") && n.ends_with(KEPT)) {
+        let game = PathBuf::from(f.to_string_lossy().strip_suffix(KEPT).unwrap_or_default());
         if last(&h, &game).is_some_and(|ours| web::sha256_file(&game).is_ok_and(|now| now != ours)) {
             std::fs::remove_file(&f)?; // an update of the game replaced our file: the kept one is older than it
             newer += 1;
@@ -196,30 +160,29 @@ pub fn tier(card: &str) -> u8 {
 }
 
 // ---------------------------------------------------------------- Autopilot
-fn autopilot_dir() -> PathBuf {
-    settings::data_dir().join("DLSS5-Autopilot")
-}
 fn autopilot_exe(d: &Path) -> Option<PathBuf> {
-    crate::optiscaler::walk(d, 2, 5000).into_iter().find(|f| {
-        let n = f.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        n.starts_with("dlss5") && n.contains("autopilot") && n.ends_with(".exe")
-    })
+    upscale::find(d, |n| n.starts_with("dlss5") && n.contains("autopilot") && n.ends_with(".exe")).into_iter().next()
 }
 /// Installed version and its program.
 pub fn autopilot() -> Option<(String, PathBuf)> {
-    std::fs::read_dir(autopilot_dir()).ok()?.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).filter(|e| e.0 != "new").find_map(|(t, p)| Some((t, autopilot_exe(&p)?)))
+    std::fs::read_dir(upscale::admin_dir("Autopilot")?).ok()?.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).filter(|e| e.0 != "new").find_map(|(t, p)| Some((t, autopilot_exe(&p)?)))
+}
+/// Its files cannot change while it runs.
+fn autopilot_closed(d: &Path) -> Res<()> {
+    fsx::running_in(d).map_or(Ok(()), |n| Err(fail("Feche o Autopilot antes:", "Close Autopilot first:").with(n)))
 }
 pub fn autopilot_latest() -> Res<fsx::Asset> {
     fsx::release("https://api.github.com/repos/Kizzuwatnaa/DLSS5-Autopilot/releases/latest", |n| n.to_lowercase().starts_with("dlss5-autopilot-v") && n.to_lowercase().ends_with("-win64.zip"))
 }
-pub fn autopilot_install() -> Res<String> {
+pub fn autopilot_install(stop: &AtomicBool, mut say: impl FnMut(u64, u64)) -> Res<String> {
     let a = autopilot_latest()?;
     if a.tag.is_empty() || !a.tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.') || a.tag.starts_with('.') {
         return Err(fail("Versão inesperada:", "Unexpected version:").with(a.tag));
     }
-    let root = autopilot_dir();
+    let root = sys::admin_dir("Autopilot")?;
+    autopilot_closed(&root)?;
     let zip = root.join("package.zip");
-    web::download(&a.url, &zip, Some(&a.sha256), 200 << 20, &AtomicBool::new(false), |_, _| {}).map_err(|e| fail("O download falhou:", "The download failed:").with(e))?;
+    web::download(&a.url, &zip, Some(&a.sha256), 200 << 20, stop, |n, all| say(n, all.unwrap_or(0))).map_err(|e| fail("O download falhou:", "The download failed:").with(e))?;
     let new = root.join("new");
     let _ = std::fs::remove_dir_all(&new);
     let r = fsx::unpack(&zip, &new);
@@ -232,27 +195,26 @@ pub fn autopilot_install() -> Res<String> {
         std::fs::remove_dir_all(e.path())?;
     }
     std::fs::rename(new, root.join(&a.tag))?;
+    // where it was before, any program could change it
+    let _ = std::fs::remove_dir_all(settings::data_dir().join("DLSS5-Autopilot"));
     Ok(a.tag)
+}
+pub fn autopilot_remove() -> Res<()> {
+    let Some(root) = upscale::admin_dir("Autopilot") else { return Ok(()) };
+    autopilot_closed(&root)?;
+    Ok(std::fs::remove_dir_all(root)?)
 }
 pub fn autopilot_open() -> Res<()> {
     let (tag, exe) = autopilot().ok_or_else(|| fail("O Autopilot não está instalado.", "Autopilot is not installed."))?;
-    if dh_core::sys::elevated() {
-        // it sits in the user's folder: started from here it would run as administrator from a place anyone can write to
-        return Err(fail("Abra o DarkHub sem administrador para usar o Autopilot. Ele pede permissão quando precisa.", "Open DarkHub without administrator to use Autopilot. It asks for permission when it needs it."));
-    }
-    if std::fs::read_to_string(autopilot_dir().join(tag).join("dh-sha256.txt")).ok().as_deref() != Some(&web::sha256_file(&exe)?) {
+    let was = upscale::admin_dir("Autopilot").and_then(|d| std::fs::read_to_string(d.join(tag).join("dh-sha256.txt")).ok());
+    if was.as_deref() != Some(&web::sha256_file(&exe)?) {
         return Err(fail("O programa mudou desde a instalação. Instale de novo.", "The program changed since it was installed. Install it again."));
     }
-    std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn()?;
+    dh_core::user::launch(std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))))?;
     Ok(())
 }
 
 // ------------------------------------------------------- old DLSS 5 installs
-/// Folder of an old install inside a game, if any.
-pub fn old_install(dir: &Path) -> Option<PathBuf> {
-    crate::optiscaler::walk(dir, 5, 20_000).into_iter().find(|f| f.file_name().is_some_and(|n| n == OLD_RECORD)).and_then(|f| f.parent().map(PathBuf::from))
-}
-
 /// Takes out what the old install recorded and puts the originals back. What cannot be undone stays recorded.
 /// Returns the game files whose copy no longer exists.
 pub fn old_remove(dir: &Path) -> Res<Vec<String>> {
@@ -320,7 +282,7 @@ pub fn old_remove(dir: &Path) -> Res<Vec<String>> {
         m["injectedFiles"] = stuck.into();
         m["backedUp"] = lost.into();
         settings::write_atomic(&file, &serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?)?;
-        return Err(if unsafe_left { fail("A verificação de assinatura da NVIDIA continua desligada no registro. Abra o DarkHub como administrador e repita.", "NVIDIA's signature check is still turned off in the registry. Open DarkHub as administrator and repeat.").with(names) } else { fail("Remoção parcial. Feche o jogo e repita. Faltou:", "Partial removal. Close the game and repeat. Left:").with(names) });
+        return Err(if unsafe_left { fail("A verificação de assinatura da NVIDIA continua desligada no registro do Windows. Repita a remoção.", "NVIDIA's signature check is still turned off in the Windows registry. Repeat the removal.").with(names) } else { fail("Remoção parcial. Feche o jogo e repita. Faltou:", "Partial removal. Close the game and repeat. Left:").with(names) });
     }
     if let Some(b) = backup {
         let _ = std::fs::remove_dir_all(&b);
@@ -328,6 +290,18 @@ pub fn old_remove(dir: &Path) -> Res<Vec<String>> {
     }
     std::fs::remove_file(file)?;
     Ok(gone)
+}
+
+/// The parts of a 64-bit DLL that DarkHub reads.
+#[cfg(test)]
+pub fn fake(v: [u32; 4]) -> Vec<u8> {
+    let mut b = vec![0u8; 0x40];
+    b[..2].copy_from_slice(b"MZ");
+    b[0x3c] = 0x40;
+    b.extend(b"PE\0\0\x64\x86");
+    b.extend([0xbd, 0x04, 0xef, 0xfe]);
+    [0x0001_0000, v[0] << 16 | v[1], v[2] << 16 | v[3]].iter().for_each(|n: &u32| b.extend(n.to_le_bytes()));
+    b
 }
 
 #[cfg(test)]
@@ -347,11 +321,11 @@ mod tests {
         std::fs::write(&new, b"nvidia 2").unwrap();
         swap(&f, &new, None).unwrap(); // the second update must not take over the original
         assert_eq!(std::fs::read(&f).unwrap(), b"nvidia 2");
-        let (s, ac) = scan(&d);
-        assert!(s.len() == 1 && s[0].kept && s[0].kind == "DLSS" && !s[0].behind("999") && ac.is_none());
+        let s = upscale::parts(&d);
+        assert!(s.len() == 1 && s[0].kept.is_some() && s[0].kind == upscale::Kind::Dlss);
         assert_eq!(restore(&d).unwrap(), (1, 0));
         assert_eq!(std::fs::read(&f).unwrap(), b"game");
-        assert!(!scan(&d).0[0].kept);
+        assert!(upscale::parts(&d)[0].kept.is_none());
         // an update of the game replaced what DarkHub had put: its file is the original now
         swap(&f, &new, None).unwrap();
         let ours = web::sha256_file(&new).unwrap();
@@ -369,9 +343,41 @@ mod tests {
         std::fs::write(&f, b"game 3").unwrap();
         assert_eq!(restore(&d).unwrap(), (0, 1));
         assert!(std::fs::read(&f).unwrap() == b"game 3" && !kept(&f).exists());
-        let one = Dll { file: f.clone(), kind: "DLSS", version: Some("1.0.13.0".into()), kept: false, x64: true };
-        assert!(!one.behind("310.6") && Dll { version: Some("2.4.0".into()), ..one }.behind("310.6"));
+        // the same after the store moved the game to another disk
+        let log = [serde_json::json!({ "updated": [{ "file": Path::new(r"Q:\Games").join(d.file_name().unwrap()).join(r"bin\Content\nvngx_dlss.dll"), "sha256": ours }] })];
+        std::fs::write(d.join(LOG), serde_json::json!({ "history": log }).to_string()).unwrap();
+        assert_eq!(last(&history(&d), &f), Some(ours.clone()));
         std::fs::remove_dir_all(d).unwrap();
+    }
+    /// Only what is older than the file inside the release, and never what OptiScaler alone put there.
+    #[test]
+    fn an_update_takes_what_is_older_and_comes_back() {
+        let (d, dir) = (temp("dlss-up"), temp("dlss-up-new"));
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        let (sr, fg) = (d.join(r"bin\nvngx_dlss.dll"), d.join(r"bin\nvngx_dlssg.dll"));
+        std::fs::write(&sr, fake([310, 2, 1, 0])).unwrap();
+        std::fs::write(&fg, fake([310, 9, 1, 0])).unwrap();
+        std::fs::write(dir.join("nvngx_dlss.dll"), fake([310, 9, 16, 0])).unwrap();
+        std::fs::write(dir.join("nvngx_dlssg.dll"), fake([310, 9, 1, 0])).unwrap();
+        let get = |w: &Want| match w {
+            Want::Dlss(n) => Ok(dir.join(n)),
+            Want::Opti(_) => panic!("not asked"),
+        };
+        let k = Known { dlss: upscale::Seen { tag: "v310.9.16".into(), ..Default::default() }, ..Default::default() };
+        assert_eq!(update(&d, false, &k, &get).unwrap(), 1);
+        assert_eq!((fsx::file_version(&sr), kept(&sr).is_file(), kept(&fg).is_file()), (Some("310.9.16.0".into()), true, false));
+        assert_eq!(update(&d, false, &k, &get).unwrap(), 0);
+        assert_eq!(restore(&d).unwrap(), (1, 0));
+        assert_eq!(fsx::file_version(&sr).as_deref(), Some("310.2.1.0"));
+        // DLSS 1 speaks another language, and an anti-cheat is asked about first
+        std::fs::write(&sr, fake([1, 0, 13, 0])).unwrap();
+        std::fs::remove_file(&fg).unwrap();
+        assert_eq!(update(&d, false, &k, &get).unwrap(), 0);
+        std::fs::create_dir(d.join("BattlEye")).unwrap();
+        std::fs::write(&sr, fake([310, 2, 1, 0])).unwrap();
+        assert!(update(&d, false, &k, &get).unwrap_err().detail == "BattlEye" && update(&d, true, &k, &get).unwrap() == 1);
+        std::fs::remove_dir_all(d).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn only_nvidia_signed_files_pass() {
@@ -405,7 +411,6 @@ mod tests {
         std::fs::write(g.join(r"DLSS5_Backups\1\dxgi.dll"), b"orig").unwrap();
         let b = g.join(r"DLSS5_Backups\1");
         std::fs::write(g.join(OLD_RECORD), serde_json::json!({"injectedFiles":["dxgi.dll",{"file":"../victim.txt"}],"backedUp":["dxgi.dll"],"createdDirs":["made"],"backupDir":b}).to_string()).unwrap();
-        assert_eq!(old_install(&d), Some(g.clone()));
         assert!(old_remove(&g).unwrap().is_empty());
         assert_eq!(std::fs::read(g.join("dxgi.dll")).unwrap(), b"orig");
         assert!(d.join("victim.txt").exists() && !g.join("made").exists() && !g.join(OLD_RECORD).exists() && !g.join("DLSS5_Backups").exists());
@@ -418,13 +423,15 @@ mod tests {
         let d = crate::testing::test_game("dhdlss").parent().unwrap().join(r"Engine\Plugins");
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("nvngx_dlssg.dll");
-        std::fs::copy(official("v310.5.0", "nvngx_dlssg.dll").map_err(|e| format!("{e:?}")).unwrap(), &f).unwrap();
+        std::fs::copy(official("v310.5.0", "nvngx_dlssg.dll", &AtomicBool::new(false), |_, _| {}).map_err(|e| format!("{e:?}")).unwrap(), &f).unwrap();
         std::fs::write(d.join("nvngx_dlss.dll"), b"not a dll").unwrap();
         let (before, game) = (std::fs::read(&f).unwrap(), d.ancestors().nth(2).unwrap());
-        println!("{:?}", scan(game));
-        assert_eq!(update(game, false).map_err(|e| format!("{e:?}")).unwrap(), 1);
-        println!("{:?}", scan(game));
-        assert!(std::fs::read(&f).unwrap() != before && update(game, false).unwrap() == 0);
+        let k = upscale::check(&Known::default(), false).0;
+        let get = |w: &Want| upscale::supply(w, &AtomicBool::new(false), &|_, _| {});
+        println!("{:?}", upscale::parts(game));
+        assert_eq!(update(game, false, &k, &get).map_err(|e| format!("{e:?}")).unwrap(), 1);
+        println!("{:?}", upscale::parts(game));
+        assert!(std::fs::read(&f).unwrap() != before && update(game, false, &k, &get).unwrap() == 0);
         assert_eq!(restore(game).unwrap(), (1, 0));
         assert!(std::fs::read(&f).unwrap() == before && !game.join(LOG).exists() && !kept(&f).exists());
         std::fs::remove_dir_all(game).unwrap();

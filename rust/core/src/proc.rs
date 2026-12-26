@@ -1,7 +1,8 @@
 //! Other programs: hidden, with a time limit, cancellable, and never left behind.
+use crate::user::Kid;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -17,8 +18,38 @@ pub fn hidden(exe: impl AsRef<Path>) -> Command {
     c
 }
 
+const FOR_USER: &str = "DARKHUB_FOR_USER";
+const GENTLE: &str = "DARKHUB_GENTLE";
+/// Leaves the PC usable while it works: below normal priority.
+pub fn gentle(cmd: &mut Command) -> &mut Command {
+    cmd.env(GENTLE, "1")
+}
+/// The same, for a program that must not have DarkHub's administrator rights: it comes from a folder of the person, or
+/// it runs what they wrote. Start it with `run` or `start`.
+pub fn for_user(exe: impl AsRef<Path>) -> Command {
+    let mut c = hidden(exe);
+    c.env(FOR_USER, "1");
+    c
+}
+/// Starts with input and output in pipes, as the command was made: `hidden` or `for_user`.
+pub fn start(cmd: &mut Command) -> std::io::Result<Kid> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, PROCESS_CREATION_FLAGS};
+    let has = |k: &str| cmd.get_envs().any(|(x, v)| x == k && v.is_some());
+    let (user, more) = (has(FOR_USER), if has(GENTLE) { BELOW_NORMAL_PRIORITY_CLASS } else { PROCESS_CREATION_FLAGS(0) });
+    cmd.env_remove(FOR_USER).env_remove(GENTLE);
+    if user && crate::sys::elevated() {
+        return crate::user::spawn(cmd, true, true, more);
+    }
+    if more.0 != 0 {
+        cmd.creation_flags((CREATE_NO_WINDOW | more).0);
+    }
+    Ok(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?.into())
+}
+
 type Work = (u64, &'static str, &'static str);
-/// The work, and a named object that lives while there is any: the installer looks for it and does not close DarkHub.
+/// The work, and a named object that lives while there is any: the installer looks for it and does not close DarkHub,
+/// also the one of another person who is signed in, which it would close too.
 static BUSY: std::sync::Mutex<(Vec<Work>, isize)> = std::sync::Mutex::new((vec![], 0));
 
 /// Work that closing DarkHub would cut: while this value lives, closing asks first. Works with any page on screen.
@@ -31,7 +62,7 @@ impl Busy {
         let mut b = BUSY.lock().unwrap_or_else(|e| e.into_inner());
         b.0.push((n, pt, en));
         if b.1 == 0 {
-            b.1 = unsafe { CreateMutexW(None, false, windows::core::w!("Local\\DarkHubNative.Busy")) }.map_or(0, |h| h.0 as isize);
+            b.1 = unsafe { CreateMutexW(None, false, windows::core::w!("Global\\DarkHubNative.Busy")) }.map_or(0, |h| h.0 as isize);
         }
         Self(n)
     }
@@ -60,8 +91,7 @@ pub fn busy() -> Vec<(&'static str, &'static str)> {
 pub struct Group(HANDLE);
 unsafe impl Send for Group {}
 impl Group {
-    pub fn new(child: &Child) -> Option<Self> {
-        use std::os::windows::io::AsRawHandle;
+    pub fn new(child: &impl std::os::windows::io::AsRawHandle) -> Option<Self> {
         unsafe {
             let g = Group(CreateJobObjectW(None, None).ok()?);
             g.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).ok()?;
@@ -111,12 +141,10 @@ pub struct Ran {
 
 /// Runs to the end, handing over each stdout line. Stops on `cancel` or after `silence` without output.
 pub fn run(mut cmd: Command, input: Option<Vec<u8>>, silence: Duration, cancel: &AtomicBool, mut line: impl FnMut(String)) -> Result<Ran, Stop> {
-    if input.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| Stop::NotStarted(e.to_string()))?;
+    let mut child = start(&mut cmd).map_err(|e| Stop::NotStarted(e.to_string()))?;
     let group = Group::new(&child);
-    if let (Some(b), Some(mut i)) = (input, child.stdin.take()) {
+    // without input it is closed here: the program reads an end, not a wait
+    if let (Some(mut i), Some(b)) = (child.stdin.take(), input) {
         std::thread::spawn(move || i.write_all(&b)); // a program that exits early closes the pipe: not an error here
     }
     let (tx, rx) = channel();
@@ -137,7 +165,7 @@ pub fn run(mut cmd: Command, input: Option<Vec<u8>>, silence: Duration, cancel: 
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
-                let code = child.wait().ok().and_then(|s| s.code());
+                let code = child.wait().ok();
                 if let Some(g) = group {
                     g.release();
                 }
@@ -153,7 +181,7 @@ pub fn run(mut cmd: Command, input: Option<Vec<u8>>, silence: Duration, cancel: 
         }
     };
     drop(group);
-    let _ = child.kill();
+    child.kill();
     let _ = child.wait();
     Err(why)
 }
@@ -194,14 +222,28 @@ pub fn output(cmd: Command, limit: Duration) -> Result<String, String> {
     if r.code == Some(0) { Ok(out) } else { Err(if r.stderr.trim().is_empty() { out } else { r.stderr }) }
 }
 
+/// Windows PowerShell 5.1 for DarkHub's own scripts. The folder of Windows comes first in the list of modules on purpose:
+/// with any other order PowerShell puts Documents, where every program of the person can leave a module, in front again.
+pub fn powershell() -> Command {
+    let var = |k: &str, or: &str| std::env::var(k).unwrap_or_else(|_| or.into());
+    let (root, files) = (var("SystemRoot", r"C:\Windows"), var("ProgramFiles", r"C:\Program Files"));
+    let mut c = hidden(format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"));
+    c.env("PSModulePath", format!(r"{root}\System32\WindowsPowerShell\v1.0\Modules;{files}\WindowsPowerShell\Modules"));
+    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]);
+    c
+}
+/// Reads the script from its input, so there is no temporary file that another program could change.
+fn script() -> Command {
+    let mut c = powershell();
+    c.args(["-Command", "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;$r=New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8);$s=$r.ReadToEnd();try{& ([ScriptBlock]::Create($s))}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}"]);
+    c
+}
+
 /// A Windows PowerShell 5.1 script. It travels through stdin: no temporary file that another program could change.
 /// Values go in with `ps_quote`. Fails when the script throws. Prefer Win32 or the registry when they do the job.
 pub fn ps(script: &str, limit: Duration) -> Result<String, String> {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let mut c = hidden(format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"));
-    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;$r=New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8);$s=$r.ReadToEnd();try{& ([ScriptBlock]::Create($s))}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}"]);
     let mut out = String::new();
-    let r = run(c, Some(script.into()), limit, &AtomicBool::new(false), |l| out += &(l + "\n")).map_err(|e| e.to_string())?;
+    let r = run(self::script(), Some(script.into()), limit, &AtomicBool::new(false), |l| out += &(l + "\n")).map_err(|e| e.to_string())?;
     if r.code == Some(0) { Ok(out.trim_end().into()) } else { Err(r.stderr.trim().into()) }
 }
 
@@ -224,10 +266,7 @@ pub fn ps_quote(s: &str) -> String {
 
 /// Like `ps`, for long work: each output line is handed over as it comes. Stops on `cancel` or after `silence` without output.
 pub fn ps_lines(script: &str, silence: Duration, cancel: &AtomicBool, line: impl FnMut(String)) -> Result<(), String> {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let mut c = hidden(format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"));
-    c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;$r=New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8);$s=$r.ReadToEnd();try{& ([ScriptBlock]::Create($s))}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}"]);
-    let r = run(c, Some(script.into()), silence, cancel, line).map_err(|e| e.to_string())?;
+    let r = run(self::script(), Some(script.into()), silence, cancel, line).map_err(|e| e.to_string())?;
     if r.code == Some(0) { Ok(()) } else { Err(r.stderr.trim().into()) }
 }
 
@@ -251,6 +290,11 @@ mod tests {
         let odd = "ação 'x' $env:PATH `n ’ \"";
         assert_eq!(ps(&format!("Write-Output {}", ps_quote(odd)), T).unwrap(), odd);
         assert!(ps("throw 'boom'", T).unwrap_err().contains("boom"));
+    }
+    #[test]
+    fn modules_of_the_person_are_not_found() {
+        let p = ps("$env:PSModulePath", T).unwrap().to_lowercase();
+        assert!(!p.contains("documents") && !p.contains(r"\users\") && p.contains(r"system32\windowspowershell"), "{p}");
     }
     #[test]
     fn a_line_being_redrawn_is_a_sign_of_life() {

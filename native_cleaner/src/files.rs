@@ -1,5 +1,5 @@
 //! Scan and clean of file rules, with optional shredding (overwrite before unlink).
-use crate::safety::{is_personal, is_protected_dir, is_protected_file, norm, Env};
+use crate::safety::{is_personal, is_protected_dir, is_protected_file, kept_in_temp, norm, Env};
 use crate::util::{wild_match, XorShift};
 use crate::winapp2::{Rule, Target};
 use serde_json::{json, Value};
@@ -162,41 +162,87 @@ pub fn delete_file(path: &Path, shred: u32) -> io::Result<()> {
     }
 }
 
+/// DarkHub is administrator and other programs may write in these folders: while the answer is kept, nobody can take the
+/// folder away and put a link in its place, which would send the deleting somewhere else. `None`: it is a link already
+/// (`root`: the folder that a person may have moved with one, like a Temp on another drive), or Windows did not open it.
+#[cfg(windows)]
+fn hold(dir: &Path, root: bool) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_WRITE: u32 = 3;
+    const FOLDER_ITSELF: u32 = 0x0200_0000 | 0x0020_0000; // FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT
+    let f = OpenOptions::new().read(true).share_mode(SHARE_READ_WRITE).custom_flags(FOLDER_ITSELF).open(dir).ok()?;
+    (root || !is_reparse(&f.metadata().ok()?)).then_some(f)
+}
+#[cfg(not(windows))]
+fn hold(dir: &Path, _: bool) -> Option<fs::File> {
+    fs::File::open(dir).ok()
+}
+
+/// The way to the folder of a rule, held from the allowed root down, `dir` last.
+pub fn hold_way(env: &Env, dir: &Path) -> Option<Vec<fs::File>> {
+    let root = env.matched_root(dir)?.len();
+    let mut way: Vec<(&Path, usize)> = dir.ancestors().map(|p| (p, norm(p).len())).take_while(|p| p.1 >= root).collect();
+    way.reverse();
+    way.into_iter().map(|(p, len)| hold(p, len == root)).collect()
+}
+
+/// `limit`: what is newer stays. In a Temp folder that is a day before the analysis, and the rules there are the ones of the
+/// dashboard (rust/crates/system/src/temp.rs), because both show how much there is in the same folders.
 fn walk(t: &Target, rule: &Rule, dir: &Path, depth: u32, limit: SystemTime, o: &Opts, s: &mut Stats) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let catch_all = rule.patterns.iter().any(|p| p == "*" || p == "*.*");
+    let temp = limit < o.at;
     for e in rd.flatten() {
         if o.watch.cancel.load(Relaxed) {
             return;
         }
-        let path = e.path();
-        let name = e.file_name().to_string_lossy().to_string();
-        let Ok(md) = fs::symlink_metadata(&path) else { continue };
+        // kind, size and dates come with the listing itself: opening every file to ask for them took most of the time
+        let Ok(mut md) = e.metadata() else { continue };
         if is_reparse(&md) {
             // never follow links/junctions: they may point outside the cleaned folder
             s.links += 1;
             continue;
         }
+        let name = e.file_name().to_string_lossy().into_owned();
         if md.is_dir() {
             if !rule.recurse || depth >= 64 {
                 continue;
             }
-            if is_protected_dir(&name) {
+            if if temp { kept_in_temp(&name) } else { is_protected_dir(&name) } {
                 s.protected += 1;
                 continue;
             }
+            if temp && !md.created().is_ok_and(|c| c <= limit) {
+                s.recent += 1; // somebody just unpacked it: it stays whole, also the files that keep an old date
+                continue;
+            }
+            let path = e.path();
+            let held = if o.apply { hold(&path, false) } else { None };
+            if o.apply && held.is_none() {
+                s.denied += 1;
+                continue;
+            }
             walk(t, rule, &path, depth + 1, limit, o, s);
+            drop(held);
             if o.apply && catch_all && !fresh(&md, limit) && !t.excluded(&path) {
                 let _ = fs::remove_dir(&path); // only succeeds when empty
             }
             continue;
         }
-        if !rule.patterns.iter().any(|p| wild_match(p, &name)) {
+        if !catch_all && !rule.patterns.iter().any(|p| wild_match(p, &name)) {
             continue;
         }
-        if is_protected_file(&name) || t.excluded(&path) {
+        let path = e.path();
+        if is_protected_file(&name) || temp && kept_in_temp(&name) || t.excluded(&path) {
             s.protected += 1;
             continue;
+        }
+        if o.apply {
+            // the listing may be behind a program that is writing right now
+            match fs::symlink_metadata(&path) {
+                Ok(now) if !is_reparse(&now) => md = now,
+                _ => continue,
+            }
         }
         if fresh(&md, limit) {
             s.recent += 1;
@@ -238,7 +284,13 @@ pub fn run(env: &Env, targets: &[&Target], o: &Opts) -> Value {
             }
             let limit = if env.is_temp(&rule.dir) { o.at.checked_sub(TEMP_AGE).unwrap_or(SystemTime::UNIX_EPOCH) } else { o.at };
             let old = fs::symlink_metadata(&rule.dir).is_ok_and(|md| !fresh(&md, limit));
+            let mut way = if o.apply { hold_way(env, &rule.dir) } else { Some(vec![]) };
+            let Some(way) = &mut way else {
+                refused.push(json!({ "dir": rule.dir.to_string_lossy(), "reason": "link ou junção no caminho, ou pasta presa por outro programa" }));
+                continue;
+            };
             walk(t, rule, &rule.dir, 0, limit, o, &mut s);
+            way.pop();
             if o.apply && rule.remove_self && old {
                 let _ = fs::remove_dir(&rule.dir);
             }

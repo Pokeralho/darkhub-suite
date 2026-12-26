@@ -50,7 +50,7 @@ impl Mcp {
         std::fs::read(&self.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
     pub fn url(&self) -> String {
-        let p = lock(&self.on).as_ref().map(|o| o.0.into()).or(self.config()["port"].as_u64()).unwrap_or(PORT);
+        let p = lock(&self.on).as_ref().map(|o| o.0.into()).or_else(|| self.config()["port"].as_u64()).unwrap_or(PORT);
         format!("http://127.0.0.1:{p}/mcp")
     }
     pub fn token(&self) -> String {
@@ -256,7 +256,7 @@ impl Mcp {
             "hub_updates" => done(h.updates().map(|l| json!({ "ok": true, "items": l.iter().map(|u| json!({ "id": u.0, "latest": u.1 })).collect::<Vec<_>>() }))),
             "hub_update" => done(h.download(s("id"), "latest").and_then(|d| {
                 let p = h.inspect(&d.pkg, d.official, lang).map_err(|e| model::all(&e))?;
-                let title = say!("Atualizar {} para {}", "Update {} to {}", s("id"), d.pkg["version"]);
+                let title = say!("Atualizar {} para {}", "Update {} to {}", s("id"), d.pkg["version"].as_str().unwrap_or_default());
                 Ok(self.denied(who, title, Some(p)).unwrap_or_else(|| answer(h.update(&d.pkg, d.official, d.source), lang)))
             })),
             "darkhub_extension_dev_load" => {
@@ -276,7 +276,7 @@ impl Mcp {
                     }
                     let pkg = pack(std::path::Path::new(&real))?;
                     let p = h.inspect(&pkg, false, lang).map_err(|e| model::all(&e))?;
-                    let title = say!("Carregar a extensão {} (desenvolvimento)", "Load the extension {} (development)", pkg["id"]);
+                    let title = say!("Carregar a extensão {} (desenvolvimento)", "Load the extension {} (development)", pkg["id"].as_str().unwrap_or_default());
                     Ok(self.denied(who, title, Some(p)).unwrap_or_else(|| answer(h.dev_load(&real, true), lang)))
                 }))
             }

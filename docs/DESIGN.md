@@ -1,5 +1,8 @@
 # DarkHub "Eclipse" design system
 
+> This file is the design of the Electron edition (0.9). The native edition (`rust/`, 1.0) follows the "Screen" part of
+> [rust/PORTING.md](../rust/PORTING.md): same mark and colours, its own icons and shapes, one tint per section.
+
 DarkHub is a Windows power tool (Operate mode): people come to finish a task fast. Beauty lives in precision, not decoration. The identity comes from the brand mark, a ring of light around a dark body with one bead on its thinnest point: **near-black graphite, one ivory light, round geometry, mono numerals, and colour only when it means something.**
 
 The mark is drawn once, in `scripts/brand-icons.mjs` (run it to rebuild every icon; SVGs in `docs/brand/`) and as `DarkHubMark` in `src/components/icons`. `<EclipseGauge>` uses it as a dial: the bead shows the value. Use it once per screen at most.

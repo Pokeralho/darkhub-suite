@@ -7,22 +7,23 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Settings {
     pub language: String,
-    pub nav_closed: Vec<String>,
+    /// Tools opened lately, newest first, one entry for each time: what is used the most comes out of it.
+    pub opened: Vec<String>,
+    /// Tools the user keeps at hand, in their order.
+    pub pins: Vec<String>,
     pub nav_collapsed: bool,
     /// Closing the window keeps DarkHub in the notification area.
     pub close_to_tray: bool,
     /// Where the window was: left, top, right, bottom, in pixels.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
-    /// The Electron edition started with Windows as administrator and this one does not yet: say it on the home page.
-    pub admin_tip: bool,
     /// Time of the last crash the user was told about, in seconds.
     pub crash_seen: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), nav_closed: vec![], nav_collapsed: false, close_to_tray: false, window: None, maximized: false, admin_tip: false, crash_seen: 0 }
+        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, close_to_tray: false, window: None, maximized: false, crash_seen: 0 }
     }
 }
 
@@ -46,6 +47,11 @@ pub fn read(f: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
     unreachable!()
 }
 
+/// Without the three bytes that some editors put first in a text file.
+pub fn no_bom(b: &[u8]) -> &[u8] {
+    b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)
+}
+
 /// Reads `<name>.json` of the data folder. Missing: the default. Broken: kept aside as `.broken` so nothing is lost, then the default.
 pub fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
     let f = data_dir().join(format!("{name}.json"));
@@ -60,19 +66,54 @@ pub fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
             return T::default();
         }
     };
-    serde_json::from_slice(&b).unwrap_or_else(|_| {
+    serde_json::from_slice(no_bom(&b)).unwrap_or_else(|_| {
         let _ = std::fs::rename(&f, f.with_extension("broken"));
         T::default()
     })
 }
 
-/// Replaces `<name>.json` in one step.
+/// The language of the app, for what has no window at hand. Not through `load`: the app keeps the settings that it read when
+/// it opened, and if that reading failed, one that works now would let it save the defaults over the person's.
+pub fn lang() -> Lang {
+    read(&data_dir().join("settings.json")).ok().flatten().and_then(|b| serde_json::from_slice::<Settings>(no_bom(&b)).ok()).unwrap_or_default().lang()
+}
+
+/// Written by `save_later` and not on the disk yet.
+static LATER: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// One writer at a time, so that the last value is the one that stays.
+static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Replaces `<name>.json` in one step. It waits for the disk: from the window's thread use `save_later`.
 pub fn save<T: Serialize>(name: &str, value: &T) -> std::io::Result<()> {
+    let b = serde_json::to_vec_pretty(value)?;
+    let _one = WRITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    LATER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(name);
+    put(name, &b)
+}
+
+/// The same on another thread. For what is not worth an error: a preference that was not saved applies until the app closes.
+pub fn save_later<T: Serialize>(name: &str, value: &T) {
+    let Ok(b) = serde_json::to_vec_pretty(value) else { return };
+    LATER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.into(), b);
+    std::thread::spawn(flush);
+}
+
+/// Writes what `save_later` still has. The app calls it before it leaves.
+pub fn flush() {
+    let _one = WRITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        let next = LATER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_first();
+        let Some((name, b)) = next else { return };
+        let _ = put(&name, &b);
+    }
+}
+
+fn put(name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let f = data_dir().join(format!("{name}.json"));
     if UNREAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&f) {
         return Err(std::io::Error::other(format!("{} could not be read, so it was not replaced", f.display())));
     }
-    write_atomic(&f, &serde_json::to_vec_pretty(value)?)
+    write_atomic(&f, bytes)
 }
 
 pub fn write_atomic(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -80,11 +121,14 @@ pub fn write_atomic(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
         std::fs::create_dir_all(d)?;
     }
     let tmp = file.with_added_extension("tmp");
-    let mut o = std::fs::File::create(&tmp)?;
-    std::io::Write::write_all(&mut o, bytes)?;
-    o.sync_all()?; // a power cut after the rename must not leave an empty file
-    drop(o);
-    std::fs::rename(tmp, file)
+    let written = std::fs::File::create(&tmp).and_then(|mut o| {
+        std::io::Write::write_all(&mut o, bytes)?;
+        o.sync_all() // a power cut after the rename must not leave an empty file
+    }).and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(tmp); // on a full disk what fitted would only take more room
+    }
+    written
 }
 
 /// The Electron edition's data, to import from. Read only, always.

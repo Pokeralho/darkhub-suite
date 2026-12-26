@@ -1,40 +1,17 @@
 //! PowerShell screen: policy, DarkOS scripts, ready-made tools, the hosts file and the user's own scripts.
+use crate::pieces::{self, Card, card, many};
 use crate::pstools::{self, Out, TOOLS, Tool, Values};
 use crate::{Msg, Task, hosts, wifi, winget};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
-use dh_core::{Cx, settings, sys};
-use eframe::egui::{self, Color32, RichText, Ui};
+use dh_core::{Cx, nav, settings, sys};
+use eframe::egui::{self, Color32, RichText, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
-enum Tab {
-    #[default]
-    Overview,
-    System,
-    Apps,
-    Disk,
-    Network,
-    Maintenance,
-    Custom,
-}
-impl Tab {
-    fn category(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::Apps => "apps",
-            Self::Disk => "disk",
-            Self::Network => "network",
-            Self::Maintenance => "maintenance",
-            _ => "",
-        }
-    }
-}
 
 /// A table that only draws the visible rows. `cell` gives the text and its colour.
 pub fn grid(ui: &mut Ui, id: &str, head: &[&str], widths: &[f32], rows: usize, height: f32, cell: impl Fn(usize, usize) -> (String, Color32)) {
@@ -69,6 +46,8 @@ struct Script {
 }
 
 struct Overview {
+    /// This is DarkOS, or was: its folder of scripts is here.
+    root: bool,
     policies: Result<Vec<(String, String)>, String>,
     scripts: Result<Vec<Script>, String>,
     pwsh: Option<PathBuf>,
@@ -105,7 +84,7 @@ fn overview() -> Overview {
     let files: Vec<String> = scripts(&script_root()).iter().map(|p| p.display().to_string()).collect();
     let scripts = if files.is_empty() { Ok(vec![]) } else { crate::signatures(&files).map(|s| files.iter().map(|f| Script { path: f.into(), signature: s.get(f).map_or("Unknown".into(), |x| x.0.clone()) }).collect()) };
     let pwsh = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join(r"PowerShell\7\pwsh.exe")).filter(|p| p.is_file());
-    Overview { policies, scripts, pwsh }
+    Overview { root: script_root().is_dir(), policies, scripts, pwsh }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -130,7 +109,7 @@ fn import(b: &[u8]) -> Vec<Snippet> {
 }
 
 enum Ask {
-    Tool,
+    Tool(&'static Tool),
     Script(PathBuf, String),
     Custom,
     Hosts(String),
@@ -139,6 +118,8 @@ enum Ask {
     Load(String, String),
     /// Unsaved edits of the hosts file go: to a copy, or back to the file.
     HostsText(Option<String>),
+    /// The script kept under this name is not the one in the editor and goes: the new list, and whether the editor is in it.
+    Lose(String, Vec<Snippet>, bool),
 }
 
 enum Finished {
@@ -147,40 +128,84 @@ enum Finished {
     Upgrade(Result<String, String>),
 }
 
+/// What a window of Windows was opened for.
+enum Pick {
+    Field(&'static str, String, PathBuf),
+    Start(PathBuf),
+    Export(PathBuf),
+}
+
 #[derive(Default)]
 struct HostsEditor {
     text: String,
     saved: String,
     backups: Vec<PathBuf>,
     edit: bool,
+    /// Address and names, as they were when the editing ended.
+    entries: Vec<(String, String)>,
+}
+impl HostsEditor {
+    fn read() -> Result<Self, String> {
+        let text = hosts::read()?.text;
+        let mut h = Self { saved: text.clone(), text, backups: hosts::backups(), ..Default::default() };
+        h.look();
+        Ok(h)
+    }
+    fn look(&mut self) {
+        self.entries = hosts::entries(&self.text).map(|(ip, n)| (ip.to_string(), n.join(" "))).collect();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum View {
+    #[default]
+    Home,
+    /// A tool by its id.
+    Tool(&'static str),
+    Editor,
 }
 
 #[derive(Default)]
 pub struct Page {
-    tab: Tab,
+    view: View,
     over: Option<Overview>,
     over_job: Job<Overview>,
-    tool: HashMap<&'static str, &'static str>,
     values: HashMap<&'static str, Values>,
     task: Task<Finished>,
-    /// Tool the result below belongs to.
+    /// Tool the result belongs to, "script" or "custom".
     shown: &'static str,
+    /// `task` only reads a list: it may be cut when nobody looks at it any more. An installation may not.
+    reads: bool,
+    /// The tool that was read last and with which values: the page reads again when they change.
+    ran: Option<(&'static str, Values)>,
     rows: Vec<Map<String, Value>>,
     visible: Vec<usize>,
     filter: String,
+    /// It ended and found nothing.
+    none: bool,
     file: Option<PathBuf>,
     ask: Option<Ask>,
+    pick: ui::Ask<Pick>,
     keys: HashMap<String, Result<String, String>>,
     key_job: Job<(String, Result<String, String>)>,
     hosts: Option<Result<HostsEditor, String>>,
+    hosts_job: Job<Result<HostsEditor, String>>,
+    backup_job: Job<Result<String, String>>,
+    export_job: Job<(bool, String)>,
     code: String,
     /// `code` as it was loaded: until it differs there is nothing to lose.
     loaded: String,
+    read_job: Job<Result<String, String>>,
+    /// None until they are read.
     snippets: Option<Vec<Snippet>>,
+    list_job: Job<Vec<Snippet>>,
     name: String,
+    /// The own script runs with the rights of DarkHub.
+    admin: bool,
     use_pwsh: bool,
     folder: String,
     profile: bool,
+    open_job: Job<Result<(), String>>,
     msg: Msg,
 }
 
@@ -189,8 +214,62 @@ fn word(t: &I18n, key: String, fallback: &str) -> String {
     if s == key { fallback.into() } else { s.into() }
 }
 
+fn tool(id: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|x| x.id == id)
+}
 fn tool_name(t: &I18n, x: &Tool) -> String {
     word(t, format!("psx.tool.{}.name", x.id), &x.name)
+}
+/// Icon and what it is for, short enough for a card.
+fn about<'a>(t: &'a I18n, id: &str) -> (&'static str, &'a str) {
+    match id {
+        "sysinfo" => ("Monitor", t.tx("Windows, peças e discos em uma lista", "Windows, parts and disks in one list")),
+        "startupItems" => ("Rocket", t.tx("O que abre junto com o Windows", "What opens with Windows")),
+        "scheduledTasks" => ("Calendar", t.tx("O que o Windows roda em hora marcada", "What Windows runs on a schedule")),
+        "services" => ("Settings2", t.tx("O que trabalha em segundo plano", "What works in the background")),
+        "eventLog" => ("AlertTriangle", t.tx("O que deu errado nas últimas horas", "What went wrong in the last hours")),
+        "envVars" => ("Brackets", t.tx("PATH, TEMP e todas as outras", "PATH, TEMP and all the others")),
+        "installedApps" => ("LayoutGrid", t.tx("Versão, editor e tamanho de cada um", "Version, publisher and size of each one")),
+        "wingetUpgrades" => ("RefreshCw", t.tx("Quem tem versão mais nova", "Which ones have a newer version")),
+        "diskHealth" => ("HardDrive", t.tx("Temperatura, desgaste e erros", "Temperature, wear and errors")),
+        "largeFiles" => ("Treemap", t.tx("O que mais ocupa uma pasta", "What takes up most of a folder")),
+        "duplicates" => ("Copy", t.tx("Arquivos iguais, conferidos por dentro", "Equal files, compared by content")),
+        "cleanOldFiles" => ("Eraser", t.tx("Manda para a Lixeira o que ficou parado", "Sends what sat still to the Recycle Bin")),
+        "openPorts" => ("Plug", t.tx("Que programa está ouvindo a rede", "Which program listens to the network")),
+        "wifiProfiles" => ("Wifi", t.tx("Redes salvas e a senha de cada uma", "Saved networks and their passwords")),
+        "hosts" => ("Globe", t.tx("Endereços que este PC resolve sozinho", "Addresses that this PC resolves itself")),
+        "updateHistory" => ("History", t.tx("O que o Windows Update instalou, ou não", "What Windows Update installed, or not")),
+        "sfc" => ("ShieldCheck", t.tx("Confere e repara os arquivos do Windows", "Checks and repairs the files of Windows")),
+        "dism" => ("LifeBuoy", t.tx("Confere e repara a imagem do Windows", "Checks and repairs the image of Windows")),
+        "batteryReport" => ("Battery", t.tx("Capacidade, ciclos e histórico", "Capacity, cycles and history")),
+        "energyReport" => ("Zap", t.tx("O que gasta energia sem precisar", "What wastes energy")),
+        _ => ("Terminal", ""),
+    }
+}
+const AREAS: [(&str, fn() -> Color32); 5] = [("system", || P.teal), ("apps", || P.sky), ("disk", || P.peach), ("network", || P.lime), ("maintenance", || P.rose)];
+fn tint(x: &Tool) -> Color32 {
+    AREAS.iter().find(|a| a.0 == x.category).map_or(P.teal, |a| a.1())
+}
+/// Lists that are read as soon as they open: quick, and they change nothing.
+fn at_once(id: &str) -> bool {
+    ["sysinfo", "startupItems", "scheduledTasks", "services", "eventLog", "envVars", "installedApps", "wingetUpgrades", "diskHealth", "openPorts", "wifiProfiles", "updateHistory"].contains(&id)
+}
+/// Its own line filter does the same for every column of the result.
+fn in_form(p: &pstools::Param) -> bool {
+    p.key != "filter" && p.key != "process"
+}
+/// The defaults of a tool, ready to run: the person changes the folder when it is another one.
+fn ready(x: &Tool) -> Values {
+    let mut v = x.defaults();
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    for p in x.params.iter().filter(|p| p.default == "") {
+        match p.kind.as_str() {
+            "folder" => _ = v.insert(p.key.clone(), home.clone().into()),
+            "savePath" => _ = v.insert(p.key.clone(), format!(r"{home}\Downloads\{}.html", x.id).into()),
+            _ => {}
+        }
+    }
+    v
 }
 
 impl Page {
@@ -201,14 +280,14 @@ impl Page {
 
     /// Puts a script in the editor; asks first when the text there is not kept anywhere.
     fn load(&mut self, name: String, code: String) {
-        if self.code.trim().is_empty() || self.code == self.loaded || self.snippets.get_or_insert_with(snippets).iter().any(|s| s.code == self.code) {
+        if self.code.trim().is_empty() || self.code == self.loaded || self.snippets.iter().flatten().any(|s| s.code == self.code) {
             self.put(name, code);
         } else {
             self.ask = Some(Ask::Load(name, code));
         }
     }
     fn put(&mut self, name: String, code: String) {
-        (self.name, self.loaded, self.code, self.tab) = (name, code.clone(), code, Tab::Custom);
+        (self.name, self.loaded, self.code, self.view) = (name, code.clone(), code, View::Editor);
     }
     fn hosts_text(&mut self, to: Option<String>, t: &I18n) {
         match (to, &mut self.hosts) {
@@ -219,287 +298,370 @@ impl Page {
             _ => self.hosts = None,
         }
     }
+    fn go(&mut self, ui: &Ui, to: View) {
+        self.view = to;
+        self.keys.clear();
+        self.key_job = Job::default(); // one still being read must not show up later
+        if !self.task.running() {
+            self.msg = None;
+        }
+        pieces::to_top(ui);
+    }
 
-    fn overview(&mut self, ui: &mut Ui, t: &I18n) {
-        if self.over.is_none() && !self.over_job.running() {
-            self.over_job.start(ui.ctx(), overview);
+    // ---- the first view
+
+    fn home(&mut self, ui: &mut Ui, t: &I18n) {
+        self.running(ui, t);
+        let three = [
+            ("Terminal", P.teal, t.tx("Terminal", "Terminal"), t.tx("Com os direitos da sua conta", "With the rights of your account")),
+            ("ShieldAlert", P.peach, t.tx("Terminal como administrador", "Terminal as administrator"), t.tx("Acesso total: cuidado com o que cola aqui", "Full access: careful with what you paste")),
+            ("Code", P.sky, t.tx("Seu script", "Your script"), t.tx("Escreva, guarde e rode aqui mesmo", "Write it, keep it and run it right here")),
+        ];
+        let mut hit = None;
+        ui::grid(ui, 230.0, 3, |ui, n| {
+            let (icon, tint, name, line) = three[n];
+            if card(ui, Card { tall: 112.0, ..Card::new(icon, tint, name, line) }).clicked() {
+                hit = Some(n);
+            }
+        });
+        let pwsh = self.over.as_ref().and_then(|o| o.pwsh.clone());
+        match hit {
+            Some(2) => self.go(ui, View::Editor),
+            Some(n) => {
+                let exe = pwsh.clone().filter(|_| self.use_pwsh).unwrap_or_else(|| PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+                let (folder, profile) = (self.folder.trim().to_string(), self.profile);
+                self.msg = None;
+                self.open_job.start(ui.ctx(), move || terminal(&exe, &folder, profile, n == 1));
+            }
+            None => {}
         }
-        if let Some(Ok(o)) = self.over_job.poll() {
-            self.over = Some(o);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let l = ui.label(RichText::new(t.tx("Abre em", "Opens in")).size(12.5).color(P.muted));
+            ui.add(egui::TextEdit::singleline(&mut self.folder).hint_text(t.tx("sua pasta de usuário", "your user folder")).desired_width(210.0)).labelled_by(l.id);
+            if ui::icon_button(ui, "FolderOpen", t.tx("Escolher a pasta", "Choose the folder")).clicked() {
+                self.pick.open(ui.ctx(), |d| d.pick_folder().map(Pick::Start));
+            }
+            if pwsh.is_some() {
+                ui::choice(ui, &mut self.use_pwsh, false, "5.1").on_hover_text("Windows PowerShell 5.1");
+                ui::choice(ui, &mut self.use_pwsh, true, "7").on_hover_text("PowerShell 7");
+            }
+            ui::check(ui, &mut self.profile, t.tx("Com o meu perfil", "With my profile")).on_hover_text(t.t("psx.term.profile"));
+        });
+        let mut open = None;
+        for (area, tint) in AREAS {
+            ui.add_space(8.0);
+            ui::section(ui, t.t(&format!("psx.tab.{area}")));
+            let l: Vec<&'static Tool> = TOOLS.iter().filter(|x| x.category == area).collect();
+            ui::grid(ui, 290.0, l.len(), |ui, n| {
+                let (icon, line) = about(t, &l[n].id);
+                if card(ui, Card::new(icon, tint(), &tool_name(t, l[n]), line)).clicked() {
+                    open = Some(l[n].id.as_str());
+                }
+            });
         }
-        let Some(o) = &self.over else {
-            dh_core::ui::spinner(ui);
-            return;
+        if let Some(id) = open {
+            self.go(ui, View::Tool(id));
+        }
+        self.scripts(ui, t);
+    }
+
+    /// The maintenance scripts that come with DarkOS. On another Windows there is no such folder and nothing is shown.
+    fn scripts(&mut self, ui: &mut Ui, t: &I18n) {
+        let Some(o) = self.over.as_ref().filter(|o| o.root) else { return };
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui::section(ui, t.t("pstools.scripts.title"));
+            ui::tip(ui, t.t("pstools.scripts.hint"));
+        });
+        let l = match &o.scripts {
+            Err(e) => return ui::notice(ui, P.bad, &format!("{} {}", t.t("pstools.scripts.error"), crate::explain(t, e))),
+            Ok(l) => l,
         };
-        ui::section(ui, t.t("pstools.policy.title"));
-        match &o.policies {
-            Err(e) => ui::notice(ui, P.bad, &format!("{} {}", t.t("pstools.error"), crate::explain(t, e))),
-            Ok(l) => {
-                ui.label(RichText::new(format!("{}: {}", t.t("pstools.policy.effective"), pstools::effective(l))).font(theme::medium(14.0)).color(P.strong));
-                ui::facts(ui, "policies", l);
-            }
-        }
-        dh_core::ui::fold(t.tx("O que isso significa", "What this means")).show(ui, |ui| {
-            for k in ["explain", "explainRestricted", "explainRemoteSigned", "explainAllSigned", "explainUnrestricted"] {
-                ui::help(ui, t.t(&format!("pstools.policy.{k}")));
-            }
-        });
-        ui.add_space(10.0);
-
-        ui::section(ui, t.tx("Abrir um terminal", "Open a terminal"));
-        ui.horizontal(|ui| {
-            let l = ui.label(t.t("psx.term.folder"));
-            ui.add(egui::TextEdit::singleline(&mut self.folder).hint_text(r"C:\").desired_width(320.0)).labelled_by(l.id);
-            if ui::button(ui, t.t("psx.form.choose"), true).clicked() {
-                if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.folder = d.display().to_string();
-                }
-            }
-        });
-        let mut open = false;
-        ui.horizontal(|ui| {
-            if o.pwsh.is_some() {
-                dh_core::ui::choice(ui, &mut self.use_pwsh, false, "Windows PowerShell 5.1");
-                dh_core::ui::choice(ui, &mut self.use_pwsh, true, "PowerShell 7");
-            }
-            dh_core::ui::check(ui, &mut self.profile, t.t("psx.term.profile"));
-            open = ui::button(ui, t.tx("Abrir terminal", "Open terminal"), true).clicked();
-        });
-        ui::help(ui, if sys::elevated() { t.tx("O DarkHub está como administrador, então o terminal também abre como administrador.", "DarkHub is running as administrator, so the terminal also opens as administrator.") } else { t.tx("Abre sem permissão de administrador. Para um terminal de administrador, reabra o DarkHub como administrador.", "Opens without administrator rights. For an administrator terminal, reopen DarkHub as administrator.") });
-        if open {
-            let exe = o.pwsh.clone().filter(|_| self.use_pwsh).unwrap_or_else(|| PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-            self.msg = terminal(&exe, self.folder.trim(), self.profile).err().map(|e| (false, crate::explain(t, &e)));
-        }
-        ui.add_space(10.0);
-
-        ui::section(ui, t.t("pstools.scripts.title"));
-        if !script_root().is_dir() {
-            ui::help(ui, t.t("pstools.scripts.noRoot"));
+        if l.is_empty() {
+            ui::help(ui, t.t("pstools.scripts.none"));
             return;
         }
-        ui::help(ui, t.t("pstools.scripts.hint"));
-        let mut read = None;
-        match &o.scripts {
-            Err(e) => ui::notice(ui, P.bad, &format!("{} {}", t.t("pstools.scripts.error"), crate::explain(t, e))),
-            Ok(l) if l.is_empty() => { ui::help(ui, t.t("pstools.scripts.none")); }
-            Ok(l) => {
-                for s in l {
-                    let name = s.path.file_name().unwrap_or_default().to_string_lossy();
-                    crate::row(ui, &name, &s.path.display().to_string(), |ui| {
-                        ui.push_id(&s.path, |ui| {
-                            if ui::button(ui, t.t("pstools.scripts.run"), !self.task.running()).clicked() {
-                                self.ask = Some(Ask::Script(s.path.clone(), s.signature.clone()));
-                            }
-                            if ui::button(ui, t.tx("Ler", "Read"), true).clicked() {
-                                match std::fs::read_to_string(&s.path) {
-                                    Ok(c) => read = Some(c),
-                                    Err(e) => self.msg = Some((false, e.to_string())),
-                                }
-                            }
-                            let ok = s.signature == "Valid";
-                            ui.label(RichText::new(word(t, format!("pstools.sig.{}", s.signature), &s.signature)).size(12.0).color(if ok { P.ok } else { P.muted }));
-                        });
-                    });
-                }
+        let (mut read, mut run) = (None, None);
+        pieces::group(ui, |ui| for s in l {
+            let name = s.path.file_name().unwrap_or_default().to_string_lossy();
+            let r = ui::row(ui, &s.path, &format!("{}: {name}", t.tx("Ler", "Read")), false, 44.0, |ui| {
+                ui::at_right(ui, |ui| {
+                    if ui::icon_button(ui, "Play", &format!("{} {name}", t.t("pstools.scripts.run"))).clicked() {
+                        run = Some(Ask::Script(s.path.clone(), s.signature.clone()));
+                    }
+                    ui::badge(ui, &word(t, format!("pstools.sig.{}", s.signature), &s.signature), match s.signature.as_str() { "Valid" => P.ok, "HashMismatch" => P.bad, _ => P.muted });
+                });
+                ui::glyph(ui, "FileCode", P.teal, 28.0);
+                ui.add_space(4.0);
+                ui::lines(ui, &name, "");
+            });
+            if r.on_hover_text(t.tx("Clique para ler no editor", "Click to read it in the editor")).clicked() {
+                read = Some(s.path.clone());
             }
+        });
+        if let Some(p) = read {
+            self.read_job.start(ui.ctx(), move || std::fs::read_to_string(&p).map_err(|e| e.to_string()));
         }
-        if let Some(c) = read {
-            self.load(String::new(), c);
+        if run.is_some() && !self.task.running() {
+            self.ask = run;
         }
         if self.shown == "script" {
             self.output(ui, t);
         }
     }
 
+    /// What is still working, wherever the person went meanwhile.
+    fn running(&mut self, ui: &mut Ui, t: &I18n) {
+        let here = match self.view { View::Tool(id) => id, View::Editor => "custom", View::Home => "script" };
+        if !self.task.running() || self.shown == here {
+            return;
+        }
+        let (name, icon, to) = match tool(self.shown) {
+            Some(x) => (tool_name(t, x), about(t, &x.id).0, View::Tool(&x.id)),
+            None => (t.tx("Script", "Script").into(), "Code", if self.shown == "custom" { View::Editor } else { View::Home }),
+        };
+        if pieces::alert(ui, icon, P.corona, &format!("{name}: {}", t.t("psx.running")), &self.task.last(), "Eye", t.tx("Ver", "See")) {
+            self.go(ui, to);
+        }
+    }
+
+    fn policy(&self, ui: &mut Ui, t: &I18n) {
+        match self.over.as_ref().map(|o| &o.policies) {
+            None => _ = ui::spinner(ui),
+            Some(Err(_)) => {}
+            Some(Ok(l)) => {
+                let now = pstools::effective(l);
+                let key = if now == "Bypass" { "Unrestricted" } else { &now };
+                let mut s = word(t, format!("pstools.policy.explain{key}"), &now);
+                s += "\n\n";
+                s += t.tx("Ela vale para scripts que você abre fora daqui. Neste PC:", "It applies to scripts that you open outside of here. On this PC:");
+                l.iter().for_each(|(scope, p)| s += &format!("\n{scope}: {p}"));
+                ui::tip(ui, &s);
+                ui::badge(ui, &now, P.soft);
+                ui.label(RichText::new(t.tx("Política de scripts", "Script policy")).size(12.0).color(P.muted));
+            }
+        }
+    }
+
+    // ---- one tool
+
     fn output(&mut self, ui: &mut Ui, t: &I18n) {
         if self.task.live.is_none() {
             return;
         }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
             ui::section(ui, t.t("psx.custom.output"));
             if self.task.running() {
-                dh_core::ui::spinner(ui);
-                if ui::button(ui, t.t("psx.custom.stop"), true).clicked() {
+                ui::spinner(ui);
+            }
+            ui::at_right(ui, |ui| if self.task.running() {
+                if ui::act(ui, "StopFill", t.t("psx.custom.stop"), true).clicked() {
                     self.task.stop();
                 }
-            } else if ui::button(ui, t.t("psx.result.copy"), true).clicked() {
-                if let Some(l) = &self.task.live {
-                    let s = l.text.lock().map(|t| t.1.iter().cloned().collect::<Vec<_>>().join("\r\n")).unwrap_or_default();
-                    ui.ctx().copy_text(s);
-                }
-            }
+            } else if ui::icon_button(ui, "Copy", t.t("psx.result.copy")).clicked() && let Some(l) = &self.task.live {
+                let s = l.text.lock().map(|t| t.1.iter().cloned().collect::<Vec<_>>().join("\r\n")).unwrap_or_default();
+                ui.ctx().copy_text(s);
+            });
         });
         ui::card(ui, |ui| self.task.log(ui, "ps-out", 320.0));
     }
 
-    fn form(&mut self, ui: &mut Ui, t: &I18n, x: &'static Tool) {
-        let bad = pstools::check(x, self.values.entry(&x.id).or_insert_with(|| x.defaults()));
-        let v = self.values.get_mut(x.id.as_str()).expect("just added");
-        if x.params.is_empty() {
-            ui::help(ui, t.t("psx.form.noParams"));
-        }
-        egui::Grid::new(("form", &x.id)).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            for p in &x.params {
-                let name = word(t, format!("psx.param.{}.{}", x.id, p.key), &p.label);
-                let cur = v.entry(p.key.clone()).or_insert_with(|| p.default.clone());
-                if p.kind == "bool" {
-                    ui.label("");
-                    let mut on = cur.as_bool().unwrap_or(false);
-                    if dh_core::ui::check(ui, &mut on, name).changed() {
-                        *cur = on.into();
-                    }
-                    ui.end_row();
-                    continue;
+    /// The fields of a tool, as many beside each other as fit.
+    fn fields(&mut self, ui: &mut Ui, t: &I18n, x: &'static Tool, l: &[&'static pstools::Param], bad: &[(String, &'static str)]) {
+        let v = self.values.get_mut(x.id.as_str()).expect("filled by the caller");
+        ui::grid(ui, 270.0, l.len(), |ui, n| {
+            let p = l[n];
+            let name = word(t, format!("psx.param.{}.{}", x.id, p.key), &p.label);
+            let cur = v.entry(p.key.clone()).or_insert_with(|| p.default.clone());
+            ui.set_min_height(54.0);
+            if p.kind == "bool" {
+                ui.add_space(24.0);
+                let mut on = cur.as_bool().unwrap_or(false);
+                if ui::check(ui, &mut on, name).changed() {
+                    *cur = on.into();
                 }
-                let label = name;
-                let l = ui.add(egui::Label::new(RichText::new(&label).color(P.soft)).extend());
-                ui.horizontal(|ui| match p.kind.as_str() {
-                    "number" => {
-                        let mut n = cur.as_i64().unwrap_or(0);
-                        if ui.add(egui::DragValue::new(&mut n).range(p.min.unwrap_or(0)..=p.max.unwrap_or(i64::MAX))).labelled_by(l.id).changed() {
-                            *cur = n.into();
-                        }
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let why = bad.iter().find(|b| b.0 == p.key).map(|b| t.t(&format!("psx.err.{}", b.1)).replace("{min}", &p.min.unwrap_or(0).to_string()).replace("{max}", &p.max.map_or(String::new(), |m| m.to_string())));
+            let label = ui.add(egui::Label::new(RichText::new(why.as_deref().unwrap_or(&name)).size(12.0).color(if why.is_some() { P.warn } else { P.muted })).truncate());
+            ui.horizontal(|ui| match p.kind.as_str() {
+                "number" => {
+                    let mut n = cur.as_i64().unwrap_or(0);
+                    if ui.add(egui::DragValue::new(&mut n).range(p.min.unwrap_or(0)..=p.max.unwrap_or(i64::MAX))).labelled_by(label.id).changed() {
+                        *cur = n.into();
                     }
-                    "select" => {
-                        let name = |o: &pstools::Choice| word(t, format!("psx.opt.{}.{}.{}", x.id, p.key, o.value), &o.label);
-                        let mut s = cur.as_str().unwrap_or("").to_string();
-                        let text = p.options.iter().find(|o| o.value == s).map(name).unwrap_or_default();
-                        let combo = dh_core::ui::combo((&x.id, &p.key)).width(260.0).selected_text(text).show_ui(ui, |ui| for o in &p.options {
-                            dh_core::ui::choice(ui, &mut s, o.value.clone(), name(o));
+                }
+                "select" => {
+                    let of = |o: &pstools::Choice| word(t, format!("psx.opt.{}.{}.{}", x.id, p.key, o.value), &o.label);
+                    let mut s = cur.as_str().unwrap_or("").to_string();
+                    let text = p.options.iter().find(|o| o.value == s).map(of).unwrap_or_default();
+                    let wide = ui.available_width().min(280.0);
+                    let combo = ui::combo((&x.id, &p.key)).width(wide).truncate().selected_text(text).show_ui(ui, |ui| for o in &p.options {
+                        ui::choice(ui, &mut s, o.value.clone(), of(o));
+                    });
+                    crate::named(&combo.response, &name);
+                    *cur = s.into();
+                }
+                kind => {
+                    let mut s = cur.as_str().unwrap_or("").to_string();
+                    let picks = kind == "folder" || kind == "savePath";
+                    let wide = ui.available_width() - if picks { 40.0 } else { 0.0 };
+                    if ui.add(egui::TextEdit::singleline(&mut s).desired_width(wide)).labelled_by(label.id).changed() {
+                        *cur = s.into();
+                    }
+                    if picks && ui::icon_button(ui, "FolderOpen", &format!("{}: {name}", t.t("psx.form.choose"))).clicked() {
+                        let (folder, id, key) = (kind == "folder", x.id.as_str(), p.key.clone());
+                        self.pick.open(ui.ctx(), move |d| {
+                            if folder { d.pick_folder() } else { d.add_filter("HTML", &["html"]).set_file_name(format!("{id}.html")).save_file() }.map(|f| Pick::Field(id, key, f))
                         });
-crate::named(&combo.response, &label);
-                        *cur = s.into();
                     }
-                    kind => {
-                        let mut s = cur.as_str().unwrap_or("").to_string();
-                        ui.add(egui::TextEdit::singleline(&mut s).desired_width(320.0)).labelled_by(l.id);
-                        if (kind == "folder" || kind == "savePath") && ui::button(ui, t.t("psx.form.choose"), true).clicked() {
-                            let d = rfd::FileDialog::new();
-                            let got = if kind == "folder" { d.pick_folder() } else { d.add_filter("HTML", &["html"]).set_file_name(format!("{}.html", x.id)).save_file() };
-                            if let Some(f) = got {
-                                s = f.display().to_string();
-                            }
-                        }
-                        *cur = s.into();
-                    }
-                });
-                ui.end_row();
-                if let Some((_, e)) = bad.iter().find(|b| b.0 == p.key) {
-                    ui.label("");
-                    let s = t.t(&format!("psx.err.{e}")).replace("{min}", &p.min.unwrap_or(0).to_string()).replace("{max}", &p.max.map_or(String::new(), |m| m.to_string()));
-                    ui.label(RichText::new(s).size(12.0).color(if *e == "required" { P.muted } else { P.bad }));
-                    ui.end_row();
-                }
-            }
-        });
-        let (changes, admin) = (x.changes(v), x.needs_admin(v));
-        if admin {
-            ui::admin_gate(ui, t, "powershell");
-        }
-        ui.horizontal(|ui| {
-            let ready = bad.is_empty() && !self.task.running() && (!admin || sys::elevated());
-            if ui::primary(ui, t.t(if changes { "psx.runChanges" } else { "psx.run" }), ready).clicked() {
-                if changes { self.ask = Some(Ask::Tool) } else { self.run(ui.ctx(), x) }
-            }
-            if ui::button(ui, t.t("psx.reset"), !x.params.is_empty()).clicked() {
-                self.values.insert(&x.id, x.defaults());
-            }
-            ui.label(RichText::new(t.t(if changes { "psx.badge.changes" } else { "psx.badge.readOnly" })).size(12.0).color(if changes { P.warn } else { P.muted }));
-        });
-    }
-
-    fn run(&mut self, ctx: &egui::Context, x: &'static Tool) {
-        (self.shown, self.msg, self.file) = (&x.id, None, None);
-        self.rows.clear();
-        self.visible.clear();
-        self.filter.clear();
-        self.keys.clear();
-        let v = self.values.get(x.id.as_str()).cloned().unwrap_or_else(|| x.defaults());
-        self.task.start(ctx, move |l| Finished::Tool(pstools::run(x, &v, l)));
-    }
-
-    fn tools(&mut self, ui: &mut Ui, t: &I18n) {
-        let cat = self.tab.category();
-        let list: Vec<&'static Tool> = TOOLS.iter().filter(|x| x.category == cat).collect();
-        let cur = *self.tool.entry(cat).or_insert(&list[0].id);
-        ui.horizontal_wrapped(|ui| {
-            for x in &list {
-                if dh_core::ui::pick(ui, cur == x.id, tool_name(t, x)).clicked() {
-                    self.tool.insert(cat, &x.id);
-                }
-            }
-        });
-        ui.add_space(6.0);
-        let x = list.iter().find(|x| x.id == cur).copied().unwrap_or(list[0]);
-        ui::card(ui, |ui| {
-            ui.label(RichText::new(tool_name(t, x)).font(theme::medium(14.0)).color(P.strong));
-            ui::help(ui, &word(t, format!("psx.tool.{}.desc", x.id), &x.desc));
-            if x.id != "hosts" {
-                self.form(ui, t, x);
-            }
-        });
-        if x.id == "hosts" {
-            return self.hosts(ui, t);
-        }
-        if self.shown != x.id {
-            return;
-        }
-        if matches!(x.id.as_str(), "sfc" | "dism" | "batteryReport" | "energyReport") || (x.id == "wingetUpgrades" && self.rows.is_empty() && self.task.live.is_some() && !self.task.last().is_empty()) {
-            self.output(ui, t);
-        } else if self.task.running() {
-            ui.horizontal(|ui| {
-                dh_core::ui::spinner(ui);
-                ui.label(t.t("psx.running"));
-                if ui::button(ui, t.t("psx.custom.stop"), true).clicked() {
-                    self.task.stop();
                 }
             });
+        });
+    }
+
+    fn tool(&mut self, ui: &mut Ui, t: &I18n, x: &'static Tool) {
+        let quick = at_once(&x.id);
+        let busy = self.task.running();
+        let mine = self.shown == x.id;
+        let mut again = false;
+        if pieces::inner(ui, t.tx("Voltar às ferramentas", "Back to the tools"), &tool_name(t, x), &if x.id == "hosts" { t.tx("Endereços que este PC resolve sozinho. Salvar guarda uma cópia antes.", "Addresses that this PC resolves itself. Saving keeps a copy first.").into() } else { word(t, format!("psx.tool.{}.desc", x.id), &x.desc) }, |ui| {
+            if quick {
+                if busy && mine {
+                    ui::spinner(ui);
+                } else {
+                    again = ui::icon_button(ui, "RefreshCw", t.tx("Ler de novo", "Read again")).clicked();
+                }
+            }
+        }) {
+            return self.go(ui, View::Home);
         }
+        self.running(ui, t);
+        if x.id == "hosts" {
+            crate::message(ui, &self.msg);
+            return self.hosts(ui, t);
+        }
+        let bad = pstools::check(x, self.values.entry(&x.id).or_insert_with(|| ready(x)));
+        let l: Vec<&'static pstools::Param> = x.params.iter().filter(|p| in_form(p)).collect();
+        if quick {
+            if !l.is_empty() {
+                self.fields(ui, t, x, &l, &bad);
+            }
+            // it reads by itself when it opens and after each change, once nobody holds a control any more
+            let now = &self.values[x.id.as_str()];
+            let old = self.ran.as_ref().is_none_or(|r| r.0 != x.id || r.1 != *now);
+            let still = !ui.input(|i| i.pointer.any_down()) && !ui.ctx().egui_wants_keyboard_input();
+            if bad.is_empty() && (again || old && still) {
+                if !busy {
+                    self.run(ui.ctx(), x);
+                } else if self.reads {
+                    self.task.stop(); // the list that nobody looks at any more
+                }
+            }
+        } else {
+            ui::card(ui, |ui| {
+                if !l.is_empty() {
+                    self.fields(ui, t, x, &l, &bad);
+                    ui.add_space(4.0);
+                }
+                let changes = x.changes(&self.values[x.id.as_str()]);
+                ui.horizontal(|ui| {
+                    if ui::go(ui, "Play", t.t(if changes { "psx.runChanges" } else { "psx.run" }), bad.is_empty() && !busy).clicked() {
+                        self.msg = None;
+                        if changes { self.ask = Some(Ask::Tool(x)) } else { self.run(ui.ctx(), x) }
+                    }
+                    if self.values[x.id.as_str()] != ready(x) && ui::act(ui, "RotateCcw", t.t("psx.reset"), true).clicked() {
+                        self.values.insert(&x.id, ready(x));
+                    }
+                    ui::badge(ui, t.t(if changes { "psx.badge.changes" } else { "psx.badge.readOnly" }), if changes { P.warn } else { P.muted });
+                });
+            });
+        }
+        if !mine {
+            return;
+        }
+        ui.add_space(4.0);
+        crate::message(ui, &self.msg);
         if let Some(f) = self.file.clone() {
             ui.horizontal(|ui| {
-                if ui::button(ui, t.t("psx.result.open"), true).clicked() {
+                if ui::act(ui, "Eye", t.t("psx.result.open"), true).clicked() {
                     sys::open_path(&f);
                 }
-                if ui::button(ui, t.t("psx.result.reveal"), true).clicked() {
+                if ui::act(ui, "FolderOpen", t.t("psx.result.reveal"), true).clicked() {
                     sys::show_in_folder(&f);
                 }
             });
         }
+        if self.none && !busy {
+            let (icon, title, text) = match x.id.as_str() {
+                "wingetUpgrades" => ("Check", t.tx("Todos os programas estão em dia", "Every program is up to date"), t.tx("O winget não achou versão mais nova de nenhum deles.", "winget found no newer version of any of them.")),
+                "wifiProfiles" => ("Wifi", t.tx("Nenhuma rede Wi-Fi salva", "No saved Wi-Fi network"), t.tx("Quando este PC se conectar a uma, ela aparece aqui.", "When this PC connects to one, it shows up here.")),
+                "eventLog" => ("Check", t.tx("Nada deu errado nesse período", "Nothing went wrong in this period"), t.tx("Aumente as horas ou escolha outro log para olhar mais longe.", "Raise the hours or choose another log to look further.")),
+                _ => (about(t, &x.id).0, t.tx("Nada para mostrar", "Nothing to show"), t.t("psx.result.empty")),
+            };
+            return ui::empty(ui, icon, title, text, |_| {});
+        }
+        // installing, winget says how far it is
+        let installs = busy && !self.reads;
+        let talks = matches!(x.id.as_str(), "sfc" | "dism" | "batteryReport" | "energyReport") || x.id == "wingetUpgrades" && (installs || self.rows.is_empty()) && !self.task.last().is_empty();
+        if talks {
+            self.output(ui, t);
+        } else if busy && self.rows.is_empty() {
+            if !quick {
+                ui.horizontal(|ui| {
+                    ui::spinner(ui);
+                    ui.label(t.tx("Lendo a pasta. As grandes demoram.", "Reading the folder. Large ones take a while."));
+                    if ui::act(ui, "StopFill", t.t("psx.custom.stop"), true).clicked() {
+                        self.task.stop();
+                    }
+                });
+            }
+            ui::waiting(ui, t, None, 7, 26.0);
+        }
         self.table(ui, t, x);
+    }
+
+    fn run(&mut self, ctx: &egui::Context, x: &'static Tool) {
+        if self.task.running() {
+            return;
+        }
+        (self.shown, self.file, self.none, self.reads) = (&x.id, None, false, at_once(&x.id));
+        self.rows.clear();
+        self.visible.clear();
+        self.filter.clear();
+        self.keys.clear();
+        let v = self.values.get(x.id.as_str()).cloned().unwrap_or_else(|| ready(x));
+        self.ran = Some((&x.id, v.clone()));
+        self.task.start(ctx, move |l| Finished::Tool(pstools::run(x, &v, l)));
     }
 
     fn table(&mut self, ui: &mut Ui, t: &I18n, x: &'static Tool) {
         if self.rows.is_empty() {
             return;
         }
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(t.t("psx.result.filter")).desired_width(240.0)).changed() {
+            if ui::search(ui, &mut self.filter, t.t("psx.result.filter"), 240.0).changed() {
                 let q = self.filter.trim().to_lowercase();
                 self.visible = (0..self.rows.len()).filter(|i| q.is_empty() || self.rows[*i].values().any(|v| pstools::cell(v).to_lowercase().contains(&q))).collect();
             }
-            ui.label(RichText::new(format!("{} {}", self.visible.len(), t.t("psx.result.rows"))).color(P.muted));
-            if ui::button(ui, t.t("psx.result.copy"), true).clicked() {
-                ui.ctx().copy_text(pstools::plain(&self.picked()));
-            }
-            if ui::button(ui, t.t("psx.result.export"), true).clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).add_filter("JSON", &["json"]).add_filter("TXT", &["txt"]).set_file_name(format!("{}.csv", x.id)).save_file() {
-                    let r = self.picked();
-                    let text = match f.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
-                        "json" => serde_json::to_string_pretty(&r).unwrap_or_default(),
-                        "txt" => pstools::plain(&r),
-                        _ => pstools::csv(&r),
-                    };
-                    self.msg = Some(match std::fs::write(&f, text) {
-                        Ok(()) => (true, format!("{} {}", t.t("psx.result.exported"), f.display())),
-                        Err(e) => (false, format!("{} {e}", t.t("psx.result.exportFail"))),
-                    });
+            ui.label(RichText::new(many(self.visible.len(), t.tx("1 linha", "1 row"), t.tx("{n} linhas", "{n} rows"))).size(12.5).color(P.muted));
+            ui::at_right(ui, |ui| {
+                if x.id == "wingetUpgrades" && ui::go(ui, "Download", t.t("psx.winget.upgradeAll"), !self.task.running()).clicked() {
+                    self.ask = Some(Ask::Upgrade(None));
                 }
-            }
-            if x.id == "wingetUpgrades" && ui::button(ui, t.t("psx.winget.upgradeAll"), !self.task.running()).clicked() {
-                self.ask = Some(Ask::Upgrade(None));
-            }
+                if ui::act(ui, "Upload", t.t("psx.result.export"), true).on_hover_text("CSV, JSON, TXT").clicked() {
+                    let name = format!("{}.csv", x.id);
+                    self.pick.open(ui.ctx(), move |d| d.add_filter("CSV", &["csv"]).add_filter("JSON", &["json"]).add_filter("TXT", &["txt"]).set_file_name(name).save_file().map(Pick::Export));
+                }
+                if ui::icon_button(ui, "Copy", t.t("psx.result.copy")).clicked() {
+                    ui.ctx().copy_text(pstools::plain(&self.picked()));
+                }
+            });
         });
         if x.id == "wifiProfiles" || x.id == "wingetUpgrades" {
             return self.actions(ui, t, x);
@@ -514,172 +676,264 @@ crate::named(&combo.response, &label);
         let head: Vec<&str> = head.iter().map(String::as_str).collect();
         // wide enough for what is in the first rows
         let widths: Vec<f32> = cols.iter().map(|c| self.visible.iter().take(60).map(|i| self.rows[*i].get(*c).map_or(0, |v| pstools::cell(v).chars().count())).max().unwrap_or(0).max(c.len() + 2) as f32 * 7.2 + 12.0).map(|w| w.clamp(60.0, 420.0)).collect();
-        grid(ui, &x.id, &head, &widths, self.visible.len(), 460.0, |i, c| {
+        // down to the end of the window
+        let tall = (ui.clip_rect().bottom() - ui.cursor().top() - 60.0).max(300.0);
+        ui::card(ui, |ui| grid(ui, &x.id, &head, &widths, self.visible.len(), tall, |i, c| {
             let v = self.rows[self.visible[i]].get(cols[c]).cloned().unwrap_or_default();
             let bad = cols[c] == "Result" && v == "Failed" || cols[c] == "Health" && v != "Healthy";
             (pstools::cell(&v), if bad { P.bad } else { P.text })
-        });
+        }));
     }
 
     fn picked(&self) -> Vec<Map<String, Value>> {
         self.visible.iter().map(|i| self.rows[*i].clone()).collect()
     }
 
+    fn export(&mut self, ctx: &egui::Context, t: &I18n, f: PathBuf) {
+        let r = self.picked();
+        let (good, bad) = (t.t("psx.result.exported").to_string(), t.t("psx.result.exportFail").to_string());
+        self.export_job.start(ctx, move || {
+        let text = match f.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
+            "json" => serde_json::to_string_pretty(&r).unwrap_or_default(),
+            "txt" => pstools::plain(&r),
+            _ => pstools::csv(&r),
+        };
+        match std::fs::write(&f, text) {
+            Ok(()) => (true, format!("{good} {}", f.display())),
+            Err(e) => (false, format!("{bad} {e}")),
+        }
+        });
+    }
+
     /// Lists with something to do in each line.
     fn actions(&mut self, ui: &mut Ui, t: &I18n, x: &'static Tool) {
-        if let Some(Ok((n, r))) = self.key_job.poll() {
-            self.keys.insert(n, r);
-        }
-        for i in self.visible.clone() {
+        let busy = self.task.running();
+        pieces::group(ui, |ui| for i in self.visible.clone() {
             let r = &self.rows[i];
             let s = |k: &str| r.get(k).map(pstools::cell).unwrap_or_default();
-            let name = s("Name");
+            let (name, id) = (s("Name"), s("Id"));
             if x.id == "wingetUpgrades" {
-                let id = s("Id");
-                crate::row(ui, &name, &format!("{id}   {} > {}", s("Version"), s("Available")), |ui| {
-                    ui.push_id(i, |ui| if ui::button(ui, t.t("psx.winget.upgrade"), !self.task.running()).clicked() {
-                        self.ask = Some(Ask::Upgrade(Some(id.clone())));
+                ui::row(ui, i, &name, false, 50.0, |ui| {
+                    ui::at_right(ui, |ui| {
+                        if ui::act(ui, "Download", t.t("psx.winget.upgrade"), !busy).clicked() {
+                            self.ask = Some(Ask::Upgrade(Some(id.clone())));
+                        }
+                        ui.label(RichText::new(s("Available")).font(theme::mono(12.5)).color(P.ok));
+                        ui::icon(ui, "ArrowRight", 12.0, P.muted);
+                        ui.label(RichText::new(s("Version")).font(theme::mono(12.5)).color(P.muted));
                     });
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(32.0), egui::Sense::hover());
+                    pieces::face(ui, None, &name, r);
+                    ui.add_space(4.0);
+                    ui::lines(ui, &name, &id);
                 });
                 continue;
             }
             let d = [s("Authentication"), s("Encryption"), s("ConnectionMode")].join(" · ");
-            crate::row(ui, &name, &d, |ui| {
-                ui.push_id(i, |ui| match self.keys.get(&name).cloned() {
-                    Some(r) => {
-                        if ui::button(ui, t.t("psx.wifi.hide"), true).clicked() {
-                            self.keys.remove(&name);
+            let key = self.keys.get(&name).cloned();
+            let r = ui::row(ui, i, &format!("{name}: {}", t.t(if key.is_some() { "psx.wifi.hide" } else { "psx.wifi.reveal" })), key.is_some(), 50.0, |ui| {
+                ui::at_right(ui, |ui| {
+                    ui::icon(ui, if key.is_some() { "EyeOff" } else { "Eye" }, 16.0, P.soft);
+                    match &key {
+                        Some(Ok(k)) => {
+                            if ui::icon_button(ui, "Copy", t.t("psx.result.copy")).clicked() {
+                                ui.ctx().copy_text(k.clone());
+                            }
+                            ui.label(RichText::new(if k.is_empty() { t.tx("rede sem senha", "network without a password") } else { k }).font(theme::mono(13.0)).color(P.strong));
                         }
-                        match r {
-                            Ok(k) => { ui.label(RichText::new(if k.is_empty() { "--".into() } else { k }).font(theme::mono(13.0)).color(P.strong)); }
-                            Err(e) => { ui.label(RichText::new(if e == "protected" { t.tx("Só como administrador", "Administrator only").into() } else { format!("{} {e}", t.t("psx.wifi.fail")) }).color(P.warn)); }
-                        }
+                        Some(Err(e)) => _ = ui.label(RichText::new(if e == "protected" { t.tx("O Windows não deixou ler esta senha.", "Windows did not let this password be read.").into() } else { format!("{} {e}", t.t("psx.wifi.fail")) }).size(12.5).color(P.warn)),
+                        None => _ = ui.label(RichText::new("••••••••").font(theme::mono(13.0)).color(P.faint)),
                     }
-                    None => if ui::button(ui, t.t("psx.wifi.reveal"), !self.key_job.running()).clicked() {
-                        let n = name.clone();
-                        self.key_job.start(ui.ctx(), move || {
-                            let r = wifi::key(&n);
-                            (n, r)
-                        });
-                    },
                 });
+                ui::glyph(ui, "Wifi", tint(x), 32.0);
+                ui.add_space(4.0);
+                ui::lines(ui, &name, &d);
             });
-        }
+            if r.clicked() && self.keys.remove(&name).is_none() && !self.key_job.running() {
+                self.key_job.start(ui.ctx(), move || {
+                    let r = wifi::key(&name);
+                    (name, r)
+                });
+            }
+        });
     }
 
     fn hosts(&mut self, ui: &mut Ui, t: &I18n) {
-        let h = self.hosts.get_or_insert_with(|| hosts::read().map(|h| HostsEditor { saved: h.text.clone(), text: h.text, backups: hosts::backups(), edit: false }));
-        let h = match h {
-            Ok(h) => h,
-            Err(e) => {
+        if self.hosts.is_none() && !self.hosts_job.running() {
+            self.hosts_job.start(ui.ctx(), HostsEditor::read);
+        }
+        let busy = self.task.running();
+        let h = match &mut self.hosts {
+            None => {
+                ui::waiting(ui, t, None, 6, 26.0);
+                return;
+            }
+            Some(Err(e)) => {
                 let e = e.clone();
-                ui::notice(ui, P.bad, &e);
-                if ui::button(ui, t.t("psx.hosts.reload"), true).clicked() {
+                if ui::waiting(ui, t, Some(&e), 0, 0.0) {
                     self.hosts = None;
                 }
                 return;
             }
+            Some(Ok(h)) => h,
         };
-        ui::admin_gate(ui, t, "powershell");
         let mut to = None;
         ui.horizontal(|ui| {
-            dh_core::ui::check(ui, &mut h.edit, t.t("psx.hosts.edit"));
-            if h.edit && ui::primary(ui, t.t("psx.hosts.save"), h.text != h.saved && sys::elevated() && !self.task.running()).clicked() {
-                self.ask = Some(Ask::Hosts(h.text.clone()));
+            if h.edit {
+                if ui::go(ui, "Save", t.t("psx.hosts.save"), h.text != h.saved && !busy).clicked() {
+                    self.ask = Some(Ask::Hosts(h.text.clone()));
+                }
+                if ui::act(ui, "Eye", t.tx("Ver a lista", "See the list"), true).clicked() {
+                    h.edit = false;
+                    h.look();
+                }
+            } else if ui::go(ui, "Edit3", t.t("psx.hosts.edit"), true).clicked() {
+                h.edit = true;
             }
-            if ui::button(ui, t.t("psx.hosts.reload"), true).clicked() {
-                to = Some(None);
+            if h.text != h.saved {
+                ui::badge(ui, t.tx("Não salvo", "Not saved"), P.warn);
             }
-            if !h.backups.is_empty() {
-                let combo = dh_core::ui::combo("hosts-bak").selected_text(t.t("psx.hosts.backups")).show_ui(ui, |ui| for b in &h.backups {
-                    if dh_core::ui::pick(ui, false, b.file_stem().unwrap_or_default().to_string_lossy()).clicked() {
-                        match hosts::read_backup(b) {
-                            Ok(s) => to = Some(Some(s)),
-                            Err(e) => self.msg = Some((false, e)),
+            ui::at_right(ui, |ui| {
+                if ui::icon_button(ui, "RefreshCw", t.t("psx.hosts.reload")).clicked() {
+                    to = Some(None);
+                }
+                if !h.backups.is_empty() {
+                    let combo = ui::combo("hosts-bak").width(150.0).selected_text(t.t("psx.hosts.backups")).show_ui(ui, |ui| for b in &h.backups {
+                        if ui::pick(ui, false, b.file_stem().unwrap_or_default().to_string_lossy()).clicked() {
+                            let b = b.clone();
+                            self.backup_job.start(ui.ctx(), move || hosts::read_backup(&b));
                         }
-                    }
-                });
-crate::named(&combo.response, t.t("psx.hosts.backups"));
-            }
+                    });
+                    crate::named(&combo.response, t.t("psx.hosts.backups"));
+                }
+            });
         });
+        ui.add_space(4.0);
+        let tall = (ui.clip_rect().bottom() - ui.cursor().top() - 60.0).max(300.0);
         if h.edit {
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| ui.add(egui::TextEdit::multiline(&mut h.text).code_editor().desired_width(f32::INFINITY).desired_rows(18)));
+            egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
+                let r = ui.add(egui::TextEdit::multiline(&mut h.text).code_editor().desired_width(f32::INFINITY).desired_rows(18));
+                r.ctx.accesskit_node_builder(r.id, |n| n.set_label(t.t("psx.hosts.editor")));
+            });
+        } else if h.entries.is_empty() {
+            ui::empty(ui, "Globe", t.tx("Nenhum endereço aqui", "No address here"), t.t("psx.hosts.empty"), |_| {});
         } else {
-            let l: Vec<(String, String)> = hosts::entries(&h.text).map(|(ip, n)| (ip.to_string(), n.join(" "))).collect();
-            if l.is_empty() {
-                ui::help(ui, t.t("psx.hosts.empty"));
-            } else {
-                grid(ui, "hosts", &["IP", t.t("psx.hosts.names")], &[160.0, 600.0], l.len(), 420.0, |i, c| (if c == 0 { l[i].0.clone() } else { l[i].1.clone() }, P.text));
-            }
+            let l = &h.entries;
+            ui::card(ui, |ui| grid(ui, "hosts", &["IP", t.t("psx.hosts.names")], &[160.0, 600.0], l.len(), tall, |i, c| (if c == 0 { l[i].0.clone() } else { l[i].1.clone() }, P.text)));
         }
         let edited = h.text != h.saved;
+        if let Some(Ok(r)) = self.backup_job.poll() {
+            match r {
+                Ok(s) => to = Some(Some(s)),
+                Err(e) => self.msg = Some((false, e)),
+            }
+        }
         if let Some(to) = to {
             if edited { self.ask = Some(Ask::HostsText(to)) } else { self.hosts_text(to, t) }
         }
     }
 
-    fn custom(&mut self, ui: &mut Ui, t: &I18n) {
-        ui::help(ui, if sys::elevated() { t.tx("O script roda como administrador, com acesso total ao Windows. Execute só o que você confia.", "The script runs as administrator, with full access to Windows. Run only what you trust.") } else { t.t("psx.custom.warning") });
-        let list = self.snippets.get_or_insert_with(snippets).clone();
-        let mut save = None;
-        ui.horizontal(|ui| {
-            let combo = dh_core::ui::combo("snip").width(220.0).selected_text(t.t("psx.snip.title")).show_ui(ui, |ui| {
-                if list.is_empty() {
-                    ui.label(t.t("psx.snip.none"));
-                }
-                for s in &list {
-                    if dh_core::ui::pick(ui, s.name == self.name, &s.name).clicked() {
-                        self.load(s.name.clone(), s.code.clone());
-                    }
-                }
-            });
-crate::named(&combo.response, t.t("psx.snip.title"));
-            ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(t.t("psx.snip.name")).desired_width(200.0));
-            let name = self.name.trim().to_string();
-            let old = list.iter().position(|s| s.name == name);
-            if ui::button(ui, t.t(if old.is_some() { "psx.snip.update" } else { "psx.snip.save" }), !name.is_empty() && !self.code.trim().is_empty() && (old.is_some() || list.len() < 200)).clicked() {
-                let mut l = list.clone();
-                l.retain(|s| s.name != name);
-                l.push(Snippet { name: name.clone(), code: self.code.clone() });
-                l.sort_by_key(|s| s.name.to_lowercase());
-                save = Some(l);
+    // ---- the person's own scripts
+
+    fn editor(&mut self, ui: &mut Ui, t: &I18n) {
+        if pieces::inner(ui, t.tx("Voltar às ferramentas", "Back to the tools"), t.tx("Seu script", "Your script"), t.tx("Rode só o que você entende ou em que confia", "Run only what you understand or trust"), |ui| {
+            if ui::act(ui, "FolderOpen", t.tx("Abrir arquivo", "Open a file"), true).clicked() {
+                self.pick.open(ui.ctx(), |d| d.add_filter("PowerShell", &["ps1", "txt"]).pick_file().map(|f| Pick::Field("", String::new(), f)));
             }
-            if old.is_some() && ui::button(ui, t.t("psx.snip.delete"), true).clicked() {
-                let mut l = list.clone();
-                l.retain(|s| s.name != name);
-                save = Some(l); // the text stays in the editor, so this can be undone by saving again
-            }
-        });
-        if let Some(l) = save {
-            self.msg = Some(match settings::save("ps-snippets", &l) {
-                Ok(()) => (true, t.tx("Lista de scripts salva.", "Script list saved.").into()),
-                Err(e) => (false, e.to_string()),
-            });
-            self.snippets = Some(l);
+        }) {
+            return self.go(ui, View::Home);
         }
-        egui::ScrollArea::vertical().id_salt("ps-code").max_height(320.0).show(ui, |ui| ui.add(egui::TextEdit::multiline(&mut self.code).code_editor().desired_width(f32::INFINITY).desired_rows(12).hint_text("Get-Process | Sort-Object CPU -Descending | Select-Object -First 10")));
+        self.running(ui, t);
+        let list = self.snippets.clone().unwrap_or_default();
+        let (mut save, mut open) = (None, None);
+        if !list.is_empty() {
+            ui.horizontal_wrapped(|ui| for s in &list {
+                if ui::pick(ui, s.name == self.name, (ui::icon_image("FileCode", 14.0, P.soft), &s.name)).clicked() {
+                    open = Some((s.name.clone(), s.code.clone()));
+                }
+            });
+            ui.add_space(4.0);
+        }
+        if let Some((n, c)) = open {
+            self.load(n, c);
+        }
+        // the whole window is for writing, until there is an answer to read below
+        let free = ui.clip_rect().bottom() - ui.cursor().top() - 90.0;
+        let tall = if self.shown == "custom" { 260.0 } else { free.max(260.0) };
+        let row = ui.text_style_height(&egui::TextStyle::Monospace).max(1.0);
+        egui::ScrollArea::vertical().id_salt("ps-code").max_height(tall).show(ui, |ui| {
+            let r = ui.add(egui::TextEdit::multiline(&mut self.code).code_editor().desired_width(f32::INFINITY).desired_rows(((tall - 20.0) / row) as usize).hint_text("Get-Process | Sort-Object CPU -Descending | Select-Object -First 10"));
+            r.ctx.accesskit_node_builder(r.id, |n| n.set_label(t.t("psx.custom.editor")));
+        });
         let long = self.code.chars().count() > 200_000;
         if long {
             ui::notice(ui, P.warn, t.t("psx.err.length"));
         }
-        ui.horizontal(|ui| {
-            if ui::primary(ui, t.t("psx.run"), !self.code.trim().is_empty() && !long && !self.task.running()).clicked() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui::go(ui, "Play", t.t("psx.run"), !self.code.trim().is_empty() && !long && !self.task.running()).clicked() {
                 self.ask = Some(Ask::Custom);
             }
-            if ui::button(ui, t.t("psx.custom.clear"), !self.code.is_empty()).clicked() {
+            ui::switch(ui, &mut self.admin, t.t("psx.custom.elevated"));
+            ui.label(RichText::new(t.tx("Como administrador", "As administrator")).size(12.5).color(if self.admin { P.warn } else { P.soft }));
+            if self.over.as_ref().is_some_and(|o| o.pwsh.is_some()) {
+                ui.add_space(6.0);
+                ui::choice(ui, &mut self.use_pwsh, false, "5.1").on_hover_text("Windows PowerShell 5.1");
+                ui::choice(ui, &mut self.use_pwsh, true, "7").on_hover_text("PowerShell 7");
+            }
+            ui.add_space(10.0);
+            let field = ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(t.tx("Nome para guardar", "Name to keep it")).desired_width(170.0));
+            field.ctx.accesskit_node_builder(field.id, |n| n.set_label(t.tx("Nome para guardar", "Name to keep it")));
+            let name = self.name.trim().to_string();
+            let old = list.iter().find(|s| s.name == name);
+            let same = old.is_some_and(|s| s.code == self.code);
+            if ui::act(ui, "Save", t.tx("Guardar", "Keep"), self.snippets.is_some() && !same && !name.is_empty() && !self.code.trim().is_empty() && (old.is_some() || list.len() < 200)).clicked() {
+                let mut l = list.clone();
+                l.retain(|s| s.name != name);
+                l.push(Snippet { name: name.clone(), code: self.code.clone() });
+                l.sort_by_key(|s| s.name.to_lowercase());
+                save = Some((l, true));
+            }
+            if old.is_some() && ui::icon_button(ui, "Trash2", t.tx("Tirar da lista", "Take off the list")).clicked() {
+                let mut l = list.clone();
+                l.retain(|s| s.name != name);
+                save = Some((l, false));
+            }
+            if !self.code.is_empty() && ui::icon_button(ui, "Eraser", t.t("psx.custom.clear")).clicked() {
                 self.load(String::new(), String::new());
             }
         });
+        if let Some((l, keep)) = save {
+            let name = self.name.trim().to_string();
+            if self.loses(&name, keep) { self.ask = Some(Ask::Lose(name, l, keep)) } else { self.store(t, l, keep) }
+        }
+        crate::message(ui, &self.msg);
         if self.shown == "custom" {
             self.output(ui, t);
         }
     }
 
+    /// Is the script kept under this name another one than the text in the editor? `keep`: the text takes its place, which is
+    /// no surprise when it came from there.
+    fn loses(&self, name: &str, keep: bool) -> bool {
+        self.snippets.iter().flatten().any(|s| s.name == name && s.code != self.code && !(keep && s.code == self.loaded))
+    }
+    /// The new list goes to the disk. `keep`: the text in the editor is in it now; if not, only the editor has it.
+    fn store(&mut self, t: &I18n, l: Vec<Snippet>, keep: bool) {
+        self.msg = Some(match settings::save("ps-snippets", &l) {
+            Ok(()) => {
+                self.loaded = if keep { self.code.clone() } else { String::new() };
+                self.snippets = Some(l);
+                (true, t.tx("Lista de scripts salva.", "Script list saved.").into())
+            }
+            Err(e) => (false, e.to_string()),
+        });
+    }
+
     fn questions(&mut self, ctx: &egui::Context, t: &I18n) {
         let Some(a) = self.ask.take() else { return };
         let (q, text, go) = match &a {
-            Ask::Tool => {
-                let x = self.current();
+            Ask::Tool(x) => {
                 let v = self.values.get(x.id.as_str()).cloned().unwrap_or_default();
                 let l: Vec<String> = x.params.iter().filter_map(|p| Some(format!("{}: {}", word(t, format!("psx.param.{}.{}", x.id, p.key), &p.label), pstools::cell(v.get(&p.key)?)))).collect();
                 (t.t("psx.confirm.changesTitle"), format!("{}\n\n{}", tool_name(t, x), l.join("\n")), t.t("psx.confirm.run"))
@@ -688,7 +942,7 @@ crate::named(&combo.response, t.t("psx.snip.title"));
             Ask::Custom => {
                 let n = self.code.lines().count();
                 let first: String = self.code.lines().take(12).collect::<Vec<_>>().join("\n").chars().take(700).collect();
-                (t.t(if sys::elevated() { "psx.custom.confirmElevated" } else { "psx.custom.confirm" }), format!("{n} {}\n\n{first}", t.t("psx.custom.lines")), t.t("psx.confirm.run"))
+                (t.t(if self.admin { "psx.custom.confirmElevated" } else { "psx.custom.confirm" }), format!("{}\n\n{first}", many(n, t.tx("1 linha", "1 line"), t.tx("{n} linhas", "{n} lines"))), t.t("psx.confirm.run"))
             }
             Ask::Hosts(new) => {
                 let (add, del) = hosts::diff(self.hosts.as_ref().and_then(|h| h.as_ref().ok()).map_or("", |h| &h.saved), new);
@@ -697,6 +951,7 @@ crate::named(&combo.response, t.t("psx.snip.title"));
             }
             Ask::Load(..) => (t.tx("Descartar o script do editor?", "Discard the script in the editor?"), t.tx("O texto que está no editor não foi salvo na sua lista e vai se perder.", "The text in the editor was not saved to your list and will be lost.").into(), t.tx("Descartar", "Discard")),
             Ask::HostsText(_) => (t.tx("Descartar a edição do arquivo hosts?", "Discard the edit of the hosts file?"), t.tx("O que você mudou aqui ainda não foi salvo e vai se perder.", "What you changed here was not saved yet and will be lost.").into(), t.tx("Descartar", "Discard")),
+            Ask::Lose(name, _, keep) => (t.tx("Perder o script guardado?", "Lose the script that was kept?"), t.tx("O que está guardado com o nome \"{x}\" é diferente do texto do editor e não pode ser recuperado.", "What is kept under the name \"{x}\" is not the text in the editor and cannot be brought back.").replace("{x}", name), if *keep { t.tx("Substituir", "Replace") } else { t.tx("Tirar da lista", "Take off the list") }),
             Ask::Upgrade(id) => (t.t("psx.winget.upgrade"), format!("{}\n\n{}", id.as_deref().unwrap_or(t.t("psx.winget.upgradeAll")), t.tx("O winget baixa e instala em silêncio, aceitando os termos do programa. Se ele estiver aberto, pode ser fechado.", "winget downloads and installs silently, accepting the program's terms. If it is open, it may be closed.")), t.t("psx.winget.upgrade")),
         };
         match ui::confirm(ctx, t, "ps-ask", q, &text, go) {
@@ -705,24 +960,22 @@ crate::named(&combo.response, t.t("psx.snip.title"));
             Some(true) => {
                 self.msg = None;
                 match a {
-                    Ask::Tool => {
-                        let x = self.current();
-                        self.run(ctx, x);
-                    }
+                    Ask::Tool(x) => self.run(ctx, x),
                     Ask::Script(p, _) => {
-                        self.shown = "script";
+                        (self.shown, self.reads) = ("script", false);
                         self.task.start(ctx, move |l| Finished::Code(run_file(&p, l)));
                     }
                     Ask::Custom => {
-                        self.shown = "custom";
+                        (self.shown, self.reads) = ("custom", false);
                         let code = self.code.clone();
+                        let admin = self.admin;
                         let pwsh = self.over.as_ref().and_then(|o| o.pwsh.clone()).filter(|_| self.use_pwsh);
-                        self.task.start(ctx, move |l| Finished::Code(pstools::custom(&code, pwsh.as_deref(), l)));
+                        self.task.start(ctx, move |l| Finished::Code(pstools::custom(&code, pwsh.as_deref(), admin, l)));
                     }
                     Ask::Hosts(new) => {
                         let ok = t.t("psx.hosts.saved").to_string();
                         let old = self.hosts.as_ref().and_then(|h| h.as_ref().ok()).map(|h| h.saved.clone()).unwrap_or_default();
-                        self.shown = "hosts";
+                        (self.shown, self.reads) = ("hosts", false);
                         self.task.start(ctx, move |_| {
                             let _busy = dh_core::proc::Busy::new("a gravação do arquivo hosts", "the saving of the hosts file");
                             Finished::Upgrade(hosts::change(|now| if now.text == old { check_hosts(&new).map(|()| new) } else { Err("changed".into()) }).map(|()| ok))
@@ -730,20 +983,15 @@ crate::named(&combo.response, t.t("psx.snip.title"));
                     }
                     Ask::Load(name, code) => self.put(name, code),
                     Ask::HostsText(to) => self.hosts_text(to, t),
+                    Ask::Lose(_, l, keep) => self.store(t, l, keep),
                     Ask::Upgrade(id) => {
-                        self.shown = "wingetUpgrades";
+                        (self.shown, self.reads) = ("wingetUpgrades", false);
                         let (some, left) = (t.t("maint.sum.wingetInstalled").to_string(), t.tx("continua desatualizado", "is still out of date").to_string());
                         self.task.start(ctx, move |l| Finished::Upgrade(upgrade(id, l, &some, &left)));
                     }
                 }
             }
         }
-    }
-
-    fn current(&self) -> &'static Tool {
-        let cat = self.tab.category();
-        let id = self.tool.get(cat).copied().unwrap_or("");
-        TOOLS.iter().find(|x| x.id == id).unwrap_or(&TOOLS[0])
     }
 }
 
@@ -772,10 +1020,11 @@ fn run_file(p: &Path, l: &crate::Live) -> Result<i32, String> {
     }
     // a script that uses its own folder needs to run as a file
     let code = format!("& {}", dh_core::proc::ps_quote(&p.display().to_string()));
-    pstools::custom(&code, None, l)
+    pstools::custom(&code, None, true, l)
 }
 
-fn terminal(exe: &Path, folder: &str, profile: bool) -> Result<(), String> {
+/// In its own window, with the rights of the person or as administrator.
+fn terminal(exe: &Path, folder: &str, profile: bool, admin: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new(exe);
     c.args(["-NoLogo", "-NoExit"]);
@@ -789,7 +1038,11 @@ fn terminal(exe: &Path, folder: &str, profile: bool) -> Result<(), String> {
     } else {
         return Err("no-folder".into());
     }
-    c.creation_flags(0x10).spawn().map(|_| ()).map_err(|e| e.to_string()) // 0x10: its own window
+    if admin || !sys::elevated() {
+        c.creation_flags(0x10).spawn().map(|_| ()).map_err(|e| e.to_string()) // 0x10: its own window
+    } else {
+        dh_core::user::launch(&mut c).map(|_| ()).map_err(|e| e.to_string())
+    }
 }
 
 impl dh_core::Page for Page {
@@ -799,67 +1052,103 @@ impl dh_core::Page for Page {
     }
 
     fn open_tab(&mut self, s: &str) {
-        self.tab = match s {
-            "system" => Tab::System,
-            "apps" => Tab::Apps,
-            "disk" => Tab::Disk,
-            "network" => Tab::Network,
-            "maintenance" => Tab::Maintenance,
-            "custom" => Tab::Custom,
-            // a tool by its id
-            id => match TOOLS.iter().find(|x| x.id == id) {
-                Some(x) => {
-                    self.tool.insert(&x.category, &x.id);
-                    let c = x.category.clone();
-                    return self.open_tab(&c);
-                }
-                None => Tab::Overview,
-            },
+        self.view = match s {
+            "custom" => View::Editor,
+            id => tool(id).map_or(View::Home, |x| View::Tool(&x.id)),
         };
+    }
+
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        let long = self.task.running() && !self.reads;
+        long.then(|| (tool(self.shown).map_or_else(|| t.tx("Script rodando", "Script running").into(), |x| tool_name(t, x)), P.corona))
     }
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        if let Some(r) = self.task.poll() {
-            self.msg = match r {
-                Err(()) => Some((false, crate::explain(t, ""))),
-                Ok(Finished::Tool(Ok(Out::Table(r)))) => {
-                    let none = r.is_empty().then(|| (true, t.t("psx.result.empty").to_string()));
-                    self.visible = (0..r.len()).collect();
-                    self.rows = r;
-                    none
-                }
-                Ok(Finished::Tool(Ok(Out::Text))) => Some((true, t.tx("Terminou. Leia o resultado abaixo.", "Finished. Read the result below.").into())),
-                Ok(Finished::Tool(Ok(Out::File(f)))) => {
-                    let s = format!("{} {}", t.t("psx.result.exported"), f.display());
-                    self.file = Some(f);
-                    Some((true, s))
-                }
-                Ok(Finished::Code(Ok(c))) => Some((c == 0, format!("{} {c}.", t.t("psx.custom.exit")))),
-                Ok(Finished::Upgrade(Ok(s))) => {
-                    if self.shown == "hosts" { self.hosts = None } else { self.rows.clear() }
-                    Some((true, s))
-                }
-                Ok(Finished::Upgrade(Err(e))) if e == "changed" => Some((false, t.tx("O arquivo hosts mudou enquanto você editava. Recarregue e faça a edição de novo.", "The hosts file changed while you were editing. Reload it and make the edit again.").into())),
-                Ok(Finished::Tool(Err(e)) | Finished::Code(Err(e)) | Finished::Upgrade(Err(e))) => Some((false, pstools::explain(t, &e))),
-            };
+        self.listen(ui.ctx(), t);
+        if self.over.is_none() && !self.over_job.running() {
+            self.over_job.start(ui.ctx(), overview);
+            self.list_job.start(ui.ctx(), snippets);
         }
-        ui::title(ui, t.t("pstools.title"), t.t("psx.subtitle"));
-        let was = self.tab;
-        ui::tabs(ui, &mut self.tab, &[
-            (Tab::Overview, t.t("psx.tab.overview")), (Tab::System, t.t("psx.tab.system")), (Tab::Apps, t.t("psx.tab.apps")), (Tab::Disk, t.t("psx.tab.disk")), (Tab::Network, t.t("psx.tab.network")), (Tab::Maintenance, t.t("psx.tab.maintenance")),
-            (Tab::Custom, t.t("psx.tab.custom")),
-        ]);
-        if was != self.tab && !self.task.running() {
-            self.msg = None;
+        if self.view != View::Home && self.ask.is_none() && pieces::goes_back(ui) {
+            self.go(ui, View::Home);
         }
-        crate::message(ui, &self.msg);
-        match self.tab {
-            Tab::Overview => self.overview(ui, t),
-            Tab::Custom => self.custom(ui, t),
-            _ => self.tools(ui, t),
+        match self.view {
+            View::Home => {
+                ui::page(ui, nav::name(t, "powershell"), nav::about(t, "powershell"), |ui| self.policy(ui, t));
+                crate::message(ui, &self.msg);
+                self.home(ui, t);
+            }
+            View::Editor => self.editor(ui, t),
+            View::Tool(id) => self.tool(ui, t, tool(id).unwrap_or(&TOOLS[0])),
         }
         self.questions(ui.ctx(), t);
+    }
+}
+
+impl Page {
+    /// What the threads and the windows of Windows answered.
+    fn listen(&mut self, ctx: &egui::Context, t: &I18n) {
+        if let Some(Ok(o)) = self.over_job.poll() {
+            self.over = Some(o);
+        }
+        if let Some(r) = self.list_job.poll() {
+            self.snippets = r.ok();
+        }
+        if let Some(r) = self.hosts_job.poll() {
+            self.hosts = Some(r.unwrap_or_else(|()| Err(crate::explain(t, ""))));
+        }
+        if let Some(Ok((n, r))) = self.key_job.poll() {
+            self.keys.insert(n, r);
+        }
+        if let Some(Ok(Err(e))) = self.open_job.poll() {
+            self.msg = Some((false, crate::explain(t, &e)));
+        }
+        match self.read_job.poll() {
+            Some(Ok(Ok(c))) => self.load(String::new(), c),
+            Some(Ok(Err(e))) => self.msg = Some((false, e)),
+            _ => {}
+        }
+        match self.export_job.poll() {
+            Some(Ok(m)) => self.msg = Some(m),
+            Some(Err(())) => self.msg = Some((false, crate::explain(t, ""))),
+            None => {}
+        }
+        match self.pick.poll() {
+            Some(Pick::Start(d)) => self.folder = d.display().to_string(),
+            Some(Pick::Export(f)) => self.export(ctx, t, f),
+            Some(Pick::Field("", _, f)) => self.read_job.start(ctx, move || std::fs::read_to_string(&f).map_err(|e| e.to_string())),
+            Some(Pick::Field(id, key, f)) => _ = tool(id).map(|x| self.values.entry(id).or_insert_with(|| ready(x)).insert(key, f.display().to_string().into())),
+            None => {}
+        }
+        let Some(r) = self.task.poll() else { return };
+        self.msg = match r {
+            Err(()) => Some((false, crate::explain(t, ""))),
+            Ok(Finished::Tool(Ok(Out::Table(r)))) => {
+                self.visible = (0..r.len()).collect();
+                self.rows = r;
+                self.none = self.rows.is_empty();
+                self.msg.take()
+            }
+            Ok(Finished::Tool(Ok(Out::Text))) => Some((true, t.tx("Terminou. Leia o resultado abaixo.", "Finished. Read the result below.").into())),
+            Ok(Finished::Tool(Ok(Out::File(f)))) => {
+                let s = format!("{} {}", t.t("psx.result.exported"), f.display());
+                self.file = Some(f);
+                Some((true, s))
+            }
+            // a list that was left for another one: nobody asks how it ended
+            Ok(Finished::Tool(Err(e))) if e == "cancelled" && self.reads => {
+                self.ran = None;
+                None
+            }
+            Ok(Finished::Code(Ok(c))) => Some((c == 0, format!("{} {c}.", t.t("psx.custom.exit")))),
+            Ok(Finished::Upgrade(Ok(s))) => {
+                if self.shown == "hosts" { self.hosts = None } else { self.ran = None } // read again
+                Some((true, s))
+            }
+            Ok(Finished::Upgrade(Err(e))) if e == "changed" => Some((false, t.tx("O arquivo hosts mudou enquanto você editava. Recarregue e faça a edição de novo.", "The hosts file changed while you were editing. Reload it and make the edit again.").into())),
+            Ok(Finished::Tool(Err(e)) | Finished::Code(Err(e)) | Finished::Upgrade(Err(e))) => Some((false, pstools::explain(t, &e))),
+        };
     }
 }
 
@@ -891,7 +1180,54 @@ mod tests {
         use dh_core::Page as _;
         let mut p = Page::default();
         p.open_tab("openPorts");
-        assert_eq!((p.tab, p.current().id.as_str()), (Tab::Network, "openPorts"));
+        assert_eq!(p.view, View::Tool("openPorts"));
+        p.open_tab("network");
+        assert_eq!(p.view, View::Home);
+    }
+    #[test]
+    fn every_tool_has_its_card_and_opens_ready_to_run() {
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        for x in TOOLS.iter() {
+            let (icon, line) = about(&t, &x.id);
+            assert!(icon != "Terminal" && !line.is_empty() && AREAS.iter().any(|a| a.0 == x.category), "{}", x.id);
+            assert!(pstools::check(x, &ready(x)).is_empty(), "{}", x.id);
+            // what reads by itself never changes anything
+            assert!(!at_once(&x.id) || x.mutating_when.is_none() && !x.admin, "{}", x.id);
+        }
+    }
+    #[test]
+    fn a_kept_script_is_only_lost_after_asking() {
+        let mut p = Page { snippets: Some(vec![Snippet { name: "a".into(), code: "dir".into() }]), ..Page::default() };
+        p.code = "ls".into();
+        assert!(p.loses("a", true) && p.loses("a", false) && !p.loses("b", true), "another one under the same name");
+        p.put("a".into(), "dir".into());
+        assert!(!p.loses("a", true) && !p.loses("a", false), "the text is still in the editor");
+        p.code = "dir /s".into();
+        assert!(!p.loses("a", true) && p.loses("a", false), "its own new text takes its place; taken off, the old one is gone");
+    }
+    /// Upgrading a program shows the list of upgrades, and is not a list that can be cut.
+    #[test]
+    fn an_installation_is_not_cut_by_another_list() {
+        use dh_core::Page as _;
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut p = Page { shown: "wingetUpgrades", ..Page::default() };
+        p.task.start(&egui::Context::default(), move |_| {
+            let _ = rx.recv();
+            Finished::Upgrade(Ok(String::new()))
+        });
+        p.view = View::Tool("services");
+        let ctx = egui::Context::default();
+        let stopped = |p: &Page| p.task.live.as_ref().is_some_and(|l| l.stop.load(std::sync::atomic::Ordering::Relaxed));
+        let draw = |p: &mut Page| for _ in 0..3 {
+            ctx.run_ui(Default::default(), |ui| p.tool(ui, &t, tool("services").unwrap())).textures_delta.clear();
+        };
+        draw(&mut p);
+        assert!(!stopped(&p) && p.badge(&t).is_some());
+        p.reads = true;
+        draw(&mut p);
+        assert!(stopped(&p) && p.badge(&t).is_none(), "a list that nobody looks at is");
+        drop(tx);
     }
     #[test]
     fn a_script_not_saved_is_only_replaced_after_asking() {

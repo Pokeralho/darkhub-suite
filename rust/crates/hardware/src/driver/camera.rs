@@ -1,5 +1,5 @@
 //! What stops the webcam and screen captures, and a repair that only touches what is in the way.
-use super::reg;
+use super::{alone, reg};
 use crate::pnp;
 use crate::undo::{self, Set};
 use dh_core::{proc, sys};
@@ -17,9 +17,10 @@ const TABLET: [&str; 2] = [r"SOFTWARE\Policies\Microsoft\Windows\TabletPC", r"SO
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Issue {
-    NoCamera,
     /// Name and problem code.
     Device(String, u32),
+    /// A USB camera without a driver: the one of Windows works with it.
+    NoDriver(String),
     Service(String),
     Denied,
     DeniedDesktop,
@@ -43,7 +44,7 @@ pub struct State {
 
 /// USB devices that failed to identify themselves. One turned off by the user is not in here.
 fn failed_usb() -> Vec<String> {
-    pnp::ids(Some("USB")).into_iter().filter(|id| pnp::node(id, false).and_then(|n| n.problem()).is_some_and(|c| c == 43 || (c != 0 && c != 22 && id.to_uppercase().starts_with(r"USB\VID_0000")))).collect()
+    pnp::present().into_iter().filter(|id| id.starts_with(r"USB\")).filter(|id| pnp::node(id, false).and_then(|n| n.problem()).is_some_and(|c| c == 43 || (c != 0 && c != 22 && id.to_uppercase().starts_with(r"USB\VID_0000")))).collect()
 }
 /// The per-user services have a random ending in each session.
 fn capture_services() -> Vec<String> {
@@ -94,14 +95,25 @@ fn obstacles() -> Vec<(Issue, Vec<Set>)> {
     o
 }
 
+/// Also the ones without a driver, which have no class yet.
 fn cameras() -> Vec<pnp::Node> {
-    pnp::ids(None).iter().filter_map(|i| pnp::node(i, false)).filter(|n| ["Camera", "Image"].contains(&n.text(&DEVPKEY_Device_Class).as_str())).collect()
+    pnp::present().iter().filter_map(|i| pnp::node(i, false)).filter(|n| match n.text(&DEVPKEY_Device_Class).as_str() {
+        "Camera" | "Image" => true,
+        c => c.is_empty() && standard(n),
+    }).collect()
+}
+/// It speaks the language of every USB camera (UVC), which Windows has a driver for.
+fn standard(n: &pnp::Node) -> bool {
+    n.list(&DEVPKEY_Device_CompatibleIds).iter().any(|i| i.to_uppercase().starts_with(r"USB\CLASS_0E"))
+}
+fn issue(name: String, code: u32, standard: bool) -> Issue {
+    if standard && matches!(code, 1 | 28) { Issue::NoDriver(name) } else { Issue::Device(name, code) }
 }
 
 impl Issue {
     /// `repair` has something to do about it. A camera without a driver needs the search for drivers instead.
     pub fn fixable(&self) -> bool {
-        !matches!(self, Issue::NoCamera) && !self.needs_driver()
+        !self.needs_driver()
     }
     pub fn needs_driver(&self) -> bool {
         matches!(self, Issue::Device(_, c) if *c != 22)
@@ -112,12 +124,12 @@ pub fn read() -> State {
     let mut s = State { repaired: undo::pending(UNDO), darkos: sys::is_darkos(), ..Default::default() };
     for n in cameras() {
         let name = [DEVPKEY_Device_FriendlyName, DEVPKEY_Device_DeviceDesc].iter().map(|k| n.text(k)).find(|s| !s.is_empty()).unwrap_or(n.id.clone());
-        s.cameras.push((name, n.problem().unwrap_or(0)));
+        let code = n.problem().unwrap_or(0);
+        if code != 0 {
+            s.issues.push(issue(name.clone(), code, standard(&n)));
+        }
+        s.cameras.push((name, code));
     }
-    if s.cameras.is_empty() {
-        s.issues.push(Issue::NoCamera);
-    }
-    s.issues.extend(s.cameras.iter().filter(|c| c.1 != 0).map(|(n, c)| Issue::Device(n.clone(), *c)));
     s.issues.extend(obstacles().into_iter().map(|o| o.0));
     let usb = failed_usb().len();
     if usb > 0 {
@@ -128,6 +140,7 @@ pub fn read() -> State {
 
 const SERVICE: [&str; 4] = ["camsvc", "FrameServer", "FrameServerMonitor", "stisvc"];
 pub fn undo() -> Result<(), String> {
+    let _one = alone();
     undo::revert(UNDO, ours)
 }
 fn ours(s: &Set) -> bool {
@@ -142,11 +155,10 @@ fn ours(s: &Set) -> bool {
 }
 
 /// The values changed can be put back with `undo`; the DarkOS items, in the DarkOS page. A failure there does not stop
-/// the rest: it comes back as `DarkOS: ...` at the end.
-pub fn repair() -> Result<(), String> {
-    if !sys::elevated() {
-        return Err("administrator".into());
-    }
+/// the rest: it comes back as `DarkOS: ...` at the end. `Ok`: what is not in the way any more.
+pub fn repair() -> Result<Vec<Issue>, String> {
+    let _one = alone();
+    let before = read().issues;
     let darkos = if sys::is_darkos() { super::darkos::revert_camera() } else { Ok(()) };
     let sets: Vec<Set> = obstacles().into_iter().flat_map(|o| o.1).collect();
     undo::apply(UNDO, &sets)?;
@@ -158,16 +170,27 @@ pub fn repair() -> Result<(), String> {
         c.args(args);
         proc::output(c, Duration::from_secs(180))
     };
-    let failed = failed_usb();
-    for id in &failed {
-        pnputil(&["/remove-device", id])?; // the scan below finds it again, from zero
+    // one device that refuses does not stop the rest
+    let mut bad = vec![];
+    for id in failed_usb() {
+        bad.extend(pnputil(&["/remove-device", &id]).err()); // the scan below finds it again, from zero
     }
-    pnputil(&["/scan-devices"])?;
+    if before.iter().any(|i| matches!(i, Issue::NoDriver(_))) {
+        let _ = super::install::add_driver(&super::windows_dir().join(r"INF\usbvideo.inf")); // what it does shows below
+    }
+    bad.extend(pnputil(&["/scan-devices"]).err());
     for n in cameras().iter().filter(|n| n.problem() == Some(22)) {
-        n.enable()?;
+        bad.extend(n.enable().err());
     }
     std::thread::sleep(Duration::from_secs(3));
-    darkos.map_err(|e| format!("DarkOS: {e}"))
+    darkos.map_err(|e| format!("DarkOS: {e}"))?;
+    let after = read().issues;
+    let solved: Vec<Issue> = before.into_iter().filter(|i| !after.contains(i)).collect();
+    // what did not work matters when nothing else did
+    match bad.into_iter().next() {
+        Some(e) if solved.is_empty() => Err(e),
+        _ => Ok(solved),
+    }
 }
 
 #[cfg(test)]
@@ -181,17 +204,16 @@ mod tests {
     #[test]
     fn what_the_repair_can_do() {
         use super::Issue::*;
-        assert!(Device("c".into(), 22).fixable() && Denied.fixable() && Usb(1).fixable());
-        assert!(!NoCamera.fixable() && !Device("c".into(), 28).fixable() && Device("c".into(), 28).needs_driver());
+        assert!(Device("c".into(), 22).fixable() && Denied.fixable() && Usb(1).fixable() && NoDriver("c".into()).fixable());
+        assert!(!Device("c".into(), 10).fixable() && Device("c".into(), 10).needs_driver());
+        let i = |code, standard| super::issue("c".into(), code, standard);
+        assert_eq!([i(28, true), i(28, false), i(22, true)], [NoDriver("c".into()), Device("c".into(), 28), Device("c".into(), 22)]);
     }
     #[test]
     fn this_pc() {
         let s = super::read();
         println!("{s:?}");
-        assert_eq!(s.cameras.is_empty(), s.issues.contains(&super::Issue::NoCamera));
-        if !dh_core::sys::elevated() {
-            assert!(super::repair().is_err());
-        }
+        assert!(s.cameras.iter().filter(|c| c.1 != 0).count() <= s.issues.len());
     }
 
     /// Every obstacle put there first, removed by the repair, and back after the undo.
@@ -211,8 +233,9 @@ sp ($p+'Windows\AppPrivacy') LetAppsAccessCamera 2 -Type DWord; sp ($p+'Camera')
         let broken = ask(LOOK);
         println!("broken {broken} {:?}", read().issues);
         assert_eq!(broken, "4,4,Deny,Deny,2,0,1");
-        repair().unwrap();
-        println!("fixed {} {:?}", ask(LOOK), read().issues);
+        let solved = repair().unwrap();
+        println!("fixed {} {:?} {solved:?}", ask(LOOK), read().issues);
+        assert!(solved.contains(&Issue::CameraOff) && solved.contains(&Issue::SnippingTool));
         assert_eq!((ask(LOOK).as_str(), obstacles().len(), read().repaired), ("3,3,Allow,Allow,,,", 0, true));
         undo().unwrap();
         assert_eq!((ask(LOOK), read().repaired), (broken, false));

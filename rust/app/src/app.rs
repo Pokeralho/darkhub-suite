@@ -1,14 +1,20 @@
 //! Window, title bar and menu.
 use crate::{home, shell, update};
 use dh_core::motion;
-use dh_core::i18n::{I18n, Lang};
+use dh_core::i18n::I18n;
 use dh_core::sensors::Sensors;
 use dh_core::settings::{self, Settings};
 use dh_core::theme::{self, P};
 use dh_core::{Cx, Page, nav, ui};
 use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+// a child, to reach the fields of `App`
+#[path = "prefs.rs"]
+mod prefs;
 
 pub struct Shot {
     pub page: String,
@@ -18,7 +24,64 @@ pub struct Shot {
     pub asked: bool,
 }
 
-type Pages = HashMap<&'static str, Box<dyn Page>>;
+pub type Pages = HashMap<&'static str, Box<dyn Page>>;
+
+/// A mistake in a page does not take the whole app, nor what the others are doing. What failed is not called again until
+/// the person asks: every frame would fail too, with the page half changed, and push the record of the first out of the file.
+fn net<R>(stopped: &Cell<bool>, call: impl FnOnce() -> R) -> Option<R> {
+    if stopped.get() {
+        return None;
+    }
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok();
+    stopped.set(r.is_none());
+    r
+}
+/// The same for what is drawn. In its place, afterwards, a message and a button.
+fn draw_in_net(ui: &mut Ui, t: &I18n, stopped: &Cell<bool>, draw: impl FnOnce(&mut Ui)) {
+    if !stopped.get() {
+        if net(stopped, || draw(ui)).is_none() {
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
+    ui::empty(ui, "Bug", t.tx("Esta página falhou", "This page failed"), t.tx("O resto do DarkHub continua funcionando. O registro está em Opções, em Diagnóstico.", "The rest of DarkHub goes on working. The record is in Settings, under Diagnostics."), |ui| {
+        stopped.set(!ui::primary(ui, t.tx("Abrir de novo", "Open again"), true).clicked());
+    });
+}
+/// A page with the net under everything it is asked.
+struct Safe {
+    page: Box<dyn Page>,
+    stopped: Cell<bool>,
+}
+impl Page for Safe {
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        draw_in_net(ui, cx.t, &self.stopped, |ui| self.page.show(ui, cx));
+    }
+    fn start(&mut self, ctx: &egui::Context) {
+        net(&self.stopped, || self.page.start(ctx));
+    }
+    fn hidden(&mut self, cx: &mut Cx) {
+        net(&self.stopped, || self.page.hidden(cx));
+    }
+    fn open_tab(&mut self, tab: &str) {
+        net(&self.stopped, || self.page.open_tab(tab));
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        net(&self.stopped, || self.page.badge(t)).flatten()
+    }
+    fn background(&self, t: &I18n) -> Option<dh_core::Background> {
+        net(&self.stopped, || self.page.background(t)).flatten()
+    }
+    fn set_background(&mut self, on: bool, ctx: &egui::Context) {
+        net(&self.stopped, || self.page.set_background(on, ctx));
+    }
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        net(&Cell::new(false), || self.page.close()).flatten() // also one that failed gives back what it changed
+    }
+    fn widget(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        net(&self.stopped, || self.page.widget(ui, cx));
+    }
+}
 
 fn pages() -> Pages {
     #[allow(unused_mut)] // no area enabled
@@ -37,18 +100,48 @@ fn pages() -> Pages {
     all.extend(dh_media::pages());
     #[cfg(feature = "dh_tools")]
     all.extend(dh_tools::pages());
-    all
+    all.into_iter().map(|(id, page)| (id, Box::new(Safe { page, stopped: Cell::new(false) }) as Box<dyn Page>)).collect()
 }
 
-fn show_page(pages: &mut Pages, id: &'static str, ui: &mut Ui, cx: &mut Cx) {
+/// `tools`: the ones this person uses, for the home page.
+fn show_page(pages: &mut Pages, id: &'static str, ui: &mut Ui, cx: &mut Cx, tools: &[&'static str]) {
+    let icon = if id == "settings" { "Settings" } else { nav::find(id).map_or_else(|| nav::section(id).map_or("Puzzle", |s| s.icon), |i| i.icon) };
+    ui::set_here(ui.ctx(), ui::Here { id, icon, tint: hue(id) });
+    // the home page and the sections have no page of their own to keep it
+    let key = egui::Id::unique(("dh-stopped", id));
+    let stopped = Cell::new(ui.data(|d| d.get_temp(key)) == Some(true));
+    draw_in_net(ui, cx.t, &stopped, |ui| draw_page(pages, id, ui, cx, tools));
+    ui.data_mut(|d| d.insert_temp(key, stopped.get()));
+}
+
+fn draw_page(pages: &mut Pages, id: &'static str, ui: &mut Ui, cx: &mut Cx, tools: &[&'static str]) {
+    let hub = nav::SECTIONS.iter().find(|s| s.id == id);
+    // a file let go on a page that has nothing to do with it goes to where the tools for files are
+    if (id == "home" || hub.is_some()) && id != "utilities" {
+        let files: Vec<_> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !files.is_empty() {
+            shell::drop_again(files);
+            *cx.go = Some("utilities");
+            ui.ctx().request_repaint();
+        }
+    }
+    if id == "dashboard" {
+        nav::set_asks(home::notes(&cx.sensors.snapshot(), cx.t, pages));
+    }
     if id == "home" {
-        home::show(ui, cx);
+        home::show(ui, cx, pages, tools);
+    } else if let Some(s) = hub {
+        home::section(ui, cx, pages, s);
     } else if let Some(p) = pages.get_mut(nav::host(id)) {
         p.show(ui, cx);
     } else {
-        ui::title(ui, nav::find(id).map_or(id, |i| cx.t.t(i.key)), "");
+        ui::title(ui, id, "");
         ui::notice(ui, P.warn, cx.t.tx("Esta página não existe nesta versão do DarkHub.", "This page does not exist in this version of DarkHub."));
     }
+}
+
+fn hue(id: &str) -> Color32 {
+    if id == "settings" { P.text } else { nav::section(id).map_or(P.corona, nav::Section::tint) }
 }
 
 pub struct App {
@@ -56,6 +149,8 @@ pub struct App {
     settings: Settings,
     sensors: Sensors,
     page: &'static str,
+    /// The one whose tools the menu shows.
+    section: &'static nav::Section,
     query: String,
     focus_search: bool,
     pages: Pages,
@@ -64,17 +159,29 @@ pub struct App {
     reveal: bool,
     window: Option<shell::Window>,
     tray: Option<shell::Tray>,
-    autostart: shell::Autostart,
-    asking_autostart: ui::Job<shell::Autostart>,
+    /// `None` until Windows answers, and `Some(None)` when DarkHub runs as another account than the one at the desktop.
+    autostart: Option<Option<bool>>,
+    asking_autostart: ui::Job<Option<bool>>,
     setting_autostart: ui::Job<Result<(), String>>,
     /// The settings page has just opened: ask Windows again, another program may have changed it.
     look: bool,
+    /// Failures and freezes written down.
+    records: [usize; 2],
+    count_records: ui::Job<[usize; 2]>,
+    /// How many texts of the translation are in use, once it is kept.
+    keep_import: ui::Job<Result<usize, String>>,
+    ask_import: ui::Ask<Result<Vec<u8>, String>>,
+    ask_model: ui::Ask<Result<(), String>>,
     /// Ctrl+K opened the icon-only menu for a search.
     peek: bool,
     /// DarkHub stopped by itself last time.
     crashed: bool,
-    /// Started with `--tray`: hide right after eframe shows the window, which it always does on the first frame.
-    hide_at: Option<u64>,
+    /// As it was left; on the first frame, because doing it to a hidden window shows it.
+    maximize: bool,
+    /// It opened in the notification area and the window was never shown: winit thinks that it is hidden.
+    unseen: bool,
+    /// The X hid the window and nobody opened it again.
+    away: bool,
     /// Result of the last action of the settings page.
     notice: Option<(bool, String)>,
     update: ui::Job<Result<Option<update::New>, String>>,
@@ -91,28 +198,31 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, start: Option<String>, link: Option<String>, hidden: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install(&cc.egui_ctx);
         let first = shot.is_none() && !settings::data_dir().join("settings.json").exists();
         let mut settings = settings::load::<Settings>("settings");
         if first {
             shell::old_settings(&mut settings);
-            // the installer moved the start with Windows from the task of the Electron edition, which was as administrator
-            settings.admin_tip = shell::in_run_list();
         }
+        // tools that changed name or joined another one
+        let mut seen = std::collections::HashSet::new();
+        settings.pins = settings.pins.iter().map(|p| nav::id(p).map_or_else(|| p.clone(), Into::into)).filter(|p| seen.insert(p.clone())).collect();
         let last = shell::last_crash();
         let crashed = shot.is_none() && last > settings.crash_seen;
         if first || crashed {
             settings.crash_seen = last;
-            let _ = settings::save("settings", &settings);
+            settings::save_later("settings", &settings);
         }
         let ctx = cc.egui_ctx.clone();
         let mut pages = pages();
-        let known = |p: &str| if p == "settings" { "settings" } else { nav::find(p).map_or("home", |i| i.id) };
-        let mut page = start.as_deref().map_or("home", known);
+        let mut page = if link.is_some() { "presets" } else { "home" };
         if let Some(s) = &shot {
-            page = known(&s.page);
+            page = known(&s.page).unwrap_or("home");
+            if std::env::var_os("DARKHUB_EN").is_some() {
+                settings.language = "en-US".into();
+            }
             if let (Some(p), Some(t)) = (pages.get_mut(page), &s.tab) {
                 p.open_tab(t);
             }
@@ -124,28 +234,41 @@ impl App {
             p.open_tab(&format!("install:{id}"));
         }
         let mut t = I18n::new(settings.lang());
-        if let Ok(b) = std::fs::read(settings::data_dir().join(TRANSLATION)) {
+        if let Ok(b) = std::fs::read(settings::data_dir().join(prefs::TRANSLATION)) {
             let _ = t.import(&b); // a file that no longer fits just leaves the built-in texts
         }
-        let window = shell::Window::of(cc);
+        let (window, mut maximize) = (shell::Window::of(cc), false);
+        dh_core::sys::set_window(window.map_or(0, shell::Window::handle));
+        let _ = dh_core::sys::AUTOSTART.set((shell::autostart, shell::set_autostart));
         if shot.is_none() {
             motion::set(&cc.egui_ctx, motion::of_windows());
             if window.zip(settings.window).is_some_and(|(w, at)| w.put(at)) {
-                if settings.maximized {
-                    cc.egui_ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
-                }
+                maximize = settings.maximized;
             } else {
                 shell::fit(&cc.egui_ctx);
             }
             update::watch(&cc.egui_ctx, window, hidden);
+            shell::move_autostart();
+            if let Some(w) = window {
+                shell::listen(w, &cc.egui_ctx);
+                shell::watch_stops(w);
+                let ctx = cc.egui_ctx.clone();
+                let _ = nav::ON_CALL.set(Box::new(move || {
+                    w.show();
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }));
+            }
         }
-        let tray = window.filter(|_| shot.is_none()).and_then(|w| shell::tray(&cc.egui_ctx, w, &t));
+        let tray = window.filter(|_| shot.is_none()).and_then(|w| shell::tray(&cc.egui_ctx, w, &t, hidden));
+        if let (true, false, Some(w)) = (hidden, tray.as_ref().is_some_and(shell::Tray::there), window) {
+            w.show(); // without the icon near the clock nothing would open it
+        }
         #[cfg(debug_assertions)]
-        let film = shot.as_ref().and_then(|s| crate::film::Film::from_env(s.after));
+        let film = shot.as_ref().map_or_else(|| crate::film::Film::live(birth), |s| crate::film::Film::from_env(s.after));
         Self {
             #[cfg(debug_assertions)]
             film,
-            t, window, tray, autostart: shell::Autostart { on: shell::in_run_list(), admin: false }, look: true, asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, leave: false, hide_at: hidden.then_some(1), settings, sensors: Sensors::start(move || ctx.request_repaint()), page, query: String::new(), focus_search: false, pages, shot, reveal: true }
+            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
     fn ask_to_leave(&mut self, ctx: &egui::Context) {
@@ -167,12 +290,16 @@ impl App {
         }
     }
 
+    /// The page on screen stops being seen: it goes quiet and covers what is secret.
+    fn page_hidden(&mut self) {
+        if let Some(p) = self.pages.get_mut(nav::host(self.page)) {
+            p.hidden(&mut Cx { t: &self.t, sensors: &self.sensors, go: &mut None });
+        }
+    }
+
     fn open(&mut self, id: &'static str) {
         if id != self.page {
-            let mut go = None;
-            if let Some(p) = self.pages.get_mut(nav::host(self.page)) {
-                p.hidden(&mut Cx { t: &self.t, sensors: &self.sensors, go: &mut go });
-            }
+            self.page_hidden();
             if matches!(self.page, "settings" | "home") {
                 self.notice = None; // it was read there
             }
@@ -180,36 +307,74 @@ impl App {
         self.peek = false;
         self.look = true;
         self.page = id;
+        if let Some(s) = nav::section(id) {
+            self.section = s;
+        } else if id.starts_with("ext__") {
+            self.section = &nav::SECTIONS[0];
+        }
+        if nav::find(id).is_some() && !matches!(id, "home" | "dashboard") {
+            self.settings.opened.insert(0, id.into());
+            self.settings.opened.truncate(60);
+            self.save_settings();
+        }
         self.reveal = true;
         self.query.clear();
+        if let (Some(tab), Some(p)) = (nav::take_tab(id), self.pages.get_mut(nav::host(id))) {
+            p.open_tab(&tab);
+        }
         if id.starts_with("ext__") && let Some(p) = self.pages.get_mut("presets") {
             p.open_tab(id);
         }
     }
 
-    /// The tool that Enter opens for what was typed. One whose own name matches wins over one found by a related word.
-    fn best(&self) -> Option<&'static str> {
-        let q = nav::plain(self.query.trim());
-        if q.is_empty() {
-            return None;
+    /// Where the window is now, for the next start.
+    fn keep_place(&mut self) {
+        if let Some((at, max)) = self.window.and_then(shell::Window::place) {
+            (self.settings.window, self.settings.maximized) = (Some(at), max || self.maximize); // still waiting for the first frame
+            self.save_settings();
         }
-        let all = || nav::SECTIONS.iter().flat_map(|s| s.items.iter().map(|i| (self.t.t(s.key), i))).chain([("", &nav::SETTINGS)]);
-        all().find(|(_, i)| { let l = nav::plain(self.t.t(i.key)); q.split_whitespace().all(|w| l.contains(w)) })
-            .or_else(|| all().find(|(s, i)| nav::matches(&q, self.t.t(i.key), s, i))).map(|(_, i)| i.id)
-            .or_else(|| nav::extra(&self.t, &self.query).first().map(|x| x.id))
     }
 
     fn save_settings(&self) {
         if self.shot.is_some() {
             return; // pictures leave the user's preferences alone
         }
-        // a preference that could not be saved is not worth stopping the user: it applies until the app closes
-        let _ = settings::save("settings", &self.settings);
+        settings::save_later("settings", &self.settings);
+    }
+
+    fn pin(&mut self, id: &str) {
+        let had = self.settings.pins.len();
+        self.settings.pins.retain(|p| p != id);
+        if self.settings.pins.len() == had {
+            self.settings.pins.push(id.into());
+        }
+        self.save_settings();
+    }
+
+    /// What the home page keeps at hand: the pinned tools, then the ones opened the most lately, then a few good ones to start with.
+    fn tools(&self) -> Vec<&'static str> {
+        let mut used: Vec<(&str, usize)> = vec![];
+        for id in &self.settings.opened {
+            match used.iter_mut().find(|u| u.0 == id) {
+                Some(u) => u.1 += 1,
+                None => used.push((id, 1)),
+            }
+        }
+        used.sort_by_key(|u| std::cmp::Reverse(u.1)); // stable: the newest first among equals
+        let first = ["library", "optimizer", "overlay", "cleaner", "driver", "spacesniffer", "monitor", "converter"];
+        let mut all: Vec<&'static str> = vec![];
+        for id in self.settings.pins.iter().map(String::as_str).chain(used.iter().map(|u| u.0)).chain(first) {
+            if let Some(i) = nav::id(id).and_then(nav::find).filter(|i| !all.contains(&i.id)) {
+                all.push(i.id);
+            }
+        }
+        all.truncate(8);
+        all
     }
 
     fn title_bar(&mut self, ui: &mut Ui) {
         let bar = ui.max_rect();
-        let r = ui.interact(bar, ui.scope_id().with("drag"), Sense::click_and_drag());
+        let r = ui.interact(bar, ui.scope_id().with("drag"), Sense::CLICK | Sense::DRAG); // not a stop of the Tab key, nor are its buttons: Alt+F4
         if r.drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -221,15 +386,16 @@ impl App {
             ui.add_space(16.0);
             ui::icon(ui, "DarkHubMark", 18.0, P.corona);
             ui.label(RichText::new("DarkHub").font(theme::display(14.0)).color(P.strong));
-            ui.label(RichText::new(env!("CARGO_PKG_VERSION")).font(theme::mono(10.5)).color(P.faint));
+            ui.label(RichText::new(env!("CARGO_PKG_VERSION")).font(theme::mono(10.5)).color(P.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for (icon, key, cmd, bad) in [("X", "window.close", ViewportCommand::Close, true), ("Square", "window.maximize", ViewportCommand::Maximized(!max), false), ("Minus", "window.minimize", ViewportCommand::Minimized(true), false)] {
-                    let (rect, r) = ui.allocate_exact_size(vec2(46.0, bar.height()), Sense::click());
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, self.t.t(key)));
-                    let h = motion::on(ui.ctx(), r.id, r.hovered() || r.has_focus(), motion::FAST);
+                let size = if max { ("Restore", self.t.tx("Restaurar", "Restore")) } else { ("Square", self.t.t("window.maximize")) };
+                for (icon, name, cmd, bad) in [("X", self.t.t("window.close"), ViewportCommand::Close, true), (size.0, size.1, ViewportCommand::Maximized(!max), false), ("Minus", self.t.t("window.minimize"), ViewportCommand::Minimized(true), false)] {
+                    let (rect, r) = ui.allocate_exact_size(vec2(46.0, bar.height()), Sense::CLICK);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                    let h = motion::on(ui.ctx(), r.id, r.hovered(), motion::FAST);
                     ui.painter().rect_filled(rect, 0.0, (if bad { Color32::from_rgb(196, 43, 28) } else { P.raised }).gamma_multiply(h));
-                    ui::icon_at(ui, icon, rect.center(), if icon == "Square" { 12.0 } else { 14.0 }, P.muted.lerp_to_gamma(P.strong, h));
+                    ui::icon_at(ui, icon, rect.center(), if matches!(icon, "Square" | "Restore") { 12.0 } else { 14.0 }, P.muted.lerp_to_gamma(P.strong, h));
                     if r.clicked() {
                         ui.ctx().send_viewport_cmd(cmd);
                     }
@@ -238,109 +404,160 @@ impl App {
         });
     }
 
-    fn menu(&mut self, ui: &mut Ui, narrow: bool) {
+    /// The sections: always in sight, each with its icon and hue.
+    fn rail(&mut self, ui: &mut Ui) {
         let mut go = None;
-        if !narrow {
-            let edit = egui::TextEdit::singleline(&mut self.query).id_salt("menu-search").hint_text(format!("{}   Ctrl K", self.t.t("nav.search"))).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 7));
-            let r = ui.add(edit);
-            r.ctx.accesskit_node_builder(r.id, |n| n.set_label(self.t.t("nav.search")));
-            if std::mem::take(&mut self.focus_search) {
-                r.request_focus();
+        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+        let light = ui.painter().add(egui::Shape::Noop);
+        let mut here = None;
+        for s in nav::SECTIONS {
+            let on = self.page != "settings" && self.section.id == s.id;
+            let r = rail_item(ui, s.name(&self.t), s.icon, s.tint(), on, if s.id == "overview" { "" } else { s.about(&self.t) });
+            if on {
+                here = Some(r.rect);
             }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                self.query.clear();
-                self.peek = false;
+            if r.clicked() {
+                go = Some(if s.id == "overview" { "home" } else { s.id });
             }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                go = self.best();
-            }
-            ui.add_space(4.0);
         }
-        let best = if narrow { None } else { self.best() };
-        let foot = if narrow { 72.0 } else { 40.0 };
-        let list_h = (ui.available_height() - foot).max(60.0);
-        egui::ScrollArea::vertical().id_salt("menu").max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            let searching = !self.query.trim().is_empty();
-            let mut any = false;
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            let r = rail_item(ui, nav::name(&self.t, "settings"), "Settings", P.text, self.page == "settings", if self.newer.is_some() { self.t.tx("Há uma versão nova do DarkHub", "There is a new version of DarkHub") } else { nav::about(&self.t, "settings") });
+            if self.newer.is_some() {
+                ui.painter().circle_filled(r.rect.center_top() + vec2(13.0, 12.0), 3.5, P.corona);
+            }
+            if self.page == "settings" {
+                here = Some(r.rect);
+            }
+            if r.clicked() {
+                go = Some("settings");
+            }
+            let folded = self.folded(ui.ctx());
+            // in a narrow window the list folds by itself, and the button opens it over that
+            let tip = if folded { self.t.t("nav.expand") } else { self.t.t("nav.collapse") };
+            if icon_button(ui, "PanelLeft", tip, vec2(ui.available_width(), 28.0)) {
+                if narrow(ui.ctx()) {
+                    self.peek = folded;
+                } else {
+                    self.peek = false;
+                    self.settings.nav_collapsed = !folded; // what is seen, also when a search opened it over the preference
+                    self.save_settings();
+                }
+            }
+            if folded && icon_button(ui, "Search", &format!("{} (Ctrl K)", self.t.t("nav.search")), vec2(ui.available_width(), 28.0)) {
+                (self.peek, self.focus_search) = (true, true);
+            }
+        });
+        if let Some(r) = here {
+            // the light travels to the section that opened
+            let y = motion::to(ui.ctx(), egui::Id::unique("rail-light"), r.top(), motion::SLOW);
+            ui.painter().set(light, egui::epaint::RectShape::filled(r.with_min_y(y).with_max_y(y + r.height()), 12, P.raised));
+        }
+        if let Some(id) = go {
+            self.open(id);
+        }
+    }
+
+    /// The list of tools is out of sight.
+    fn folded(&self, ctx: &egui::Context) -> bool {
+        (self.settings.nav_collapsed || narrow(ctx)) && !self.peek
+    }
+
+    /// The tools of the section, or what was found.
+    fn column(&mut self, ui: &mut Ui) {
+        let (mut go, mut pin) = (None, None);
+        let r = ui::search(ui, &mut self.query, self.t.t("nav.search"), ui.available_width());
+        if self.query.is_empty() {
+            ui.painter().text(pos2(r.rect.right() - 10.0, r.rect.center().y), egui::Align2::RIGHT_CENTER, "Ctrl K", theme::mono(10.0), P.muted);
+        }
+        if std::mem::take(&mut self.focus_search) {
+            r.request_focus();
+        }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.query.clear();
+            self.peek = false;
+        }
+        let searching = !self.query.trim().is_empty();
+        let found = nav::find_tools(&self.t, &self.query);
+        // what Enter opens
+        let best = found.first().copied().or_else(|| nav::extra(&self.t, &self.query).first().map(|x| x.id)).filter(|_| searching);
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            go = best;
+        }
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().id_salt(("menu", searching, self.section.id)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             let light = ui.painter().add(egui::Shape::Noop);
             let origin = ui.min_rect().top();
-            let mut here = None;
-            for (n, s) in nav::SECTIONS.iter().enumerate() {
-                let name = self.t.t(s.key);
-                let items: Vec<_> = s.items.iter().filter(|i| !searching || nav::matches(&self.query, self.t.t(i.key), name, i)).collect();
+            let (mut any, mut here) = (false, None);
+            let head = |ui: &mut Ui, text: &str| {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                ui.painter().text(pos2(rect.left() + 10.0, rect.bottom() - 6.0), egui::Align2::LEFT_BOTTOM, text, theme::medium(11.5), P.muted);
+            };
+            for s in nav::SECTIONS {
+                let name = s.name(&self.t);
+                let items: Vec<_> = s.items.iter().filter(|i| if searching { found.contains(&i.id) } else { s.id == self.section.id }).collect();
                 if items.is_empty() {
                     continue;
                 }
                 any = true;
-                if n > 0 {
-                    ui.add_space(10.0);
-                }
-                let closed = self.settings.nav_closed.iter().any(|c| c == s.id);
-                if !narrow {
-                    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if searching { name.to_string() } else { format!("{name}, {}", if closed { self.t.tx("fechada", "closed") } else { self.t.tx("aberta", "open") }) }));
-                    ring(ui, rect, &r);
-                    let c = if r.hovered() { P.text } else { P.muted };
-                    ui.painter_at(rect.with_max_x(rect.right() - 24.0)).text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, name, theme::medium(11.5), c);
-                    if !searching {
-                        let v = motion::to(ui.ctx(), r.id.with("open"), f32::from(u8::from(!closed)), motion::BASE);
-                        ui::chevron(ui, pos2(rect.right() - 14.0, rect.center().y), v, c);
-                        if r.clicked() {
-                            if closed { self.settings.nav_closed.retain(|c| c != s.id) } else { self.settings.nav_closed.push(s.id.into()) }
-                            self.save_settings();
+                head(ui, name);
+                for i in items {
+                    let on = self.page == i.id;
+                    let r = self.tool(ui, i, s.tint(), on, best == Some(i.id), &mut pin);
+                    if on {
+                        here = Some(r.rect);
+                        if std::mem::take(&mut self.reveal) {
+                            ui.scroll_to_rect(r.rect, None); // no alignment given: only when the item is out of sight
                         }
                     }
-                }
-                let shut = closed && !searching && !narrow;
-                let v = motion::to(ui.ctx(), egui::Id::unique(("menu-section", s.id)), f32::from(u8::from(!shut)), if searching { 0.0 } else { motion::BASE });
-                if v <= 0.0 {
-                    continue;
-                }
-                // while it folds only the top part of the items shows
-                let full = items.len() as f32 * 33.0;
-                let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), (full * v - 1.0).max(0.0)), Sense::hover());
-                let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(s.id).max_rect(area));
-                if v < 1.0 {
-                    ui.shrink_clip_rect(area);
-                }
-                for i in items {
-                    let ready = |id| id == "home" || self.pages.contains_key(id);
-                    let top = ui.cursor().min;
-                    if menu_item(ui, self.t.t(i.key), i.icon, self.page == i.id, ready(i.id), narrow, best == Some(i.id)) {
+                    if r.clicked() {
                         go = Some(i.id);
                     }
-                    if self.page == i.id {
-                        here = Some(egui::Rect::from_min_size(top, vec2(area.width(), (area.bottom() - top.y).clamp(0.0, 32.0))));
-                    }
-                    if self.reveal && self.page == i.id {
-                        // no alignment given: scrolls only when the item is out of sight
-                        ui.scroll_to_rect(egui::Rect::from_min_size(top, vec2(1.0, 32.0)), None);
-                        self.reveal = false;
-                    }
                 }
             }
-            let extra = nav::extra(&self.t, &self.query);
+            let home = !searching && self.section.id == "overview";
+            let extra = if searching || home { nav::extra(&self.t, &self.query) } else { vec![] };
             if !extra.is_empty() {
                 any = true;
-                ui.add_space(10.0);
-                if !narrow {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-                    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, self.t.t("nav.cat.extensions"), theme::medium(11.5), P.muted);
-                }
+                ui.add_space(8.0);
+                head(ui, self.t.t("nav.cat.extensions"));
             }
             for x in extra {
+                let r = menu_item(ui, &Row { name: x.title(&self.t), icon: x.icon, tint: P.corona, on: self.page == x.id, enter: best == Some(x.id), about: "", state: None, pin: None }).0;
                 if self.page == x.id {
-                    here = Some(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0)));
+                    here = Some(r.rect);
                 }
-                if menu_item(ui, x.title(&self.t), x.icon, self.page == x.id, true, narrow, best == Some(x.id)) {
+                if r.clicked() {
                     go = Some(x.id);
                 }
             }
-            if searching && nav::matches(&self.query, self.t.t("nav.settings"), "", &nav::SETTINGS) {
+            if home {
+                // the ones of this section are right above
+                let other = |id: &String| nav::find(id).filter(|i| nav::section(i.id).is_some_and(|s| s.id != "overview"));
+                let pins: Vec<_> = self.settings.pins.iter().filter_map(other).collect();
+                let mut lately: Vec<_> = vec![];
+                for i in self.settings.opened.iter().filter_map(other) {
+                    if lately.len() < 5 && ![&pins, &lately].iter().any(|l| l.iter().any(|x| x.id == i.id)) {
+                        lately.push(i);
+                    }
+                }
+                for (title, list) in [(self.t.tx("Fixados", "Pinned"), pins), (self.t.tx("Usados há pouco", "Used lately"), lately)] {
+                    if list.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(8.0);
+                    head(ui, title);
+                    for i in list {
+                        if self.tool(ui, i, hue(i.id), false, false, &mut pin).clicked() {
+                            go = Some(i.id);
+                        }
+                    }
+                }
+            }
+            if searching && found.contains(&"settings") {
                 any = true;
-                ui.add_space(10.0);
-                if menu_item(ui, self.t.t("nav.settings"), "Settings", self.page == "settings", true, narrow, best == Some("settings")) {
+                ui.add_space(8.0);
+                if menu_item(ui, &Row { name: nav::name(&self.t, "settings"), icon: "Settings", tint: P.text, on: self.page == "settings", enter: best == Some("settings"), about: nav::about(&self.t, "settings"), state: None, pin: None }).0.clicked() {
                     go = Some("settings");
                 }
             }
@@ -348,42 +565,29 @@ impl App {
                 ui::help(ui, self.t.t("nav.searchEmpty"));
             }
             if let Some(r) = here {
-                // the light and its bead travel to the page that opened
-                let y = origin + motion::to(ui.ctx(), egui::Id::unique(("menu-light", narrow)), r.top() - origin, if searching { 0.0 } else { motion::SLOW });
-                let mut p = ui.painter().clone();
-                p.set_opacity(r.height() / 32.0); // goes away with the section that folds
-                p.set(light, lit(r.with_min_y(y).with_max_y(y + r.height())));
+                let y = origin + motion::to(ui.ctx(), egui::Id::unique(("menu-light", self.section.id)), r.top() - origin, if searching { 0.0 } else { motion::SLOW });
+                ui.painter().set(light, lit(r.with_min_y(y).with_max_y(y + r.height())));
             }
         });
-        ui.add_space(4.0);
-        if narrow && icon_button(ui, "ChevronRight", self.t.tx("Mostrar os nomes do menu", "Show the names of the menu"), vec2(ui.available_width(), 28.0), 1.5) {
-            self.settings.nav_collapsed = false;
-            self.save_settings();
+        if let Some(id) = pin {
+            self.pin(id);
         }
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - if narrow { 0.0 } else { 36.0 };
-            ui.allocate_ui(vec2(w, 32.0), |ui| {
-                let on = motion::on(ui.ctx(), egui::Id::unique("settings-light"), self.page == "settings", motion::BASE);
-                if on > 0.0 {
-                    let mut p = ui.painter().clone();
-                    p.set_opacity(on);
-                    p.add(lit(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0))));
-                }
-                if menu_item(ui, self.t.t("nav.settings"), "Settings", self.page == "settings", true, narrow, false) {
-                    go = Some("settings");
-                }
-            });
-            if !narrow {
-                if icon_button(ui, "ChevronLeft", self.t.t("nav.collapse"), vec2(28.0, 32.0), -1.5) {
-                    self.peek = false;
-                    self.settings.nav_collapsed = true;
-                    self.save_settings();
-                }
-            }
-        });
         if let Some(id) = go {
             self.open(id);
         }
+    }
+
+    /// A tool in the menu: the dot at its end says that it is on or that it waits for something, without opening it.
+    fn tool(&self, ui: &mut Ui, i: &'static nav::Item, tint: Color32, on: bool, enter: bool, pin: &mut Option<&'static str>) -> egui::Response {
+        let state = self.pages.get(i.id).and_then(|p| p.badge(&self.t)).filter(|s| s.1 != P.muted);
+        let pinned = self.settings.pins.iter().any(|p| p == i.id);
+        let words = if pinned { self.t.tx("Desafixar", "Unpin") } else { self.t.tx("Fixar no início", "Pin to home") };
+        let row = Row { name: nav::name(&self.t, i.id), icon: i.icon, tint, on, enter, about: nav::about(&self.t, i.id), state: state.as_ref().map(|s| (s.0.as_str(), s.1)), pin: (!matches!(i.id, "home" | "dashboard")).then_some((pinned, words)) };
+        let (r, toggled) = menu_item(ui, &row);
+        if toggled {
+            *pin = Some(i.id);
+        }
+        r
     }
 
     fn update_notice(&mut self, ui: &mut Ui) {
@@ -397,7 +601,7 @@ impl App {
                 let (done, total) = (self.step.done.load(Relaxed), n.size.max(1));
                 ui::bar(ui, done as f32 / total as f32, P.corona, 320.0);
                 ui.horizontal(|ui| {
-                    ui.label(if done < total { format!("{} / {}", self.t.bytes(done as f64), self.t.bytes(total as f64)) } else { self.t.tx("Conferindo. O Windows vai pedir permissão para instalar.", "Checking. Windows will ask for permission to install.").into() });
+                    ui.label(if done < total { format!("{} / {}", self.t.bytes(done as f64), self.t.bytes(total as f64)) } else { self.t.tx("Conferindo e instalando.", "Checking and installing.").into() });
                     if ui::button(ui, self.t.tx("Cancelar", "Cancel"), done < total).clicked() {
                         self.step.cancel.store(true, Relaxed);
                     }
@@ -444,145 +648,17 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        if self.settings.admin_tip {
-            let (mut done, mut open) = (false, false);
-            ui::card(ui, |ui| {
-                ui::section(ui, self.t.tx("O início com o Windows mudou", "The start with Windows changed"));
-                ui::help(ui, self.t.tx("A versão anterior já abria como administrador. Esta abre sem isso, e o que precisa de administrador fica esperando você reabrir. Você pode voltar ao que era nas Configurações.", "The previous version opened as administrator. This one does not, and what needs administrator waits until you reopen it. You can bring that back in Settings."));
-                ui.horizontal(|ui| {
-                    open = ui::button(ui, self.t.tx("Abrir Configurações", "Open Settings"), true).clicked();
-                    done = ui::button(ui, self.t.tx("Assim está bom", "Leave it like this"), true).clicked();
-                });
-            });
-            ui.add_space(8.0);
-            if done || open {
-                self.settings.admin_tip = false;
-                self.save_settings();
-            }
-            if open {
-                self.open("settings");
-            }
-        }
-    }
-
-    fn start_card(&mut self, ui: &mut Ui) {
-        if std::mem::take(&mut self.look) {
-            self.asking_autostart.start(ui.ctx(), shell::autostart);
-        }
-        let mut want = self.autostart;
-        let idle = !self.setting_autostart.running() && !self.asking_autostart.running();
-        let elevated = dh_core::sys::elevated();
-        // the task belongs to administrators
-        ui.add_enabled_ui(idle && (elevated || !self.autostart.admin), |ui| ui::check(ui, &mut want.on, self.t.t("settings.startupToggle")));
-        ui::help(ui, self.t.tx("Abre na área de notificação, sem janela.", "Opens in the notification area, without a window."));
-        if want.on {
-            let may = shell::may_start_as_admin();
-            ui.add_enabled_ui(idle && may, |ui| ui::check(ui, &mut want.admin, self.t.tx("Já como administrador, sem perguntar", "As administrator, without asking")));
-            if !elevated {
-                ui::help(ui, self.t.tx("Para mudar isto, reabra o DarkHub como administrador, no botão abaixo.", "To change this, reopen DarkHub as administrator with the button below."));
-            } else if !may {
-                ui::help(ui, self.t.tx("Só com o DarkHub instalado em Arquivos de Programas.", "Only with DarkHub installed in Program Files."));
-            }
-        } else {
-            want.admin = false;
-        }
-        if want != self.autostart {
-            self.notice = None;
-            self.autostart = want;
-            self.setting_autostart.start(ui.ctx(), move || shell::set_autostart(want));
-        }
-        ui::check(ui, &mut self.settings.close_to_tray, self.t.t("settings.closeToTray"));
-        ui::check(ui, &mut self.settings.nav_collapsed, self.t.tx("Menu lateral só com ícones", "Icon-only side menu"));
-    }
-
-    fn settings_page(&mut self, ui: &mut Ui) {
-        ui::title(ui, self.t.t("nav.settings"), self.t.tx("Idioma, inicialização e atualizações.", "Language, startup and updates."));
-        let before = self.settings.clone();
-        ui::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(self.t.t("settings.language"));
-                dh_core::ui::combo("lang").selected_text(if self.t.lang == Lang::Pt { "Português (Brasil)" } else { "English" }).show_ui(ui, |ui| {
-                    dh_core::ui::choice(ui, &mut self.settings.language, "pt-BR".into(), "Português (Brasil)");
-                    dh_core::ui::choice(ui, &mut self.settings.language, "en-US".into(), "English");
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.label(self.t.tx("Tradução da comunidade", "Community translation"));
-                if ui::button(ui, self.t.tx("Importar JSON...", "Import JSON..."), true).clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
-                        self.notice = Some(match std::fs::read(f).map_err(|e| e.to_string()).and_then(|b| self.t.import(&b).map(|n| (n, b))) {
-                            Ok((n, b)) => match settings::write_atomic(&settings::data_dir().join(TRANSLATION), &b) {
-                                Ok(()) => (true, format!("{n} {}", self.t.tx("textos em uso.", "texts in use."))),
-                                Err(e) => (false, e.to_string()),
-                            },
-                            Err(e) if e.is_empty() => (false, self.t.tx("Este arquivo não tem nenhum texto do DarkHub. Nada mudou.", "This file has no text of DarkHub. Nothing changed.").into()),
-                            Err(e) => (false, format!("{} {e}", self.t.tx("Não deu para ler a tradução. Nada mudou:", "The translation could not be read. Nothing changed:"))),
-                        });
-                    }
-                }
-                if ui::button(ui, self.t.tx("Salvar modelo...", "Save template..."), true).clicked() {
-                    if let Some(f) = rfd::FileDialog::new().set_file_name("darkhub-translation.json").save_file() {
-                        self.notice = Some(match std::fs::write(f, self.t.model()) {
-                            Ok(()) => (true, self.t.tx("Modelo salvo. Traduza só o lado direito de cada linha e importe o arquivo aqui.", "Template saved. Translate only the right side of each line and import the file here.").into()),
-                            Err(e) => (false, e.to_string()),
-                        });
-                    }
-                }
-                let file = settings::data_dir().join(TRANSLATION);
-                if self.t.imported() && ui::button(ui, self.t.tx("Remover", "Remove"), true).clicked() {
-                    match std::fs::remove_file(file) {
-                        Ok(()) => self.t.clear_import(),
-                        Err(e) => self.notice = Some((false, e.to_string())),
-                    }
-                }
-            });
-        });
-        ui::card(ui, |ui| {
-            self.start_card(ui);
-        });
-        if let Some((ok, s)) = &self.notice {
-            ui::notice(ui, if *ok { P.ok } else { P.bad }, s);
-        }
-        ui::card(ui, |ui| {
-            ui::facts(ui, "about", &[
-                (self.t.tx("Versão", "Version").into(), env!("CARGO_PKG_VERSION").into()),
-                (self.t.tx("Administrador", "Administrator").into(), if dh_core::sys::elevated() { self.t.tx("sim", "yes") } else { self.t.tx("não", "no") }.into()),
-                (self.t.tx("Pasta de dados", "Data folder").into(), settings::data_dir().display().to_string()),
-            ]);
-            ui.horizontal(|ui| {
-                if ui::button(ui, self.t.tx("Abrir pasta de dados", "Open data folder"), true).clicked() {
-                    dh_core::sys::open_path(&settings::data_dir());
-                }
-                if ui::button(ui, self.t.tx("Procurar atualização", "Check for updates"), !self.update.running()).clicked() {
-                    self.asked = true;
-                    self.update.start(ui.ctx(), update::check);
-                }
-                if ui::button(ui, "GitHub", true).clicked() {
-                    dh_core::sys::open_url("https://github.com/Pokeralho/darkhub-suite");
-                }
-                if !dh_core::sys::elevated() {
-                    ui::reopen_admin(ui, &self.t, "settings");
-                }
-                if self.update.running() {
-                    ui.spinner();
-                }
-            });
-        });
-        if self.settings != before {
-            self.t.lang = self.settings.lang();
-            if let Some(t) = &self.tray {
-                t.texts(&self.t);
-            }
-            self.save_settings();
-        }
     }
 }
 
-const TRANSLATION: &str = "translation.json";
+/// The id of a page, of a section or of the settings.
+fn known(p: &str) -> Option<&'static str> {
+    if p == "settings" { Some("settings") } else { nav::id(p).or_else(|| nav::section(p).filter(|s| s.id != "overview").map(|s| s.id)) }
+}
 
 /// The chosen item of the menu: light behind it and the bead of the brand on the edge.
 fn lit(r: egui::Rect) -> egui::Shape {
-    egui::Shape::Vec(vec![egui::Shape::rect_filled(r, 8.0, P.raised), egui::Shape::circle_filled(pos2(r.left(), r.center().y), 3.0, P.corona)])
+    egui::Shape::Vec(vec![egui::Shape::rect_filled(r, 10.0, P.raised), egui::Shape::circle_filled(pos2(r.left(), r.center().y), 3.0, P.corona)])
 }
 
 /// Where the keyboard is.
@@ -592,39 +668,128 @@ fn ring(ui: &Ui, rect: egui::Rect, r: &egui::Response) {
     }
 }
 
-/// An arrow that moves a little, `to` one side, under the mouse.
-fn icon_button(ui: &mut Ui, icon: &'static str, name: &str, size: egui::Vec2, to: f32) -> bool {
+fn icon_button(ui: &mut Ui, icon: &'static str, name: &str, size: egui::Vec2) -> bool {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     ring(ui, rect, &r);
     let h = motion::on(ui.ctx(), r.id, r.hovered(), motion::FAST);
-    ui::icon_at(ui, icon, rect.center() + vec2(to * h, 0.0), 14.0, P.muted.lerp_to_gamma(P.strong, h));
+    ui.painter().rect_filled(rect, 10.0, P.raised.gamma_multiply(0.8 * h));
+    ui::icon_lit(ui, icon, rect.center(), 17.0, P.muted.lerp_to_gamma(P.strong, h), h);
     r.on_hover_text(name).clicked()
 }
 
-fn menu_item(ui: &mut Ui, label: &str, icon: &'static str, on: bool, ready: bool, narrow: bool, enter: bool) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+/// The list of tools would squeeze the page.
+fn narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < 1200.0
+}
+
+/// Beside the menu, so that it never covers the next item.
+fn aside(r: &egui::Response, add: impl FnOnce(&mut Ui)) {
+    let mut tip = egui::Tooltip::for_enabled(r);
+    tip.popup = tip.popup.align(egui::RectAlign::RIGHT).gap(10.0);
+    tip.show(add);
+}
+
+/// A section: its icon over its name.
+fn rail_item(ui: &mut Ui, label: &str, icon: &'static str, tint: Color32, on: bool, about: &str) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
-    if !ui.is_rect_visible(rect) {
-        return r.clicked();
-    }
     let h = motion::on(ui.ctx(), r.id.with("hot"), r.hovered(), motion::FAST);
-    if (h > 0.0 || enter) && !on {
-        ui.painter().rect_filled(rect, 8.0, P.card.gamma_multiply(if enter { 1.0 } else { h }));
-    }
-    if enter {
-        ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, "Enter", theme::mono(10.0), P.muted);
+    if !on {
+        ui.painter().rect_filled(rect, 10.0, P.raised.gamma_multiply(0.8 * h));
     }
     ring(ui, rect, &r);
-    let color = if on { P.strong } else if !ready { P.muted } else { P.soft.lerp_to_gamma(P.text, h) };
-    let x = rect.left() + 18.0; // the same place in both widths, so the icons stay put while the menu folds
-    ui::icon_at(ui, icon, pos2(x, rect.center().y), 16.0, if on { P.corona } else { color });
-    if !narrow {
-        let font = if on { theme::medium(12.5) } else { egui::FontId::proportional(12.5) };
-        let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
-        ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)).with_max_x(rect.right() - if enter { 46.0 } else { 6.0 })).galley(pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0), g, color);
+    let lit = motion::on(ui.ctx(), r.id.with("on"), on || r.hovered(), motion::BASE);
+    ui::icon_lit(ui, icon, rect.center_top() + vec2(0.0, 21.0 - h), 23.0, P.soft.lerp_to_gamma(tint, lit), lit);
+    ui.painter().text(rect.center_bottom() - vec2(0.0, 7.0), egui::Align2::CENTER_BOTTOM, label, theme::medium(10.5), if on { P.strong } else { P.muted.lerp_to_gamma(P.text, h) });
+    if !about.is_empty() {
+        aside(&r, |ui| { ui.label(about); });
     }
-    if narrow { r.on_hover_text(label).clicked() } else { r.clicked() }
+    r
+}
+
+struct Row<'a> {
+    name: &'a str,
+    icon: &'static str,
+    tint: Color32,
+    on: bool,
+    /// Enter opens this one.
+    enter: bool,
+    about: &'a str,
+    state: Option<(&'a str, Color32)>,
+    /// Pinned already, and what the button does.
+    pin: Option<(bool, &'a str)>,
+}
+
+/// The item and whether its pin was clicked.
+fn menu_item(ui: &mut Ui, i: &Row) -> (egui::Response, bool) {
+    let (label, icon, tint, on, enter) = (i.name, i.icon, i.tint, i.on, i.enter);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, i.state.map_or(label.to_string(), |s| format!("{label}, {}", s.0))));
+    if !ui.is_rect_visible(rect) {
+        return (r, false);
+    }
+    let over = r.contains_pointer();
+    let h = motion::on(ui.ctx(), r.id.with("hot"), over, motion::FAST);
+    if (h > 0.0 || enter) && !on {
+        ui.painter().rect_filled(rect, 10.0, P.raised.gamma_multiply(if enter { 0.8 } else { h * 0.8 }));
+    }
+    let end = pos2(rect.right() - 15.0, rect.center().y);
+    let (mut toggled, mut busy) = (false, enter);
+    if enter {
+        ui.painter().text(end + vec2(5.0, 0.0), egui::Align2::RIGHT_CENTER, "Enter", theme::mono(10.0), P.muted);
+    } else if let Some((pinned, words)) = i.pin.filter(|_| over) {
+        busy = true;
+        let b = ui.interact(egui::Rect::from_center_size(end, egui::Vec2::splat(24.0)), r.id.with("pin"), Sense::click());
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{words}: {label}")));
+        ui::icon_at(ui, "Pin", end, 14.0, if b.hovered() || pinned { P.corona } else { P.muted });
+        toggled = b.clicked();
+        aside(&b, |ui| { ui.label(words); });
+    } else if let Some((_, c)) = i.state {
+        busy = true;
+        ui.painter().circle_filled(end, 3.0, c);
+    }
+    if let Some((_, words)) = i.pin {
+        r.context_menu(|ui| {
+            if ui::act(ui, "Pin", words, true).clicked() {
+                toggled = true;
+                ui.close();
+            }
+        });
+    }
+    ring(ui, rect, &r);
+    let color = if on { P.strong } else { P.soft.lerp_to_gamma(P.strong, h) };
+    ui::icon_lit(ui, icon, pos2(rect.left() + 20.0, rect.center().y), 17.0, if on { tint } else { P.muted.lerp_to_gamma(tint, h) }, if on { 1.0 } else { h });
+    let font = if on { theme::medium(12.5) } else { egui::FontId::proportional(12.5) };
+    let g = ui::text_in(ui, label, font, color, rect.width() - if enter { 81.0 } else if busy { 61.0 } else { 46.0 }, 1);
+    ui.painter().galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, color);
+    if !i.about.is_empty() || i.state.is_some() {
+        aside(&r, |ui| {
+            if let Some((s, c)) = i.state {
+                ui.label(RichText::new(s).color(c));
+            }
+            ui.label(i.about);
+        });
+    }
+    (r, toggled)
+}
+
+/// The page follows the keyboard: what Tab reaches comes into view, and the keys of every document move it when nothing
+/// on the page took them.
+fn scroll_keys(ui: &Ui) {
+    let ctx = ui.ctx();
+    if ctx.text_edit_focused() || ctx.any_popup_open() || ctx.memory(|m| m.top_modal_layer().is_some()) {
+        return;
+    }
+    let (page, free) = (ui.clip_rect().height() - 60.0, ctx.memory(|m| m.focused()).is_none());
+    let by = ctx.input(|i| {
+        let hit = |k| if i.modifiers.any() { 0.0 } else { i.num_presses(k) as f32 };
+        let line = if free { 60.0 * (hit(Key::ArrowDown) - hit(Key::ArrowUp)) + page * hit(Key::Space) } else { 0.0 };
+        line + page * (hit(Key::PageDown) - hit(Key::PageUp)) + 1e6 * (hit(Key::End) - hit(Key::Home))
+    });
+    if by != 0.0 {
+        ui.scroll_with_delta_animation(vec2(0.0, -by), egui::style::ScrollAnimation::none());
+    }
 }
 
 /// A window without the system frame has no resize border of its own.
@@ -656,36 +821,91 @@ fn resize_border(ui: &Ui) {
 }
 
 impl eframe::App for App {
-    /// Pages give back what they changed for a while (latency settings, PresentMon) when they go away.
+    /// Pages give back what they changed for a while (latency settings, PresentMon), all at once, with the window already gone.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        shell::closing(); // first: who opens DarkHub from now on waits for this copy instead of calling it
+        let from = std::time::Instant::now();
         self.tray = None;
+        self.keep_place();
         if let Some(w) = self.window {
-            if let Some((at, max)) = w.place() {
-                (self.settings.window, self.settings.maximized) = (Some(at), max);
-                self.save_settings();
-            }
             w.hide();
         }
-        self.pages.clear();
+        settings::flush();
+        // a page whose end hangs does not keep the program, and its mutex, alive: the next start gives back what is left.
+        // The installer waits ten seconds
+        let left = Arc::new(Mutex::new(vec!["pages"]));
+        let l = left.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(9500));
+            settings::flush();
+            shell::slow_close(&l.lock().unwrap_or_else(|e| e.into_inner()).join(", "), from);
+            shell::end_now();
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (id, f) in self.pages.iter_mut().filter_map(|(id, p)| Some((*id, p.close()?))) {
+            let tx = tx.clone();
+            left.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+            std::thread::spawn(move || {
+                f();
+                let _ = tx.send(id);
+            });
+        }
+        drop(tx);
+        let done = |id: &str| {
+            left.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| *x != id);
+            shell::slow_close(id, from);
+        };
+        self.pages.clear(); // what the others have to save is quick and does not wait for the slow ones
+        done("pages");
+        settings::flush();
+        while let Ok(id) = rx.recv() {
+            done(id);
+        }
+        settings::flush();
+        // nothing is left to save. In a virtual machine the rest of the way out sometimes took 7 to 16 s, with no window on the screen
+        shell::end_now();
     }
 
-    #[cfg(debug_assertions)]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if raw.viewport_id == egui::ViewportId::ROOT {
+            raw.dropped_files.append(&mut shell::dropped());
+        }
+        #[cfg(debug_assertions)]
         if let Some(f) = &mut self.film {
-            f.input(ctx, raw);
+            f.input(_ctx, raw);
         }
     }
 
-    /// Here and not in `ui`, which a minimised window does not get.
+    /// Here and not in `ui`, which a window minimised or in the notification area does not get.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let overlay = |p: &Pages, t: &I18n| p.get("overlay").and_then(|p| p.background(t)).map(|b| b.on);
+        if shell::OVERLAY.swap(false, std::sync::atomic::Ordering::Relaxed)
+            && let (Some(on), Some(p)) = (overlay(&self.pages, &self.t), self.pages.get_mut("overlay"))
+        {
+            p.set_background(!on, ctx);
+        }
+        if let (Some(tray), Some(on)) = (&self.tray, overlay(&self.pages, &self.t)) {
+            tray.overlay(on);
+        }
         if !ctx.input(|i| i.viewport().close_requested()) {
+            if ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+                ctx.request_repaint(); // the order to close is read next time, and a hidden window has no next time of its own
+            }
             return;
         }
-        if self.settings.close_to_tray && self.tray.is_some() && !ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.settings.close_to_tray && self.tray.as_ref().is_some_and(shell::Tray::there) && !ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+                // a film: the page that made the window full closes with it and would not give it back
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                return ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            self.keep_place(); // Windows may shut down from here, and that does not go through `on_exit`
             if let Some(w) = self.window {
                 w.hide();
             }
+            (self.away, self.look) = (true, true);
+            self.page_hidden();
         } else if !self.leave && !dh_core::proc::busy().is_empty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ui::QUIT.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -697,15 +917,30 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        let began = std::time::Instant::now();
         let ctx = ui.ctx().clone();
-        if self.hide_at.is_some_and(|n| ctx.cumulative_frame_nr() >= n) {
-            self.hide_at = None;
-            if let (Some(w), Some(_)) = (self.window, &self.tray) {
-                w.hide();
-            }
-        } else if self.hide_at.is_some() {
-            ctx.request_repaint();
+        let seen = self.window.is_some_and(shell::Window::visible);
+        if self.away && !seen {
+            return; // drawing the page would start what it has just stopped
         }
+        self.away = false;
+        if self.unseen && seen {
+            self.unseen = false;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true)); // or winit hides it at the next change: maximised, minimised
+        }
+        if !self.unseen && std::mem::take(&mut self.maximize) {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+        if let Some(id) = nav::called() {
+            self.open(id);
+        }
+        for (id, on) in nav::switches(self.pages.iter().filter_map(|(id, p)| Some((*id, p.background(&self.t)?.on))).collect()) {
+            if let Some(p) = self.pages.get_mut(id) {
+                p.set_background(on, &ctx);
+            }
+        }
+        *shell::PAGE.lock().unwrap_or_else(|e| e.into_inner()) = self.page;
         if let Some(id) = shell::LINK.swap(false, std::sync::atomic::Ordering::Relaxed).then(shell::take_link).flatten() {
             self.open("presets");
             if let Some(p) = self.pages.get_mut("presets") {
@@ -743,9 +978,11 @@ impl eframe::App for App {
             self.asking_autostart.start(&ctx, shell::autostart); // what Windows really has now
         }
         if let Some(Ok(a)) = self.asking_autostart.poll() {
-            self.autostart = a;
+            self.autostart = Some(a);
         }
         self.ask_to_leave(&ctx);
+        follow_focus(&ctx);
+        ui::set_words(&ctx, &self.t);
         ui.painter().rect_filled(ctx.content_rect(), 0.0, P.bg);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::K)) {
             self.peek = true;
@@ -753,39 +990,69 @@ impl eframe::App for App {
         }
         let bare = egui::Frame::new().fill(P.bg);
         egui::Panel::top("title").exact_size(40.0).show_separator_line(false).resizable(false).frame(bare).show(ui, |ui| self.title_bar(ui));
-        let wide = motion::to(&ctx, egui::Id::unique("menu-wide"), if self.settings.nav_collapsed && !self.peek { 60.0 } else { 232.0 }, motion::SLOW);
-        egui::Panel::left("menu").exact_size(wide).resizable(false).show_separator_line(false).frame(bare.inner_margin(Margin { left: 10, right: 10, top: 2, bottom: 6 })).show(ui, |ui| self.menu(ui, wide < 150.0));
+        egui::Panel::left("rail").exact_size(76.0).resizable(false).show_separator_line(false).frame(bare.inner_margin(Margin { left: 8, right: 4, top: 2, bottom: 8 })).show(ui, |ui| self.rail(ui));
+        const COLUMN: f32 = 206.0;
+        let wide = motion::to(&ctx, egui::Id::unique("menu-wide"), if self.folded(&ctx) { 0.0 } else { COLUMN }, motion::SLOW);
+        if wide > 1.0 {
+            egui::Panel::left("menu").exact_size(wide).resizable(false).show_separator_line(false).frame(bare).show(ui, |ui| {
+                // while it folds the names stay where they are and the edge covers them
+                let r = egui::Rect::from_min_size(ui.max_rect().min + vec2(4.0, 2.0), vec2(COLUMN - 12.0, ui.available_height() - 10.0));
+                ui.shrink_clip_rect(ui.max_rect());
+                self.column(&mut ui.new_child(egui::UiBuilder::new().max_rect(r)));
+            });
+        }
         let main = egui::Frame::new().fill(P.panel).stroke(Stroke::new(1.0, P.line)).corner_radius(CornerRadius { nw: 14, ..Default::default() });
         let e = motion::page(&ctx, egui::Id::unique(self.page));
         egui::CentralPanel::default().frame(main).show(ui, |ui| {
+            // each section has its own light, high in the corner
+            let top = ui.max_rect().shrink(1.0).with_max_y(ui.max_rect().top() + 580.0);
+            ui::glow(ui, top, top.left_top() + vec2(120.0, -60.0), 640.0, hue(self.page), 0.075);
+            if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+                ui.spacing_mut().scroll.bar_outer_margin = 6.0; // clear of the edge that resizes the window
+            }
+            // the bar stands on the margin of the page: when it comes or goes, nothing moves
+            let room = std::mem::take(&mut ui.spacing_mut().scroll.floating_allocated_width);
             egui::ScrollArea::vertical().id_salt(self.page).auto_shrink([false, false]).show(ui, |ui| {
+                (ui.spacing_mut().scroll.bar_outer_margin, ui.spacing_mut().scroll.floating_allocated_width) = (0.0, room);
                 egui::Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 24 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    motion::arriving(ui, e, 8.0, |ui| {
-                    if matches!(self.page, "home" | "settings") {
-                        self.update_notice(ui);
-                    }
+                    // lines too long to follow are no better than a margin; what fills the space as a picture keeps it all
+                    const ALL: [&str; 7] = ["library", "spacesniffer", "texteditor", "ssh", "luluflix", "juuzou", "anteiku"];
+                    let side = if ALL.contains(&self.page) { 0.0 } else { ((ui.available_width() - 1240.0) / 2.0).max(0.0) };
+                    let all = ui.available_rect_before_wrap();
+                    let middle = egui::Rect::from_min_max(all.min + vec2(side, 0.0), pos2(all.right() - side, all.bottom()));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(middle), |ui| motion::arriving(ui, e, 8.0, |ui| {
                     if self.page == "home" {
+                        self.update_notice(ui);
                         self.home_notices(ui);
                     }
                     if self.page == "settings" {
+                        ui::set_here(ui.ctx(), ui::Here { id: "settings", icon: "Settings", tint: P.text });
                         return self.settings_page(ui);
                     }
                     let mut go = None;
+                    let tools = if self.page == "home" { self.tools() } else { vec![] };
                     let mut cx = Cx { t: &self.t, sensors: &self.sensors, go: &mut go };
-                    show_page(&mut self.pages, self.page, ui, &mut cx);
+                    show_page(&mut self.pages, self.page, ui, &mut cx, &tools);
                     if let Some(id) = go {
                         self.open(id);
                     }
-                    });
+                    }));
                 });
+                scroll_keys(ui);
             });
         });
         resize_border(ui);
         #[cfg(debug_assertions)]
-        if let (Some(f), Some(s)) = (&mut self.film, &self.shot) {
-            if f.frame(&ctx, &s.file, _frame.info().cpu_usage) {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+        if let Some(f) = &mut self.film {
+            f.trace(self.page, began, _frame.info().cpu_usage);
+            let over = f.frame(&ctx, self.shot.as_ref().map_or(std::path::Path::new(""), |s| &s.file), _frame.info().cpu_usage);
+            if let Some(id) = f.go.take().and_then(|p| known(&p)) {
+                self.open(id);
+            }
+            if over {
+                self.leave = true;
+                ui::quit(&ctx);
             }
             return;
         }
@@ -811,12 +1078,99 @@ impl App {
     }
 }
 
+/// What the Tab key or an arrow reached comes into view, in whatever list it is: egui does it when a screen reader asks.
+fn follow_focus(ctx: &egui::Context) {
+    use egui::accesskit::{Action, ActionRequest, TreeId};
+    let (now, key) = (ctx.memory(|m| m.focused()), egui::Id::unique("dh-focus"));
+    if ctx.data(|d| d.get_temp(key)) == Some(now) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, now));
+    let Some(r) = now.and_then(|id| ctx.read_response(id)) else { return };
+    // a click has no direction, and what is whole on the screen stays where it is
+    if r.interact_rect != r.rect && r.focused_via().is_some_and(|d| d != egui::FocusDirection::None) {
+        let ask = ActionRequest { action: Action::ScrollIntoView, target_tree: TreeId::ROOT, target_node: r.id.accesskit_id(), data: None };
+        ctx.input_mut(|i| i.events.push(egui::Event::AccessKitActionRequest(ask)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dh_core::i18n::Lang;
+
+    #[test]
+    fn a_page_that_fails_stops_alone_until_the_person_asks() {
+        struct Bad(std::rc::Rc<Cell<u32>>);
+        impl Page for Bad {
+            fn show(&mut self, ui: &mut Ui, _: &mut Cx) {
+                self.0.set(self.0.get() + 1);
+                assert!(self.0.get() > 1, "the first time (a test: this failure is wanted)");
+                ui.label("it works");
+            }
+            fn badge(&self, _: &I18n) -> Option<(String, Color32)> {
+                Some(("on".into(), P.ok))
+            }
+        }
+        let calls = std::rc::Rc::new(Cell::new(0));
+        let (t, sensors) = (I18n::new(Lang::En), Sensors::start(|| {}));
+        let page = Safe { page: Box::new(Bad(calls.clone())), stopped: Cell::new(false) };
+        assert!(page.badge(&t).is_some());
+        let mut dressed = false;
+        let mut h = Harness::builder().build_ui_state(move |ui, p: &mut Safe| {
+            if !std::mem::replace(&mut dressed, true) {
+                egui_extras::install_image_loaders(ui.ctx());
+                theme::install(ui.ctx());
+            }
+            p.show(ui, &mut Cx { t: &t, sensors: &sensors, go: &mut None });
+        }, page);
+        h.run_steps(5);
+        assert_eq!(calls.get(), 1, "it was called again on its own");
+        assert!(h.state().badge(&I18n::new(Lang::En)).is_none());
+        h.get_by_label("Open again").click();
+        h.run_steps(3);
+        h.get_by_label("it works");
+    }
+
+    #[test]
+    fn the_keyboard_never_works_on_what_is_out_of_sight() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut press = |key: Option<Key>| {
+            let mut seen = None;
+            for n in 0..4 {
+                time += 0.02;
+                let key = key.filter(|_| n == 0);
+                let events = [true, false].into_iter().filter_map(|pressed| Some(egui::Event::Key { key: key?, physical_key: None, pressed, repeat: false, modifiers: Default::default() })).collect();
+                let input = egui::RawInput { time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    follow_focus(ui.ctx());
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for i in 0..40 {
+                            let r = ui.button(format!("line {i}"));
+                            if r.has_focus() {
+                                seen = Some((i, r.interact_rect == r.rect));
+                            }
+                        }
+                        scroll_keys(ui);
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            seen
+        };
+        press(None);
+        for (key, times) in [(Key::Tab, 20), (Key::ArrowDown, 15), (Key::ArrowUp, 25)] {
+            for _ in 0..times {
+                let at = press(Some(key));
+                assert!(at.is_some_and(|x| x.1), "{key:?}: {at:?}");
+            }
+        }
+    }
     use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
 
     fn harness(lang: Lang, page: &'static str, sensors: Sensors) -> Harness<'static, Pages> {
+        dh_core::sys::keep_com();
         let mut first = true;
         Harness::builder().with_size(vec2(1100.0, 900.0)).build_ui_state(
             move |ui, p: &mut Pages| {
@@ -827,7 +1181,7 @@ mod tests {
                 }
                 motion::page(ui.ctx(), egui::Id::unique(page));
                 let mut go = None;
-                show_page(p, page, ui, &mut Cx { t: &I18n::new(lang), sensors: &sensors, go: &mut go });
+                show_page(p, page, ui, &mut Cx { t: &I18n::new(lang), sensors: &sensors, go: &mut go }, &["library", "driver"]);
             },
             pages(),
         )
@@ -847,12 +1201,48 @@ mod tests {
     fn every_page_draws_in_both_languages() {
         let sensors = Sensors::start(|| {});
         for lang in [Lang::Pt, Lang::En] {
-            for i in nav::SECTIONS.iter().flat_map(|s| s.items) {
-                let mut h = harness(lang, i.id, sensors.clone());
+            for id in nav::SECTIONS.iter().flat_map(|s| s.items.iter().map(|i| i.id).chain([s.id])) {
+                let mut h = harness(lang, id, sensors.clone());
                 h.step();
                 h.step();
             }
         }
+    }
+
+    /// Everything that can be clicked looks different under the mouse. Takes a minute or two, so it is run by hand.
+    #[test]
+    #[ignore]
+    fn what_can_be_clicked_answers_to_the_mouse() {
+        use egui::accesskit::Role;
+        let sensors = Sensors::start(|| {});
+        let only = std::env::var("DH_PAGE").ok();
+        let (mut dull, mut tried) = (vec![], 0);
+        for id in nav::SECTIONS.iter().flat_map(|s| s.items.iter().map(|i| i.id).chain([s.id])).filter(|i| only.as_deref().is_none_or(|o| o == *i)) {
+            let mut h = harness(Lang::Pt, id, sensors.clone());
+            h.run_steps(3);
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            h.run_steps(3);
+            let all: Vec<_> = h.query_all_by(|n| matches!(n.role(), Role::Button | Role::Link | Role::CheckBox | Role::RadioButton | Role::ComboBox | Role::Switch | Role::Tab) && !n.is_disabled() && n.is_selected() != Some(true)).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())).collect();
+            for (name, r) in all {
+                // a list of its own may have it scrolled out of sight, where no mouse gets
+                let away = h.ctx.viewport(|v| v.prev_pass.widgets.layers().any(|(_, l)| l.iter().any(|w| w.rect == r && !w.interact_rect.contains(r.center()))));
+                if away || !egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 900.0)).contains(r.center()) {
+                    continue;
+                }
+                let look = |h: &Harness<'_, Pages>| h.output().shapes.iter().map(|s| s.shape.clone()).filter(|s| r.expand(8.0).contains_rect(s.visual_bounding_rect())).collect::<Vec<_>>();
+                h.remove_cursor();
+                h.run_steps(3);
+                let rest = look(&h);
+                h.hover_at(r.center());
+                h.run_steps(3);
+                tried += 1;
+                if look(&h) == rest {
+                    dull.push(format!("{id}: {name:?} at {r:?}"));
+                }
+            }
+        }
+        println!("{tried} tried");
+        assert!(dull.is_empty(), "no answer to the mouse:\n{}", dull.join("\n"));
     }
 
     /// `DH_UPDATE=1` writes the file again after texts changed.
@@ -917,15 +1307,13 @@ mod tests {
     #[test]
     fn cleaner_simulates_and_asks_before_deleting() {
         let mut h = harness(Lang::En, "cleaner", Sensors::start(|| {}));
-        wait(&mut h, "the list", |h| h.query_by_label("Analyze (simulation)").is_some());
-        assert!(h.get_by_label("Clean...").accesskit_node().is_disabled());
-        h.get_by_label("Analyze (simulation)").click();
-        wait(&mut h, "the simulation", |h| h.query_by_label("Clean...").is_some_and(|n| !n.accesskit_node().is_disabled()));
-        h.get_by_label("Clean...").click();
+        // it counts by itself: the button wakes up when all is counted
+        wait(&mut h, "the count", |h| h.query_by_label("Delete").is_some_and(|n| !n.accesskit_node().is_disabled()));
+        h.get_by_label("Delete").click();
         wait(&mut h, "the question", |h| h.query_by_label("Delete for good?").is_some());
         h.get_by_label("Cancel").click();
         wait(&mut h, "the question to close", |h| h.query_by_label("Delete for good?").is_none());
-        assert!(h.query_by_label_contains("freed.").is_none());
+        assert!(h.query_by_label_contains("Cleaning done").is_none());
     }
 
     #[cfg(feature = "dh_media")]

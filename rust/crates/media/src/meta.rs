@@ -159,8 +159,9 @@ pub fn exiftool(exe: &Path, args: &[&str], cancel: &AtomicBool) -> R<Out> {
         }
         s.push('\n');
     }
-    let mut c = dh_core::proc::hidden(exe);
-    c.args(["-@", "-"]);
+    let mut c = tool::gentle(exe);
+    // without the settings file that could be beside it or in the folder of the person: it is a program, and it would run
+    c.args(["-config", "", "-@", "-"]);
     tool::run(c, s.into_bytes(), Duration::from_secs(300), cancel)
 }
 
@@ -442,7 +443,7 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
     getrandom::fill(&mut r)?;
     let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
     // beside the target: taking its place is then a rename
-    let new = Gone(dir.join(format!(".dhmeta-{hex}.{}", if k.ext.is_empty() { id } else { &k.ext })));
+    let new = Gone(dir.join(format!(".dhmeta-{hex}.{}", if k.ext.is_empty() { id } else { &k.ext })), src.into());
     match p.writer {
         Writer::Exiftool => {
             let mut a: Vec<String> = vec![];
@@ -599,10 +600,13 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
 }
 
 /// Removes the unfinished file, whatever happens.
-struct Gone(PathBuf);
+/// The new content on its way to the file of the second field. It goes away at the end, but never when it is the only copy left.
+struct Gone(PathBuf, PathBuf);
 impl Drop for Gone {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if self.1.exists() {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -614,11 +618,16 @@ fn swap(file: &Path, new: &Path, backup: Option<&Path>, old: &Disk) -> R<()> {
         attributes(file, Some(false), None)?;
     }
     let b = backup.map(HSTRING::from);
-    let r = unsafe { ReplaceFileW(&HSTRING::from(file), &HSTRING::from(new), b.as_ref().map_or(PCWSTR::null(), |b| PCWSTR(b.as_ptr())), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.map_err(|e| e.message());
+    let mut r = unsafe { ReplaceFileW(&HSTRING::from(file), &HSTRING::from(new), b.as_ref().map_or(PCWSTR::null(), |b| PCWSTR(b.as_ptr())), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.map_err(|e| e.message());
     if r.is_err() && !file.exists() {
-        // the step between the two renames failed: put the original back
+        // the step between the two renames failed: put the original back, or the new content where there is no other
         if let Some(b) = backup.filter(|b| b.exists()) {
             tool::place(b, file)?;
+        } else {
+            r = (0..20).find_map(|_| tool::place(new, file).inspect_err(|_| std::thread::sleep(std::time::Duration::from_millis(100))).ok()).ok_or_else(|| format!("{}: {}", new.display(), r.unwrap_err()));
+            if r.is_err() {
+                return r;
+            }
         }
     }
     if old.read_only || old.hidden {
@@ -634,7 +643,7 @@ pub fn replace(file: &Path, b: &[u8]) -> R<()> {
     if old.read_only {
         return Err(std::io::Error::from_raw_os_error(5).to_string());
     }
-    let new = Gone(file.with_added_extension("dh-new"));
+    let new = Gone(file.with_added_extension("dh-new"), file.into());
     std::fs::File::create(&new.0).and_then(|mut f| f.write_all(b).and_then(|()| f.sync_all())).map_err(s)?;
     swap(file, &new.0, None, &old)
 }
@@ -846,6 +855,17 @@ pub fn disk_date(s: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_only_copy_left_is_not_removed() {
+        let t = tool::Temp::new().unwrap();
+        let (file, new) = (t.0.join("a.txt"), t.0.join("a.txt.dh-new"));
+        std::fs::write(&new, "1").unwrap();
+        drop(Gone(new.clone(), file.clone()));
+        assert!(new.exists());
+        std::fs::write(&file, "0").unwrap();
+        drop(Gone(new.clone(), file));
+        assert!(!new.exists());
+    }
     use super::*;
     fn write(f: &Path, e: &Edit) -> Result<Saved, Fail> {
         super::write(f, e, &AtomicBool::new(false))

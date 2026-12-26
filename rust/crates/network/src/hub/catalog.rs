@@ -185,11 +185,12 @@ fn call(base: &str, method: &str, path: &str, body: Option<Value>) -> Result<Val
         Say { pt: format!("O catálogo online não respondeu. {}", e.pt), en: format!("The online catalogue did not answer. {}", e.en) }
     })?;
     let code = r.status().as_u16();
-    let v: Value = r.body_mut().with_config().limit(16 << 20).read_json().unwrap_or_default();
+    let v = r.body_mut().with_config().limit(16 << 20).read_json::<Value>();
     if !(200..300).contains(&code) {
-        return Err(v["error"].as_str().map_or_else(|| down(&format!("HTTP {code}")), |e| e.to_string().into()));
+        return Err(v.unwrap_or_default()["error"].as_str().map_or_else(|| down(&format!("HTTP {code}")), |e| e.to_string().into()));
     }
-    Ok(v)
+    // cut in the middle, or a page that asks to sign in to the Wi-Fi: not an empty catalogue
+    v.or_else(|e| if code == 204 { Ok(Value::Null) } else { Err(down(&e)) })
 }
 
 #[cfg(test)]
@@ -208,6 +209,74 @@ mod tests {
         json!({ "id": s("id"), "version": s("version"), "tier": tier, "sha256": sha, "text": text, "signature": B64.encode(sig) })
     }
 
+    fn serve(l: std::net::TcpListener, answer: impl Fn(&str) -> (u16, Value) + Send + 'static) {
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut r = std::io::BufReader::new(c.try_clone().unwrap());
+                let mut first = String::new();
+                _ = r.read_line(&mut first);
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let (code, a) = answer(first.split(' ').nth(1).unwrap_or_default());
+                let a = a.to_string();
+                _ = write!(&c, "HTTP/1.1 {code} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}", a.len());
+            }
+        });
+    }
+
+    /// For pictures of the page with a catalogue and packages: `DH_DIR` is the `hub` folder of the data of a test build. It
+    /// stays for `DH_SECS` and puts back what was there.
+    #[test]
+    #[ignore]
+    fn a_catalogue_for_pictures() {
+        let dir = std::path::PathBuf::from(std::env::var_os("DH_DIR").expect("the hub folder of a test build"));
+        let k = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let key = B64.encode([b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00", k.public_key().as_ref()].concat());
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let mut game = model::parse(super::super::SHIPPED[0].1).unwrap();
+        game["version"] = "1.2.0".into();
+        let item = |id: &str, name: &str, about: &str, kind: &str, tags: Value, more: Value| {
+            let mut v = json!({ "id": id, "name": name, "description": about, "type": kind, "version": "1.0.0", "author": { "github": id.split('.').next() }, "tags": tags, "tier": "community", "installs": 12, "rating": { "avg": 0, "count": 0 } });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let items = json!([
+            item("pokeralho.gaming-essentials", "Essenciais para jogos", "Desliga a gravação em segundo plano do Xbox, dá prioridade multimídia aos jogos e tira a aceleração do mouse.", "preset", json!(["gaming"]), json!({ "version": "1.2.0", "risk": "medium", "installs": 1840, "rating": { "avg": 4.7, "count": 96 } })),
+            item("ana.rede-limpa", "Rede sem surpresas", "Menos atraso em conexões por cabo.", "module", json!(["network"]), json!({ "installs": 311, "rating": { "avg": 4.1, "count": 18 } })),
+            item("joao.bateria", "Bateria que dura", "Para o notebook longe da tomada.", "preset", json!(["laptop"]), json!({ "when": { "chassis": "laptop" }, "risk": "high" })),
+            item("bia.relogio", "Relógio de foco", "Um relógio de 25 minutos com pausa, num cartão da Visão geral.", "extension", json!(["clock"]), json!({})),
+        ]);
+        serve(l, move |path| match path {
+            p if p.contains("sort=new") => (200, json!({ "total": 1, "items": [items[3]] })),
+            p if p.starts_with("/api/packages?") => (200, json!({ "total": 9, "items": items })),
+            "/api/packages/pokeralho.gaming-essentials/versions/latest" => (200, signed(&k, &game, "community")),
+            _ => (404, json!({ "error": "O pacote não existe." })),
+        });
+        let was = std::fs::read(dir.join("installed.json")).ok();
+        std::fs::write(dir.join("server.json"), json!({ "url": url, "key": key }).to_string()).unwrap();
+        let old = model::parse(super::super::SHIPPED[0].1).unwrap();
+        let light = model::parse(super::super::SHIPPED[2].1).unwrap();
+        let ext = super::super::ext::shipped();
+        let rec = |p: &Value, more: Value| {
+            let mut v = json!({ "pkg": p, "risk": "low", "at": "2026-12-20T14:05:00Z", "source": {} });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let list = json!({ "imported": true, "packages": {
+            "pokeralho.gaming-essentials": rec(&old, json!({ "risk": "medium", "source": { "hub": url }, "undo": [{ "Item": "tweak:disableStickyKeys" }] })),
+            "pokeralho.privacy-lite": rec(&light, json!({ "risk": "medium", "problem": "DiagTrack: acesso negado", "lost": ["WSearch"] })),
+            "pokeralho.conta-gotas": rec(&ext[1], json!({})),
+            "pokeralho.painel-termico": rec(&ext[2], json!({ "source": { "dev": "C:\\projetos\\painel" } })),
+        } });
+        std::fs::write(dir.join("installed.json"), list.to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(std::env::var("DH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(100)));
+        _ = std::fs::remove_file(dir.join("server.json"));
+        _ = was.map_or_else(|| std::fs::remove_file(dir.join("installed.json")), |b| std::fs::write(dir.join("installed.json"), b));
+    }
+
     /// A catalogue of its own on 127.0.0.1, alive only during the test.
     #[test]
     fn signed_downloads_from_a_local_server() {
@@ -218,24 +287,13 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let (now, pk) = (latest.clone(), key.clone());
-        std::thread::spawn(move || {
-            for c in l.incoming().flatten() {
-                let mut r = std::io::BufReader::new(c.try_clone().unwrap());
-                let mut first = String::new();
-                _ = r.read_line(&mut first);
-                let mut line = String::new();
-                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
-                    line.clear();
-                }
-                let d = lock(&now).clone();
-                let (code, a) = match first.split(' ').nth(1).unwrap_or_default() {
-                    "/api/meta" => (200, json!({ "publicKey": pk })),
-                    "/api/packages/eu.ext/versions/latest" => (200, d),
-                    p if p.starts_with("/api/packages?") => (200, json!({ "total": 1, "items": [{ "id": "eu.ext", "version": d["version"], "tier": "official", "when": { "os.build": 1 } }] })),
-                    _ => (404, json!({ "error": "não existe" })),
-                };
-                let a = a.to_string();
-                _ = write!(&c, "HTTP/1.1 {code} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{a}", a.len());
+        serve(l, move |path| {
+            let d = lock(&now).clone();
+            match path {
+                "/api/meta" => (200, json!({ "publicKey": pk })),
+                "/api/packages/eu.ext/versions/latest" => (200, d),
+                p if p.starts_with("/api/packages?") => (200, json!({ "total": 1, "items": [{ "id": "eu.ext", "version": d["version"], "tier": "official", "when": { "os.build": 1 } }] })),
+                _ => (404, json!({ "error": "não existe" })),
             }
         });
         let (h, _) = super::super::test_hub("cat");

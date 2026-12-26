@@ -58,6 +58,8 @@ pub struct Adapter {
     pub device: String,
     pub up: bool,
     pub wifi: bool,
+    /// A real card, and not a VPN or the network of a virtual machine.
+    pub real: bool,
     pub bits: u64,
     pub mac: String,
     pub ips: Vec<String>,
@@ -88,7 +90,7 @@ pub fn live() -> (Vec<Card>, Vec<Screen>, Vec<Adapter>) {
     (cards(), screens(), adapters())
 }
 
-/// Reads everything but the drive counters (`disk::smart`, slow). Never call it from the screen.
+/// Never call it from the screen.
 pub fn read() -> Facts {
     let reg = |p: &str, k: &str| winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(p).ok().and_then(|r| r.get_value::<String, _>(k).ok()).map(|s| s.trim().to_string()).unwrap_or_default();
     let num = |p: &str, k: &str| winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(p).ok().and_then(|r| r.get_value::<u32, _>(k).ok());
@@ -116,11 +118,13 @@ fn drivers() -> windows::core::Result<Vec<Driver>> {
     unsafe {
         let m = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ENUMERATE_SERVICE)?;
         let (mut size, mut n) = (0, 0);
-        let _ = EnumServicesStatusExW(m, SC_ENUM_PROCESS_INFO, SERVICE_DRIVER, SERVICE_ACTIVE, None, &mut size, &mut n, None, PCWSTR::null());
-        // some room for a driver that starts in between; u64 because the list holds pointers
-        let mut buf = vec![0u64; (size as usize + 4096) / 8];
-        let bytes = std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 8);
-        let r = EnumServicesStatusExW(m, SC_ENUM_PROCESS_INFO, SERVICE_DRIVER, SERVICE_ACTIVE, Some(bytes), &mut size, &mut n, None, PCWSTR::null());
+        let mut buf: Vec<u64> = vec![]; // u64 because the list holds pointers
+        // `size` is what is still missing, and it comes short now and then: ask until everything fits
+        let r = (0..6).map(|_| {
+            buf.resize(buf.len() + (size as usize + 32768) / 8, 0);
+            let bytes = std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * 8);
+            EnumServicesStatusExW(m, SC_ENUM_PROCESS_INFO, SERVICE_DRIVER, SERVICE_ACTIVE, Some(bytes), &mut size, &mut n, None, PCWSTR::null())
+        }).find(|r| r.is_ok()).unwrap_or(Err(windows::core::Error::from_thread()));
         let _ = CloseServiceHandle(m);
         r?;
         let services = winreg::RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Services");
@@ -325,17 +329,21 @@ fn adapters() -> Vec<Adapter> {
                 }
             }
             let up = a.OperStatus == IfOperStatusUp;
+            let mut row = MIB_IF_ROW2 { InterfaceLuid: a.Luid, ..Default::default() };
+            // bit 0 = hardware interface
+            let real = GetIfEntry2(&mut row).is_ok() && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
             out.push(Adapter {
                 name: a.FriendlyName.to_string().unwrap_or_default(),
                 device: a.Description.to_string().unwrap_or_default(),
                 up,
+                real,
                 wifi: a.IfType == 71,
                 bits: if up && a.ReceiveLinkSpeed != u64::MAX { a.ReceiveLinkSpeed } else { 0 },
                 mac: a.PhysicalAddress[..a.PhysicalAddressLength as usize].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"),
                 ips,
             });
         }
-        out.sort_by_key(|a| !a.up);
+        out.sort_by_key(|a| (!a.up, !a.real));
         out
     }
 }
@@ -397,7 +405,7 @@ mod tests {
         let mut f = read();
         f.firmware.board_serial.clear();
         for a in &f.adapters {
-            println!("{} | {} | up {} | {} bit/s | {} addresses", a.name, a.device, a.up, a.bits, a.ips.len());
+            println!("{} | {} | real {} | up {} | {} bit/s | {} addresses", a.name, a.device, a.real, a.up, a.bits, a.ips.len());
         }
         f.adapters.clear();
         println!("{f:#?}");

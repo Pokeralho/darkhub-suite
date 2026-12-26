@@ -68,6 +68,12 @@ fn rules_outside_expected_folders_are_refused() {
     assert!(env.check_rule(&base.join("ProgramData\\Microsoft\\Crypto\\x"), &any, true).is_err());
     assert!(env.check_rule(&base.join("ProgramData\\Microsoft\\Windows\\WER\\ReportQueue"), &any, true).is_ok());
     assert!(env.check_rule(Path::new("\\\\server\\share\\x"), &any, true).is_err());
+    // a TEMP that points into Windows or a program is not a Temp
+    for (dir, ok) in [("Windows\\System32", false), ("Program Files\\App", false), ("Windows\\Temp", true), ("Other\\Temp", true)] {
+        let mut env = env.clone();
+        env.vars.insert("temp".into(), vec![base.join(dir)]);
+        assert_eq!(env.check_rule(&base.join(dir), &any, true).is_ok(), ok, "{dir}");
+    }
 }
 
 #[test]
@@ -79,6 +85,8 @@ fn winapp2_parsing_detection_and_validation() {
     put(&local.join("Foo\\Profiles\\p1\\cache2\\b.bin"), 20);
     put(&local.join("Foo\\Profiles\\p2\\cache2\\c.bin"), 30);
     put(&local.join("Foo\\Cache\\keep.dat"), 5);
+    put(&local.join("Foo\\Cache\\a.ini"), 5);
+    put(&local.join("Foo\\Cache\\b.cfg"), 5);
     fs::create_dir_all(base.join("Users\\me\\Documents\\Foo")).unwrap();
     fs::create_dir_all(base.join("Program Files\\Foo\\logs")).unwrap();
     let ini = r#"; Version: test
@@ -94,6 +102,7 @@ FileKey5=%LocalAppData%\Foo|*.*|RECURSE
 FileKey6=%Bogus%\x|*.*
 RegKey1=HKCU\Software\Foo
 ExcludeKey1=FILE|%LocalAppData%\Foo\Cache\keep.dat
+ExcludeKey2=PATH|%LocalAppData%\Foo\Cache\|*.ini; *.cfg
 
 [Not Installed]
 DetectFile=%LocalAppData%\Nope
@@ -127,7 +136,7 @@ FileKey1=%LocalAppData%\Foo\Cache|*.*
     assert_eq!(r["total"]["files"], 3);
     assert!(!local.join("Foo\\Cache\\a.tmp").exists());
     assert!(!local.join("Foo\\Profiles\\p1\\cache2\\b.bin").exists());
-    assert!(local.join("Foo\\Cache\\keep.dat").exists());
+    assert!(["keep.dat", "a.ini", "b.cfg"].iter().all(|f| local.join("Foo\\Cache").join(f).exists()));
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -443,6 +452,9 @@ fn recycle_orphans_found_and_removed_without_following_junctions() {
     let j = bin.join("$RORPH01").join("link");
     let st = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&j).arg(&outside).output().unwrap();
     assert!(st.status.success(), "mklink /J failed");
+    // what comes in after the analysis is a new record; the content keeps the dates it had
+    let record = fs::metadata(bin.join("$IKEEP01.txt")).unwrap().created().unwrap();
+    assert!(recycle::newer_in(&bin, record - std::time::Duration::from_millis(1)) && !recycle::newer_in(&bin, record));
     let mut found = recycle::orphans_in(&bin);
     found.sort_by(|a, b| a.path.cmp(&b.path));
     let names: Vec<String> = found.iter().map(|o| o.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
@@ -493,6 +505,53 @@ fn new_files_stay() {
     o.watch.cancel.store(true, Ordering::Relaxed);
     let r = files::run(&env, &own, &o);
     assert!(r["cancelled"] == true && r["total"]["files"] == 0 && local.join("App\\Cache\\later.bin").exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// The dashboard shows how much the same folders hold: the same names stay, and so does a whole folder made today.
+#[cfg(windows)]
+#[test]
+fn a_temp_folder_follows_the_rules_of_the_dashboard() {
+    let base = tmp("agree");
+    let env = Env::rooted(&base);
+    let temp = base.join("Users\\me\\AppData\\Local\\Temp");
+    for (f, bytes) in [("a.tmp", 1), ("old\\b.tmp", 2), ("vault\\c.tmp", 4), ("NVIDIA Corporation\\d", 8), ("amd.log", 16), ("unpacked\\old.dll", 32), ("old\\DXCache\\e", 64)] {
+        put(&temp.join(f), bytes);
+        age(&temp.join(f), 90 * 24);
+    }
+    for d in ["old\\DXCache", "old", "vault", "NVIDIA Corporation"] {
+        age(&temp.join(d), 48);
+    }
+    let (targets, _) = winapp2::load_all(&env, None, &no_reg);
+    let t = targets.iter().find(|t| t.id == "dh:user-temp").unwrap();
+    assert_eq!(t.rules.len(), 1, "TMP is the same folder as TEMP");
+    for apply in [false, true] {
+        let r = files::run(&env, &[t], &opts(apply, 0));
+        let n = |k: &str| r["total"][k].as_u64().unwrap();
+        assert_eq!((n("files"), n("bytes"), n("protected"), n("recent")), (3, 7, 3, 1), "{r}");
+    }
+    let there = |f: &str| temp.join(f).exists();
+    assert!(!there("a.tmp") && !there("vault") && there("NVIDIA Corporation\\d") && there("amd.log") && there("unpacked\\old.dll") && there("old\\DXCache\\e"));
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// Between looking at a folder and deleting in it, nobody can put a link in its place, nor in the place of one above it.
+#[cfg(windows)]
+#[test]
+fn a_folder_being_cleaned_cannot_be_swapped() {
+    let base = tmp("swap");
+    let env = Env::rooted(&base);
+    let local = base.join("Users\\me\\AppData\\Local");
+    let (app, cache) = (local.join("App"), local.join("App\\Cache"));
+    put(&cache.join("a"), 1);
+    let held = files::hold_way(&env, &cache).unwrap();
+    assert!(fs::rename(&app, local.join("Other")).is_err() && fs::rename(&cache, app.join("Other")).is_err());
+    fs::write(cache.join("b.tmp"), "x").unwrap(); // the program that owns the folder goes on working in it
+    fs::rename(cache.join("b.tmp"), cache.join("b")).unwrap();
+    drop(held);
+    fs::rename(&app, local.join("Other")).unwrap();
+    junction(&app, &local.join("Other"));
+    assert!(files::hold_way(&env, &cache).is_none());
     let _ = fs::remove_dir_all(&base);
 }
 

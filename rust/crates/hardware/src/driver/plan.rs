@@ -1,5 +1,6 @@
 //! Which devices need a driver, which drivers were found, and which of those to install. No network, no changes.
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// `static RE = Regex`: compiled once.
@@ -14,7 +15,7 @@ pub fn cap<'a>(r: &Regex, s: &'a str) -> &'a str {
     r.captures(s).and_then(|c| c.get(1)).map_or("", |m| m.as_str())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Vendor { Nvidia, Amd, Intel }
 impl Vendor {
     pub fn name(self) -> &'static str {
@@ -39,6 +40,10 @@ impl Vendor {
             Vendor::Amd => ["https://www.amd.com/en/support/download/drivers.html", "https://www.amd.com/en/products/software/adrenalin.html", "https://www.amd.com/en/support"],
             Vendor::Intel => ["https://www.intel.com/content/www/us/en/support/detect.html", "https://www.intel.com/content/www/us/en/support/products/80939/graphics.html", "https://www.intel.com/content/www/us/en/download-center/home.html"],
         }
+    }
+    /// The maker's own tool for taking a driver away completely.
+    pub fn cleaner(self) -> Option<&'static str> {
+        (self == Vendor::Amd).then_some("https://www.amd.com/en/resources/support-articles/faqs/GPU-601.html")
     }
     /// The publisher the signature must name (whole O= field).
     pub fn signed_by(self, subject: &str) -> bool {
@@ -96,9 +101,20 @@ pub struct Device {
     /// Hardware ids and then compatible ids, the most specific first.
     pub ids: Vec<String>,
     pub version: String,
+    /// "2026-12-01"; empty for the placeholder dates of Windows' own drivers.
     pub date: String,
+    /// Who delivers the driver.
     pub provider: String,
     pub vram: u64,
+    pub class: String,
+    /// Who makes the device.
+    pub maker: String,
+    /// "oem10.inf"
+    pub inf: String,
+    /// When this driver was put on this PC, Unix ms.
+    pub since: i64,
+    /// The same for everything that is in one thing: a keyboard is six devices for Windows. 0: built in.
+    pub unit: u128,
 }
 
 /// What the device manager says about one device.
@@ -121,7 +137,28 @@ impl Device {
         let n = r.name.to_lowercase();
         let basic = r.service.eq_ignore_ascii_case("BasicDisplay") || ["microsoft basic", "basic display adapter", "vídeo básico", "video basico", "standard vga"].iter().any(|b| n.contains(b));
         let reason = reason(r.code).or((gpu.is_some() && basic).then_some(Reason::Generic));
-        Device { name: if r.name.is_empty() { r.id.clone() } else { r.name }, id: r.id, code: r.code, reason, display, gpu, ids: r.ids, provider: r.provider, ..Default::default() }
+        Device { name: if r.name.is_empty() { r.id.clone() } else { r.name }, id: r.id, code: r.code, reason, display, gpu, ids: r.ids, provider: r.provider, class: r.class, ..Default::default() }
+    }
+    /// The driver came from the maker, not with Windows.
+    pub fn own(&self) -> bool {
+        re!(r"(?i)^oem\d+\.inf$").is_match(&self.inf)
+    }
+    /// Made by software: a virtual sound card, the print to PDF, the parts of the network of Windows.
+    pub fn virtual_one(&self) -> bool {
+        re!(r"(?i)^(SWD|ROOT|SW|HTREE|STORAGE|\{|BTH\\MS_)").is_match(&self.id)
+    }
+    /// The catalogue is asked for a newer one when Windows Update does not answer: the maker's driver of something real. A
+    /// graphics card has its maker for that.
+    pub fn in_catalog(&self) -> bool {
+        self.own() && !self.virtual_one() && self.gpu.is_none()
+    }
+    /// Its own memory or NVIDIA's: the card that games use.
+    pub fn dedicated(&self) -> bool {
+        self.gpu == Some(Vendor::Nvidia) || self.vram >= 1 << 30
+    }
+    /// The version as its maker writes it.
+    pub fn shown(&self) -> String {
+        self.gpu.filter(|v| *v == Vendor::Nvidia && !self.needs()).map(|_| nvidia_version(&self.version)).filter(|v| !v.is_empty()).unwrap_or_else(|| self.version.clone())
     }
     pub fn needs(&self) -> bool {
         self.reason.is_some_and(|r| r != Reason::Restart)
@@ -135,6 +172,23 @@ impl Device {
     }
 }
 
+/// Windows calls every keyboard "HID Keyboard Device". Its own name is on another device of the same thing. `said`: what
+/// each one told the bus.
+pub fn real_names(l: &mut [Device], said: &[String]) {
+    let mut names = std::collections::HashMap::new();
+    for (d, s) in l.iter().zip(said).filter(|(d, _)| d.unit != 0) {
+        let name = if re!(r"(?i)^BTH(ENUM|LE)\\DEV_").is_match(&d.id) { &d.name } else if d.id.starts_with(r"USB\") { s } else { continue };
+        if !name.trim().is_empty() {
+            names.entry(d.unit).or_insert(name.trim().to_string());
+        }
+    }
+    for d in l.iter_mut().filter(|d| ["hidclass", "keyboard", "mouse"].contains(&d.class.to_lowercase().as_str())) {
+        if let Some(n) = names.get(&d.unit) {
+            d.name = n.clone();
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Blocker { Service, Drivers, Internet }
 
@@ -145,6 +199,10 @@ pub struct Update {
     pub hardware: String,
     pub date: String,
     pub size: u64,
+    /// Out of the title; empty when it does not say.
+    pub version: String,
+    /// Written into the device itself: never without asking.
+    pub firmware: bool,
 }
 pub fn is_guid(s: &str) -> bool {
     re!(r"(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$").is_match(s)
@@ -155,7 +213,13 @@ pub fn updates(v: &Value) -> Vec<Update> {
         let s = |k: &str| u[k].as_str().unwrap_or("").trim().to_string();
         let id = s("id").to_lowercase();
         if is_guid(&id) && !out.iter().any(|o| o.id == id) {
-            out.push(Update { id, title: s("title"), hardware: s("hardwareId").to_lowercase(), date: s("date"), size: u["size"].as_u64().unwrap_or(0) });
+            let title = s("title");
+            let about = format!("{title} {}", s("class")).to_lowercase();
+            // "Intel - net - 19.51.50.2", "Realtek Audio (6.0.9514.1)". An add-on of a driver counts apart: its number next
+            // to the one of the driver would look like a step back
+            let extra = about.contains("extension") || about.contains("softwarecomponent");
+            let version = if extra { "" } else { cap(re!(r"(?:^|[\s(])v?(\d+(?:\.\d+){2,3})\)?$"), &title) }.to_string();
+            out.push(Update { id, hardware: s("hardwareId").to_lowercase(), date: s("date"), size: u["size"].as_u64().unwrap_or(0), version, firmware: about.contains("firmware"), title });
         }
     }
     out
@@ -172,6 +236,10 @@ pub struct Package {
     pub installed: String,
     pub date: String,
     pub url: String,
+    /// 0: the server did not say.
+    pub size: u64,
+    /// Where the maker says what changed.
+    pub notes: String,
 }
 
 /// Programs run only from the makers' own download servers.
@@ -204,15 +272,16 @@ pub fn nvidia_url(number: &str, build: u32, laptop: bool) -> Option<String> {
 pub fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
-/// (version, date, name, address)
-pub fn nvidia_answer(v: &Value) -> Option<(String, String, String, String)> {
+/// Without the cards it is for.
+pub fn nvidia_answer(v: &Value) -> Option<Package> {
     let a = &v["DriverAttributes"];
     let s = |k: &str| a[k].as_str().unwrap_or("").trim().to_string();
     let url = [s("DownloadURLAdmin"), s("DownloadURL")].into_iter().find(|u| !u.is_empty())?;
     let name = [s("NameLocalized"), s("Name")].into_iter().find(|u| !u.is_empty()).unwrap_or("NVIDIA".into());
     // names come percent-encoded
     let name = re!("%([0-9A-Fa-f]{2})").replace_all(&name, |c: &regex::Captures| u8::from_str_radix(&c[1], 16).ok().filter(u8::is_ascii).map_or(String::new(), |b| (b as char).to_string())).into_owned();
-    (v["criteria"]["IsSupported"]["state"] == "true" && !s("Version").is_empty() && trusted(&url, Vendor::Nvidia)).then(|| (s("Version"), s("ReleaseDateTime").chars().take(10).collect(), name, url))
+    let notes = Some(s("DetailsURL")).filter(|u| https_host(u).is_some_and(|h| h == "nvidia.com" || h.ends_with(".nvidia.com"))).unwrap_or_default();
+    (v["criteria"]["IsSupported"]["state"] == "true" && !s("Version").is_empty() && trusted(&url, Vendor::Nvidia)).then(|| Package { vendor: Vendor::Nvidia, cards: vec![], title: name, version: s("Version"), installed: String::new(), date: s("ReleaseDateTime").chars().take(10).collect(), url, size: 0, notes })
 }
 /// "32.0.16.2101" is NVIDIA's 621.01.
 pub fn nvidia_version(windows: &str) -> String {
@@ -263,14 +332,34 @@ pub fn intel_page(number: &str, cpu: &str) -> Option<&'static str> {
 pub fn intel_package(file: &std::path::Path) -> bool {
     file.file_name().is_some_and(|n| re!(r"(?i)^i?gfx_win_[0-9][^\\/]*\.exe$").is_match(&n.to_string_lossy()))
 }
-/// Switches for an installation without questions. `None`: AMD's detection tool has none and opens its own window.
-pub fn silent(v: Vendor, clean: bool) -> Option<Vec<&'static str>> {
-    let (mut a, c) = match v {
-        Vendor::Nvidia => (vec!["-s", "-noreboot", "-noeula"], "-clean"),
-        Vendor::Intel => (vec!["-s"], "--overwrite"),
+/// How a maker's package is installed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum How {
+    /// Everything in it, the settings stay.
+    #[default]
+    Express,
+    /// The settings go back to those of the factory.
+    Clean,
+    /// Without the maker's app and what comes with it.
+    DriverOnly,
+    /// The maker's own window, where the person chooses.
+    Window,
+}
+/// Switches for an installation without questions. `None`: it opens its own window, the only way AMD's detection tool has.
+pub fn silent(v: Vendor, how: How) -> Option<Vec<&'static str>> {
+    let mut a = match v {
+        _ if how == How::Window => return None,
         Vendor::Amd => return None,
+        Vendor::Nvidia => vec!["-s", "-noreboot", "-noeula"],
+        Vendor::Intel => vec!["-s"],
     };
-    a.extend(clean.then_some(c));
+    a.extend_from_slice(match (v, how) {
+        (Vendor::Nvidia, How::Clean) => &["-clean"],
+        // the names of its packages, as the installer itself writes them in the registry
+        (Vendor::Nvidia, How::DriverOnly) => &["Display.Driver", "HDAudio.Driver", "Display.PhysX"],
+        (Vendor::Intel, How::Clean) => &["--overwrite"],
+        _ => &[],
+    });
     Some(a)
 }
 
@@ -288,10 +377,26 @@ pub struct Found {
     pub fixes: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Source { Update, Maker(Vendor), Catalog }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Source { #[default] Update, Maker(Vendor), Catalog }
+impl Source {
+    /// Its place in the list, which is also the order in which the answers become final: what comes later never changes
+    /// a row that is already there. NVIDIA's own driver decides what Windows Update has for the same card, AMD's tool is
+    /// only for a card that Windows Update leaves without one, the catalogue only for what is left. Intel's package comes
+    /// from the person.
+    pub fn part(self) -> usize {
+        match self {
+            Source::Maker(Vendor::Nvidia) => 0,
+            Source::Update => 1,
+            Source::Maker(Vendor::Amd) => 2,
+            Source::Catalog => 3,
+            Source::Maker(Vendor::Intel) => 4,
+        }
+    }
+}
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub id: String,
     pub source: Source,
@@ -301,60 +406,98 @@ pub struct Item {
     pub installed: String,
     pub date: String,
     pub size: u64,
+    /// The devices it is for.
+    pub on: Vec<String>,
+    /// Those of them that have no driver, or a bad one.
     pub fixes: Vec<String>,
     pub recommended: bool,
     /// Another source was preferred for the same device.
     pub alternative: bool,
+    pub firmware: bool,
+    pub notes: String,
+}
+impl Item {
+    /// Goes along with "install all".
+    pub fn wanted(&self) -> bool {
+        !self.alternative && !self.firmware
+    }
 }
 
-/// Windows Update for what needs a driver; NVIDIA's or Intel's own package instead for their cards. AMD's tool asks questions, so
-/// it only comes first when Windows Update has nothing. The catalogue is for what is left.
+/// The row of a maker's package. Also for one that is already installed, to put it on again.
+pub fn package_item(p: &Package, devices: &[Device]) -> Item {
+    let cards: Vec<&Device> = devices.iter().filter(|d| p.cards.contains(&d.id)).collect();
+    let fixes: Vec<String> = cards.iter().filter(|d| d.needs()).map(|d| d.id.clone()).collect();
+    Item {
+        id: format!("maker:{}", p.url), source: Source::Maker(p.vendor), title: p.title.clone(), device: cards.first().map_or(String::new(), |d| d.name.clone()), version: p.version.clone(), installed: p.installed.clone(),
+        date: p.date.clone(), size: p.size, on: cards.iter().map(|d| d.id.clone()).collect(), recommended: !fixes.is_empty(), fixes, notes: p.notes.clone(), ..Default::default()
+    }
+}
+
+/// Windows Update for what needs a driver; NVIDIA's or Intel's own package instead for their cards. AMD's tool asks
+/// questions, so it only comes first when Windows Update has nothing. The catalogue is for what is left. The rows come in
+/// the order of `Source::part`.
 pub fn plan(devices: &[Device], updates: &[Update], packages: &[Package], catalog: &[Found]) -> Vec<Item> {
     let mut out: Vec<Item> = vec![];
+    let of = |out: &mut Vec<Item>, v: Vendor| {
+        for p in packages.iter().filter(|p| p.vendor == v) {
+            let mut i = package_item(p, devices);
+            if i.fixes.is_empty() && !p.installed.is_empty() && !newer(&p.version, &p.installed) {
+                continue; // up to date
+            }
+            i.alternative = v == Vendor::Amd && i.recommended && i.fixes.iter().all(|f| out.iter().any(|o| o.recommended && o.fixes.contains(f)));
+            i.recommended &= !i.alternative;
+            out.push(i);
+        }
+    };
+    of(&mut out, Vendor::Nvidia);
     for u in updates {
         let on: Vec<&Device> = devices.iter().filter(|d| !u.hardware.is_empty() && d.has(&u.hardware)).collect();
-        let fixes: Vec<String> = on.iter().filter(|d| d.needs()).map(|d| d.id.clone()).collect();
-        let alternative = on.iter().any(|d| d.needs() && packages.iter().any(|p| p.vendor != Vendor::Amd && p.cards.contains(&d.id)));
-        out.push(Item {
-            id: format!("wu:{}", u.id), source: Source::Update, title: u.title.clone(), device: on.first().map_or(String::new(), |d| d.name.clone()), version: String::new(), installed: String::new(),
-            date: u.date.clone(), size: u.size, recommended: !fixes.is_empty() && !alternative, alternative, fixes,
-        });
-    }
-    for p in packages {
-        let cards: Vec<&Device> = devices.iter().filter(|d| p.cards.contains(&d.id)).collect();
-        let fixes: Vec<String> = cards.iter().filter(|d| d.needs()).map(|d| d.id.clone()).collect();
-        if fixes.is_empty() && !p.installed.is_empty() && !newer(&p.version, &p.installed) {
-            continue; // up to date
+        if !on.is_empty() && !u.version.is_empty() && on.iter().all(|d| !d.needs() && d.version == u.version) {
+            continue; // there already
         }
-        let covered = p.vendor == Vendor::Amd && fixes.iter().all(|f| out.iter().any(|i| i.recommended && i.fixes.contains(f)));
-        let recommended = !fixes.is_empty() && !covered;
+        let fixes: Vec<String> = on.iter().filter(|d| d.needs()).map(|d| d.id.clone()).collect();
+        let alternative = on.iter().any(|d| packages.iter().any(|p| p.vendor != Vendor::Amd && p.cards.contains(&d.id)));
+        if alternative && fixes.is_empty() {
+            continue; // the maker's own package is never older
+        }
+        let first = on.first();
+        let as_maker = |v: &str| first.filter(|d| d.gpu == Some(Vendor::Nvidia)).map(|_| nvidia_version(v)).filter(|v| !v.is_empty()).unwrap_or(v.into());
         out.push(Item {
-            id: format!("maker:{}", p.url), source: Source::Maker(p.vendor), title: p.title.clone(), device: cards.first().map_or(String::new(), |d| d.name.clone()), version: p.version.clone(), installed: p.installed.clone(),
-            date: p.date.clone(), size: 0, alternative: !fixes.is_empty() && covered, fixes, recommended,
+            id: format!("wu:{}", u.id), source: Source::Update, title: u.title.clone(), device: first.map_or(String::new(), |d| d.name.clone()),
+            version: as_maker(&u.version), installed: first.filter(|d| !d.needs()).map_or(String::new(), |d| d.shown()), date: u.date.clone(), size: u.size,
+            on: on.iter().map(|d| d.id.clone()).collect(), recommended: !fixes.is_empty() && !alternative && !u.firmware, alternative, fixes, firmware: u.firmware, notes: String::new(),
         });
     }
+    of(&mut out, Vendor::Amd);
     for c in catalog {
-        let fixes: Vec<String> = c.fixes.iter().filter(|f| devices.iter().any(|d| d.id == **f && d.needs()) && !out.iter().any(|i| i.recommended && i.fixes.contains(f))).cloned().collect();
-        let Some(first) = devices.iter().find(|d| fixes.first() == Some(&d.id)) else { continue };
+        // a device that works only gets something newer, and only when nobody else has it
+        let on: Vec<&Device> = devices.iter().filter(|d| c.fixes.contains(&d.id) && !out.iter().any(|i| i.on.contains(&d.id) && (i.recommended || !d.needs())))
+            .filter(|d| d.needs() || (d.date < c.date && d.version != c.version)).collect();
+        let Some(first) = on.first() else { continue };
+        let fixes: Vec<String> = on.iter().filter(|d| d.needs()).map(|d| d.id.clone()).collect();
         out.push(Item {
-            id: format!("cat:{}", c.id), source: Source::Catalog, title: c.title.clone(), device: if fixes.len() > 1 { format!("{} (+{})", first.name, fixes.len() - 1) } else { first.name.clone() }, version: c.version.clone(), installed: String::new(),
-            date: c.date.clone(), size: c.size, fixes, recommended: true, alternative: false,
+            id: format!("cat:{}", c.id), source: Source::Catalog, title: c.title.clone(), device: if on.len() > 1 { format!("{} (+{})", first.name, on.len() - 1) } else { first.name.clone() }, version: c.version.clone(),
+            installed: if first.needs() { String::new() } else { first.shown() }, date: c.date.clone(), size: c.size, on: on.iter().map(|d| d.id.clone()).collect(), recommended: !fixes.is_empty(), fixes, ..Default::default()
         });
     }
+    of(&mut out, Vendor::Intel);
     out
 }
 
-pub fn uncovered(devices: &[Device], items: &[Item]) -> Vec<Device> {
-    devices.iter().filter(|d| d.needs() && !items.iter().any(|i| i.fixes.contains(&d.id))).cloned().collect()
+/// What is worth a question to the catalogue: whatever nobody has a driver for. `all`: also a newer one for the drivers of
+/// the makers, when Windows Update did not answer.
+pub fn uncovered(devices: &[Device], items: &[Item], all: bool) -> Vec<Device> {
+    let free = |d: &&Device| if d.needs() { !items.iter().any(|i| i.fixes.contains(&d.id)) } else { all && d.in_catalog() && !items.iter().any(|i| i.on.contains(&d.id)) };
+    devices.iter().filter(free).cloned().collect()
 }
 
-/// Kind of problem behind an error of the update service: the end of a `drvx.wuHint.` text.
-pub fn hint(detail: &str) -> Option<&'static str> {
-    let h = cap(re!(r"(?i)\b(8[0-9A-F]{7})\b"), detail).to_uppercase();
-    if h.is_empty() {
+/// The code of an error of the update service, and the kind of problem behind it: the end of a `drvx.wuHint.` text.
+pub fn hint(detail: &str) -> Option<(&str, &'static str)> {
+    let code = cap(re!(r"(?i)\b(8[0-9A-F]{7})\b"), detail);
+    if code.is_empty() {
         return None;
     }
-    Some(match h.as_str() {
+    Some((code, match code.to_uppercase().as_str() {
         _ if detail.contains(NOT_IN_CATALOG) => "nocatalog",
         "80072EE7" | "80072EFD" | "80072EE2" | "8024401C" | "80244022" | "8024402C" | "8024402F" | "80244017" => "network",
         "80072F8F" | "800B0101" | "800B0109" | "800B010A" | "80096004" => "clock",
@@ -368,7 +511,7 @@ pub fn hint(detail: &str) -> Option<&'static str> {
         h if h.starts_with("80D0") => "delivery",
         h if h.starts_with("80200") => "bits",
         _ => "other",
-    })
+    }))
 }
 pub const NOT_IN_CATALOG: &str = "Microsoft Update Catalog: --";
 
@@ -410,9 +553,13 @@ pub mod tests {
         assert_eq!(u.len(), 1);
         assert_eq!((u[0].id.as_str(), u[0].hardware.as_str(), u[0].size), ("641a436b-22f6-4931-95ee-026f80be157f", r"pci\ven_10ec&dev_8125", 12));
         assert!(updates(&Value::Null).is_empty());
+        for (title, version, firmware) in [("Intel - net - 19.51.50.2", "19.51.50.2", false), ("Realtek Audio (6.0.9514.1)", "6.0.9514.1", false), ("Advanced Micro Devices, Inc. driver update for AMD SMBus", "", false), ("Dell Inc. - Firmware - 1.2.3", "1.2.3", true), ("Realtek PCIe 2.5GbE", "", false), ("Intel Corporation - Extension - 30.0.101.1122", "", false)] {
+            let u = wu('1', title, "x");
+            assert_eq!((u.version.as_str(), u.firmware), (version, firmware), "{title}");
+        }
     }
-    fn package(v: Vendor, d: &[&Device], installed: &str) -> Package {
-        Package { vendor: v, cards: d.iter().map(|d| d.id.clone()).collect(), title: "Driver".into(), version: "621.01".into(), installed: installed.into(), date: String::new(), url: "https://x".into() }
+    pub fn package(v: Vendor, d: &[&Device], installed: &str) -> Package {
+        Package { vendor: v, cards: d.iter().map(|d| d.id.clone()).collect(), title: "Driver".into(), version: "621.01".into(), installed: installed.into(), date: String::new(), url: "https://x".into(), size: 0, notes: String::new() }
     }
     #[test]
     fn choices() {
@@ -420,9 +567,10 @@ pub mod tests {
         let devs = [gpu.clone(), net.clone()];
         let ups = [wu('1', "Realtek", r"PCI\VEN_10EC&DEV_8125"), wu('2', "NVIDIA", r"PCI\VEN_10DE&DEV_2D05"), wu('3', "Audio", r"HDAUDIO\X")];
         let p = plan(&devs, &ups, &[package(Vendor::Nvidia, &[&gpu], "")], &[]);
-        assert_eq!(p.iter().map(|i| (i.recommended, i.alternative)).collect::<Vec<_>>(), [(true, false), (false, true), (false, false), (true, false)]);
-        assert_eq!((p[0].fixes[0].as_str(), p[3].fixes[0].as_str()), (net.id.as_str(), gpu.id.as_str()));
-        assert!(uncovered(&devs, &p).is_empty());
+        assert_eq!(p.iter().map(|i| (i.recommended, i.alternative)).collect::<Vec<_>>(), [(true, false), (true, false), (false, true), (false, false)]);
+        assert_eq!((p[0].fixes[0].as_str(), p[1].fixes[0].as_str()), (gpu.id.as_str(), net.id.as_str()));
+        assert!(p.windows(2).all(|w| w[0].source.part() <= w[1].source.part()));
+        assert!(uncovered(&devs, &p, false).is_empty());
         assert!(plan(&devs, &ups, &[], &[])[1].recommended);
         // AMD: Windows Update first, the tool only when it has nothing
         let amd = [Device::new(card("1002", "73BF", "BasicDisplay", "x"))];
@@ -434,16 +582,32 @@ pub mod tests {
         let ok = [Device::new(card("10DE", "2D05", "nvlddmkm", "RTX"))];
         let p = plan(&ok, &[], &[package(Vendor::Nvidia, &[&ok[0]], "582.78")], &[]);
         assert!(!p[0].recommended && p[0].fixes.is_empty() && p[0].installed == "582.78");
-        assert!(plan(&ok, &[], &[package(Vendor::Nvidia, &[&ok[0]], "621.01")], &[]).is_empty());
+        let same = package(Vendor::Nvidia, &[&ok[0]], "621.01");
+        assert!(plan(&ok, &[wu('5', "NVIDIA - Display - 32.0.16.2101", r"PCI\VEN_10DE&DEV_2D05")], std::slice::from_ref(&same), &[]).is_empty(), "nor what Windows Update has for it");
+        assert_eq!(package_item(&same, &ok).id, "maker:https://x", "it can still be put on again");
+    }
+    #[test]
+    fn working_devices() {
+        let mut d = Device { version: "19.51.15.3".into(), date: "2016-11-20".into(), inf: "oem7.inf".into(), ..Device::new(Raw { code: 0, name: "Wi-Fi".into(), class: "Net".into(), ..nic() }) };
+        let u = |v: &str| wu('1', &format!("Intel - net - {v}"), r"PCI\VEN_10EC&DEV_8125");
+        let p = plan(std::slice::from_ref(&d), &[u("19.51.50.2")], &[], &[]);
+        assert_eq!((p[0].installed.as_str(), p[0].version.as_str(), p[0].recommended, p[0].wanted(), p[0].on.len()), ("19.51.15.3", "19.51.50.2", false, true, 1));
+        assert!(plan(std::slice::from_ref(&d), &[u("19.51.15.3")], &[], &[]).is_empty(), "there already");
+        let f = |date: &str| Found { id: "a".into(), version: "20.0".into(), date: date.into(), fixes: vec![d.id.clone()], ..Default::default() };
+        let of = |f: Found, u: &[Update]| plan(std::slice::from_ref(&d), u, &[], &[f]).len();
+        assert_eq!((of(f("2020-01-01"), &[]), of(f("2010-01-01"), &[]), of(f("2020-01-01"), &[u("19.51.50.2")])), (1, 0, 1), "newer; older; Windows Update has it");
+        assert_eq!((uncovered(std::slice::from_ref(&d), &[], false).len(), uncovered(std::slice::from_ref(&d), &[], true).len()), (0, 1));
+        d.inf = "netrtl.inf".into();
+        assert!(uncovered(&[d], &[], true).is_empty(), "the one of Windows");
     }
     #[test]
     fn catalogue_only_fills_gaps() {
         let net = [Device::new(nic())];
         let f = [Found { id: "a".into(), fixes: vec![net[0].id.clone()], ..Default::default() }];
         let p = plan(&net, &[], &[], &f);
-        assert!(p[0].recommended && p[0].source == Source::Catalog && uncovered(&net, &p).is_empty());
+        assert!(p[0].recommended && p[0].source == Source::Catalog && uncovered(&net, &p, false).is_empty());
         assert_eq!(plan(&net, &[wu('1', "Realtek", r"pci\ven_10ec&dev_8125")], &[], &f).len(), 1);
-        assert_eq!(uncovered(&net, &[]).len(), 1);
+        assert_eq!(uncovered(&net, &[], false).len(), 1);
     }
     #[test]
     fn who_is_trusted() {
@@ -460,8 +624,12 @@ pub mod tests {
     #[test]
     fn makers() {
         assert!(nvidia_url("2D05", 26100, true).unwrap().contains("%22iLp%22%3A%221%22") && nvidia_url("zz", 1, false).is_none());
-        let a = |state: &str, url: &str| serde_json::json!({ "criteria": { "IsSupported": { "state": state } }, "DriverAttributes": { "Version": "621.01", "NameLocalized": "GeForce%20Driver", "ReleaseDateTime": "2026-10-21T00:00:00+0000", "DownloadURLAdmin": url } });
-        assert_eq!(nvidia_answer(&a("true", "https://us.download.nvidia.com/a.exe")).unwrap(), ("621.01".into(), "2026-10-21".into(), "GeForce Driver".into(), "https://us.download.nvidia.com/a.exe".into()));
+        let a = |state: &str, url: &str| serde_json::json!({ "criteria": { "IsSupported": { "state": state } }, "DriverAttributes": { "Version": "621.01", "NameLocalized": "GeForce%20Driver", "ReleaseDateTime": "2026-10-21T00:00:00+0000", "DownloadURLAdmin": url, "DetailsURL": "https://www.nvidia.com/en-us/drivers/details/1/" } });
+        let p = nvidia_answer(&a("true", "https://us.download.nvidia.com/a.exe")).unwrap();
+        assert_eq!([p.version, p.date, p.title, p.url, p.notes], ["621.01", "2026-10-21", "GeForce Driver", "https://us.download.nvidia.com/a.exe", "https://www.nvidia.com/en-us/drivers/details/1/"]);
+        let mut bad = a("true", "https://us.download.nvidia.com/a.exe");
+        bad["DriverAttributes"]["DetailsURL"] = "https://nvidia.com.evil.tld/x".into();
+        assert_eq!(nvidia_answer(&bad).unwrap().notes, "");
         assert!(nvidia_answer(&a("false", "https://us.download.nvidia.com/a.exe")).is_none() && nvidia_answer(&a("true", "https://evil.tld/x.exe")).is_none() && nvidia_answer(&Value::Null).is_none());
         assert_eq!(["32.0.16.2101", "32.0.15.6094", "31.0.15.3623", "bad"].map(nvidia_version), ["621.01", "560.94", "536.23", ""]);
         assert!(newer("621.01", "582.78") && !newer("582.78", "621.01") && !newer("1.2", "1.2.0"));
@@ -478,8 +646,10 @@ pub mod tests {
         use std::path::Path;
         assert!([r"C:\x\gfx_win_101.8425.exe", "igfx_win_101.2130.exe", "gfx_win_101.8132_101.6987 (1).exe"].iter().all(|f| intel_package(Path::new(f))));
         assert!(!["Intel-Driver-and-Support-Assistant-Installer.exe", "gfx_win_101.zip", "gfx_win_.exe", "x_gfx_win_1.exe"].iter().any(|f| intel_package(Path::new(f))));
-        assert_eq!((silent(Vendor::Intel, false), silent(Vendor::Intel, true), silent(Vendor::Amd, true)), (Some(vec!["-s"]), Some(vec!["-s", "--overwrite"]), None));
-        assert_eq!(silent(Vendor::Nvidia, true).unwrap(), ["-s", "-noreboot", "-noeula", "-clean"]);
+        assert_eq!((silent(Vendor::Intel, How::Express), silent(Vendor::Intel, How::Clean), silent(Vendor::Amd, How::Clean)), (Some(vec!["-s"]), Some(vec!["-s", "--overwrite"]), None));
+        assert_eq!(silent(Vendor::Nvidia, How::Clean).unwrap(), ["-s", "-noreboot", "-noeula", "-clean"]);
+        assert_eq!(silent(Vendor::Nvidia, How::DriverOnly).unwrap()[3..], ["Display.Driver", "HDAudio.Driver", "Display.PhysX"]);
+        assert_eq!((silent(Vendor::Nvidia, How::Window), silent(Vendor::Intel, How::Window)), (None, None));
         // like NVIDIA's, it comes before Windows Update for the same card
         let d = [Device::new(card("8086", "56A0", "BasicDisplay", "x"))];
         let p = plan(&d, &[wu('4', "Intel", r"PCI\VEN_8086&DEV_56A0")], &[package(Vendor::Intel, &[&d[0]], "")], &[]);
@@ -488,9 +658,9 @@ pub mod tests {
     #[test]
     fn hints() {
         for (d, k) in [("80D02002", "delivery"), ("80070422", "service"), ("800B0101", "clock"), ("install 4 80073712", "store"), ("80240022", "other"), ("80004002 (80D02002)", "component"), ("80072ee7", "network"), ("80200010", "bits")] {
-            assert_eq!(hint(d), Some(k), "{d}");
+            assert_eq!(hint(d).map(|h| h.1), Some(k), "{d}");
         }
-        assert_eq!(hint(&format!("80004002; {NOT_IN_CATALOG}")), Some("nocatalog"));
+        assert_eq!(hint(&format!("80004002; {NOT_IN_CATALOG}")), Some(("80004002", "nocatalog")));
         assert_eq!(hint("not offered"), None);
     }
 }

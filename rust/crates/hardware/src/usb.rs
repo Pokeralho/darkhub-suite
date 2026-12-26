@@ -1,5 +1,6 @@
 //! What is plugged into which USB port, what may be switched off, and the rules for USB storage.
 use crate::pnp;
+use crate::usb_hub::{self, Link, Socket};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::Properties::*;
@@ -25,7 +26,7 @@ pub struct Device {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind { Gamepad, Input, Keyboard, Mouse, Storage, Camera, Audio, Serial, Hid, Other }
+pub enum Kind { Gamepad, Input, Keyboard, Mouse, Storage, Camera, Audio, Serial, Bluetooth, Hid, Other }
 
 #[derive(Clone, Debug)]
 pub struct Port {
@@ -33,12 +34,25 @@ pub struct Port {
     pub name: String,
     pub kind: Kind,
     pub port: u32,
-    pub hub: u32,
+    /// The device id of the hub it is plugged into.
+    pub hub: String,
     pub enabled: bool,
     pub problem: u32,
     /// Has a keyboard or mouse in it, whatever it is mainly.
     pub input: bool,
     pub parts: Vec<String>,
+    /// Speed and power, when the hub tells.
+    pub link: Option<Link>,
+    /// Soldered or wired inside the PC: nobody can unplug it.
+    pub inside: bool,
+}
+/// What ports hang from: the ones of the PC itself, or a hub that was plugged in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hub {
+    pub id: String,
+    pub name: String,
+    pub root: bool,
+    pub sockets: Vec<Socket>,
 }
 
 fn starts(s: &str, p: &str) -> bool {
@@ -92,7 +106,7 @@ pub fn ports(list: &[Device]) -> Vec<Port> {
     }
     let mut out: Vec<Port> = groups.into_iter().filter_map(|(t, kids)| {
         let d = &list[t];
-        let (port, hub) = location(&d.location)?;
+        let port = location(&d.location)?.0;
         let all = || std::iter::once(d).chain(kids.iter().copied());
         let has = |c: &str| all().any(|d| d.class.eq_ignore_ascii_case(c));
         let names = all().map(|d| format!("{} {}", d.name, d.bus_name)).collect::<Vec<_>>().join(" ").to_lowercase();
@@ -102,11 +116,35 @@ pub fn ports(list: &[Device]) -> Vec<Port> {
         let kind = if ["controlador de jogo", "game controller", "gamecontroller", "gamepad", "xbox", "dualsense", "dualshock", "wireless controller"].iter().any(|k| names.contains(k)) { Kind::Gamepad }
             else if has("Keyboard") && has("Mouse") { Kind::Input } else if has("Keyboard") { Kind::Keyboard } else if has("Mouse") { Kind::Mouse }
             else if has("DiskDrive") || kids.iter().any(|k| starts(&k.id, "USBSTOR")) { Kind::Storage }
-            else if has("Camera") || has("Image") { Kind::Camera } else if has("Media") || has("AudioEndpoint") { Kind::Audio } else if has("Ports") { Kind::Serial } else if has("HIDClass") { Kind::Hid } else { Kind::Other };
+            else if has("Camera") || has("Image") { Kind::Camera } else if has("Media") || has("AudioEndpoint") { Kind::Audio } else if has("Ports") { Kind::Serial } else if has("Bluetooth") { Kind::Bluetooth } else if has("HIDClass") { Kind::Hid } else { Kind::Other };
         let name = [&d.bus_name, &d.name].into_iter().chain(kids.iter().flat_map(|k| [&k.bus_name, &k.name])).find(|n| !generic(n)).unwrap_or(&d.name);
-        Some(Port { id: d.id.clone(), name: if name.is_empty() { d.id.clone() } else { name.clone() }, kind, port, hub, enabled: d.problem != 22, problem: d.problem, input, parts: kids.iter().map(|k| k.name.clone()).collect() })
+        Some(Port { id: d.id.clone(), name: if name.is_empty() { d.id.clone() } else { name.clone() }, kind, port, hub: d.parent.clone(), enabled: d.problem != 22, problem: d.problem, input, parts: kids.iter().map(|k| k.name.clone()).collect(), link: None, inside: false })
     }).collect();
-    out.sort_by_key(|p| (p.hub, p.port));
+    out.sort_by(|a, b| (&a.hub, a.port).cmp(&(&b.hub, b.port)));
+    out
+}
+
+/// The hubs with their connectors, the ones of the PC first, and what each device agreed with its port. A hub that did not answer
+/// shows the ports with something in them.
+fn hubs(list: &[Device], ports: &mut [Port], ask: impl Fn(&str) -> Option<Vec<usb_hub::Raw>>) -> Vec<Hub> {
+    let root = |d: &Device| starts(&d.id, r"USB\ROOT_HUB");
+    let mut l: Vec<&Device> = list.iter().filter(|d| starts(&d.id, r"USB\") && is_hub(d)).collect();
+    l.sort_by_key(|d| (!root(d), &d.id));
+    let raw: Vec<_> = l.iter().map(|d| {
+        let own = || ports.iter().filter(|p| p.hub.eq_ignore_ascii_case(&d.id)).map(|p| usb_hub::Raw::seen(p.port)).collect();
+        (d.id.clone(), ask(&d.id).unwrap_or_else(own))
+    }).collect();
+    let mut out: Vec<Hub> = l.iter().zip(usb_hub::sockets(&raw)).map(|(d, sockets)| {
+        let from = list.iter().find(|p| p.id.eq_ignore_ascii_case(&d.parent)).filter(|_| root(d)).unwrap_or(d);
+        let name = if generic(&from.bus_name) { &from.name } else { &from.bus_name };
+        Hub { id: d.id.clone(), name: name.clone(), root: root(d), sockets: sockets.into_iter().filter(|s| s.reach || s.used).collect() }
+    }).collect();
+    for p in ports {
+        if let Some(s) = out.iter().flat_map(|h| &h.sockets).find(|s| s.is(&p.hub, p.port)) {
+            (p.link, p.inside) = (s.link, !s.reach);
+        }
+    }
+    out.retain(|h| !h.sockets.is_empty());
     out
 }
 
@@ -128,6 +166,7 @@ pub struct Drive {
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub ports: Vec<Port>,
+    pub hubs: Vec<Hub>,
     pub seen: Vec<Seen>,
     pub drives: Vec<Drive>,
     pub rules: Rules,
@@ -165,7 +204,12 @@ pub fn read() -> State {
     }).collect();
     seen.sort_by_key(|s| std::cmp::Reverse(s.last));
     let (drives, windows_on) = drives();
-    State { ports: ports(&list), seen, drives, rules: Rules::read(), windows_on }
+    let mut ports = ports(&list);
+    // the controllers of the root hubs, only for their names
+    let mut all = list.clone();
+    all.extend(list.iter().filter(|d| starts(&d.id, r"USB\ROOT_HUB")).filter_map(|d| pnp::node(&d.parent, false)).map(|n| device(&n)));
+    let hubs = hubs(&all, &mut ports, usb_hub::read);
+    State { ports, hubs, seen, drives, rules: Rules::read(), windows_on }
 }
 
 /// Unpluggable drives, and the devices (any level up) below which Windows lives.
@@ -313,6 +357,10 @@ impl Rules {
         }
         n
     }
+    /// The value for the ports belongs to a power plan that is not the one of these.
+    fn other_plan(&self, o: &Rules) -> bool {
+        self.suspend.map(|s| s.0) != o.suspend.map(|s| s.0)
+    }
     /// Writes only what differs from the way it is now.
     fn write(&self, now: &Rules) -> Result<(), String> {
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -358,6 +406,18 @@ pub struct Change {
     before: Before,
 }
 impl Change {
+    /// The device that was switched off; `None` for a rule.
+    pub fn device(&self) -> Option<&str> {
+        if let Before::On(id) = &self.before { Some(id) } else { None }
+    }
+    /// The rule is as it was before this change: there is nothing to undo.
+    pub fn is_back(&self, now: &Rules) -> bool {
+        match &self.before {
+            Before::On(_) => false,
+            Before::Rule(r, was) => now.put_back(*r, was) == *now,
+            Before::Rules(was) => was == now,
+        }
+    }
     /// Switched on or off. `None`: an older note that does not say.
     pub fn to(&self) -> Option<bool> {
         self.to.or(matches!(self.before, Before::On(_)).then_some(false))
@@ -384,7 +444,6 @@ fn forget(at: i64) -> Result<(), String> {
 
 #[derive(Debug, PartialEq)]
 pub enum Fail {
-    Admin,
     /// Windows runs from this device.
     Windows,
     Gone,
@@ -397,9 +456,6 @@ impl From<String> for Fail {
 }
 
 pub fn set_rule(r: Rule, on: bool, title: &str) -> Result<(), Fail> {
-    if !dh_core::sys::elevated() {
-        return Err(Fail::Admin);
-    }
     let now = Rules::read();
     let before = changes().into_iter().find_map(|c| match c.before {
         Before::Rules(b) | Before::Rule(_, b) if b.on(r) == Some(false) => Some(b),
@@ -426,9 +482,6 @@ fn change_rule(r: Rule, title: &str, now: &Rules, want: &Rules) -> Result<(), Fa
 /// Switches a device. A keyboard or mouse is only switched off after the program that brings it back is running, and in
 /// a way that a restart undoes: `Some` says when it comes back unless `keep_off` is called.
 pub fn set_device(id: &str, on: bool) -> Result<Option<Instant>, Fail> {
-    if !dh_core::sys::elevated() {
-        return Err(Fail::Admin);
-    }
     let s = read();
     let p = s.ports.iter().find(|p| p.id == id).ok_or(Fail::Gone)?;
     if !on && s.windows_on.iter().any(|w| w.eq_ignore_ascii_case(id)) {
@@ -459,9 +512,6 @@ fn off_for_good(n: &pnp::Node, name: &str) -> Result<(), Fail> {
 }
 
 pub fn undo(c: &Change) -> Result<(), Fail> {
-    if !dh_core::sys::elevated() {
-        return Err(Fail::Admin);
-    }
     match &c.before {
         Before::On(id) => set_device(id, true).map(|_| ()),
         Before::Rules(r) => {
@@ -472,7 +522,13 @@ pub fn undo(c: &Change) -> Result<(), Fail> {
         }
         Before::Rule(r, was) => {
             let now = Rules::read();
-            change_rule(*r, &c.what, &now, &now.put_back(*r, was))
+            let want = now.put_back(*r, was);
+            if now.other_plan(&want) {
+                // it goes back in its own power plan, and the rule on screen, of the plan in use, stays as it is
+                want.write(&now)?;
+                return Ok(forget(c.at)?);
+            }
+            change_rule(*r, &c.what, &now, &want)
         }
     }
 }
@@ -501,10 +557,11 @@ fn arm(id: &str) -> Result<Instant, String> {
         _ => {}
     }
     let utf16: Vec<u8> = revert_script(id, &keep).encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let null = std::process::Stdio::null;
     let at = Instant::now() + Duration::from_secs(REVERT);
-    let mut c = dh_core::proc::hidden("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &base64::engine::general_purpose::STANDARD.encode(utf16)])
-        .stdin(null()).stdout(null()).stderr(null()).spawn().map_err(|e| e.to_string())?;
+    let null = std::process::Stdio::null;
+    let mut c = dh_core::proc::powershell();
+    c.args(["-EncodedCommand", &base64::engine::general_purpose::STANDARD.encode(utf16)]).stdin(null()).stdout(null()).stderr(null());
+    let mut c = c.spawn().map_err(|e| e.to_string())?;
     std::thread::sleep(Duration::from_millis(500));
     match c.try_wait() {
         Ok(None) => Ok(at),
@@ -549,16 +606,26 @@ mod tests {
     fn groups_by_port() {
         let mut l = sample();
         let p = ports(&l);
-        assert_eq!(p.iter().map(|p| (p.hub, p.port, p.kind, p.name.as_str())).collect::<Vec<_>>(), [
-            (3, 1, Kind::Camera, "Logi C270 HD WebCam"),
-            (3, 6, Kind::Mouse, "USB Composite Device"),
-            (4, 2, Kind::Storage, "SanDisk Ultra USB Device"),
+        assert_eq!(p.iter().map(|p| (p.port, p.kind, p.name.as_str())).collect::<Vec<_>>(), [
+            (1, Kind::Camera, "Logi C270 HD WebCam"),
+            (2, Kind::Storage, "SanDisk Ultra USB Device"),
+            (6, Kind::Mouse, "USB Composite Device"),
         ]);
-        assert!(p[1].input && !p[0].input && p[1].parts.len() == 2 && p.iter().all(|p| p.enabled));
+        assert!(p[2].input && !p[0].input && p[2].parts.len() == 2 && p.iter().all(|p| p.enabled && p.hub == r"USB\ROOT_HUB30\5&1"));
         l[5].problem = 22;
-        assert!(!ports(&l)[2].enabled);
+        assert!(!ports(&l)[1].enabled);
         l[2].service = "USBHUB3".into();
         assert_eq!(ports(&l).len(), 2, "a hub without the word in its name");
+    }
+    #[test]
+    fn hubs_that_answer_and_hubs_that_do_not() {
+        let l = sample();
+        let mut p = ports(&l);
+        let h = hubs(&l, &mut p, |_| None);
+        assert_eq!(h.iter().map(|h| (&*h.name, h.root, h.sockets.len())).collect::<Vec<_>>(), [("AMD USB 3.10 eXtensible Host Controller", true, 3)]);
+        assert!(p.iter().all(|p| p.link.is_none() && !p.inside));
+        let h = hubs(&l, &mut p, |id| Some((1..=if starts(id, r"USB\ROOT") { 9 } else { 4 }).map(usb_hub::Raw::seen).collect()));
+        assert_eq!(h.iter().map(|h| (&*h.name, h.root, h.sockets.len())).collect::<Vec<_>>(), [("AMD USB 3.10 eXtensible Host Controller", true, 9), ("Generic USB Hub", false, 4)]);
     }
     #[test]
     fn locations() {
@@ -582,6 +649,10 @@ mod tests {
         let undone = later.put_back(Rule::Block, &was);
         assert_eq!((undone.storage, undone.protect, undone.suspend), (was.storage, Some(1), Some((7, 0, 0))));
         assert_eq!(undone.put_back(Rule::Suspend, &was).suspend, was.suspend);
+        // an entry of the list says by itself when there is nothing left to undo
+        let c = Change { at: 1, what: "x".into(), to: Some(true), before: Before::Rule(Rule::Block, was.clone()) };
+        assert!(!c.is_back(&later) && c.is_back(&undone));
+        assert!(!was.other_plan(&later) && was.other_plan(&Rules { suspend: Some((8, 1, 1)), ..was.clone() }));
     }
     #[test]
     fn old_notes_still_open() {
@@ -612,9 +683,11 @@ mod tests {
         let s = read();
         println!("{:#?}\n{:?}\n{:?}\n{:?}", s.ports, s.seen, s.drives, s.rules);
         assert!(!s.ports.is_empty() && s.rules.on(Rule::Block).is_some());
-        if !dh_core::sys::elevated() {
-            assert_eq!(set_device(&s.ports[0].id, false), Err(Fail::Admin));
-            assert_eq!(set_rule(Rule::Block, true, ""), Err(Fail::Admin));
+        println!("{:#?}", s.hubs);
+        // every device sits in one connector that the hubs told about, and Windows gives its speed
+        for p in s.ports.iter().filter(|p| p.enabled && p.problem == 0) {
+            assert_eq!(s.hubs.iter().flat_map(|h| &h.sockets).filter(|x| x.is(&p.hub, p.port)).count(), 1, "{p:?}");
+            assert!(p.link.is_some(), "{p:?}");
         }
     }
 
@@ -650,6 +723,24 @@ mod tests {
 
         assert!(off());
         assert!(came_back(&p.id) && !is_off(&p.id), "the second try");
+    }
+
+    /// The value for the ports goes back in the power plan that it came from, also when another one is in use.
+    #[test]
+    #[ignore = "changes Windows: only in the test VM"]
+    fn vm_usb_suspend_of_another_plan() {
+        dh_core::sys::only_in_vm();
+        let was = Rules::read();
+        let on = was.on(Rule::Suspend).expect("the setting");
+        set_rule(Rule::Suspend, !on, "suspend").unwrap();
+        let c = changes().remove(0);
+        let old = GUID::from_u128(was.suspend.unwrap().0);
+        let new = ask(&format!("$g=[regex]::Match((powercfg /duplicatescheme {old:?} | Out-String),'[0-9a-f-]{{36}}').Value; powercfg /setactive $g; $g"));
+        assert!(Rules::read().other_plan(&was), "{new}");
+        undo(&c).unwrap();
+        assert!(!changes().contains(&c));
+        ask(&format!("powercfg /setactive {old:?}; powercfg /delete {new}"));
+        assert_eq!(Rules::read().suspend, was.suspend);
     }
 
     /// The stick of the lab off and on, and each storage rule on and back.

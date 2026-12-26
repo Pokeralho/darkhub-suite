@@ -1,344 +1,736 @@
-//! Save backup screen.
-use crate::fsx::{self, Res};
+//! Save backup: every game with its art and its last copy, one click to keep another, and a page for the copies of each game.
+use crate::fsx::{self, Fail, Res};
+use crate::game_page::{ago, beside, files, jump, low, stage, upper, words};
+use crate::library;
 use crate::saves::{self, Custom, Done, Match, Row, Settings};
 use crate::say::{Say, fill, settle};
-use dh_core::Cx;
+use crate::{art, covers};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
-use dh_core::ui::{self, Job};
-use eframe::egui::{self, RichText, Ui};
+use dh_core::ui::{self, Job, Metric};
+use dh_core::work::{Out, Stream};
+use dh_core::{Background, Cx, motion, nav, settings, sys};
+use eframe::egui::{self, Align, Color32, Context, FontId, Key, Layout, Margin, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
+/// What a thread tells while it works.
+enum Step {
+    /// The list of games is downloaded (false) or read (true).
+    List(bool),
+    Row(Arc<Row>),
+    /// All games were looked at; how many the list knows.
+    Over(Res<usize>),
+    /// Working on this game now.
+    At(String),
+    Did(Res<Did>),
+}
 enum Did {
     Backup(String, Done),
-    All { new: usize, same: usize, none: usize, failed: Vec<String> },
+    All { new: usize, same: usize, none: usize, failed: Vec<(String, Fail)> },
     Restored(usize, usize, usize),
     Removed,
 }
-enum Ask {
+enum Asked {
     Restore(Match, String, String),
-    Delete(String, String, String),
+    Delete(Match, String, String),
+}
+/// What a chosen folder is for.
+#[derive(Clone, PartialEq)]
+enum For {
+    Copies,
+    /// The saves of this game.
+    Saves(String),
 }
 
 #[derive(Default)]
 pub struct Page {
     s: Option<Settings>,
-    rows: Vec<Row>,
+    /// As they are on the disk.
+    kept: Option<Settings>,
+    load: Job<Settings>,
+    save: Job<Res<()>>,
+    /// Shared: a game with many copies is long, and is on the screen in every frame.
+    rows: Vec<Arc<Row>>,
     known: usize,
-    scan: Job<Res<(Vec<Row>, usize)>>,
+    scan: Stream<Step>,
     scanned: bool,
+    /// The last look could not get the list of games: nothing found says nothing.
+    unlisted: bool,
     force: bool,
-    /// 0 nothing, 1 downloading, 2 reading the list.
-    stage: Arc<AtomicU8>,
-    work: Job<(Res<Did>, Option<Row>)>,
-    folder: Job<Option<PathBuf>>,
-    /// Folder being chosen: the backups' place, or the save folder of a game added by hand.
-    root: bool,
-    adding: String,
-    ask: Option<Ask>,
+    /// Names that came in this look at the disk.
+    seen: Vec<String>,
+    list: Option<bool>,
+    work: Stream<Step>,
+    at: String,
+    folder: ui::Ask<(For, PathBuf)>,
+    /// Name of a game that did not show up, while it is typed.
+    adding: Option<String>,
+    /// Where a copy goes back to, for the question.
+    places: Job<(Arc<Row>, usize, Vec<String>)>,
+    asked: Option<Asked>,
+    /// The game whose copies are on the screen.
+    game: Option<String>,
+    /// Program of the game another page wants to see.
+    want: Option<String>,
+    top: bool,
     say: Say,
-    /// Game the last action was about: its result shows there.
-    at: Option<String>,
 }
 
-impl Page {
-    fn scan(&mut self, ctx: &egui::Context, s: &Settings) {
-        let (s, force, stage, c) = (s.clone(), std::mem::take(&mut self.force), self.stage.clone(), ctx.clone());
-        self.scanned = true;
-        self.scan.start(ctx, move || {
-            let r = saves::scan(&s, force, &|reading| {
-                stage.store(1 + reading as u8, Relaxed);
-                c.request_repaint();
-            });
-            stage.store(0, Relaxed);
-            r
-        });
+impl dh_core::Page for Page {
+    fn start(&mut self, ctx: &Context) {
+        self.load.start(ctx, saves::load);
     }
-    fn finish(&mut self, t: &I18n, r: Res<Did>) {
+    fn hidden(&mut self, _: &mut Cx) {
+        self.scanned = false; // games are played meanwhile
+    }
+    fn open_tab(&mut self, tab: &str) {
+        self.want = tab.strip_prefix("game:").map(String::from);
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        self.s.as_ref()?.auto_on_exit.then(|| (t.tx("Automático", "Automatic").into(), P.ok))
+    }
+    fn background(&self, t: &I18n) -> Option<Background> {
+        Some(Background { on: self.s.as_ref()?.auto_on_exit, line: t.tx("Guarda o save quando um jogo aberto pela biblioteca fecha.", "Backs up the save when a game opened from the library closes.").into() })
+    }
+    fn set_background(&mut self, on: bool, ctx: &Context) {
+        if let Some(s) = &mut self.s {
+            s.auto_on_exit = on;
+        }
+        self.keep(ctx);
+    }
+    fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let (t, ctx) = (cx.t, ui.ctx().clone());
+        self.news(&ctx, t);
+        let Some(mut s) = self.s.clone() else {
+            ui::head(ui, t, |_| {});
+            return ui::grid(ui, 320.0, 6, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), CARD)));
+        };
+        if !self.scanned && !self.scan.running() && !self.work.running() {
+            self.look(&ctx, &s);
+        }
+        self.arrive(t);
+        let (at, jumps) = (ui.max_rect().top(), std::mem::take(&mut self.top));
+        match self.game.as_ref().and_then(|n| self.rows.iter().find(|r| r.m.entry.name == *n)).cloned() {
+            Some(r) => self.one(ui, t, &r, &mut s),
+            None => self.all(ui, t, &mut s),
+        }
+        if jumps {
+            jump(ui, at, 0.0);
+        }
+        if self.top {
+            ctx.request_repaint();
+        }
+        self.form(&ctx, t);
+        self.questions(&ctx, t, &s);
+        self.s = Some(s);
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.keep(&ctx);
+        }
+    }
+}
+
+const CARD: f32 = 148.0;
+
+impl Page {
+    /// Writes the settings, one time after the other.
+    fn keep(&mut self, ctx: &Context) {
+        if self.s != self.kept && !self.save.running() && let Some(s) = self.s.clone() {
+            self.kept = self.s.clone();
+            self.save.start(ctx, move || Ok(settings::save("saves", &s)?));
+        }
+    }
+    fn news(&mut self, ctx: &Context, t: &I18n) {
+        if self.s.is_none() && !self.load.running() {
+            self.load.start(ctx, saves::load);
+        }
+        if let Some(r) = self.load.poll() {
+            let s = r.unwrap_or_default();
+            (self.kept, self.s) = (Some(s.clone()), Some(s));
+        }
+        if let Some(Err(e)) = self.save.poll().map(settle) {
+            self.say.bad(t, &e);
+        }
+        match self.places.poll() {
+            Some(Ok((r, n, to))) => self.asked = Some(Asked::Restore(r.m.clone(), r.versions[n].id.clone(), before(t, &r, n, to))),
+            Some(Err(())) => self.say.bad(t, &settle::<()>(Err(())).unwrap_err()),
+            None => {}
+        }
+        let was = (self.scan.running(), self.work.running());
+        let steps: Vec<Step> = self.scan.poll().into_iter().chain(self.work.poll()).collect();
+        if (was.0 && !self.scan.running() && self.scan.died()) || (was.1 && !self.work.running() && self.work.died()) {
+            self.list = None;
+            self.at.clear();
+            self.say.bad(t, &settle::<()>(Err(())).unwrap_err());
+        }
+        for step in steps {
+            match step {
+                Step::List(reading) => self.list = Some(reading),
+                Step::At(n) => self.at = n,
+                Step::Row(r) => {
+                    self.list = None;
+                    self.seen.push(r.m.entry.name.clone());
+                    // a name somebody typed is the game's with other capitals
+                    if let Some(g) = self.game.as_mut().filter(|g| saves::same_game(g, &r.m.entry.name)) {
+                        g.clone_from(&r.m.entry.name);
+                    }
+                    match self.rows.iter_mut().find(|x| x.m.entry.name == r.m.entry.name) {
+                        Some(x) => *x = r,
+                        None => self.rows.push(r),
+                    }
+                    self.rows.sort_by_key(|r| r.game.name.to_lowercase());
+                }
+                Step::Over(r) => {
+                    self.list = None;
+                    if std::mem::replace(&mut self.unlisted, r.is_err()) && r.is_ok() {
+                        self.say.clear();
+                    }
+                    match r {
+                        Ok(n) => {
+                            self.known = n;
+                            let seen = std::mem::take(&mut self.seen);
+                            self.rows.retain(|r| seen.contains(&r.m.entry.name));
+                        }
+                        Err(e) => self.say.bad(t, &e),
+                    }
+                }
+                Step::Did(r) => {
+                    self.at.clear();
+                    self.did(t, r);
+                }
+            }
+        }
+        if let Some((what, p)) = self.folder.poll() && let Some(s) = &mut self.s {
+            let p = p.display().to_string();
+            match what {
+                For::Copies => {
+                    let old = std::mem::replace(&mut s.backup_root, p);
+                    if old != s.backup_root && self.rows.iter().any(|r| !r.versions.is_empty()) {
+                        self.say.ok(format!("{} {old}", t.tx("As próximas cópias vão para a pasta nova. As antigas continuam em:", "New copies go to the new folder. The old ones are still in:")));
+                    }
+                }
+                For::Saves(name) => {
+                    match s.custom.iter_mut().find(|c| saves::same_game(&c.name, &name)) {
+                        Some(c) if c.paths.contains(&p) => {}
+                        Some(c) => c.paths.push(p),
+                        None => s.custom.push(Custom { name: name.clone(), paths: vec![p] }),
+                    }
+                    self.game = Some(name);
+                }
+            }
+            self.scanned = false;
+        }
+    }
+    fn did(&mut self, t: &I18n, r: Res<Did>) {
         match r {
             Err(e) => self.say.bad(t, &e),
             Ok(Did::Backup(g, Done::Nothing)) => self.say.warn(format!("{g}: {}", t.tx("nenhum save encontrado ainda. Jogue uma vez e tente de novo.", "no save found yet. Play once and try again."))),
-            Ok(Did::Backup(g, Done::Same)) => self.say.ok(fill(t.t("saves.unchanged"), &[("g", &g)])),
-            Ok(Did::Backup(g, Done::New { files, bytes, .. })) => self.say.ok(fill(t.t("saves.done"), &[("g", &g), ("n", &files.to_string()), ("s", &t.bytes(bytes))])),
+            Ok(Did::Backup(g, Done::Same)) => self.say.ok(fill(t.tx("{g}: nada mudou desde a última cópia.", "{g}: nothing changed since the last copy."), &[("g", &g)])),
+            Ok(Did::Backup(g, Done::New { files, bytes })) => self.say.ok(fill(t.tx("{g}: save guardado ({w}).", "{g}: save backed up ({w})."), &[("g", &g), ("w", &size(t, files, bytes, true))])),
             Ok(Did::All { new, same, none, failed }) => {
-                let mut s = fill(t.t("saves.allDone"), &[("n", &(new + same + failed.len()).to_string()), ("b", &new.to_string()), ("u", &same.to_string()), ("f", &failed.len().to_string())]);
+                let mut s = match new {
+                    0 => t.tx("Nada mudou desde as últimas cópias.", "Nothing changed since the last copies.").to_string(),
+                    1 => t.tx("1 jogo guardado.", "1 game backed up.").into(),
+                    n => fill(t.tx("{n} jogos guardados.", "{n} games backed up."), &[("n", &n.to_string())]),
+                };
+                if new > 0 && same > 0 {
+                    s += &format!(" {}", fill(t.tx("Sem mudança em {n}.", "No change in {n}."), &[("n", &same.to_string())]));
+                }
                 if none > 0 {
-                    s += &format!(" {none} {}", t.tx("ainda sem save.", "with no save yet."));
+                    s += &format!(" {}", fill(t.tx("Ainda sem save: {n}.", "With no save yet: {n}."), &[("n", &none.to_string())]));
                 }
                 if failed.is_empty() {
                     self.say.ok(s);
                 } else {
-                    s += &format!("\n{}", failed.join("\n"));
-                    self.say.warn(s);
+                    self.say.warn(failed.iter().fold(s, |s, (g, e)| format!("{s}\n{g}: {}", e.text(t))));
                 }
             }
             Ok(Did::Restored(n, skipped, out)) => {
-                let mut s = fill(t.t("saves.restored"), &[("n", &n.to_string())]);
+                let mut s = if n > 0 { fill(t.tx("Save restaurado ({n}).", "Save restored ({n})."), &[("n", &files(t, n))]) } else { t.tx("Save restaurado.", "Save restored.").into() };
                 if out > 0 {
-                    s += &format!(" {out} {}", t.tx("criados depois desse backup saíram da pasta; estão na cópia \"antes de restaurar\".", "made after that backup were taken out of the folder; they are in the \"before restore\" copy."));
+                    s += &format!(" {}", fill(t.tx("O que foi criado depois desta cópia ({n}) saiu da pasta e está em “antes de restaurar”.", "What was made after this copy ({n}) left the folder and is under “before a restore”."), &[("n", &files(t, out))]));
                 }
                 if skipped > 0 {
-                    s += &format!(" {}", fill(t.t("saves.skippedN"), &[("n", &skipped.to_string())]));
+                    s += &format!(" {}", fill(t.tx("Ficou de fora, porque o lugar não existe mais: {n}.", "Left out, because the place no longer exists: {n}."), &[("n", &files(t, skipped))]));
                     self.say.warn(s);
                 } else {
                     self.say.ok(s);
                 }
             }
-            Ok(Did::Removed) => self.say.ok(t.tx("Versão apagada.", "Version deleted.")),
+            Ok(Did::Removed) => self.say.ok(t.tx("Cópia apagada.", "Copy deleted.")),
         }
     }
-    fn run(&mut self, ctx: &egui::Context, m: Match, s: &Settings, f: impl FnOnce(&Match, &Settings) -> Res<Did> + Send + 'static) {
+    /// Opens the game another page asked for. One whose saves nobody knows opens the form to choose their folder.
+    fn arrive(&mut self, t: &I18n) {
+        let Some(exe) = &self.want else { return };
+        let found = self.rows.iter().find(|r| !exe.is_empty() && fsx::key(&r.game.exe_path) == fsx::key(exe) || fsx::inside(Path::new(exe), &r.m.found.dir)).map(|r| r.m.entry.name.clone());
+        if found.is_none() && (self.scan.running() || !self.scanned) {
+            return; // it may still come
+        }
+        if found.is_none() {
+            let name = library::shared().and_then(|l| l.games.iter().find(|g| fsx::key(&g.exe_path) == fsx::key(exe)).map(|g| g.name.clone())).unwrap_or_default();
+            self.say.warn(fill(t.tx("O DarkHub não sabe onde {n} guarda os saves. Escolha a pasta e ele cuida do resto.", "DarkHub does not know where {n} keeps its saves. Choose the folder and it does the rest."), &[("n", &name)]));
+            self.adding = Some(name);
+        }
+        (self.want, self.game, self.top) = (None, found, true);
+    }
+
+    // ----------------------------------------------------------------- work
+    fn look(&mut self, ctx: &Context, s: &Settings) {
+        let (s, force) = (s.clone(), std::mem::take(&mut self.force));
+        self.scanned = true;
+        self.seen.clear();
+        self.scan.start(ctx, move |out| {
+            dh_core::work::quiet();
+            let r = saves::scan(&s, force, &|reading| _ = out.send(Step::List(reading)), |r| out.send(Step::Row(Arc::new(r))));
+            out.send(Step::Over(r));
+        });
+    }
+    /// Does something with one game and looks at it again.
+    fn run(&mut self, ctx: &Context, m: Match, s: &Settings, f: impl FnOnce(&Match, &Settings) -> Res<Did> + Send + 'static) {
         self.say.clear();
-        self.at = Some(m.entry.name.clone());
+        self.at = m.entry.name.clone();
         let s = s.clone();
-        self.work.start(ctx, move || {
+        self.work.start(ctx, move |out: &Out<Step>| {
+            let _busy = busy();
             let r = f(&m, &s);
-            (r, Some(saves::row(m, &s)))
+            out.send(Step::Row(Arc::new(saves::row(m, &s))));
+            out.send(Step::Did(r));
         });
     }
-}
-
-fn label(t: &I18n, l: &str) -> String {
-    match l {
-        "before-restore" => t.t("saves.beforeRestore").into(),
-        "auto" => t.t("saves.auto").into(),
-        l => l.into(),
+    fn backup(&mut self, ctx: &Context, r: &Row, s: &Settings) {
+        let name = r.game.name.clone();
+        self.run(ctx, r.m.clone(), s, |m, s| saves::backup(m, s, "").map(|d| Did::Backup(name, d)));
     }
-}
+    fn everything(&mut self, ctx: &Context, s: &Settings) {
+        let (list, s): (Vec<Match>, _) = (self.rows.iter().filter(|r| can(r)).map(|r| r.m.clone()).collect(), s.clone());
+        self.say.clear();
+        self.work.start(ctx, move |out: &Out<Step>| {
+            let _busy = busy();
+            let (mut new, mut same, mut none, mut failed) = (0, 0, 0, vec![]);
+            for m in list {
+                out.send(Step::At(m.entry.name.clone()));
+                match saves::backup(&m, &s, "") {
+                    Ok(Done::Same) => same += 1,
+                    Ok(Done::Nothing) => none += 1,
+                    Ok(Done::New { .. }) => new += 1,
+                    Err(e) => failed.push((m.entry.name.clone(), e)),
+                }
+                out.send(Step::Row(Arc::new(saves::row(m, &s))));
+            }
+            out.send(Step::Did(Ok(Did::All { new, same, none, failed })));
+        });
+    }
+    fn choose(&mut self, ctx: &Context, t: &I18n, what: For) {
+        if !self.folder.running() {
+            let title = match what { For::Copies => t.tx("Pasta das cópias", "Backup folder"), For::Saves(_) => t.tx("Pasta onde o jogo guarda os saves", "Folder where the game keeps its saves") }.to_string();
+            self.folder.open(ctx, move |d| d.set_title(title).pick_folder().map(|p| (what, p)));
+        }
+    }
 
-impl dh_core::Page for Page {
-    fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let t = cx.t;
-        ui::title(ui, t.t("nav.savebackup"), t.t("saves.subtitle"));
-        let mut s = self.s.clone().unwrap_or_else(saves::load);
-        let was = self.s.replace(s.clone());
-        if !self.scanned && !self.scan.running() {
-            self.scan(ui.ctx(), &s);
-        }
-        if let Some(r) = self.scan.poll() {
-            match settle(r) {
-                Ok((rows, n)) => (self.rows, self.known) = (rows, n),
-                Err(e) => self.say.bad(t, &e),
+    // ------------------------------------------------------------ all games
+    fn all(&mut self, ui: &mut Ui, t: &I18n, s: &mut Settings) {
+        let ctx = ui.ctx().clone();
+        let idle = !self.work.running();
+        ui::head(ui, t, |ui| {
+            if ui::go(ui, "Archive", t.tx("Guardar todos agora", "Back up all now"), idle && self.rows.iter().any(|r| can(r))).clicked() {
+                self.everything(&ctx, s);
             }
-        }
-        if let Some(r) = self.work.poll() {
-            let (r, row) = r.map_or_else(|()| (settle(Err(())), None), |x| x);
-            let all = matches!(r, Ok(Did::All { .. }));
-            self.finish(t, r);
-            if let Some(row) = row {
-                if let Some(x) = self.rows.iter_mut().find(|x| x.m.entry.name == row.m.entry.name) {
-                    *x = row;
-                }
+            if ui::act(ui, "FolderPlus", t.tx("Adicionar jogo", "Add a game"), true).clicked() {
+                self.adding = Some(String::new());
             }
-            self.scanned &= !all;
+            if self.scan.running() || !idle {
+                ui::spinner(ui);
+            } else if ui::icon_button(ui, "RefreshCw", t.tx("Procurar saves de novo e atualizar a lista de jogos", "Look for saves again and update the list of games")).clicked() {
+                (self.scanned, self.force) = (false, true);
+            }
+        });
+        self.say.show(ui);
+        if let Some(reading) = self.list {
+            ui::help(ui, if reading { t.tx("Lendo a lista de jogos…", "Reading the list of games…") } else { t.tx("Baixando a lista de onde cada jogo guarda os saves (uma vez por semana)…", "Downloading the list of where each game keeps its saves (once a week)…") });
         }
-        if let Some(Ok(Some(p))) = self.folder.poll() {
-            if self.root {
-                let had = self.rows.iter().any(|r| !r.versions.is_empty());
-                let old = std::mem::replace(&mut s.backup_root, p.display().to_string());
-                if had && old != s.backup_root {
-                    self.at = None;
-                    self.say.ok(format!("{} {old}", t.tx("Os próximos backups vão para a pasta nova. Os antigos continuam em:", "New backups go to the new folder. The old ones are still in:")));
-                }
-                self.scanned = false;
+        self.numbers(ui, t, s);
+        ui.add_space(12.0);
+        if self.rows.is_empty() {
+            if self.scan.running() {
+                ui::grid(ui, 320.0, 6, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), CARD)));
+            } else if self.unlisted {
+                ui::empty(ui, "Wifi", t.tx("Não deu para procurar os saves", "Could not look for saves"), t.tx("A lista de onde cada jogo guarda os saves vem da internet. Veja se ela está ligada e tente de novo.", "The list of where each game keeps its saves comes from the internet. Check your connection and try again."), |ui| {
+                    if ui::act(ui, "RefreshCw", t.tx("Tentar de novo", "Try again"), true).clicked() {
+                        (self.scanned, self.force) = (false, true);
+                    }
+                });
             } else {
-                let name = std::mem::take(&mut self.adding).trim().to_string();
-                let path = p.display().to_string();
-                match s.custom.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&name)) {
-                    Some(c) if c.paths.contains(&path) => {}
-                    Some(c) => c.paths.push(path),
-                    None => s.custom.push(Custom { name, paths: vec![path] }),
-                }
-                self.scanned = false;
-            }
-        }
-        let there = self.at.as_ref().is_some_and(|n| self.rows.iter().any(|r| r.m.entry.name == *n));
-        if !there {
-            self.say.show(ui);
-        }
-        let busy = self.work.running() || self.scan.running() || self.folder.running();
-        ui.horizontal_wrapped(|ui| {
-            if ui::primary(ui, t.t("saves.backupAll"), !busy && self.rows.iter().any(|r| r.files > 0)).clicked() {
-                let (list, s2): (Vec<Match>, _) = (self.rows.iter().filter(|r| r.files > 0 || !r.m.entry.registry.is_empty()).map(|r| r.m.clone()).collect(), s.clone());
-                let lang = t.tx("pt", "en") == "pt";
-                self.say.clear();
-                self.at = None;
-                self.work.start(ui.ctx(), move || {
-                    let (mut new, mut same, mut none, mut failed) = (0, 0, 0, vec![]);
-                    for m in list {
-                        match saves::backup(&m, &s2, "") {
-                            Ok(Done::Same) => same += 1,
-                            Ok(Done::Nothing) => none += 1,
-                            Ok(Done::New { .. }) => new += 1,
-                            Err(e) => failed.push(format!("{}: {} {}", m.entry.name, if lang { e.pt } else { e.en }, e.detail)),
-                        }
+                ui::empty(ui, "Save", t.tx("Nenhum save encontrado ainda", "No save found yet"), t.tx("Os jogos deste PC aparecem aqui quando guardam alguma coisa. Se um deles faltar, aponte a pasta dos saves dele.", "The games of this PC show up here once they save something. If one is missing, point to the folder of its saves."), |ui| {
+                    if ui::act(ui, "FolderPlus", t.tx("Adicionar jogo", "Add a game"), true).clicked() {
+                        self.adding = Some(String::new());
                     }
-                    (Ok(Did::All { new, same, none, failed }), None)
                 });
             }
-            if ui::button(ui, t.t("saves.refresh"), !busy).clicked() {
-                self.scanned = false;
-            }
-            if self.work.running() || self.scan.running() {
-                dh_core::ui::spinner(ui);
-                let text = match self.stage.load(Relaxed) {
-                    1 => t.t("saves.downloading"),
-                    2 => t.t("saves.indexing"),
-                    _ => "",
-                };
-                ui::help(ui, text);
+        }
+        let mut ask = None;
+        let (some, none): (Vec<usize>, Vec<usize>) = (0..self.rows.len()).partition(|n| can(&self.rows[*n]) || !self.rows[*n].versions.is_empty());
+        ui::grid(ui, 320.0, some.len(), |ui, i| {
+            let r = &self.rows[some[i]];
+            if let Some(now) = card(ui, t, r, self.at == r.m.entry.name, idle) {
+                ask = Some((some[i], now));
             }
         });
-        ui.add_enabled_ui(!busy, |ui| {
-            for i in 0..self.rows.len() {
-                self.row(ui, t, i, &mut s);
-            }
-            if self.rows.is_empty() && !busy {
-                ui::help(ui, t.t("saves.none"));
-            }
-            ui.add_space(6.0);
-            ui::card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(t.t("saves.folder"));
-                    ui.label(RichText::new(&s.backup_root).font(theme::mono(12.0)).color(P.soft));
-                });
-                ui.horizontal(|ui| {
-                    if ui::button(ui, t.t("saves.change"), true).clicked() {
-                        self.root = true;
-                        self.folder.start(ui.ctx(), || rfd::FileDialog::new().pick_folder());
-                    }
-                    if ui::button(ui, t.t("saves.open"), Path::new(&s.backup_root).is_absolute()).clicked() {
-                        let _ = std::fs::create_dir_all(&s.backup_root);
-                        dh_core::sys::open_path(Path::new(&s.backup_root));
-                    }
-                    let l = ui.label(t.t("saves.keep"));
-                    ui.add(egui::DragValue::new(&mut s.keep).range(1..=100)).labelled_by(l.id);
-                    ui.label(t.t("saves.versions"));
-                });
-                dh_core::ui::check(ui, &mut s.auto_on_exit, t.t("saves.autoOnExit"));
-                dh_core::ui::fold(t.t("saves.addCustom")).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let l = ui.label(t.t("saves.customName"));
-                        ui.text_edit_singleline(&mut self.adding).labelled_by(l.id);
-                        if ui::button(ui, t.t("dllinjector.browse"), !self.adding.trim().is_empty()).clicked() {
-                            self.root = false;
-                            self.folder.start(ui.ctx(), || rfd::FileDialog::new().pick_folder());
-                        }
-                    });
-                });
+        if !none.is_empty() {
+            ui.add_space(12.0);
+            ui::section(ui, t.tx("Ainda sem save", "No save yet"));
+            ui::grid(ui, 240.0, none.len(), |ui, i| {
+                if small(ui, &self.rows[none[i]]) {
+                    ask = Some((none[i], false));
+                }
+            });
+        }
+        match ask {
+            Some((n, true)) => self.backup(&ctx, &self.rows[n].clone(), s),
+            Some((n, false)) => (self.game, self.top) = (Some(self.rows[n].m.entry.name.clone()), true),
+            None => {}
+        }
+        ui.add_space(14.0);
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 14.0;
+            let (folder, open) = (t.tx("Pasta das cópias", "Backup folder"), t.tx("Abrir", "Open"));
+            ui::setting(ui, "FolderOpen", folder, &s.backup_root, |ui| {
+                if ui::button(ui, t.tx("Trocar", "Change"), idle).clicked() {
+                    self.choose(&ctx, t, For::Copies);
+                }
+                if ui::button(ui, open, true).clicked() {
+                    sys::open_folder(Path::new(&s.backup_root));
+                }
+            });
+            let keep = t.tx("Cópias de cada jogo", "Copies per game");
+            ui::setting(ui, "Layers", keep, t.tx("As mais antigas saem quando passa disso. As feitas antes de restaurar ficam sempre.", "Beyond this, the oldest are deleted. The ones made before a restore always stay."), |ui| {
+                let d = ui.add(egui::DragValue::new(&mut s.keep).range(1..=100));
+                d.ctx.accesskit_node_builder(d.id, |n| n.set_label(keep));
             });
         });
         if self.known > 0 {
-            ui::help(ui, &fill(t.t("saves.attribution"), &[("n", &t.num(self.known as f64, 0))]));
+            ui.add_space(4.0);
+            ui::help(ui, &fill(t.tx("Lugares dos saves de {n} jogos: projeto Ludusavi, com dados da PCGamingWiki (CC BY-NC-SA).", "Save locations of {n} games: the Ludusavi project, with data from PCGamingWiki (CC BY-NC-SA)."), &[("n", &t.num(self.known as f64, 0))]));
         }
-        self.questions(ui, t, &s);
-        if was.as_ref() != Some(&s) {
-            if let Err(e) = dh_core::settings::save("saves", &s) {
-                self.say.bad(t, &e.into());
-            }
-        }
-        self.s = Some(s);
     }
-}
 
-impl Page {
-    fn row(&mut self, ui: &mut Ui, t: &I18n, i: usize, s: &mut Settings) {
-        let r = self.rows[i].clone();
-        let name = r.m.entry.name.clone();
-        let mut again = false;
-        let own = s.custom.iter().any(|c| saves::same_game(&c.name, &name));
-        ui::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&name).font(theme::semibold(14.0)).color(P.strong));
-                if r.m.custom {
-                    ui.label(RichText::new(t.t("saves.custom")).size(11.0).color(P.muted));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui::button(ui, t.t("saves.backup"), r.files > 0 || !r.m.entry.registry.is_empty()).clicked() {
-                        self.run(ui.ctx(), r.m.clone(), s, |m, s| saves::backup(m, s, "").map(|d| Did::Backup(m.entry.name.clone(), d)));
-                    }
-                    if own && ui::button(ui, t.t("saves.removeCustom"), true).on_hover_text(t.tx("Só tira da lista. Saves e backups ficam onde estão.", "Only leaves the list. Saves and backups stay where they are.")).clicked() {
-                        s.custom.retain(|c| !saves::same_game(&c.name, &name));
-                        again = true;
-                    }
-                });
-            });
-            let mut parts = vec![if r.files == 0 { t.t("saves.noFiles").to_string() } else { fill(t.t("saves.filesSize"), &[("n", &t.num(r.files as f64, 0)), ("s", &t.bytes(r.bytes))]) }];
-            if !r.m.entry.registry.is_empty() {
-                parts.push(t.t("saves.registry").into());
+    /// How things are, at a glance, and the switch that makes it all happen by itself.
+    fn numbers(&self, ui: &mut Ui, t: &I18n, s: &mut Settings) {
+        let with: Vec<&Row> = self.rows.iter().map(|r| &**r).filter(|r| can(r) || !r.versions.is_empty()).collect();
+        let safe = with.iter().filter(|r| !r.versions.is_empty() && !r.changed).count();
+        let copies: Vec<_> = with.iter().flat_map(|r| r.versions.iter().map(|v| (v.info.at as i64, v.info.bytes, &r.game.name))).collect();
+        let mut v = vec![];
+        if !with.is_empty() {
+            v.push(("ShieldCheck", t.tx("Saves em dia", "Saves up to date"), fill(t.tx("{a} de {b}", "{a} of {b}"), &[("a", &safe.to_string()), ("b", &with.len().to_string())]), String::new(), Some(safe as f32 / with.len() as f32), false));
+        }
+        if let Some(last) = copies.iter().max_by_key(|c| c.0) {
+            v.push(("History", t.tx("Última cópia", "Last copy"), upper(&ago(t, last.0)), last.2.clone(), None, false));
+            v.push(("HardDrive", t.tx("Espaço das cópias", "Space used"), t.bytes(copies.iter().map(|c| c.1).sum()), if copies.len() == 1 { t.tx("1 cópia", "1 copy").into() } else { format!("{} {}", copies.len(), t.tx("cópias", "copies")) }, None, true));
+        }
+        let all = v.len() + 1;
+        ui::spans(ui, 215.0, all, &vec![(1, 88.0); all], |ui, n| {
+            let Some((icon, label, value, detail, level, link)) = v.get(n) else { return auto(ui, t, &mut s.auto_on_exit) };
+            if ui::metric(ui, Metric { icon, tint: P.violet, label, value, detail, level: *level, alarm: false, link: *link }).clicked() {
+                sys::open_folder(Path::new(&s.backup_root));
             }
-            parts.push(r.versions.first().map_or(t.t("saves.never").into(), |v| fill(t.t("saves.last"), &[("d", &fsx::when(t, v.info.at as i64))])));
-            ui::help(ui, &parts.join(" · "));
-            if self.at.as_ref() == Some(&name) {
-                self.say.show(ui);
-                if self.work.running() {
-                    dh_core::ui::spinner(ui);
-                }
+        });
+    }
+
+    // ------------------------------------------------------------- one game
+    fn one(&mut self, ui: &mut Ui, t: &I18n, r: &Arc<Row>, s: &mut Settings) {
+        let (ctx, name) = (ui.ctx().clone(), &r.m.entry.name);
+        let idle = !self.work.running();
+        let inner = stage(ui, Some(&r.game), None, 1.0);
+        let free = self.asked.is_none() && self.adding.is_none();
+        let mut back = ui.input(|i| free && i.key_pressed(Key::Escape) || i.pointer.button_clicked(egui::PointerButton::Extra1));
+        ui.scope_builder(UiBuilder::new().max_rect(inner.with_max_y(inner.top() + 32.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
+            back |= ui::act(ui, "ArrowLeft", nav::name(t, "savebackup"), true).clicked();
+        });
+        let mut line = vec![upper(&size(t, r.files, r.bytes, r.registry))];
+        if r.registry && r.files > 0 {
+            line.push(t.tx("e o registro do Windows", "and the Windows registry").into());
+        }
+        let ((safe, color), low) = (state(t, r), low(inner));
+        words(ui, inner.with_min_y(inner.top() + 44.0).with_max_y(inner.bottom() - 56.0), &r.game, (&safe, color), if low { &[] } else { &line });
+        ui.scope_builder(UiBuilder::new().max_rect(inner.with_min_y(inner.bottom() - 42.0)).layout(Layout::left_to_right(Align::Center)), |ui| {
+            if self.at == *name {
+                ui::spinner(ui);
+                ui.label(RichText::new(t.tx("Trabalhando nos saves", "Working on the saves")).font(theme::medium(14.0)).color(P.strong));
+            } else if ui::go(ui, "Archive", t.tx("Guardar agora", "Back up now"), idle && can(r)).clicked() {
+                self.backup(&ctx, r, s);
             }
-            if r.versions.is_empty() {
-                return;
+            if low {
+                beside(ui, &line);
             }
-            dh_core::ui::fold(format!("{} ({})", t.t("saves.versionsOf"), r.versions.len())).id_salt(("versions", &name)).show(ui, |ui| {
-                for v in &r.versions {
-                    ui.horizontal(|ui| {
-                        let when = fsx::when(t, v.info.at as i64);
-                        ui.label(RichText::new(&when).font(theme::mono(12.0)));
-                        ui.label(RichText::new(fill(t.t("saves.filesSize"), &[("n", &v.info.files.len().to_string()), ("s", &t.bytes(v.info.bytes))])).color(P.muted));
-                        ui.label(RichText::new(label(t, &v.info.label)).color(P.muted));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui::danger(ui, t.t("saves.delete"), true).clicked() {
-                                self.ask = Some(Ask::Delete(name.clone(), v.id.clone(), when.clone()));
+        });
+        ui.add_space(8.0);
+        self.say.show(ui);
+
+        ui::section(ui, t.tx("Cópias", "Copies"));
+        if r.versions.is_empty() {
+            let how = if can(r) { t.tx("Guarde uma agora. Se o save se perder ou estragar, ele volta com um clique.", "Make one now. If the save gets lost or damaged, it comes back with one click.") } else { t.tx("Jogue uma vez. Quando o jogo salvar, a primeira cópia sai daqui com um clique.", "Play once. When the game saves, the first copy is one click away.") };
+            ui::empty(ui, "Archive", t.tx("Nenhuma cópia ainda", "No copy yet"), how, |_| {});
+        } else {
+            ui::card(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (n, v) in r.versions.iter().enumerate() {
+                    let when = fsx::when(t, v.info.at as i64);
+                    let kind = match v.info.label.as_str() {
+                        "before-restore" => t.tx("antes de restaurar", "before a restore"),
+                        "auto" => t.tx("automática", "automatic"),
+                        l => l,
+                    };
+                    let line = [&*ago(t, v.info.at as i64), &size(t, v.info.files.len(), v.info.bytes, true), kind].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("   ·   ");
+                    // the line only holds its buttons: it is not one itself
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 50.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui::at_right(ui, |ui| {
+                            ui.add_space(4.0);
+                            if ui::icon_button(ui, "Trash2", &fill(t.tx("Apagar a cópia de {d}", "Delete the copy of {d}"), &[("d", &when)])).clicked() && idle {
+                                self.asked = Some(Asked::Delete(r.m.clone(), v.id.clone(), when.clone()));
                             }
-                            if ui::button(ui, t.t("saves.restore"), true).clicked() {
-                                let mut places: Vec<String> = saves::targets(&r.m, &v.info, &saves::game_dir(s, &name).join(&v.id)).into_iter().filter_map(|x| Some(x.1?.parent()?.display().to_string())).collect();
-                                places.sort();
-                                places.dedup();
-                                let more = places.len().saturating_sub(6);
-                                places.truncate(6);
-                                if more > 0 {
-                                    places.push(format!("+{more}"));
-                                }
-                                let mut text = fill(t.t("saves.confirmRestore"), &[("n", &v.info.files.len().to_string()), ("d", &when), ("w", &places.join("\n"))]);
-                                if r.m.custom {
-                                    text += t.tx("\n\nFeche o jogo antes: este foi adicionado por você, e o DarkHub não sabe se ele está aberto.", "\n\nClose the game first: you added this one, and DarkHub cannot tell whether it is open.");
-                                }
-                                self.ask = Some(Ask::Restore(r.m.clone(), v.id.clone(), text));
+                            if ui::act(ui, "RotateCcw", t.tx("Restaurar", "Restore"), idle).clicked() {
+                                let (r, s) = (r.clone(), s.clone());
+                                self.places.start(&ctx, move || {
+                                    let to = places(&r, &s, n);
+                                    (r, n, to)
+                                });
                             }
                         });
+                        ui::glyph(ui, if v.info.label == "before-restore" { "Shield" } else { "Archive" }, if n == 0 { P.violet } else { P.muted }, 34.0);
+                        ui.add_space(4.0);
+                        ui::lines(ui, &when, &line);
                     });
                 }
-                if ui::button(ui, t.t("saves.openGame"), true).clicked() {
-                    dh_core::sys::open_path(&saves::game_dir(s, &name));
+            });
+        }
+
+        ui.add_space(10.0);
+        ui::section(ui, t.tx("Onde estão os saves", "Where the saves are"));
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let own = |p: &Path| s.custom.iter().any(|c| saves::same_game(&c.name, name) && c.paths.iter().any(|x| fsx::key(x) == fsx::key(p)));
+            let mut all = r.places.clone();
+            // folders of the person that have nothing now
+            all.extend(s.custom.iter().filter(|c| saves::same_game(&c.name, name)).flat_map(|c| &c.paths).map(PathBuf::from).filter(|p| !r.places.iter().any(|x| fsx::key(x) == fsx::key(p))));
+            if all.is_empty() {
+                ui::help(ui, t.tx("O jogo ainda não guardou nada nos lugares conhecidos.", "The game has not saved anything in the known places yet."));
+            }
+            let mut out = None;
+            for p in &all {
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui::at_right(ui, |ui| {
+                        if own(p) && ui::icon_button(ui, "X", t.tx("Tirar esta pasta da lista. Saves e cópias ficam onde estão.", "Take this folder off the list. Saves and copies stay where they are.")).clicked() {
+                            out = Some(p.clone());
+                        }
+                        if ui::icon_button(ui, "FolderOpen", t.tx("Abrir a pasta", "Open the folder")).clicked() {
+                            sys::open_path(p);
+                        }
+                    });
+                    ui::icon(ui, "Folder", 15.0, P.muted);
+                    ui.add(egui::Label::new(RichText::new(p.display().to_string()).font(theme::mono(12.0)).color(P.soft)).truncate());
+                });
+            }
+            if let Some(p) = out {
+                s.custom.iter_mut().filter(|c| saves::same_game(&c.name, name)).for_each(|c| c.paths.retain(|x| fsx::key(x) != fsx::key(&p)));
+                s.custom.retain(|c| !c.paths.is_empty());
+                self.scanned = false;
+            }
+            ui.horizontal(|ui| {
+                if ui::act(ui, "FolderPlus", t.tx("Adicionar outra pasta", "Add another folder"), true).clicked() {
+                    self.choose(&ctx, t, For::Saves(name.clone()));
+                }
+                if !r.versions.is_empty() && ui::act(ui, "Archive", t.tx("Abrir a pasta das cópias", "Open the folder of the copies"), true).clicked() {
+                    sys::open_path(&saves::game_dir(s, name));
                 }
             });
         });
-        if again {
-            self.scanned = false;
+        if back {
+            (self.game, self.top) = (None, true);
+            self.say.clear();
         }
     }
 
-    fn questions(&mut self, ui: &mut Ui, t: &I18n, s: &Settings) {
-        let answer = match &self.ask {
+    /// A game that did not show up: its name and the folder of its saves.
+    fn form(&mut self, ctx: &Context, t: &I18n) {
+        let Some(mut name) = self.adding.take() else { return };
+        let m = ui::modal(ctx, egui::Id::unique("save-add")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui::section(ui, t.tx("Jogo que não apareceu", "A game that did not show up"));
+            ui::help(ui, t.tx("Diga o nome dele e escolha a pasta onde ele guarda os saves.", "Give its name and choose the folder where it keeps its saves."));
+            ui.add_space(4.0);
+            let hint = t.tx("Nome do jogo", "Name of the game");
+            let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)));
+            r.ctx.accesskit_node_builder(r.id, |n| n.set_label(hint));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| (ui::go(ui, "FolderOpen", t.tx("Escolher a pasta", "Choose the folder"), !name.trim().is_empty()).clicked(), ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked())).inner
+        });
+        let (go, no) = m.inner;
+        if go {
+            self.choose(ctx, t, For::Saves(name.trim().into()));
+        } else if !no && !m.should_close() {
+            self.adding = Some(name);
+        }
+    }
+
+    fn questions(&mut self, ctx: &Context, t: &I18n, s: &Settings) {
+        let answer = match &self.asked {
             None => return,
-            Some(Ask::Restore(_, _, text)) => ui::confirm(ui.ctx(), t, "save-restore", t.tx("Restaurar este backup?", "Restore this backup?"), text, t.t("saves.restore")),
-            Some(Ask::Delete(_, _, when)) => ui::confirm(ui.ctx(), t, "save-delete", &fill(t.t("saves.confirmDelete"), &[("d", when)]), t.tx("Esta cópia é apagada de vez. Os saves do jogo não mudam.", "This copy is deleted for good. The game's saves do not change."), t.t("saves.delete")),
+            Some(Asked::Restore(_, _, text)) => ui::confirm(ctx, t, "save-restore", t.tx("Restaurar esta cópia?", "Restore this copy?"), text, t.tx("Restaurar", "Restore")),
+            Some(Asked::Delete(_, _, when)) => ui::confirm(ctx, t, "save-delete", &fill(t.tx("Apagar a cópia de {d}?", "Delete the copy of {d}?"), &[("d", when)]), t.tx("Esta cópia é apagada de vez. Os saves do jogo não mudam.", "This copy is deleted for good. The game's saves do not change."), t.tx("Apagar", "Delete")),
         };
         let Some(yes) = answer else { return };
-        let ask = self.ask.take();
-        if !yes {
-            return;
-        }
-        match ask {
-            Some(Ask::Restore(m, id, _)) => self.run(ui.ctx(), m, s, move |m, s| saves::restore(m, s, &id).map(|(n, k, o)| Did::Restored(n, k, o))),
-            Some(Ask::Delete(name, id, _)) => {
-                let Some(m) = self.rows.iter().find(|r| r.m.entry.name == name).map(|r| r.m.clone()) else { return };
-                self.run(ui.ctx(), m, s, move |m, s| saves::remove(s, &m.entry.name, &id).map(|()| Did::Removed));
-            }
+        match self.asked.take().filter(|_| yes) {
+            Some(Asked::Restore(m, id, _)) => self.run(ctx, m, s, move |m, s| saves::restore(m, s, &id).map(|(n, k, o)| Did::Restored(n, k, o))),
+            Some(Asked::Delete(m, id, _)) => self.run(ctx, m, s, move |m, s| saves::remove(s, &m.entry.name, &id).map(|()| Did::Removed)),
             None => {}
         }
     }
+}
+
+/// Closing DarkHub in the middle of a restore would leave a save half old and half new.
+fn busy() -> dh_core::proc::Busy {
+    dh_core::proc::Busy::new("a cópia ou a restauração de saves", "the backup or the restore of saves")
+}
+/// There is something to keep.
+fn can(r: &Row) -> bool {
+    r.files > 0 || r.registry
+}
+/// What there is to keep, or what a copy holds. Without files it may still be in the Windows registry.
+fn size(t: &I18n, n: usize, bytes: f64, registry: bool) -> String {
+    match n {
+        0 if registry => t.tx("registro do Windows", "Windows registry").into(),
+        0 => t.tx("nenhum arquivo agora", "no file now").into(),
+        _ => format!("{}, {}", files(t, n), t.bytes(bytes)),
+    }
+}
+/// Whether the last copy still stands for what the game has.
+fn state(t: &I18n, r: &Row) -> (String, Color32) {
+    match r.versions.first() {
+        None if !can(r) => (t.tx("Ainda sem save", "No save yet").into(), P.muted),
+        None => (t.tx("Sem cópia", "No copy").into(), P.warn),
+        Some(_) if r.changed => (t.tx("Mudou depois da última cópia", "Changed after the last copy").into(), P.warn),
+        Some(v) => (fill(t.tx("Guardado {d}", "Backed up {d}"), &[("d", &ago(t, v.info.at as i64))]), P.ok),
+    }
+}
+/// The folders that copy `n` goes back to.
+fn places(r: &Row, s: &Settings, n: usize) -> Vec<String> {
+    let v = &r.versions[n];
+    let mut all: Vec<PathBuf> = saves::targets(&r.m, &v.info, &saves::game_dir(s, &r.m.entry.name).join(&v.id)).into_iter().filter_map(|x| Some(x.1?.parent()?.to_path_buf())).collect();
+    all.sort();
+    // a folder says it for the ones inside it
+    let mut to: Vec<PathBuf> = vec![];
+    for p in all {
+        if !to.iter().any(|t| fsx::key(t) == fsx::key(&p) || fsx::inside(&p, t)) {
+            to.push(p);
+        }
+    }
+    to.iter().map(|p| p.display().to_string()).collect()
+}
+/// The question before a restore: where the copy goes back to.
+fn before(t: &I18n, r: &Row, n: usize, mut to: Vec<String>) -> String {
+    let info = &r.versions[n].info;
+    let more = to.len().saturating_sub(6);
+    to.truncate(6);
+    if more > 0 {
+        to.push(format!("+{more}"));
+    }
+    if !info.registry.is_empty() {
+        to.push(t.tx("Registro do Windows", "Windows registry").into());
+    }
+    let mut text = fill(t.tx("A cópia de {d} volta para:\n{w}\n\nO save de agora é guardado antes, como “antes de restaurar”.", "The copy from {d} goes back to:\n{w}\n\nThe current save is backed up first, as “before a restore”."), &[("d", &fsx::when(t, info.at as i64)), ("w", &to.join("\n"))]);
+    if r.m.custom {
+        text += t.tx("\n\nFeche o jogo antes: este foi adicionado por você, e o DarkHub não sabe se ele está aberto.", "\n\nClose the game first: you added this one, and DarkHub cannot tell whether it is open.");
+    }
+    text
+}
+
+/// The switch for the copies that make themselves, as large as the numbers beside it.
+fn auto(ui: &mut Ui, t: &I18n, on: &mut bool) {
+    motion::staged(ui, |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::hover());
+        ui.painter().add(ui::plate(r, P.card, if *on { P.violet.gamma_multiply(0.6) } else { P.line }));
+        let g = Rect::from_center_size(pos2(r.left() + 36.0, r.center().y), Vec2::splat(42.0));
+        ui::glyph_at(ui, "Zap", P.violet, g, f32::from(u8::from(*on)) * 0.6);
+        let name = t.tx("Guardar sozinho", "Automatic");
+        let left = g.right() + 12.0;
+        let wide = r.right() - 62.0 - left;
+        let a = ui::text_in(ui, name, theme::semibold(14.0), P.strong, wide, 1);
+        let b = ui::text_in(ui, t.tx("Quando o jogo fecha", "When the game closes"), FontId::proportional(12.0), P.muted, wide, 2);
+        let y = r.center().y - (a.size().y + 2.0 + b.size().y) / 2.0;
+        let second = y + a.size().y + 2.0;
+        ui.painter().galley(pos2(left, y), a, P.strong);
+        ui.painter().galley(pos2(left, second), b, P.muted);
+        ui::switch(&mut ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(pos2(r.right() - 34.0, r.center().y), vec2(36.0, 20.0)))), on, name).on_hover_text(t.tx("Vale para os jogos abertos pela biblioteca do DarkHub.", "Works for the games opened from the DarkHub library."));
+    });
+}
+
+/// A game with its cover and how safe its save is. Some(true): keep it now; Some(false): show its copies.
+fn card(ui: &mut Ui, t: &I18n, r: &Row, busy: bool, idle: bool) -> Option<bool> {
+    motion::staged(ui, |ui| {
+        let name = &r.game.name;
+        let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), CARD), Sense::click());
+        let (text, color) = state(t, r);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}. {text}")));
+        let mut ask = resp.clicked().then_some(false);
+        if !ui.is_rect_visible(area) {
+            return ask;
+        }
+        let hot = ui::surface(ui, area, &resp, art::tint(ui.ctx(), &r.game), false);
+        let cover = Rect::from_min_size(area.min + vec2(11.0, 11.0), vec2((CARD - 22.0) / 1.5, CARD - 22.0));
+        covers::paint(ui, cover, &r.game, 8.0);
+        let left = cover.right() + 16.0;
+        let wide = area.right() - 30.0 - left;
+        let mut y = area.top() + 16.0;
+        for (s, f, c, rows, gap) in [
+            (name.as_str(), theme::semibold(15.0), P.strong, 1, 3.0),
+            (&upper(&size(t, r.files, r.bytes, r.registry)), FontId::proportional(12.0), P.muted, 1, 10.0),
+        ] {
+            let g = ui::text_in(ui, s, f, c, wide, rows);
+            let h = g.size().y;
+            ui.painter().galley(pos2(left, y), g, c);
+            y += h + gap;
+        }
+        let g = ui::text_in(ui, &text, theme::medium(12.0), color, wide - 12.0, 1);
+        ui.painter().circle_filled(pos2(left + 3.5, y + g.size().y / 2.0), 3.5, color);
+        ui.painter().galley(pos2(left + 13.0, y), g, color);
+        ui::chevron(ui, pos2(area.right() - 18.0 + 2.0 * hot, area.top() + 25.0), 0.0, P.muted.lerp_to_gamma(P.strong, hot));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(left, area.bottom() - 46.0), pos2(area.right() - 12.0, area.bottom() - 14.0))).layout(Layout::left_to_right(Align::Center)));
+        if busy {
+            ui::spinner(&mut c);
+            c.label(RichText::new(t.tx("Trabalhando…", "Working…")).color(P.soft));
+        } else if can(r) {
+            let b = ui::act(&mut c, "Archive", t.tx("Guardar agora", "Back up now"), idle);
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, idle, fill(t.tx("Guardar agora: {n}", "Back up now: {n}"), &[("n", name)])));
+            if b.clicked() {
+                ask = Some(true);
+            }
+        }
+        let n = r.versions.len();
+        if n > 0 && !busy {
+            c.add_space(4.0);
+            c.label(RichText::new(if n == 1 { t.tx("1 cópia", "1 copy").to_string() } else { format!("{n} {}", t.tx("cópias", "copies")) }).size(12.0).color(P.muted));
+        }
+        ask
+    })
+}
+
+/// A game that has nothing to keep yet. True when it was clicked.
+fn small(ui: &mut Ui, r: &Row) -> bool {
+    motion::staged(ui, |ui| {
+        let (area, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &r.game.name));
+        if ui.is_rect_visible(area) {
+            let hot = ui::surface(ui, area, &resp, art::tint(ui.ctx(), &r.game), false);
+            let cover = Rect::from_min_size(area.min + vec2(8.0, 7.0), vec2(32.0, 48.0));
+            covers::paint(ui, cover, &r.game, 5.0);
+            let (left, right) = (cover.right() + 12.0, area.right() - 18.0 + 2.0 * hot);
+            let c = P.soft.lerp_to_gamma(P.strong, hot);
+            let name = ui::text_in(ui, &r.game.name, theme::medium(13.0), c, right - 14.0 - left, 2);
+            ui.painter().galley(pos2(left, area.center().y - name.size().y / 2.0), name, c);
+            ui::chevron(ui, pos2(right, area.center().y), 0.0, P.muted.lerp_to_gamma(P.strong, hot));
+        }
+        resp.clicked()
+    })
 }
 
 #[cfg(test)]
@@ -353,36 +745,64 @@ mod tests {
         let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
         let d = temp("saves-ui");
         let save = d.join("save");
-        std::fs::create_dir_all(&save).unwrap();
+        std::fs::create_dir_all(save.join("slot 1")).unwrap();
         std::fs::write(save.join("a.sav"), b"one").unwrap();
+        std::fs::write(save.join("slot 1/b.sav"), b"b").unwrap();
         let s = Settings { backup_root: d.join("out").display().to_string(), imported: true, ..Default::default() };
         let m = Match { entry: saves::Entry { name: "Test Game".into(), files: vec![save.display().to_string().replace('\\', "/")], ..Default::default() }, custom: true, ..Default::default() };
-        let p = Page { rows: vec![saves::row(m, &s)], s: Some(s), scanned: true, ..Default::default() };
+        let row = saves::row(m, &s);
+        assert_eq!((row.files, row.places.clone(), row.changed), (2, vec![save.clone()], false));
+        let p = Page { rows: vec![Arc::new(row)], kept: Some(s.clone()), s: Some(s.clone()), scanned: true, ..Default::default() };
         let mut h = harness(p);
         let wait = |h: &mut egui_kittest::Harness<Page>, f: &dyn Fn(&Page) -> bool| {
-            for _ in 0..200 {
+            for _ in 0..300 {
                 h.step();
                 if f(h.state()) {
+                    h.step();
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            panic!("never happened: {} versions, ask {}, {:?}", h.state().rows[0].versions.len(), h.state().ask.is_some(), h.state().say);
+            panic!("never happened: {} versions, asked {}, {:?}", h.state().rows[0].versions.len(), h.state().asked.is_some(), h.state().say);
         };
-        h.get_by_label("Fazer backup").click();
-        wait(&mut h, &|p| p.rows[0].versions.len() == 1);
-        std::fs::write(save.join("a.sav"), b"two").unwrap();
-        h.get_by_label("Versões (1)").click();
-        for _ in 0..30 {
-            h.step();
-        }
-        h.get_by_label("Restaurar").click();
-        wait(&mut h, &|p| p.ask.is_some());
-        assert_eq!(std::fs::read(save.join("a.sav")).unwrap(), b"two"); // nothing before the answer
         h.step();
-        h.get_all_by_label("Restaurar").last().unwrap().click();
-        wait(&mut h, &|p| p.rows[0].versions.len() == 2);
+        h.step();
+        h.get_by_label("Test Game. Sem cópia");
+        // a folder was just chosen for it, under a name typed another way
+        h.state_mut().game = Some("test game".into());
+        h.get_by_label("Guardar agora: Test Game").click_accesskit();
+        wait(&mut h, &|p| p.rows[0].versions.len() == 1 && !p.work.running());
+        assert_eq!(h.state_mut().game.take().as_deref(), Some("Test Game"));
+        h.step();
+        h.step();
+        h.get_by_label("Test Game. Guardado hoje").click_accesskit();
+        std::fs::write(save.join("a.sav"), b"two").unwrap();
+        wait(&mut h, &|p| p.game.is_some());
+        h.get_by_label("Restaurar").click_accesskit();
+        wait(&mut h, &|p| p.asked.is_some());
+        assert_eq!(std::fs::read(save.join("a.sav")).unwrap(), b"two"); // nothing before the answer
+        // where it goes, once: not the folders inside
+        assert!(matches!(&h.state().asked, Some(Asked::Restore(_, _, q)) if q.contains(&save.display().to_string()) && !q.contains("slot 1")));
+        h.get_all_by_label("Restaurar").last().unwrap().click_accesskit();
+        wait(&mut h, &|p| p.rows[0].versions.len() == 2 && !p.work.running());
         assert_eq!(std::fs::read(save.join("a.sav")).unwrap(), b"one");
+        // nothing of the settings was touched, so nothing was written
+        assert!(h.state().s == Some(s) && h.state().s == h.state().kept);
         std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn a_change_after_the_last_copy_is_told() {
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        let mut r = Row::default();
+        assert_eq!(state(&t, &r), ("Ainda sem save".into(), P.muted));
+        r.files = 2;
+        assert_eq!(state(&t, &r).0, "Sem cópia");
+        r.versions = vec![saves::Version { id: "x".into(), info: saves::Info { at: fsx::now_ms() as f64, ..Default::default() } }];
+        assert_eq!(state(&t, &r), ("Guardado hoje".into(), P.ok));
+        r.changed = true;
+        assert_eq!(state(&t, &r), ("Mudou depois da última cópia".into(), P.warn));
+        assert_eq!([size(&t, 1, 2048.0, false), size(&t, 0, 0.0, true), size(&t, 0, 0.0, false)], ["1 arquivo, 2 KB", "registro do Windows", "nenhum arquivo agora"]);
+        r.versions[0].info.registry = vec![Default::default()];
+        assert!(before(&t, &r, 0, vec![r"C:\a".into()]).contains(":\nC:\\a\nRegistro do Windows\n\n"));
     }
 }

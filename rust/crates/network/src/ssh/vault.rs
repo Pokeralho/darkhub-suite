@@ -1,11 +1,12 @@
 //! What the SSH page keeps: hosts, credentials, snippets, tunnels, trusted servers. Secrets are encrypted for this Windows user.
-use crate::{Say, say};
+use crate::{Say, lock, say};
 use base64::{Engine, prelude::BASE64_STANDARD as B64};
 use dh_core::sys;
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKey, ssh_key};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 macro_rules! record {
     ($(#[$m:meta])* $n:ident { $($f:ident: $t:ty = $d:expr),* $(,)? }) => {
@@ -22,6 +23,7 @@ record!(Host {
     id: String = new_id(), group_id: String = String::new(), label: String = String::new(), hostname: String = String::new(), port: u16 = 22, username: String = "root".into(),
     credential_id: String = String::new(), jump_host_id: String = String::new(), startup_snippet_id: String = String::new(), theme_id: String = String::new(), charset: String = "utf-8".into(),
     keepalive_interval_ms: u32 = 15000, log_session: bool = false, agent_forward: bool = false, tags: Vec<String> = vec![], last_connected_at: String = String::new(),
+    os_icon: String = String::new(),
 });
 record!(Credential {
     id: String = new_id(), label: String = String::new(), kind: String = "password".into(), username: String = String::new(), algorithm: String = String::new(),
@@ -68,7 +70,9 @@ pub fn unseal(s: &str) -> Result<String, Say> {
 /// The vault and its file. A vault that could not be read is never replaced.
 #[derive(Default)]
 pub struct Store {
-    pub v: Vault,
+    now: Mutex<Arc<Vault>>,
+    /// One change at a time. Held while the file is written, so the window only ever takes the other lock.
+    turn: Mutex<()>,
     file: PathBuf,
     pub locked: Option<Say>,
 }
@@ -78,26 +82,28 @@ impl Store {
         let r = match std::fs::read(&file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vault::default()),
             Err(e) => Err(e.to_string()),
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+            Ok(b) => serde_json::from_slice(dh_core::settings::no_bom(&b)).map_err(|e| e.to_string()),
         };
-        match r {
-            Ok(v) => Self { v, file, locked: None },
-            Err(e) => Self {
-                locked: Some(say!("O cofre {} não pôde ser lido e não será alterado: {}", "The vault {} could not be read and will not be changed: {}", file.display(), e)),
-                v: Vault::default(),
-                file,
-            },
-        }
+        let (v, locked) = match r {
+            Ok(v) => (v, None),
+            Err(e) => (Vault::default(), Some(say!("O cofre {} não pôde ser lido e não será alterado: {}", "The vault {} could not be read and will not be changed: {}", file.display(), e))),
+        };
+        Self { now: Mutex::new(Arc::new(v)), locked, file, ..Default::default() }
     }
-    /// Changes the vault and writes it. If it cannot be written, nothing changes in memory either.
-    pub fn change<R>(&mut self, f: impl FnOnce(&mut Vault) -> Result<R, Say>) -> Result<R, Say> {
+    /// As it is now, without copying it.
+    pub fn vault(&self) -> Arc<Vault> {
+        lock(&self.now).clone()
+    }
+    /// Changes the vault and writes it, on the thread that asks. If it cannot be written, nothing changes in memory either.
+    pub fn change<R>(&self, f: impl FnOnce(&mut Vault) -> Result<R, Say>) -> Result<R, Say> {
         if let Some(e) = &self.locked {
             return Err(e.clone());
         }
-        let mut v = self.v.clone();
+        let _turn = lock(&self.turn);
+        let mut v = Vault::clone(&self.vault());
         let r = f(&mut v)?;
         dh_core::settings::write_atomic(&self.file, &serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| say!("O cofre não foi gravado: {}", "The vault was not saved: {}", e))?;
-        self.v = v;
+        *lock(&self.now) = Arc::new(v);
         Ok(r)
     }
 }
@@ -169,6 +175,15 @@ impl Vault {
             r.insert(0, j.clone());
         }
         Ok(r)
+    }
+    /// Saves the password that just worked, and uses it from now on.
+    pub fn remember(&mut self, host: &str, password: &str) -> Result<(), Say> {
+        let Some(i) = self.hosts.iter().position(|h| h.id == host) else { return Ok(()) };
+        let c = Credential { label: self.hosts[i].label.clone(), username: self.hosts[i].username.clone(), ..Default::default() };
+        let id = c.id.clone();
+        self.put_credential(c, password, "")?;
+        self.hosts[i].credential_id = id;
+        Ok(())
     }
     pub fn drop_host(&mut self, id: &str) {
         self.hosts.retain(|h| h.id != id);
@@ -380,6 +395,43 @@ pub fn parse_config(text: &str) -> Vec<Host> {
     list.filter(|h| host_ok(&h.hostname)).collect()
 }
 
+/// Hosts of `%USERPROFILE%\.ssh\config`; nothing when there is no such file.
+pub fn ssh_config() -> Result<Vec<Host>, Say> {
+    let f = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r".ssh\config");
+    match std::fs::read_to_string(&f) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(say!("Não foi possível ler {}: {}", "Could not read {}: {}", f.display(), e)),
+        Ok(s) => Ok(parse_config(&s)),
+    }
+}
+
+/// One saved session of PuTTY, by its values. `None`: another protocol, or no address.
+fn putty_session(key: &str, text: impl Fn(&str) -> Option<String>, number: impl Fn(&str) -> Option<u32>) -> Option<Host> {
+    if text("Protocol").is_some_and(|p| p != "ssh") {
+        return None;
+    }
+    let name = percent_encoding::percent_decode_str(key).decode_utf8_lossy().trim().to_string();
+    let address = text("HostName")?.trim().to_string();
+    // PuTTY also takes `user@server` as the address
+    let (user, host) = address.rsplit_once('@').map_or((String::new(), address.as_str()), |(u, h)| (u.to_string(), h));
+    let username = text("UserName").map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or(user);
+    let port = number("PortNumber").and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0).unwrap_or(22);
+    host_ok(host).then(|| Host { label: if name.is_empty() { host.into() } else { name }, hostname: host.into(), port, username, ..Default::default() })
+}
+/// The saved sessions of PuTTY (and of KiTTY, which keeps them the same way), reading only.
+pub fn putty() -> Vec<Host> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let mut l = vec![];
+    for k in [r"Software\SimonTatham\PuTTY\Sessions", r"Software\9bis.com\KiTTY\Sessions"] {
+        let Ok(all) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(k) else { continue };
+        for name in all.enum_keys().filter_map(|n| n.ok()).take(2000) {
+            let Ok(s) = all.open_subkey(&name) else { continue };
+            l.extend(putty_session(&name, |v| s.get_value(v).ok(), |v| s.get_value(v).ok()));
+        }
+    }
+    l
+}
+
 #[derive(Default)]
 pub struct Added {
     pub new: Vec<Host>,
@@ -536,14 +588,14 @@ mod tests {
     fn vault_keeps_secrets_and_a_damaged_one_is_not_replaced() {
         let d = tmp("vault");
         let f = d.join("v.json");
-        let mut s = Store::open(f.clone());
+        let s = Store::open(f.clone());
         s.change(|v| v.put_credential(Credential { label: "a".into(), ..Default::default() }, "hunter2 ç", "")).unwrap();
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(!text.contains("hunter2"));
         let again = Store::open(f.clone());
-        assert_eq!(unseal(&again.v.credentials[0].secret).unwrap(), "hunter2 ç");
+        assert_eq!(unseal(&again.vault().credentials[0].secret).unwrap(), "hunter2 ç");
         std::fs::write(&f, "{broken").unwrap();
-        let mut b = Store::open(f.clone());
+        let b = Store::open(f.clone());
         assert!(b.change(|_| Ok(())).is_err());
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "{broken");
         std::fs::remove_dir_all(d).unwrap();
@@ -609,6 +661,56 @@ mod tests {
         let a = add_config(&mut Vault::default(), parse_config(t));
         let w: Vec<_> = a.warn.iter().map(|w| w.en.split(':').next().unwrap()).collect();
         assert_eq!((w, a.new[5].username.as_str(), a.new[2].jump_host_id == a.new[1].id), (vec!["lost", "me", "cut"], "root", true));
+    }
+
+    #[test]
+    fn sessions_of_putty() {
+        let h = |key: &str, v: &[(&str, &str)], port: Option<u32>| putty_session(key, |k| v.iter().find(|x| x.0 == k).map(|x| x.1.to_string()), |_| port).map(|h| (h.label, h.username, h.hostname, h.port));
+        let ok = |l: &str, u: &str, n: &str, p: u16| Some((l.to_string(), u.to_string(), n.to_string(), p));
+        assert_eq!(h("Meu%20servidor", &[("HostName", "10.0.0.2"), ("UserName", "eu"), ("Protocol", "ssh")], Some(2222)), ok("Meu servidor", "eu", "10.0.0.2", 2222));
+        assert_eq!(h("x", &[("HostName", "adm@srv.lan")], None), ok("x", "adm", "srv.lan", 22), "the user inside the address, and no port");
+        assert_eq!(h("COM", &[("HostName", ""), ("Protocol", "serial")], None), None);
+        assert_eq!(h("Default%20Settings", &[("HostName", ""), ("Protocol", "ssh")], Some(22)), None);
+        assert_eq!(h("mal", &[("HostName", "-oProxyCommand=x")], None), None);
+        // without a user it asks for the same care as the file of OpenSSH
+        let mut v = Vault::default();
+        let a = add_config(&mut v, vec![Host { username: String::new(), hostname: "a.lan".into(), label: "a".into(), ..Default::default() }]);
+        assert_eq!((v.hosts[0].username.as_str(), a.warn.len()), ("root", 1));
+    }
+
+    #[test]
+    fn a_password_that_worked_is_remembered() {
+        let mut v = Vault::default();
+        v.put_host(Host { id: "a".into(), label: "web".into(), hostname: "a.lan".into(), username: "eu".into(), ..Default::default() }).unwrap();
+        v.remember("a", "hunter2").unwrap();
+        let c = v.credential(&v.hosts[0].credential_id).unwrap();
+        assert_eq!((c.label.as_str(), c.username.as_str(), unseal(&c.secret).unwrap().as_str()), ("web", "eu", "hunter2"));
+        v.remember("gone", "x").unwrap();
+        assert_eq!(v.credentials.len(), 1, "the server was deleted meanwhile");
+    }
+
+    /// Somebody reads while a change is being written: the old vault, at once.
+    #[test]
+    fn reading_never_waits_for_a_change() {
+        let d = tmp("turns");
+        let s = Arc::new(Store::open(d.join("v.json")));
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (going, started) = std::sync::mpsc::channel();
+        let there = s.clone();
+        let t = std::thread::spawn(move || {
+            there.change(|v| {
+                going.send(()).unwrap();
+                rx.recv().unwrap(); // a slow disk
+                v.groups.push(Group { name: "a".into(), ..Default::default() });
+                Ok(())
+            })
+        });
+        started.recv().unwrap();
+        assert!(s.vault().groups.is_empty());
+        tx.send(()).unwrap();
+        t.join().unwrap().unwrap();
+        assert_eq!(s.vault().groups.len(), 1);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

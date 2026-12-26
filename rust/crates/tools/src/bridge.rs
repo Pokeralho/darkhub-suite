@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -49,7 +49,7 @@ fn is_loopback(h: &str) -> bool {
 }
 
 /// eTLD+1. None for addresses, localhost, single labels and public suffixes themselves.
-fn registrable(host: &str) -> Option<&str> {
+pub fn registrable(host: &str) -> Option<&str> {
     let h = host.strip_suffix('.').unwrap_or(host);
     if is_ip(h) || is_loopback(h) {
         return None;
@@ -82,7 +82,7 @@ fn page(raw: &str) -> Option<Site> {
 }
 
 /// The free text of an entry. "Gmail" is a name, not a site, and never matches.
-fn entry_site(raw: &str) -> Option<Site> {
+pub fn entry_site(raw: &str) -> Option<Site> {
     let s = raw.trim();
     if s.is_empty() || s.len() > 2048 || s.contains(char::is_whitespace) {
         return None;
@@ -320,6 +320,14 @@ const PROMPT: Duration = Duration::from_secs(120);
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+/// The same without waiting, for the screen. None: another thread is using it now.
+pub fn free<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 fn read_frame(s: &mut TcpStream, until: Option<Instant>) -> Option<Zeroizing<Vec<u8>>> {
     let mut fill = |b: &mut [u8]| {
@@ -366,10 +374,6 @@ impl Bridge {
         Arc::new(Self { dir, vault, ask, changed, state: Mutex::new(state), listening: Mutex::default() })
     }
 
-    pub fn running(&self) -> bool {
-        lock(&self.listening).is_some()
-    }
-
     pub fn start(self: &Arc<Self>) -> std::io::Result<()> {
         let mut l = lock(&self.listening);
         if l.is_some() {
@@ -413,10 +417,12 @@ impl Bridge {
         }
     }
 
-    /// Paired browsers, each with whether it is connected now.
-    pub fn clients(&self) -> Vec<(Client, bool)> {
-        let st = lock(&self.state);
-        st.clients.iter().map(|c| (c.clone(), st.sessions.values().any(|s| s.client.as_ref() == Some(&c.id)))).collect()
+    /// For the screen: whether it listens, and the paired browsers, each with whether it is connected now. None: ask again,
+    /// another thread is writing to a browser.
+    pub fn look(&self) -> Option<(bool, Vec<(Client, bool)>)> {
+        let on = free(&self.listening)?.is_some();
+        let st = free(&self.state)?;
+        Some((on, st.clients.iter().map(|c| (c.clone(), st.sessions.values().any(|s| s.client.as_ref() == Some(&c.id)))).collect()))
     }
 
     pub fn revoke(&self, id: &str) -> std::io::Result<()> {
@@ -716,6 +722,7 @@ impl Bridge {
             return error("locked");
         }
         let site = Url::parse(url).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+        let old = old.filter(|id| v.get(id).is_some()); // deleted while the question was open: it comes back as a new one
         let r = match &old {
             Some(id) => v.set_password(id, password),
             None => v.add(Draft { site, username, password, ..Default::default() }),
@@ -897,6 +904,10 @@ mod tests {
         }
     }
 
+    /// `Bridge::look` when nobody else is using it.
+    fn look(b: &Bridge) -> (bool, Vec<(Client, bool)>) {
+        std::iter::repeat_with(|| { std::thread::yield_now(); b.look() }).flatten().next().unwrap()
+    }
     #[test]
     fn a_browser_pairs_reads_and_saves() {
         let d = Dir::new("bridge");
@@ -941,12 +952,12 @@ mod tests {
         assert_eq!(f.ask(json!({"id":1,"type":"auth","clientId":id,"token":token}))["error"], "auth_failed");
         let mut g = Ext::connect(&dir, ours).unwrap();
         assert_eq!(g.ask(json!({"id":1,"type":"auth","clientId":id,"token":token})), json!({"id":1,"ok":true,"unlocked":true}));
-        assert_eq!(b.clients().len(), 1);
+        assert_eq!(look(&b).1.len(), 1);
         b.revoke(id.as_str().unwrap()).unwrap();
         assert_eq!(g.read()["type"], "revoked");
-        assert!(read_frame(&mut g.0, None).is_none() && b.clients().is_empty());
+        assert!(read_frame(&mut g.0, None).is_none() && look(&b).1.is_empty());
         b.stop();
-        assert!(!dir.join("bridge.cfg").exists() && !b.running());
+        assert!(!dir.join("bridge.cfg").exists() && !look(&b).0);
     }
 
     #[test]

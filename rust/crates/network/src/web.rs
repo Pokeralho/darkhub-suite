@@ -10,8 +10,8 @@ use webview2_com::{ContainsFullScreenElementChangedEventHandler, LaunchingExtern
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, IsWindowVisible, SW_SHOWNORMAL, WS_EX_TOOLWINDOW};
-use windows::core::{HSTRING, Interface, PWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, IsWindowVisible, KillTimer, SetTimer, WS_EX_TOOLWINDOW};
+use windows::core::{HSTRING, Interface, PWSTR};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
 use wry::{NewWindowResponse, PermissionResponse, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
 
@@ -54,7 +54,7 @@ fn outside(url: &str) {
             let (a, b) = if pt { ("Falta um programa de torrent", "Este link abre num programa de torrent, e nenhum está instalado. O qBittorrent está em Pós-Formatação.") } else { ("No torrent program", "This link opens in a torrent program, and none is installed. qBittorrent is in Post-Install Hub.") };
             sys::notify(a, b, true);
         }
-        unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+        sys::open_address(url);
     } else {
         sys::open_url(url); // only http and https
     }
@@ -86,6 +86,36 @@ impl HasWindowHandle for Main {
         let h = Win32WindowHandle::new(self.0.try_into().map_err(|_| HandleError::Unavailable)?);
         Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(h)) })
     }
+}
+
+/// How long a page that was left keeps its browser: who comes back soon finds it as it was, and after that it uses no memory.
+pub const REST: Duration = Duration::from_secs(300);
+type End = Box<dyn FnMut() -> bool>;
+thread_local! {
+    static RESTING: RefCell<Vec<(Instant, End)>> = const { RefCell::new(Vec::new()) };
+    static TIMER: Cell<usize> = const { Cell::new(0) };
+}
+/// Calls `f` on this thread when the time is over, and again later while it answers no. A timer of Windows and not a frame:
+/// with DarkHub near the clock nothing is drawn, and that is when the memory matters.
+pub fn after_rest(f: impl FnMut() -> bool + 'static) {
+    extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
+        sweep(Instant::now());
+    }
+    RESTING.with_borrow_mut(|r| r.push((Instant::now() + REST, Box::new(f))));
+    if TIMER.get() == 0 {
+        TIMER.set(unsafe { SetTimer(None, 0, 30_000, Some(tick)) });
+    }
+}
+/// `f` runs with nothing borrowed: closing a browser lets Windows deliver other messages.
+pub fn sweep(now: Instant) {
+    let all = RESTING.take();
+    let mut left: Vec<_> = all.into_iter().filter_map(|(due, mut f)| (now < due || !f()).then_some((due, f))).collect();
+    RESTING.with_borrow_mut(|r| {
+        r.append(&mut left);
+        if r.is_empty() && TIMER.get() != 0 {
+            _ = unsafe { KillTimer(None, TIMER.replace(0)) };
+        }
+    });
 }
 
 #[derive(Default)]
@@ -203,7 +233,16 @@ impl Web {
     pub fn hide(&mut self) {
         self.placed = None;
         _ = self.view.evaluate_script("document.querySelectorAll('video,audio').forEach(m=>m.pause())");
+        self.mute(true);
         _ = self.view.set_visible(false);
+        if std::mem::take(&mut self.was_full) {
+            self.s.full.set(false);
+        }
+    }
+    fn mute(&self, on: bool) {
+        if let Ok(w) = self.view.webview().cast::<ICoreWebView2_8>() {
+            _ = unsafe { w.SetIsMuted(on) };
+        }
     }
     pub fn reload(&self) {
         self.s.failed.take();
@@ -228,6 +267,9 @@ impl Web {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(full));
         }
         let (at, view) = if full { (ctx.viewport_rect(), ctx.viewport_rect()) } else { (at, at.intersect(view)) };
+        if self.placed.is_none() {
+            self.mute(false);
+        }
         let covered = ctx.any_popup_open() || ctx.memory(|m| m.top_modal_layer().is_some());
         let show = !covered && self.s.failed.borrow().is_none() && view.width() > 8.0 && view.height() > 8.0;
         let px = at * ctx.pixels_per_point();
@@ -267,6 +309,25 @@ fn reason(e: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Not before its time, again while it says no, and never twice after a yes.
+    #[test]
+    fn resting() {
+        let (calls, ready) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let (c, r) = (calls.clone(), ready.clone());
+        after_rest(move || {
+            c.set(c.get() + 1);
+            r.get()
+        });
+        let (now, late) = (Instant::now(), Instant::now() + REST + Duration::from_secs(1));
+        sweep(now);
+        assert_eq!(calls.get(), 0);
+        sweep(late);
+        assert_eq!((calls.get(), TIMER.get() != 0), (1, true), "a download still needs it");
+        ready.set(true);
+        sweep(late);
+        sweep(late);
+        assert_eq!((calls.get(), TIMER.get()), (2, 0));
+    }
     #[test]
     fn programs_of_links() {
         assert!(has_program("https") && !has_program("darkhub-no-such-link"));

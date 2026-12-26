@@ -154,7 +154,8 @@ function Start-DarkHubInstall {
     # the setup requires Administrator: -Verb RunAs goes through ShellExecute (UAC prompt when needed). Redirecting
     # stdout/stderr would force CreateProcess, which fails with error 740 from a non-elevated PowerShell.
     try {
-        $proc = Start-Process -FilePath $tempInstaller -ArgumentList "/S" -Verb RunAs -Wait -PassThru
+        # --force-run: the installer, already Administrator, opens the program itself. Started from here it would ask again
+        $proc = Start-Process -FilePath $tempInstaller -ArgumentList "/S --force-run" -Verb RunAs -Wait -PassThru
     } catch {
         Write-Host "[!] Error: the installer needs Administrator rights (UAC was declined or failed): $($_.Exception.Message)" -ForegroundColor Red
         return
@@ -166,37 +167,10 @@ function Start-DarkHubInstall {
         return
     }
 
-    # 5. Launch application
-    $possiblePaths = @(
-        "$env:LOCALAPPDATA\Programs\DarkHub\DarkHub.exe",
-        "$env:ProgramFiles\DarkHub\DarkHub.exe",
-        "$env:ProgramFiles(x86)\DarkHub\DarkHub.exe"
-    )
-
-    $appLaunched = $false
-    foreach ($appPath in $possiblePaths) {
-        if (Test-Path $appPath) {
-            try {
-                Start-Process -FilePath "explorer.exe" -ArgumentList "`"$appPath`""
-                $appLaunched = $true
-            } catch {
-                try {
-                    Start-Process -FilePath $appPath -WorkingDirectory (Split-Path $appPath)
-                    $appLaunched = $true
-                } catch {}
-            }
-            break
-        }
-    }
-
     Write-Host ""
     Write-Host "===================================================================" -ForegroundColor DarkGray
     Write-Host " [OK] DarkHub Suite v$Version installed successfully!" -ForegroundColor Cyan
-    if ($appLaunched) {
-        Write-Host " [OK] Application launched and shortcuts created on Desktop." -ForegroundColor White
-    } else {
-        Write-Host " [OK] Shortcuts created on Desktop and Start Menu." -ForegroundColor White
-    }
+    Write-Host " [OK] Opening DarkHub. Shortcuts created on Desktop and Start Menu." -ForegroundColor White
     Write-Host " [*] Installation complete." -ForegroundColor DarkGray
     Write-Host "===================================================================" -ForegroundColor DarkGray
     Write-Host ""

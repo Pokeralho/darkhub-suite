@@ -113,10 +113,14 @@ impl Env {
         // delete that whole tree: such a value is ignored (LOCALAPPDATA\Temp below still covers the real temp).
         let guarded: Vec<String> = ["userprofile", "localappdata", "appdata", "windir", "programdata", "programfiles"]
             .iter().filter_map(|k| self.one(k)).map(|p| norm(p)).collect();
+        // Nor is one inside Windows or an installed program a Temp, but for the one of Windows itself.
+        let system: Vec<String> = ["windir", "programfiles"].iter().filter_map(|k| self.vars.get(*k)).flatten().map(|p| norm(p)).collect();
+        let own = self.one("windir").map(|w| norm(&w.join("Temp")));
         for k in ["temp", "tmp"] {
             for p in self.vars.get(k).into_iter().flatten() {
                 let n = norm(p);
                 if n.len() <= 3 || guarded.iter().any(|g| depth_under(g, &n).is_some()) { continue; }
+                if own.as_ref() != Some(&n) && system.iter().any(|g| depth_under(&n, g).is_some()) { continue; }
                 add(Some(p.clone()), true);
             }
         }
@@ -176,12 +180,12 @@ impl Env {
         Ok(())
     }
 
-    /// Inside a Temp folder, where a running installer keeps what it still needs.
+    /// Inside a Temp folder, or where Windows Update downloads to: a running installer keeps there what it still needs.
     pub fn is_temp(&self, dir: &Path) -> bool {
         let d = norm(dir);
-        let sub = |k: &str| self.one(k).map(|p| p.join("Temp"));
+        let sub = |k: &str, s: &str| self.one(k).map(|p| p.join(s));
         let temps = ["temp", "tmp"].iter().flat_map(|k| self.vars.get(*k).into_iter().flatten().cloned());
-        temps.chain(sub("localappdata")).chain(sub("windir")).any(|t| depth_under(&d, &norm(&t)).is_some())
+        temps.chain(sub("localappdata", "Temp")).chain(sub("windir", "Temp")).chain(sub("windir", "SoftwareDistribution\\Download")).any(|t| depth_under(&d, &norm(&t)).is_some())
     }
 
     /// The most specific allowed root that contains `dir` (normalized), as `check_rule` picks it.
@@ -229,6 +233,13 @@ pub fn is_protected_pattern(p: &str) -> bool {
 
 pub fn is_protected_dir(name: &str) -> bool {
     PROTECTED_DIRS.contains(&name.to_lowercase().as_str())
+}
+
+/// What stays in a Temp folder by its name, files and folders: shader caches (games stutter while they are rebuilt) and
+/// launchers. The same list as the one of the dashboard: `protected` in rust/crates/system/src/temp.rs.
+pub fn kept_in_temp(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.starts_with("amd") || n.starts_with("nvidia") || ["d3dscache", "directxshadercache", "nv_shader_cache", "nvcache", "dxcache", "glcache", "vkcache", "overwatch", "blizzard", "battle.net"].iter().any(|p| n.contains(p))
 }
 
 /// Lowercase, backslashes, no trailing separator.

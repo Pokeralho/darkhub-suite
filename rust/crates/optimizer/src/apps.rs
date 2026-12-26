@@ -1,11 +1,13 @@
 //! Installed programs and what they leave behind, Windows apps, process priority and the graphics card of each program.
+use crate::about::tx;
 use crate::catalog::{GPU_PREFERENCES, Want, catalog};
 use crate::engine::{Engine, Setting, Val};
 use crate::maint::{Process, critical, onedrive_installed, remove_onedrive};
 use crate::win;
-use dh_core::proc;
+use dh_core::{proc, user};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use sysops_core::{reg, values::split_key};
 use windows::Win32::Foundation::WAIT_TIMEOUT;
@@ -20,6 +22,8 @@ pub struct Program {
     pub version: String,
     pub publisher: String,
     pub location: String,
+    /// File of its icon, and maybe a number after it.
+    pub icon: String,
     /// Registry key of the entry: gone once the program is really uninstalled.
     pub key: String,
     command: String,
@@ -37,7 +41,10 @@ pub fn programs() -> Vec<Program> {
             if win::dword(&key, "SystemComponent") == Some(1) || get("ParentKeyName").is_some() {
                 continue;
             }
-            let p = Program { name, version: get("DisplayVersion").unwrap_or_default(), publisher: get("Publisher").unwrap_or_default(), location: get("InstallLocation").unwrap_or_default().trim_matches('"').into(), key, command };
+            let icon = get("DisplayIcon").or_else(|| win::text(&format!(r"HKLM\SOFTWARE\Classes\Installer\Products\{}", packed(&sub)?), "ProductIcon"));
+            // or the one of its uninstaller, when that is not the installer of Windows
+            let icon = icon.or_else(|| parse_command(&command).map(|c| c.0).filter(|f| !Path::new(f).starts_with(win::system32(""))));
+            let p = Program { name, version: get("DisplayVersion").unwrap_or_default(), publisher: get("Publisher").unwrap_or_default(), location: get("InstallLocation").unwrap_or_default().trim_matches('"').into(), icon: icon.unwrap_or_default(), key, command };
             if !out.iter().any(|o| o.name == p.name && o.version == p.version) {
                 out.push(p);
             }
@@ -47,8 +54,17 @@ pub fn programs() -> Vec<Program> {
     out
 }
 
-/// Program and arguments of an uninstall command.
+/// The number of a product as Windows Installer writes it in its own list: each part backwards.
+fn packed(guid: &str) -> Option<String> {
+    let parts: Vec<&str> = guid.strip_prefix('{')?.strip_suffix('}')?.split('-').collect();
+    let [a, b, c, d, e] = parts[..] else { return None };
+    let rest: Vec<char> = d.chars().chain(e.chars()).collect();
+    Some([a, b, c].iter().flat_map(|s| s.chars().rev()).chain(rest.chunks(2).flat_map(|c| c.iter().rev().copied())).collect())
+}
+
+/// Program and arguments of an uninstall command. The programs of Windows come with their whole path.
 fn parse_command(s: &str) -> Option<(String, String)> {
+    let windows = |exe: &str| win::system32(exe).display().to_string();
     let s = s.trim();
     let (file, args) = if let Some(r) = s.strip_prefix('"') {
         r.split_once('"')?
@@ -67,21 +83,30 @@ fn parse_command(s: &str) -> Option<(String, String)> {
     }
     let low = file.to_ascii_lowercase();
     Some(if low.ends_with(".bat") || low.ends_with(".cmd") {
-        ("cmd.exe".into(), format!(r#"/d /c ""{file}" {args}""#))
+        (windows("cmd.exe"), format!(r#"/d /c ""{file}" {args}""#))
     } else if low.ends_with(".msi") {
-        ("msiexec.exe".into(), format!(r#"/x "{file}" {args}"#))
-    } else if low.trim_end_matches(".exe").rsplit('\\').next() == Some("msiexec") && args.get(..3).is_some_and(|a| a.eq_ignore_ascii_case("/i{")) {
+        (windows("msiexec.exe"), format!(r#"/x "{file}" {args}"#))
+    } else if low.trim_end_matches(".exe").rsplit('\\').next() == Some("msiexec") {
         // many MSI programs list the "change or repair" wizard here
-        (file.into(), format!("/X{}", &args[2..]))
+        let change = args.get(..3).is_some_and(|a| a.eq_ignore_ascii_case("/i{"));
+        (windows("msiexec.exe"), if change { format!("/X{}", &args[2..]) } else { args.into() })
+    } else if low.trim_end_matches(".exe") == "rundll32" {
+        (windows("rundll32.exe"), args.into())
     } else {
         (file.into(), args.into())
     })
 }
 
-/// The user stopped waiting for an uninstaller that stays open.
-pub static GIVE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The entry is the person's own, or its program is only a name, and any folder could answer to that: it starts with the
+/// rights of the person, as from the desktop. If it needs more, Windows asks them.
+fn is_theirs(key: &str, file: &str) -> bool {
+    key.get(..5).is_some_and(|h| h.eq_ignore_ascii_case(r"HKCU\")) || !file.contains('\\')
+}
 
-/// Starts a program the way Explorer does (one that needs administrator asks by itself) and waits for it.
+/// The person stopped waiting for an uninstaller.
+pub static GIVE_UP: AtomicBool = AtomicBool::new(false);
+
+/// Starts an uninstaller of the whole PC and waits for it.
 fn run_and_wait(file: &str, args: &str) -> Result<u32, String> {
     let (file, args) = (HSTRING::from(file), HSTRING::from(args));
     let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS, lpVerb: w!("open"), lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNORMAL.0, ..Default::default() };
@@ -91,9 +116,8 @@ fn run_and_wait(file: &str, args: &str) -> Result<u32, String> {
             return Ok(0);
         }
         let h = Process(i.hProcess);
-        GIVE_UP.store(false, std::sync::atomic::Ordering::Relaxed);
         while WaitForSingleObject(h.0, 300) == WAIT_TIMEOUT {
-            if GIVE_UP.load(std::sync::atomic::Ordering::Relaxed) {
+            if GIVE_UP.load(Relaxed) {
                 return Err("the uninstaller is still open".into());
             }
         }
@@ -115,24 +139,32 @@ pub struct Gone {
 }
 
 /// Runs the program's own uninstaller and only believes it when Windows no longer lists the program.
-/// Nothing else is deleted: what stayed behind comes back as a list for the user to decide.
+/// Nothing else is deleted: what stayed behind comes back as a list for the user to decide. It takes as long as the person
+/// does in its windows, or until `GIVE_UP`.
 pub fn uninstall(p: &Program) -> Result<Gone, String> {
+    GIVE_UP.store(false, Relaxed);
     // the entry is read again: it can have changed since the list was made
     let now = programs();
     let p = now.iter().find(|x| x.key == p.key && x.name == p.name).ok_or("the program is no longer listed by Windows")?;
     let (file, args) = parse_command(&p.command).ok_or("the uninstall command could not be understood")?;
-    let code = run_and_wait(&file, &args)?;
+    let code = if is_theirs(&p.key, &file) {
+        user::open(&file, &args, Path::new(&file).parent().filter(|d| d.is_absolute())).map_err(|e| e.message())?;
+        0 // how it ends is not known
+    } else {
+        run_and_wait(&file, &args)?
+    };
     let key = split_key(&p.key).ok_or("invalid key")?;
-    // many uninstallers continue in a second process
+    let failed = !matches!(code, 0 | 1641 | 3010);
     let t = Instant::now();
+    // without an error, many go on in a second process
     while reg::key_exists(&key)? {
-        if t.elapsed() > Duration::from_secs(40) {
+        if GIVE_UP.load(Relaxed) || failed && t.elapsed() > Duration::from_secs(5) {
             return Err(format!("still installed (exit code {code})"));
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(500));
     }
     let others: Vec<&Program> = now.iter().filter(|x| x.key != p.key).collect();
-    Ok(Gone { restart: code == 3010, left: leftovers(p, &others) })
+    Ok(Gone { restart: matches!(code, 1641 | 3010), left: leftovers(p, &others) })
 }
 
 fn safe_name(s: &str) -> bool {
@@ -244,14 +276,20 @@ foreach($id in {}){{
 
 // ---- process priority
 
-pub const PRIORITIES: [(&str, PROCESS_CREATION_FLAGS); 6] = [
-    ("optimizer.audit.proc.optRt", REALTIME_PRIORITY_CLASS),
-    ("optimizer.audit.proc.optHigh", HIGH_PRIORITY_CLASS),
-    ("optimizer.audit.proc.optAbove", ABOVE_NORMAL_PRIORITY_CLASS),
-    ("optimizer.audit.proc.optNormal", NORMAL_PRIORITY_CLASS),
-    ("optimizer.audit.proc.optBelow", BELOW_NORMAL_PRIORITY_CLASS),
-    ("optimizer.audit.proc.optIdle", IDLE_PRIORITY_CLASS),
+pub const PRIORITIES: [([&str; 2], PROCESS_CREATION_FLAGS); 6] = [
+    (tx("Só com o PC parado", "Only when idle"), IDLE_PRIORITY_CLASS),
+    (tx("Abaixo do normal", "Below normal"), BELOW_NORMAL_PRIORITY_CLASS),
+    (tx("Normal", "Normal"), NORMAL_PRIORITY_CLASS),
+    (tx("Acima do normal", "Above normal"), ABOVE_NORMAL_PRIORITY_CLASS),
+    (tx("Alta", "High"), HIGH_PRIORITY_CLASS),
+    (tx("Tempo real", "Real time"), REALTIME_PRIORITY_CLASS),
 ];
+
+/// The one a process has now. None: it closed, or Windows does not say.
+pub fn priority(pid: u32) -> Option<PROCESS_CREATION_FLAGS> {
+    let h = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    Some(PROCESS_CREATION_FLAGS(unsafe { GetPriorityClass(h.0) })).filter(|p| p.0 != 0)
+}
 
 /// Changes the priority of a running process and reads it back; returns the one it had. Windows forgets it when the process closes.
 pub fn set_priority(pid: u32, name: &str, to: PROCESS_CREATION_FLAGS) -> Result<PROCESS_CREATION_FLAGS, String> {
@@ -341,12 +379,20 @@ mod tests {
         let p = |s: &str| parse_command(s).unwrap();
         assert_eq!(p(r#""C:\A B\un.exe" /S"#), (r"C:\A B\un.exe".into(), "/S".into()));
         assert_eq!(p(r"C:\Program Files\x\unins000.exe /SILENT /a"), (r"C:\Program Files\x\unins000.exe".into(), "/SILENT /a".into()));
-        assert_eq!(p("MsiExec.exe /X{1-2}"), ("MsiExec.exe".into(), "/X{1-2}".into()));
-        assert_eq!(p("MsiExec.exe /I{1-2}"), ("MsiExec.exe".into(), "/X{1-2}".into()));
+        // never by name: a folder of the person could hold another one
+        let windows = |exe: &str| win::system32(exe).display().to_string();
+        assert_eq!(p("MsiExec.exe /X{1-2}"), (windows("msiexec.exe"), "/X{1-2}".into()));
+        assert_eq!(p("MsiExec.exe /I{1-2}"), (windows("msiexec.exe"), "/X{1-2}".into()));
+        assert_eq!(p(r"RunDll32 C:\x.dll,Go").0, windows("rundll32.exe"));
         assert_eq!(p(r"C:\x.exe.d\un.exe"), (r"C:\x.exe.d\un.exe".into(), String::new()));
-        assert_eq!(p(r"C:\a b\r.bat /q"), ("cmd.exe".into(), r#"/d /c ""C:\a b\r.bat" /q""#.into()));
+        assert_eq!(packed("{23170F69-40C1-2702-2401-000001000000}").as_deref(), Some("96F071321C0420724210000010000000"));
+        assert_eq!(packed("Discord"), None);
+        assert_eq!(p(r"C:\a b\r.bat /q"), (windows("cmd.exe"), r#"/d /c ""C:\a b\r.bat" /q""#.into()));
         assert!(parse_command("").is_none() && parse_command(r#""C:\x"#).is_none() && parse_command(r"C:\x y").is_none());
         assert_eq!(p("winget uninstall --id A.B"), ("winget".into(), "uninstall --id A.B".into()));
+        let whole = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\x";
+        assert!(is_theirs(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\x", r"C:\Users\A\x.exe") && is_theirs(whole, "winget"));
+        assert!(!is_theirs(whole, r"C:\Program Files\x\unins000.exe") && !is_theirs(whole, &windows("msiexec.exe")));
     }
 
     #[test]
@@ -386,6 +432,7 @@ mod tests {
     #[test]
     fn priority_of_our_own_child() {
         let mut c = proc::hidden("cmd").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let _ = set_priority(c.id(), "cmd.exe", NORMAL_PRIORITY_CLASS); // a test run at low priority gives its own to the child
         let was = set_priority(c.id(), "cmd.exe", BELOW_NORMAL_PRIORITY_CLASS);
         let back = set_priority(c.id(), "cmd.exe", NORMAL_PRIORITY_CLASS);
         let wrong = set_priority(c.id(), "other.exe", IDLE_PRIORITY_CLASS);

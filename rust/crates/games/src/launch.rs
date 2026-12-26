@@ -1,12 +1,15 @@
-//! Opens a game, counts its time, applies the profile while it runs and undoes it when it closes. What was changed is
-//! written to disk before changing, so an interrupted session is undone the next time DarkHub opens.
-use crate::fsx::{self, Handle, Res, fail};
-use crate::library::{self, Game, Profile};
+//! Opens a game, by its program or through its store, counts its time, applies the profile while it runs and undoes it
+//! when it closes. What was changed is written to disk before changing, so an interrupted session is undone the next time
+//! DarkHub opens. The time is noted in a small file while the game is open; the library is only written when it closes.
+use crate::fsx::{self, Fail, Handle, Res, fail};
+use crate::library::{self, Game, Profile, Session};
+use crate::optiscaler::{self, Choice, Gpu};
+use crate::{covers, discover, saves, steam};
 use dh_core::settings;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
 use windows::Win32::System::Power::*;
@@ -141,6 +144,12 @@ fn undo(u: &Undo) -> Res<()> {
 fn record() -> PathBuf {
     settings::data_dir().join("launch-undo.json")
 }
+/// What is to be undone, after what an earlier game could not undo yet.
+fn write_down(file: &Path, new: impl Iterator<Item = Undo>) -> Res<()> {
+    let mut all: Vec<Undo> = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.extend(new);
+    Ok(settings::write_atomic(file, &serde_json::to_vec(&all).map_err(|e| e.to_string())?)?)
+}
 /// Undoes everything in the record; what fails stays there for the next time.
 pub fn revert(file: &Path, undo: impl Fn(&Undo) -> Res<()>) -> Vec<fsx::Fail> {
     let Some(list) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Vec<Undo>>(&b).ok()) else { return vec![] };
@@ -158,10 +167,27 @@ pub fn revert(file: &Path, undo: impl Fn(&Undo) -> Res<()>) -> Vec<fsx::Fail> {
     }
     errors
 }
-/// Changes left by a session that did not end normally.
-pub fn revert_leftovers() {
+/// What a session that did not end normally left: the changes to Windows and the time that was not counted yet.
+pub fn leftovers() {
     if now().is_none() {
         revert(&record(), undo);
+        count(&session_file(), |s| library::change(|l| { l.count(s); Ok(()) }));
+    }
+}
+
+fn session_file() -> PathBuf {
+    settings::data_dir().join("session.json")
+}
+/// Best effort: without it a crash costs the time since the game opened.
+fn note(s: &Session) {
+    let _ = settings::write_atomic(&session_file(), &serde_json::to_vec(s).unwrap_or_default());
+}
+/// Adds the session in the file to the library. The file goes away only when that worked.
+fn count(file: &Path, add: impl FnOnce(&Session) -> Res<()>) {
+    let Ok(b) = std::fs::read(file) else { return };
+    // an unreadable one has nothing to count
+    if serde_json::from_slice::<Session>(&b).map_or(true, |s| add(&s).is_ok()) {
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -191,121 +217,246 @@ pub fn split_args(s: &str) -> Vec<String> {
 
 #[derive(Clone)]
 pub struct Playing {
+    /// In the library.
+    pub id: String,
     pub name: String,
+    /// Where its programs are: the overlay measures only those.
+    pub dir: PathBuf,
+    /// When it opened, or was asked for.
     pub since: Instant,
+    /// The store was asked to open it and it did not appear yet.
+    pub waiting: bool,
 }
 static PLAYING: Mutex<Option<Playing>> = Mutex::new(None);
-pub fn now() -> Option<Playing> {
-    PLAYING.lock().unwrap_or_else(|e| e.into_inner()).clone()
+fn playing() -> MutexGuard<'static, Option<Playing>> {
+    PLAYING.lock().unwrap_or_else(|e| e.into_inner())
 }
-fn set_playing(p: Option<Playing>) {
-    *PLAYING.lock().unwrap_or_else(|e| e.into_inner()) = p;
+pub fn now() -> Option<Playing> {
+    playing().clone()
 }
 
-static LEAVE: AtomicBool = AtomicBool::new(false);
-/// Stops following the open game: its time so far counts and the profile is undone. The game stays open.
-pub fn leave() {
-    LEAVE.store(true, Relaxed);
+static LEAVE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+fn leaving() -> MutexGuard<'static, bool> {
+    LEAVE.0.lock().unwrap_or_else(|e| e.into_inner())
 }
-/// The last game was left open by `leave`.
-pub fn left() -> bool {
-    LEAVE.load(Relaxed)
+/// Stops following the open game, or waiting for it: its time so far counts and the profile is undone. The game stays open.
+pub fn leave() {
+    *leaving() = true;
+    LEAVE.1.notify_all();
+}
+/// DarkHub is closing: nothing long starts now.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+fn left() -> bool {
+    *leaving()
+}
+/// Between two looks at the game: over at once when the person leaves it.
+fn rest(ms: u64) {
+    drop(LEAVE.1.wait_timeout_while(leaving(), Duration::from_millis(ms), |left| !*left));
+}
+/// DarkHub closes: leaves the game and waits until Windows is as it was and the time is written.
+pub fn end() {
+    CLOSING.store(true, Relaxed);
+    leave();
+    let asked = Instant::now();
+    while now().is_some() && asked.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// How a game opens.
+#[derive(Debug, PartialEq)]
+enum Way {
+    Program,
+    Address(String),
+    /// Program of the store and what to tell it.
+    Client(PathBuf, Vec<String>),
+}
+/// `steam`, `riot`: their programs, when they are on this PC. Without them the game's own program is opened.
+fn way(g: &Game, steam: Option<PathBuf>, riot: Option<PathBuf>) -> Way {
+    let args = split_args(&g.args);
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match (g.store.as_str(), steam, riot) {
+        _ if !g.by_store || g.store_id.is_empty() => Way::Program,
+        ("Steam", Some(_), _) if args.is_empty() && number(&g.store_id) => Way::Address(format!("steam://rungameid/{}", g.store_id)),
+        // the address has no room for arguments
+        ("Steam", Some(exe), _) if number(&g.store_id) => Way::Client(exe, [vec!["-applaunch".into(), g.store_id.clone()], args].concat()),
+        ("Epic", ..) => Way::Address(format!("com.epicgames.launcher://apps/{}?action=launch&silent=true", g.store_id.split(':').map(covers::enc).collect::<Vec<_>>().join("%3A"))),
+        ("Riot", _, Some(exe)) => {
+            let (product, line) = g.store_id.split_once('.').unwrap_or((&g.store_id, "live"));
+            Way::Client(exe, vec![format!("--launch-product={product}"), format!("--launch-patchline={line}")])
+        }
+        _ => Way::Program,
+    }
 }
 
 /// Game processes: the one opened and what it opened, inside the game's folder (launch stubs close right away).
-fn alive(root: u32, dir: &Path) -> Option<u32> {
+fn alive(root: Option<u32>, dir: &Path) -> Option<u32> {
     let all = fsx::processes();
-    if all.iter().any(|p| p.0 == root) {
-        return Some(root);
+    if let Some(r) = root.filter(|r| all.iter().any(|p| p.0 == *r)) {
+        return Some(r);
     }
     all.iter().find(|p| fsx::process_path(p.0).is_some_and(|x| fsx::inside(&x, dir))).map(|p| p.0)
 }
 
-/// Opens the game and stays until it closes. `opened` runs once it is open, with what of the profile did not work.
-/// Runs in its own thread.
-pub fn play(g: &Game, opened: impl FnOnce(Vec<fsx::Fail>)) -> Res<Duration> {
-    let exe = Path::new(&g.exe_path);
-    if !exe.is_file() {
-        return Err(fail("O executável não existe mais:", "The program no longer exists:").with(&g.exe_path));
+/// The place of the open game, which only one has. Free again when this goes.
+pub struct Place(());
+impl Drop for Place {
+    fn drop(&mut self) {
+        *playing() = None;
     }
-    {
-        let mut p = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = &*p {
-            return Err(fail("Já há um jogo aberto pela biblioteca:", "A game opened from the library is still running:").with(&p.name));
-        }
-        LEAVE.store(false, Relaxed);
-        *p = Some(Playing { name: g.name.clone(), since: Instant::now() });
+}
+/// Takes the place for a game: on the screen it opens from now on, what comes before its program may take seconds.
+pub fn claim(g: &Game) -> Res<Place> {
+    let mut p = playing();
+    if let Some(p) = &*p {
+        return Err(fail("Já há um jogo aberto pela biblioteca:", "A game opened from the library is still running:").with(&p.name));
     }
-    let r = session(g, exe, opened);
-    set_playing(None);
-    r
+    *leaving() = false;
+    *p = Some(Playing { id: g.id.clone(), name: g.name.clone(), dir: g.root(), since: Instant::now(), waiting: true });
+    Ok(Place(()))
 }
 
-fn session(g: &Game, exe: &Path, opened: impl FnOnce(Vec<fsx::Fail>)) -> Res<Duration> {
+/// Opens the game and stays until it closes; answers with the time played, none when it never appeared. `opened` runs once
+/// it was opened, with what of the profile did not work. Runs in its own thread.
+fn play(g: &Game, _place: Place, opened: impl FnOnce(Vec<Fail>)) -> Res<Duration> {
+    if left() {
+        return Ok(Duration::ZERO); // while OptiScaler was brought to it
+    }
+    let exe = Path::new(&g.exe_path);
+    let way = way(g, steam::exe(), discover::riot_client(Path::new(&g.install_dir)));
+    if way == Way::Program && !exe.is_file() {
+        return Err(fail("O programa do jogo não está mais aqui:", "The game's program is not here any more:").with(&g.exe_path));
+    }
+    if let Some(p) = &mut *playing() {
+        p.dir = folder(g, exe);
+    }
+    session(g, exe, way, opened)
+}
+
+fn session(g: &Game, exe: &Path, way: Way, opened: impl FnOnce(Vec<Fail>)) -> Res<Duration> {
     revert(&record(), undo);
     let mut failed = vec![];
     let steps = g.profile().map(|p| plan(p, &g.exe_path)).unwrap_or_default();
     if !steps.is_empty() {
-        settings::write_atomic(&record(), &serde_json::to_vec(&steps.iter().map(|s| &s.0).collect::<Vec<_>>()).map_err(|e| e.to_string())?)?;
+        write_down(&record(), steps.iter().map(|s| s.0.clone()))?;
         failed.extend(steps.iter().filter_map(|s| apply(s).err()));
     }
-    let r = run(g, exe, failed, opened);
+    let r = run(g, exe, way, failed, opened);
     if !steps.is_empty() {
         revert(&record(), undo);
     }
     r
 }
 
-fn run(g: &Game, exe: &Path, mut failed: Vec<fsx::Fail>, opened: impl FnOnce(Vec<fsx::Fail>)) -> Res<Duration> {
-    let dir = Some(g.dir()).filter(|d| d.is_dir()).unwrap_or_else(|| exe.parent().map(PathBuf::from).unwrap_or_default());
-    let mut child = match std::process::Command::new(exe).args(split_args(&g.args)).current_dir(&dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-        Ok(c) => c,
-        Err(e) if e.raw_os_error() == Some(740) => return Err(fail("Este jogo pede administrador. Reabra o DarkHub como administrador ou abra o jogo pelo launcher.", "This game asks for administrator. Reopen DarkHub as administrator or open the game from its launcher.")),
-        Err(e) => return Err(e.into()),
+/// Where its programs run from: all that the store installed, or the folder of the program.
+fn folder(g: &Game, exe: &Path) -> PathBuf {
+    [g.root(), g.dir()].into_iter().find(|d| d.is_dir()).unwrap_or_else(|| exe.parent().map(PathBuf::from).unwrap_or_default())
+}
+
+fn run(g: &Game, exe: &Path, way: Way, mut failed: Vec<Fail>, opened: impl FnOnce(Vec<Fail>)) -> Res<Duration> {
+    let dir = folder(g, exe);
+    let asked = way != Way::Program;
+    let child = match way {
+        Way::Program => {
+            let from = Some(g.dir()).filter(|d| d.is_dir()).unwrap_or_else(|| exe.parent().map(PathBuf::from).unwrap_or_default());
+            // none when the game asks for administrator: Windows asks the person, and it is found by its folder below
+            dh_core::user::launch(std::process::Command::new(exe).args(split_args(&g.args)).current_dir(from))?
+        }
+        Way::Client(p, args) => {
+            dh_core::user::launch(std::process::Command::new(p).args(args))?;
+            None
+        }
+        Way::Address(a) => {
+            if !dh_core::sys::open_and_wait(&a) {
+                return Err(fail("O Windows não abriu a loja deste jogo:", "Windows did not open the store of this game:").with(&g.store));
+            }
+            None
+        }
     };
-    let pid = child.id();
-    let since = Instant::now();
-    let high = g.profile().is_some_and(|p| p.process_priority_high);
-    if high {
+    let pid = child.as_ref().map(|c| c.id);
+    // an anti-cheat may take a changed priority for tampering
+    let high = g.profile().is_some_and(|p| p.process_priority_high) && fsx::anticheat_near(&dir).is_none();
+    if let Some(pid) = pid.filter(|_| high) {
         failed.extend(raise(pid).err());
     }
-    let started = fsx::now_ms();
-    // the game is already open: not writing this is no reason to undo its profile
-    failed.extend(library::change(|l| {
-        if let Some(x) = l.games.iter_mut().find(|x| x.id == g.id) {
-            x.play_count += 1;
-            x.last_played_at = started;
-        }
-        Ok(())
-    }).err());
     opened(failed);
-    while !left() && matches!(child.try_wait(), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    // stubs and launchers close early and leave the real game running in the same folder
-    let (mut at, mut quiet, mut last) = (pid, 0, Instant::now());
-    let mut most = patience(since.elapsed());
-    while quiet < most && !left() {
-        std::thread::sleep(Duration::from_secs(2));
-        match alive(pid, &dir) {
-            Some(p) => {
-                (quiet, last, most) = (0, Instant::now(), patience(Duration::MAX));
-                if p != at && high {
-                    let _ = raise(p); // the first process already told whether this works
-                }
-                at = p;
+    // Steam knows better than the list of processes: also while the launcher of the game, which may live elsewhere, is open
+    let told = || asked && g.store == "Steam" && steam::running(&g.store_id);
+    if asked {
+        while !told() && alive(None, &dir).is_none() {
+            if left() {
+                return Ok(Duration::ZERO);
             }
-            None => quiet += 1,
+            rest(1000);
         }
+    }
+    let since = Instant::now();
+    if let Some(p) = &mut *playing() {
+        (p.since, p.waiting) = (since, false);
+    }
+    let mut s = Session { game: g.id.clone(), start: fsx::now_ms(), seconds: 0 };
+    note(&s);
+    // stubs and launchers close early and leave the real game running in the same folder
+    let (mut at, mut quiet, mut last, mut most, mut noted) = (pid, 0, since, patience(Duration::ZERO), since);
+    while quiet < most && !left() {
+        let own = child.as_ref().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        let there = own || told() && (at.is_some() || !high);
+        match if there { at } else { alive(pid, &dir).or(told().then_some(0)) } {
+            None if !there => quiet += 1,
+            p => {
+                (quiet, last) = (0, Instant::now());
+                most = patience(if own { since.elapsed() } else { Duration::MAX });
+                if let Some(p) = p.filter(|p| *p > 0 && at != Some(*p)) {
+                    if high {
+                        let _ = raise(p); // the first process already told whether this works
+                    }
+                    at = Some(p);
+                }
+            }
+        }
+        if noted.elapsed() >= Duration::from_secs(60) {
+            noted = Instant::now();
+            s.seconds = (last - since).as_secs();
+            note(&s);
+        }
+        rest(if own { 500 } else { 2000 });
     }
     let played = last - since;
-    library::change(|l| {
-        if let Some(x) = l.games.iter_mut().find(|x| x.id == g.id) {
-            x.playtime_seconds += played.as_secs();
-        }
-        Ok(())
-    })?;
+    s.seconds = played.as_secs();
+    note(&s);
+    if library::change(|l| { l.count(&s); Ok(()) }).is_ok() {
+        let _ = std::fs::remove_file(session_file()); // otherwise the next start adds it
+    }
     Ok(played)
+}
+
+/// How a session went, for the page that shows it.
+pub enum Event {
+    /// The game was opened; what of its preparation did not work.
+    Opened(String, Vec<Fail>),
+    /// Name, time played (none: it never appeared), and the automatic backup of its save.
+    Closed(String, Res<Duration>, Res<Option<saves::Done>>),
+}
+/// Everything around a game that was asked to open: what DarkHub adds to it, its session and the backup of its save.
+/// Returns when it closed: run in a thread.
+pub fn follow(g: Game, place: Place, gpu: Gpu, tell: impl Fn(Event)) {
+    let _busy = dh_core::proc::Busy::new("o acompanhamento do jogo aberto (horas, perfil e backup do save)", "following the open game (playtime, profile and save backup)");
+    let mut early = vec![];
+    if g.optiscaler.enabled && g.optiscaler.apply_on_launch {
+        let dir = Some(PathBuf::from(g.optiscaler.target_dir.trim())).filter(|d| d.is_dir()); // it may be of before the game was moved
+        let exe = Path::new(&g.exe_path);
+        let r = match fsx::anticheat_near(dir.as_deref().or(exe.parent()).unwrap_or(exe)) {
+            Some(a) => Err(fail("Este jogo tem anti-cheat, então o OptiScaler não é instalado sozinho:", "This game has an anti-cheat, so OptiScaler is not installed on its own:").with(a)),
+            None => optiscaler::apply(exe, dir.as_deref(), &Choice::from(&g.optiscaler), gpu, true, false).map(|_| ()),
+        };
+        early.extend(r.err());
+    }
+    let r = play(&g, place, |failed| {
+        early.extend(failed);
+        tell(Event::Opened(g.name.clone(), early));
+    });
+    let s = if matches!(&r, Ok(d) if !d.is_zero()) && !CLOSING.load(Relaxed) { saves::after_game(&g.name, Path::new(&g.exe_path)) } else { Ok(None) };
+    tell(Event::Closed(g.name, r, s));
 }
 
 /// Checks, 2 s apart, without any game process before the session is over. A program that closed right away only asked its
@@ -345,7 +496,11 @@ mod tests {
         std::fs::write(&f, serde_json::to_vec(&l).unwrap()).unwrap();
         assert_eq!(revert(&f, |u| if matches!(u, Undo::Plan(_)) { Err(fail("a", "b")) } else { Ok(()) }).len(), 1);
         assert_eq!(serde_json::from_slice::<Vec<Undo>>(&std::fs::read(&f).unwrap()).unwrap(), [Undo::Plan(5)]);
-        assert!(revert(&f, |_| Ok(())).is_empty() && !f.exists());
+        // the next game adds its own, and the old one is undone last
+        write_down(&f, [Undo::Plan(7)].into_iter()).unwrap();
+        let order = std::cell::RefCell::new(vec![]);
+        assert!(revert(&f, |u| { order.borrow_mut().push(u.clone()); Ok(()) }).is_empty() && !f.exists());
+        assert_eq!(*order.borrow(), [Undo::Plan(7), Undo::Plan(5)]);
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
@@ -363,6 +518,59 @@ mod tests {
     fn a_stub_gets_time_for_its_launcher() {
         assert!(patience(Duration::from_secs(2)) * 2 >= 60);
         assert_eq!(patience(Duration::from_secs(3600)), 3);
+    }
+    #[test]
+    fn a_game_that_was_left_is_not_waited_for() {
+        let _one = crate::testing::ONE_GAME.lock().unwrap_or_else(|e| e.into_inner());
+        let g = Game::from_exe("G", Path::new(r"C:\none\g.exe"));
+        let place = claim(&g).unwrap();
+        assert!(!left() && claim(&g).is_err());
+        let t = Instant::now();
+        let other = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            leave();
+        });
+        rest(20_000);
+        assert!(left() && t.elapsed() < Duration::from_secs(10));
+        // it was not opened yet: it does not open, and its place is free
+        assert!(play(&g, place, |_| panic!("opened")).unwrap().is_zero() && now().is_none());
+        other.join().unwrap();
+        end();
+        drop(claim(&g).unwrap());
+        assert!(!left() && now().is_none());
+    }
+    #[test]
+    fn each_store_opens_its_games() {
+        let g = |store: &str, id: &str, args: &str| Game { store: store.into(), store_id: id.into(), by_store: true, args: args.into(), ..Game::from_exe("G", Path::new(r"C:\g.exe")) };
+        let to = |g: &Game| way(g, Some(r"C:\Steam\steam.exe".into()), Some(r"C:\Riot\RiotClientServices.exe".into()));
+        assert_eq!(to(&g("Steam", "620", " ")), Way::Address("steam://rungameid/620".into()));
+        assert_eq!(to(&g("Steam", "620", r#"-w "a b""#)), Way::Client(r"C:\Steam\steam.exe".into(), ["-applaunch", "620", "-w", "a b"].map(String::from).to_vec()));
+        assert_eq!(to(&g("Epic", "ns:item:App Name", "")), Way::Address("com.epicgames.launcher://apps/ns%3Aitem%3AApp%20Name?action=launch&silent=true".into()));
+        assert_eq!(to(&g("Riot", "valorant.live", "")), Way::Client(r"C:\Riot\RiotClientServices.exe".into(), ["--launch-product=valorant", "--launch-patchline=live"].map(String::from).to_vec()));
+        // as they always opened: games of before, GOG and Xbox, a strange id, and a store that is not here any more
+        for x in [Game { by_store: false, ..g("Steam", "620", "") }, g("GOG", "1", ""), g("", "", ""), g("Steam", "620&x", "")] {
+            assert_eq!(to(&x), Way::Program);
+        }
+        assert_eq!([way(&g("Steam", "620", ""), None, None), way(&g("Riot", "valorant.live", ""), None, None)], [Way::Program, Way::Program]);
+    }
+    #[test]
+    fn the_time_of_a_session_that_was_cut() {
+        let d = temp("session");
+        let f = d.join("session.json");
+        let s = Session { game: "g1".into(), start: 5, seconds: 60 };
+        let write = || std::fs::write(&f, serde_json::to_vec(&s).unwrap()).unwrap();
+        write();
+        count(&f, |_| Err(fail("a", "b")));
+        assert!(f.is_file(), "the library could not be written: tried again at the next start");
+        let mut got = None;
+        count(&f, |s| { got = Some(s.clone()); Ok(()) });
+        assert!(got.as_ref() == Some(&s) && !f.exists());
+        // cut in the middle of writing
+        std::fs::write(&f, b"{\"game\":").unwrap();
+        count(&f, |_| panic!("nothing to count"));
+        assert!(!f.exists());
+        count(&f, |_| panic!("no file"));
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn a_plan_only_reads() {
@@ -393,10 +601,11 @@ mod tests {
         let before = look();
         let (g2, failed) = (g.clone(), std::sync::Arc::new(Mutex::new(None)));
         let f2 = failed.clone();
-        let h = std::thread::spawn(move || play(&g2, |f| *f2.lock().unwrap() = Some(f)));
+        let place = claim(&g).unwrap();
+        let h = std::thread::spawn(move || play(&g2, place, |f| *f2.lock().unwrap() = Some(f)));
         std::thread::sleep(Duration::from_secs(3));
         let during = look();
-        assert!(now().is_some() && play(&g, |_| {}).is_err(), "a second game must be refused");
+        assert!(now().is_some_and(|p| !p.waiting) && claim(&g).is_err(), "a second game must be refused");
         let took = h.join().unwrap().unwrap();
         let after = look();
         println!("before {before:#?}\nduring {during:#?}\nplayed {took:?}\nfailed {:?}", failed.lock().unwrap().as_ref().map(Vec::len));

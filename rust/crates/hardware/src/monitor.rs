@@ -1,57 +1,93 @@
-//! Live sensors, parts and processes of this PC.
+//! The parts of this PC at work: how hot, how fast, how full. Also its processes, the alerts and the recording.
 use crate::facts::{self, Facts};
-use crate::installer;
 use crate::stress::{self, End, Test};
 use crate::watch::{self, Alerts};
-use dh_core::Cx;
-use dh_core::i18n::I18n;
-use dh_core::history::{Bucket, History, Metric, stats};
-use dh_core::sensors::{Sensors, Snapshot};
-use dh_core::theme::{self, P};
-use dh_core::ui;
-use eframe::egui::{self, Color32, Mesh, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use crate::{disk_map, installer};
+use dh_core::chart::{self, Line, Look};
+use dh_core::history::{Bucket, Metric, stats};
+use dh_core::i18n::{I18n, Lang};
+use dh_core::sensors::{Drive, Gpu, Heat, Of, Sensors, Snapshot, State, short_name};
+use dh_core::theme::{self, P, part};
+use dh_core::ui::{self, Ask, Job};
+use dh_core::{Background, Cx, motion, nav, sys};
+use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Response, RichText, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 enum Tab {
     #[default]
     Overview,
+    Temps,
     Cpu,
     Gpu,
     Ram,
     Storage,
     Network,
-    Temps,
+    Procs,
     History,
     Latency,
-    Procs,
     Sensors,
     System,
 }
+impl Tab {
+    /// What belongs together: how the PC is, its parts, what makes it work now and before, and the fine print.
+    const MENU: [&[Tab]; 4] = [&[Tab::Overview, Tab::Temps], &[Tab::Cpu, Tab::Gpu, Tab::Ram, Tab::Storage, Tab::Network], &[Tab::Procs, Tab::Latency, Tab::History], &[Tab::Sensors, Tab::System]];
+    fn about(self, t: &I18n) -> (&'static str, &'static str) {
+        match self {
+            Tab::Overview => ("Activity", t.tx("Visão geral", "Overview")),
+            Tab::Temps => ("Thermometer", t.tx("Temperaturas", "Temperatures")),
+            Tab::Cpu => ("Cpu", t.tx("Processador", "Processor")),
+            Tab::Gpu => ("Gpu", t.tx("Vídeo", "Graphics")),
+            Tab::Ram => ("MemoryStick", t.tx("Memória", "Memory")),
+            Tab::Storage => ("HardDrive", t.tx("Discos", "Drives")),
+            Tab::Network => ("Network", t.tx("Rede", "Network")),
+            Tab::Procs => ("AppWindow", t.tx("Processos", "Processes")),
+            Tab::History => ("Bell", t.tx("Histórico", "History")),
+            Tab::Latency => ("Clock", t.tx("Latência", "Latency")),
+            Tab::Sensors => ("List", t.tx("Sensores", "Sensors")),
+            Tab::System => ("Board", t.tx("Placa-mãe", "Motherboard")),
+        }
+    }
+}
+
+/// What the history shows: its last moment, the choice of the person, how many seconds that really is, and the lines.
+type Past = (f64, u32, f64, Vec<(Metric, Vec<Option<Bucket>>)>);
 
 #[derive(Default)]
 pub struct Page {
     tab: Tab,
-    minutes: u32,
+    facts: Option<Facts>,
+    facts_job: Job<Facts>,
+    live_job: Job<(Vec<facts::Card>, Vec<facts::Screen>, Vec<facts::Adapter>)>,
+    live_at: Option<Instant>,
+    copied: Option<Instant>,
+    /// Another page to open, and its part.
+    go: Option<(&'static str, String)>,
+    // processes
     filter: String,
     by_mem: bool,
+    /// The order on screen, by number of process. It holds still while the pointer is over the list.
+    order: Vec<u32>,
+    over: bool,
+    /// The one whose button has the keyboard.
+    focus: Option<u32>,
+    ending: Option<(u32, String)>,
+    end_job: Job<(String, Result<(), String>)>,
+    ended: Option<(String, Result<(), String>)>,
+    // history
+    minutes: u32,
+    past: Option<Past>,
+    saving: Ask<std::path::PathBuf>,
+    // the rest
+    /// The parts of "all sensors" that a click opened or closed.
+    open: HashMap<usize, bool>,
     find: String,
     find_driver: String,
-    facts: Option<Facts>,
-    facts_job: ui::Job<Facts>,
-    live_job: ui::Job<(Vec<facts::Card>, Vec<facts::Screen>, Vec<facts::Adapter>)>,
-    live_at: Option<std::time::Instant>,
-    smart: Option<Result<Vec<serde_json::Value>, String>>,
-    smart_job: ui::Job<Result<Vec<serde_json::Value>, String>>,
-    copied: Option<std::time::Instant>,
-    saving: ui::Job<Option<std::path::PathBuf>>,
-    /// The save dialog opens after the sensor lock is released.
-    save: bool,
-    ending: Option<(u32, String)>,
-    end_job: ui::Job<(String, Result<(), String>)>,
-    ended: Option<(String, Result<(), String>)>,
+    virtuals: bool,
     stress_minutes: u64,
     install_ask: bool,
-    install: ui::Job<Result<bool, String>>,
+    install: Job<Result<bool, String>>,
     installed: Option<Result<bool, String>>,
     failed: Option<String>,
 }
@@ -59,147 +95,274 @@ pub struct Page {
 fn opt(t: &I18n, v: Option<f32>, digits: usize, unit: &str) -> String {
     v.map_or("--".into(), |v| format!("{}{}{unit}", t.num(f64::from(v), digits), if unit == "%" { "" } else { " " }))
 }
-
-fn format_metric(t: &I18n, m: Metric, v: Option<f32>) -> String {
-    match (m.unit(), v) {
-        (_, None) => "--".into(),
-        ("B/s", Some(v)) => format!("{}/s", t.bytes(f64::from(v))),
-        ("MHz", v) => opt(t, v, 0, "MHz"),
-        (u, v) => opt(t, v, 1, u),
-    }
+fn ghz(t: &I18n, v: Option<f32>) -> String {
+    opt(t, v.map(|v| v / 1000.0), 2, "GHz")
 }
-
-/// Line with the min/max of each point as a lighter band. The scale starts at zero, so heights compare.
-fn chart(ui: &mut Ui, s: &[Option<Bucket>], top: f32, height: f32) {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let p = ui.painter_at(r.expand(1.0));
-    for f in [0.0, 0.5, 1.0] {
-        let y = r.bottom() - r.height() * f;
-        p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, P.line.gamma_multiply(0.7)));
-    }
-    let n = s.len().max(2);
-    let x = |i: usize| r.left() + r.width() * i as f32 / (n - 1) as f32;
-    let y = |v: f32| r.bottom() - r.height() * (v / top.max(0.001)).clamp(0.0, 1.0);
-    let mut i = 0;
-    while i < s.len() {
-        let Some(_) = s[i] else {
-            i += 1;
-            continue;
-        };
-        let end = (i..s.len()).find(|j| s[*j].is_none()).unwrap_or(s.len());
-        let run: Vec<Bucket> = s[i..end].iter().flatten().copied().collect();
-        let mut m = Mesh::default();
-        for (k, b) in run.iter().enumerate() {
-            m.colored_vertex(pos2(x(i + k), y(b.max)), P.corona.gamma_multiply(0.18));
-            m.colored_vertex(pos2(x(i + k), y(b.min)), P.corona.gamma_multiply(0.18));
-            if k > 0 {
-                let v = (k * 2) as u32;
-                m.add_triangle(v - 2, v - 1, v);
-                m.add_triangle(v - 1, v, v + 1);
-            }
-        }
-        p.add(Shape::mesh(m));
-        let pts: Vec<_> = run.iter().enumerate().map(|(k, b)| pos2(x(i + k), y(b.avg))).collect();
-        if pts.len() == 1 { p.circle_filled(pts[0], 1.5, P.corona); } else { p.add(Shape::line(pts, Stroke::new(1.6, P.corona))); }
-        i = end;
-    }
-    if let Some(pos) = resp.hover_pos() {
-        let i = (((pos.x - r.left()) / r.width() * (n - 1) as f32).round() as usize).min(s.len().saturating_sub(1));
-        if let Some(b) = s.get(i).copied().flatten() {
-            p.line_segment([pos2(x(i), r.top()), pos2(x(i), r.bottom())], Stroke::new(1.0, P.faint));
-            p.circle_filled(pos2(x(i), y(b.avg)), 3.5, P.corona);
-            resp.on_hover_text_at_pointer(RichText::new(format!("{:.1}  ({:.1} - {:.1})", b.avg, b.min, b.max)).font(theme::mono(12.0)));
-        }
-    }
+fn rate(t: &I18n, v: Option<f64>) -> String {
+    v.map_or("--".into(), |v| format!("{}/s", t.bytes(v)))
 }
-
-/// Percentages use 0-100; the rest, a little above the highest reading.
-fn scale(m: Metric, s: &[Option<Bucket>]) -> f32 {
+fn say(t: &I18n, m: Metric, v: Option<f32>) -> String {
     match m.unit() {
-        "%" if m != Metric::Kernel => 100.0,
-        "°C" => 100.0,
-        _ => stats(s).map_or(1.0, |b| (b.max * 1.15).max(if m == Metric::Kernel { 5.0 } else { 1.0 })),
+        "B/s" => rate(t, v.map(f64::from)),
+        _ if m == Metric::CpuClock => ghz(t, v),
+        "%" => opt(t, v, if m == Metric::Kernel { 2 } else { 0 }, "%"),
+        u => opt(t, v, 0, u),
+    }
+}
+/// The least the scale shows: without it a quiet line would look like a storm. `None`: 0 to 100%.
+fn least(m: Metric) -> Option<f32> {
+    match m.unit() {
+        "%" if m != Metric::Kernel => None,
+        "%" => Some(5.0),
+        "°C" => Some(100.0),
+        "MHz" => Some(1000.0),
+        "W" => Some(50.0),
+        _ => Some(100_000.0),
+    }
+}
+/// The icon and the colour of the part that a reading belongs to.
+fn look(m: Metric) -> (&'static str, Color32) {
+    match m {
+        Metric::CpuLoad => ("Cpu", part::cpu()),
+        Metric::GpuLoad => ("Gpu", part::gpu()),
+        Metric::RamUsed => ("MemoryStick", part::ram()),
+        Metric::DiskActivity => ("HardDrive", part::disk()),
+        Metric::DiskTemp => ("Thermometer", part::disk()),
+        Metric::CpuTemp => ("Thermometer", part::cpu()),
+        Metric::GpuTemp | Metric::GpuHotspot => ("Thermometer", part::gpu()),
+        Metric::CpuClock => ("Gauge", part::cpu()),
+        Metric::GpuClock => ("Gauge", part::gpu()),
+        Metric::CpuPower => ("Zap", part::cpu()),
+        Metric::GpuPower => ("Zap", part::gpu()),
+        Metric::Kernel => ("Clock", part::cpu()),
+        Metric::NetDown => ("Download", part::net()),
+        Metric::NetUp => ("Upload", part::ram()),
+    }
+}
+fn of(o: Of) -> (&'static str, Color32) {
+    match o {
+        Of::Cpu => ("Cpu", part::cpu()),
+        Of::Gpu => ("Gpu", part::gpu()),
+        Of::Drive => ("HardDrive", part::disk()),
+        Of::Memory => ("MemoryStick", part::ram()),
+        Of::Board => ("Board", P.soft),
     }
 }
 
-fn metric_card(ui: &mut Ui, t: &I18n, h: &History, m: Metric, seconds: f64, height: f32) {
-    let s = h.series(m, seconds, if seconds > 60.0 { 240 } else { 60 });
-    ui::card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t.t(m.key())).color(P.soft));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format_metric(t, m, h.last(m))).font(theme::mono(17.0)).color(P.strong)));
-        });
-        chart(ui, &s, scale(m, &s), height);
-        let b = stats(&s);
-        ui.horizontal_wrapped(|ui| {
-            for (k, v) in [(t.tx("Mín", "Min"), b.map(|b| b.min)), (t.tx("Média", "Avg"), b.map(|b| b.avg)), (t.tx("Máx", "Max"), b.map(|b| b.max))] {
-                // one piece, so a narrow card moves the pair to the next line instead of growing past its column
-                let mut j = egui::text::LayoutJob::default();
-                j.append(k, 0.0, egui::TextFormat::simple(egui::FontId::proportional(11.5), P.muted));
-                j.append(&format_metric(t, m, v), 6.0, egui::TextFormat::simple(theme::mono(11.5), P.text));
-                ui.add(egui::Label::new(j).extend());
-            }
-        });
+/// The plate of a card. `link`: a click on it opens something, and it shows its light under the pointer.
+fn board(ui: &mut Ui, tall: f32, link: Option<Color32>, say: &str) -> (Rect, Response) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), tall), if link.is_some() { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(if link.is_some() { Role::Button } else { Role::Label }, true, say));
+    if ui.is_rect_visible(r) {
+        match link {
+            Some(tint) => { ui::surface(ui, r, &resp, tint, false); }
+            None => { ui.painter().add(ui::plate(r, P.card, P.line)); }
+        }
+    }
+    (r, resp)
+}
+/// Where the chart of a card goes, under its name and its number.
+fn under_title(r: Rect) -> Rect {
+    Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 68.0), r.max - vec2(14.0, 10.0))
+}
+/// One sentence with the icon of what it is about.
+fn note(ui: &mut Ui, icon: &'static str, tint: Color32, text: &str) {
+    ui.horizontal(|ui| {
+        ui::icon(ui, icon, 15.0, tint);
+        ui.add(egui::Label::new(RichText::new(text).size(13.0).color(P.text)).wrap());
     });
 }
+/// The head of a card: what it is, with its icon.
+fn headline(ui: &mut Ui, icon: &'static str, tint: Color32, name: &str, line: &str, right: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::left_to_right(Align::Center), |ui| {
+        ui::at_right(ui, right);
+        ui::glyph(ui, icon, tint, 42.0);
+        ui.add_space(4.0);
+        ui::lines(ui, name, line);
+    });
+}
+/// The name of a reading at the top of its card.
+fn title(ui: &Ui, r: Rect, icon: &'static str, tint: Color32, name: &str) {
+    ui::icon_at(ui, icon, r.min + vec2(21.0, 20.0), 14.0, tint);
+    let g = ui::text_in(ui, name, FontId::proportional(12.0), P.muted, r.width() - 50.0, 1);
+    ui.painter().galley(r.min + vec2(36.0, 20.0 - g.size().y / 2.0), g, P.muted);
+}
+/// Lines of the last `seconds` inside a card.
+fn draw(ui: &Ui, cx: &Cx, r: Rect, over: &Response, lines: &[(Metric, Color32)], seconds: f64, limit: Option<f32>) {
+    let (t, now, m) = (cx.t, cx.sensors.now(), lines[0].0);
+    let lines: Vec<Line> = {
+        let g = cx.sensors.shared.lock().unwrap_or_else(|e| e.into_inner());
+        lines.iter().map(|(m, tint)| Line { samples: g.1.window(*m, now - 3.0 - seconds), tint: *tint }).collect()
+    };
+    chart::paint(ui, r, over, t, &Look { now, seconds, least: least(m), limit, axis: seconds > 120.0, say: &|v| say(t, m, Some(v)) }, &lines);
+}
 
-fn grid(ui: &mut Ui, n: usize, count: usize, mut cell: impl FnMut(&mut Ui, usize)) {
-    for row in 0..count.div_ceil(n) {
-        ui.columns(n, |c| {
-            for (k, ui) in c.iter_mut().enumerate() {
-                if row * n + k < count {
-                    cell(ui, row * n + k);
-                }
-            }
-        });
+/// A reading on a card: what it is, how much now and what it did lately.
+struct Plot<'a> {
+    metric: Metric,
+    name: &'a str,
+    value: String,
+    detail: String,
+    /// Too hot: a warning takes the place of the icon.
+    state: State,
+    seconds: f64,
+    limit: Option<f32>,
+    /// A click on it opens its part.
+    link: bool,
+}
+impl<'a> Plot<'a> {
+    fn new(t: &'a I18n, s: &Snapshot, metric: Metric) -> Self {
+        Self { metric, name: t.t(metric.key()), value: say(t, metric, s.row()[metric as usize]), detail: String::new(), state: State::Unknown, seconds: 60.0, limit: None, link: false }
+    }
+    /// With the limits that its temperature is judged by.
+    fn heat(mut self, t: &I18n, h: Option<&Heat>) -> Self {
+        if let Some(h) = h {
+            (self.state, self.limit) = (h.state(), Some(h.hot));
+            self.detail = t.tx("limite {n} °C", "limit {n} °C").replace("{n}", &t.num(h.hot.into(), 0));
+        }
+        self
+    }
+    fn show(self, ui: &mut Ui, cx: &Cx, tall: f32) -> Response {
+        let (icon, tint) = look(self.metric);
+        let (r, resp) = board(ui, tall, self.link.then_some(tint), &format!("{}: {}. {}", self.name, self.value, self.detail));
+        if !ui.is_rect_visible(r) {
+            return resp;
+        }
+        let alert = self.state >= State::Attention;
+        title(ui, r, if alert { "AlertTriangle" } else { icon }, if alert { self.state.color() } else { tint }, self.name);
+        let v = ui::text_in(ui, &self.value, theme::mono(19.0), if self.state == State::Failing { P.bad } else { P.strong }, r.width() - 28.0, 1);
+        let left = r.width() - 40.0 - v.size().x;
+        let base = r.top() + 32.0 + v.size().y;
+        ui.painter().galley(pos2(r.left() + 14.0, r.top() + 32.0), v, P.strong);
+        if !self.detail.is_empty() && left > 40.0 {
+            let d = ui::text_in(ui, &self.detail, FontId::proportional(11.5), P.muted, left, 1);
+            ui.painter().galley(pos2(r.right() - 14.0 - d.size().x, base - d.size().y - 1.5), d, P.muted);
+        }
+        draw(ui, cx, under_title(r), &resp, &[(self.metric, tint)], self.seconds, self.limit);
+        resp
     }
 }
 
-impl Page {
-    fn procs(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot) {
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(t.tx("Filtrar por nome ou PID", "Filter by name or PID")).desired_width(260.0).margin(8));
-            crate::name(&r, egui::Role::TextInput, t.tx("Filtrar por nome ou PID", "Filter by name or PID"));
-            ui::tabs(ui, &mut self.by_mem, &[(false, "CPU"), (true, t.tx("Memória", "Memory"))]);
-        });
-        let q = self.filter.to_lowercase();
-        let mut list: Vec<_> = s.procs.iter().filter(|p| p.pid != 0 && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.pid.to_string() == q)).collect();
-        list.sort_by(|a, b| if self.by_mem { b.mem.cmp(&a.mem) } else { b.cpu.total_cmp(&a.cpu).then(b.mem.cmp(&a.mem)) });
-        if s.procs.is_empty() {
-            ui::help(ui, t.t("monitor.hist.empty"));
-            return;
+/// What comes and what goes, in one chart.
+fn traffic(ui: &mut Ui, cx: &Cx, s: &Snapshot, tall: f32, link: bool) -> Response {
+    let t = cx.t;
+    let l = [(t.tx("Baixando", "Receiving"), s.net_down, look(Metric::NetDown).1), (t.tx("Enviando", "Sending"), s.net_up, look(Metric::NetUp).1)];
+    let (r, resp) = board(ui, tall, link.then_some(part::net()), &l.iter().map(|(n, v, _)| format!("{n} {}", rate(t, *v))).collect::<Vec<_>>().join(", "));
+    if !ui.is_rect_visible(r) {
+        return resp;
+    }
+    title(ui, r, "Network", part::net(), t.tx("Internet e rede", "Internet and network"));
+    let mut x = r.left() + 14.0;
+    for (name, v, tint) in l {
+        let v = ui::text_in(ui, &rate(t, v), theme::mono(16.0), P.strong, r.width() / 2.0 - 20.0, 1);
+        let n = ui::text_in(ui, name, FontId::proportional(11.5), P.muted, 90.0, 1);
+        let y = r.top() + 44.0;
+        ui.painter().circle_filled(pos2(x + 4.0, y), 3.5, tint);
+        ui.painter().galley(pos2(x + 14.0, y - n.size().y / 2.0), n.clone(), P.muted);
+        ui.painter().galley(pos2(x + 22.0 + n.size().x, y - v.size().y / 2.0), v, P.strong);
+        x += (r.width() / 2.0).min(230.0);
+    }
+    draw(ui, cx, under_title(r), &resp, &[(Metric::NetDown, l[0].2), (Metric::NetUp, l[1].2)], 60.0, None);
+    resp
+}
+
+/// Every thread of the processor as a column: one that is full shows here even when the average is low.
+fn columns(ui: &mut Ui, t: &I18n, s: &Snapshot, tall: f32) -> Response {
+    let n = s.cores.len();
+    let name = t.tx("Núcleos do processador", "Cores of the processor");
+    let what = format!("{} {}  ·  {n} threads", s.cores_physical.map_or("--".into(), |c| c.to_string()), t.tx("núcleos", "cores"));
+    let (r, resp) = board(ui, tall, Some(part::cpu()), &format!("{name}: {what}"));
+    if !ui.is_rect_visible(r) || n == 0 {
+        return resp;
+    }
+    title(ui, r, "Cpu", part::cpu(), name);
+    let g = ui::text_in(ui, &what, FontId::proportional(11.5), P.muted, r.width() / 2.0, 1);
+    ui.painter().galley(pos2(r.right() - 24.0 - g.size().x, r.top() + 20.0 - g.size().y / 2.0), g, P.muted);
+    let at = Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 40.0), r.max - vec2(14.0, 12.0));
+    let gap = if n > 32 { 2.0 } else { 4.0 };
+    let w = (at.width() + gap) / n as f32;
+    let over = resp.hover_pos().map(|p| ((p.x - at.left()) / w) as usize).filter(|i| *i < n);
+    for (i, v) in s.cores.iter().enumerate() {
+        let c = Rect::from_min_size(pos2(at.left() + w * i as f32, at.top()), vec2(w - gap, at.height()));
+        ui.painter().rect_filled(c, 3.0, P.line.gamma_multiply(if over == Some(i) { 1.0 } else { 0.55 }));
+        let v = ui::calm(ui, resp.id.with(("core", i)), v / 100.0).clamp(0.0, 1.0);
+        ui.painter().rect_filled(c.with_min_y(c.bottom() - (c.height() * v).max(2.0)), 3.0, part::cpu().gamma_multiply(0.45 + 0.55 * v));
+    }
+    match over {
+        Some(i) => resp.on_hover_text_at_pointer(format!("Thread {}: {}", i + 1, opt(t, Some(s.cores[i]), 0, "%"))),
+        None => resp,
+    }
+}
+
+/// A volume without room stops programs and updates. A hundred GB are room enough, whatever part of a big disk they are.
+fn room(free: u64, total: u64) -> State {
+    const GB: u64 = 1 << 30;
+    let part = free as f64 / total.max(1) as f64;
+    if total == 0 { State::Unknown } else if part < 0.05 && free < 25 * GB { State::Failing } else if part < 0.1 && free < 100 * GB { State::Attention } else { State::Healthy }
+}
+
+/// One temperature on a line: its part and which place of it, a bar where both its limits are marked, and the number.
+fn heat_line(ui: &Ui, t: &I18n, r: Rect, h: &Heat, name: &str, spot: &str, name_wide: f32) {
+    let (s, (icon, tint)) = (h.state(), of(h.of));
+    let c = if s >= State::Attention { s.color() } else { tint };
+    let y = r.center().y;
+    ui::icon_at(ui, icon, pos2(r.left() + 8.0, y), 15.0, c);
+    let n = ui::text_in(ui, name, FontId::proportional(12.5), P.text, name_wide, 1);
+    let end = r.left() + 26.0 + n.size().x;
+    ui.painter().galley(pos2(r.left() + 26.0, y - n.size().y / 2.0), n, P.text);
+    if !spot.is_empty() {
+        let g = ui::text_in(ui, spot, FontId::proportional(11.5), P.muted, r.left() + 26.0 + name_wide - end - 8.0, 1);
+        if g.size().x > 20.0 {
+            ui.painter().galley(pos2(end + 8.0, y - g.size().y / 2.0), g, P.muted);
         }
-        const SHOWN: usize = 60;
-        let mut count = format!("{} {}", list.len(), if list.len() == 1 { t.tx("processo", "process") } else { t.tx("processos", "processes") });
-        if list.len() > SHOWN {
-            count += &t.tx(", mostrando os {n} que mais usam. Filtre para achar os outros.", ", showing the {n} that use the most. Filter to find the others.").replace("{n}", &SHOWN.to_string());
+    }
+    let v = ui::text_in(ui, &opt(t, Some(h.value), 0, "°C"), theme::mono(14.0), if s == State::Failing { P.bad } else { P.strong }, 70.0, 1);
+    let bar = Rect::from_min_max(pos2(r.left() + 38.0 + name_wide, y - 3.0), pos2(r.right() - 74.0, y + 3.0));
+    ui.painter().galley(pos2(r.right() - v.size().x, y - v.size().y / 2.0), v, P.strong);
+    let x = |v: f32| bar.left() + bar.width() * (v / 110.0).clamp(0.0, 1.0);
+    ui.painter().rect_filled(bar, 3.0, P.line);
+    let v = ui::calm(ui, ui.scope_id().with(("heat", watch::heat_id(h))), h.value / 110.0) * 110.0;
+    ui.painter().rect_filled(bar.with_max_x(x(v)), 3.0, c);
+    for l in [h.warm, h.hot] {
+        ui.painter().vline(x(l), bar.top() - 3.0..=bar.bottom() + 3.0, Stroke::new(1.0, P.faint));
+    }
+}
+fn limits(t: &I18n, h: &Heat) -> String {
+    format!("{} {} °C, {} {} °C\n{}", t.tx("Quente a partir de", "Hot from"), t.num(h.warm.into(), 0), t.tx("crítico a partir de", "critical from"), t.num(h.hot.into(), 0), if h.own { t.tx("Limites informados pela própria peça.", "Limits given by the part itself.") } else { t.tx("Limites usuais para este tipo de peça.", "Usual limits for this kind of part.") })
+}
+
+/// Why there is no temperature of the processor.
+enum Blind {
+    Off,
+    Waiting,
+    Driver,
+    Failed(String),
+    NoSensor,
+}
+fn blind(s: &Snapshot, x: &Sensors) -> Option<Blind> {
+    if s.cpu_temp.is_some() {
+        return None;
+    }
+    Some(if !x.advanced.enabled() {
+        Blind::Off
+    } else {
+        match &s.advanced {
+            None => x.advanced.error().map_or(Blind::Waiting, Blind::Failed),
+            Some(a) if !a.pawnio => Blind::Driver,
+            Some(a) if !a.ring0 => Blind::Failed(String::new()),
+            Some(_) => Blind::NoSensor,
         }
-        ui::help(ui, &count);
-        match &self.ended {
-            Some((name, Ok(()))) => ui::notice(ui, P.ok, &format!("{name}: {}", t.tx("encerrado.", "ended."))),
-            Some((name, Err(e))) => ui::notice(ui, if e == "gone" { P.muted } else { P.bad }, &format!("{name}: {}", end_error(t, e, dh_core::sys::elevated()))),
-            None => {}
+    })
+}
+impl Blind {
+    fn text(&self, t: &I18n) -> String {
+        match self {
+            Blind::Off => t.tx("Os sensores avançados estão desligados.", "The advanced sensors are off.").into(),
+            Blind::Waiting => t.tx("Lendo a temperatura...", "Reading the temperature...").into(),
+            Blind::Driver => t.tx("O processador só conta a temperatura a um driver, o PawnIO.", "The processor only tells its temperature to a driver, PawnIO.").into(),
+            Blind::Failed(e) => format!("{} {e}", t.tx("O leitor de sensores não respondeu.", "The sensor reader did not answer.")).trim_end().into(),
+            Blind::NoSensor => t.tx("Este processador não informa a temperatura.", "This processor does not tell its temperature.").into(),
         }
-        if list.is_empty() {
-            return;
-        }
-        ui::card(ui, |ui| {
-            for p in list.iter().take(SHOWN) {
-                ui.horizontal(|ui| {
-                    ui.add_sized(vec2(64.0, 18.0), egui::Label::new(RichText::new(p.pid.to_string()).font(theme::mono(12.0)).color(P.muted)));
-                    ui.label(&p.name);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b = ui.add_enabled(!protected(p.pid, &p.name) && !self.end_job.running(), egui::Button::new(RichText::new(t.tx("Encerrar", "End")).size(12.0)));
-                        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, b.enabled(), format!("{} {}", t.tx("Encerrar", "End"), p.name)));
-                        if b.clicked() {
-                            self.ending = Some((p.pid, p.name.clone()));
-                        }
-                        ui.add_sized(vec2(90.0, 18.0), egui::Label::new(RichText::new(t.bytes(p.mem as f64)).font(theme::mono(12.0))));
-                        ui.add_sized(vec2(70.0, 18.0), egui::Label::new(RichText::new(opt(t, Some(p.cpu), 1, "%")).font(theme::mono(12.0)).color(if p.cpu > 25.0 { P.warn } else { P.text })));
-                    });
-                });
-            }
-        });
     }
 }
 
@@ -207,29 +370,86 @@ impl dh_core::Page for Page {
     fn start(&mut self, _: &egui::Context) {
         watch::start();
     }
+    fn background(&self, t: &I18n) -> Option<Background> {
+        Some(Background { on: watch::with(|s| s.alerts().on), line: t.tx("Avisa quando o processador, a placa de vídeo ou um disco esquenta demais", "Warns when the processor, the graphics card or a drive gets too hot").into() })
+    }
+    fn set_background(&mut self, on: bool, _: &egui::Context) {
+        self.failed = watch::with(|w| w.set_alerts(Alerts { on, ..w.alerts() })).err().map(|e| e.to_string());
+    }
 
     fn open_tab(&mut self, t: &str) {
         self.tab = match t {
+            "overview" => Tab::Overview,
             "cpu" => Tab::Cpu,
             "gpu" | "displays" => Tab::Gpu,
-            "ram" => Tab::Ram,
-            "storage" => Tab::Storage,
+            "ram" | "memory" => Tab::Ram,
+            "storage" | "disks" => Tab::Storage,
             "network" => Tab::Network,
             "temps" => Tab::Temps,
-            "history" => Tab::History,
+            "history" | "alerts" => Tab::History,
             "latency" => Tab::Latency,
-            "procs" => Tab::Procs,
+            "procs" | "processes" => Tab::Procs,
             "sensors" => Tab::Sensors,
-            "os" | "mobo" => Tab::System,
+            "os" | "mobo" | "system" => Tab::System,
             _ => return,
         };
     }
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let t = cx.t;
-        let ctx = ui.ctx().clone();
+        let (t, ctx) = (cx.t, ui.ctx().clone());
+        self.collect(&ctx, cx);
+        // a copy: the thread of the sensors never waits for the screen
+        let s = cx.sensors.snapshot();
+        ui::head(ui, t, |ui| {
+            // without the parts the report would be half empty
+            if ui::act(ui, "Clipboard", t.tx("Copiar relatório", "Copy report"), self.facts.is_some() && s.ready).clicked() {
+                ctx.copy_text(report(t, &s, self.facts.as_ref().unwrap_or(&Facts::default())));
+                self.copied = Some(Instant::now());
+            }
+            if ui::act(ui, "Overlay", t.tx("Mostrar no jogo", "Show in the game"), true).clicked() {
+                self.go = Some(("overlay", String::new()));
+            }
+            if let Some(left) = self.copied.and_then(|c| Duration::from_secs(4).checked_sub(c.elapsed())) {
+                ui.label(RichText::new(t.tx("Copiado", "Copied")).color(P.soft));
+                ui::icon(ui, "Check", 14.0, P.ok);
+                ctx.request_repaint_after(left);
+            }
+        });
+        let before = self.tab;
+        let mut tab = before;
+        let mut items = vec![];
+        for group in Tab::MENU {
+            if !items.is_empty() {
+                items.push((group[0], "", ""));
+            }
+            items.extend(group.iter().map(|x| (*x, x.about(t).0, x.about(t).1)));
+        }
+        ui::side(ui, &mut tab, &items, |ui, now| {
+            if s.ready {
+                self.part(ui, cx, &s, now);
+            } else {
+                disk_map::cells(ui, 236.0, 4, |ui, _| { ui::skeleton(ui, vec2(ui.available_width(), 158.0)); });
+                ui::grid(ui, 400.0, 2, |ui, _| { ui::skeleton(ui, vec2(ui.available_width(), 190.0)); });
+            }
+        });
+        if tab != before {
+            self.tab = tab;
+        }
+        self.questions(&ctx, t);
+        if let Some((page, tab)) = self.go.take() {
+            nav::go_to(cx, page, &tab);
+        }
+    }
+
+    fn hidden(&mut self, cx: &mut Cx) {
+        cx.sensors.want_procs.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Page {
+    fn collect(&mut self, ctx: &egui::Context, cx: &Cx) {
         if self.facts.is_none() && !self.facts_job.running() {
-            self.facts_job.start(&ctx, facts::read);
+            self.facts_job.start(ctx, facts::read);
         }
         if let Some(r) = self.facts_job.poll() {
             self.facts = Some(r.unwrap_or_default());
@@ -245,133 +465,1104 @@ impl dh_core::Page for Page {
             if let (Ok(r), Some(f)) = (r, &mut self.facts) {
                 (f.cards, f.screens, f.adapters) = r;
             }
-            self.live_at = Some(std::time::Instant::now());
+            self.live_at = Some(Instant::now());
         }
         // a cable or a display can change while the tab is open
         if matches!(self.tab, Tab::Gpu | Tab::Network) && self.facts.is_some() && !self.live_job.running() && self.live_at.is_none_or(|a| a.elapsed().as_secs() >= 5) {
-            self.live_job.start(&ctx, facts::live);
+            self.live_job.start(ctx, facts::live);
         }
-        if let Some(r) = self.smart_job.poll() {
-            self.smart = Some(r.unwrap_or(Err(String::new())));
-        }
-        if self.tab == Tab::Storage && self.smart.is_none() && !self.smart_job.running() {
-            self.smart_job.start(&ctx, crate::disk::smart);
-        }
-        if let Some(Ok(Some(f))) = self.saving.poll() {
-            let english = t.lang == dh_core::i18n::Lang::En;
+        if let Some(f) = self.saving.poll() {
+            let english = cx.t.lang == Lang::En;
             watch::with(|w| w.start_recording(f, english));
         }
-        ui::title(ui, t.t("nav.monitor"), t.tx("Sensores, peças e processos deste PC em tempo real.", "This PC's sensors, parts and processes, live."));
-        ui::tabs(ui, &mut self.tab, &[
-            (Tab::Overview, t.t("monitor.tab.overview")),
-            (Tab::Temps, t.t("monitor.tab.temps")),
-            (Tab::Cpu, t.t("monitor.tab.cpu")),
-            (Tab::Gpu, t.tx("Vídeo e monitores", "Graphics and displays")),
-            (Tab::Ram, t.t("monitor.tab.ram")),
-            (Tab::Storage, t.t("monitor.tab.storage")),
-            (Tab::Network, t.t("monitor.tab.network")),
-            (Tab::Procs, t.t("monitor.tab.procs")),
-            (Tab::History, t.t("monitor.tab.history")),
-            (Tab::Latency, t.t("monitor.tab.latency")),
-            (Tab::Sensors, t.t("monitor.tab.sensors")),
-            (Tab::System, t.tx("Placa-mãe e Windows", "Motherboard and Windows")),
-        ]);
-        cx.sensors.want_procs.store(self.tab == Tab::Procs, std::sync::atomic::Ordering::Relaxed);
-        let guard = cx.sensors.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let (s, h) = &*guard;
-        if !s.ready {
-            ui::help(ui, t.t("monitor.hist.empty"));
+    }
+
+    fn part(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot, tab: Tab) {
+        let t = cx.t;
+        if self.facts.is_none() && matches!(tab, Tab::System) {
+            ui::skeleton(ui, vec2(ui.available_width(), 220.0));
             return;
         }
-        if self.facts.is_none() && matches!(self.tab, Tab::Cpu | Tab::Gpu | Tab::Ram | Tab::Network | Tab::System) {
-            ui::help(ui, t.tx("Lendo as peças deste PC...", "Reading the parts of this PC..."));
+        match tab {
+            Tab::Overview => self.overview(ui, cx, s),
+            Tab::Temps => self.temps(ui, cx, s),
+            Tab::Cpu => self.cpu(ui, cx, s),
+            Tab::Gpu => self.gpu(ui, cx, s),
+            Tab::Ram => self.ram(ui, cx, s),
+            Tab::Storage => self.storage(ui, cx, s),
+            Tab::Network => self.network(ui, cx, s),
+            Tab::History => self.history(ui, cx, s),
+            Tab::Latency => self.latency(ui, cx, s),
+            Tab::Procs => self.procs(ui, t, s, cx.sensors),
+            Tab::Sensors => self.sensors(ui, t, s, cx.sensors),
+            Tab::System => system(ui, t, s, self.facts.as_ref().unwrap_or(&Facts::default())),
+        }
+    }
+
+    // ---------------------------------------------------------------- overview
+
+    fn overview(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        let (heats, g) = (s.heats(), s.main_gpu().cloned().unwrap_or_default());
+        let two = |a: String, b: String| [a, b].into_iter().filter(|x| !matches!(x.as_str(), "" | "--")).collect::<Vec<_>>().join("  ·  ");
+        let busy = s.drives.iter().max_by(|a, b| a.busy.unwrap_or(0.0).total_cmp(&b.busy.unwrap_or(0.0))).cloned().unwrap_or_default();
+        let free = t.tx("{n} livres", "{n} free").replace("{n}", &t.bytes(s.ram_total.saturating_sub(s.ram_used) as f64));
+        let l = [
+            (Tab::Cpu, "CPU", Metric::CpuLoad, short_name(&s.cpu_name), two(ghz(t, s.cpu_clock), opt(t, s.cpu_temp, 0, "°C"))),
+            (Tab::Gpu, "GPU", Metric::GpuLoad, short_name(&g.name), two(opt(t, g.temp, 0, "°C"), opt(t, g.clock, 0, "MHz"))),
+            (Tab::Ram, t.tx("Memória", "Memory"), Metric::RamUsed, format!("{} / {}", t.bytes(s.ram_used as f64), t.bytes(s.ram_total as f64)), free),
+            (Tab::Storage, t.tx("Disco mais ocupado", "Busiest drive"), Metric::DiskActivity, busy.model.clone(), two(busy.letters(), disk_map::speed(t, busy.read.zip(busy.write).map(|(r, w)| r + w)))),
+        ];
+        let row = s.row();
+        disk_map::cells(ui, 236.0, l.len(), |ui, i| {
+            let (tab, name, m, line, detail) = &l[i];
+            let ((icon, tint), v) = (look(*m), row[*m as usize]);
+            let d = ui::Dial { icon, tint, name, value: v.map(|v| v / 100.0), alarm: *m == Metric::RamUsed, text: &opt(t, v, 0, "%"), line, detail };
+            if ui::dial_tall(ui, &d, 62.0, |ui, r, over| draw(ui, cx, r, over, &[(*m, tint)], 60.0, None)).clicked() {
+                self.tab = *tab;
+            }
+        });
+        const TALL: f32 = 196.0;
+        ui::spans(ui, 236.0, 4, &[(2, TALL), (1, TALL), (1, TALL)], |ui, i| motion::staged(ui, |ui| match i {
+            0 => {
+                if hottest(ui, t, &heats, TALL).clicked() {
+                    self.tab = Tab::Temps;
+                }
+            }
+            1 => self.cpu_temp(ui, cx, s, &heats, TALL, true),
+            _ => {
+                let (state, detail) = match verdict(s) {
+                    Some(2) => (State::Failing, t.tx("Muito alto", "Very high")),
+                    Some(1) => (State::Attention, t.tx("Acima do normal", "Above normal")),
+                    Some(_) => (State::Healthy, "Normal"),
+                    None => (State::Unknown, ""),
+                };
+                if (Plot { state, detail: detail.into(), name: t.tx("Atraso dos drivers (DPC/ISR)", "Driver delay (DPC/ISR)"), link: true, ..Plot::new(t, s, Metric::Kernel) }).show(ui, cx, TALL).clicked() {
+                    self.tab = Tab::Latency;
+                }
+            }
+        }));
+        disk_map::cells(ui, 400.0, 2, |ui, i| {
+            let (r, tab) = if i == 0 { (traffic(ui, cx, s, 150.0, true), Tab::Network) } else { (columns(ui, t, s, 150.0), Tab::Cpu) };
+            if r.clicked() {
+                self.tab = tab;
+            }
+        });
+        ui::help(ui, &t.tx("O DarkHub usa {cpu} do processador e {ram} de memória, com o leitor de sensores.", "DarkHub uses {cpu} of the processor and {ram} of memory, with its sensor reader.").replace("{cpu}", &opt(t, s.own_cpu, 1, "%")).replace("{ram}", &t.bytes(s.own_mem as f64)));
+    }
+
+    /// The temperature of the processor or, in the same place, why there is none and the way to have it.
+    fn cpu_temp(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot, heats: &[Heat], tall: f32, main: bool) {
+        let t = cx.t;
+        let Some(why) = blind(s, cx.sensors) else {
+            Plot::new(t, s, Metric::CpuTemp).heat(t, heats.iter().find(|h| h.of == Of::Cpu)).show(ui, cx, tall);
+            return;
+        };
+        let (r, _) = board(ui, tall, None, &why.text(t));
+        title(ui, r, "Thermometer", part::cpu(), t.t(Metric::CpuTemp.key()));
+        let c = &mut ui.new_child(UiBuilder::new().id_salt("no temperature").max_rect(Rect::from_min_max(r.min + vec2(14.0, 38.0), r.max - vec2(14.0, 10.0))).layout(Layout::top_down(Align::Min)));
+        c.spacing_mut().item_spacing.y = 8.0;
+        if matches!(why, Blind::Waiting) {
+            // where the number and its chart are about to be
+            ui::skeleton(c, vec2(84.0, 22.0));
+            let left = c.available_size();
+            ui::skeleton(c, left);
+            return;
+        }
+        let text = match &self.installed {
+            Some(Ok(true)) => t.t("monitor.adv.reboot").into(),
+            Some(Err(e)) if matches!(why, Blind::Driver) => format!("{} {e}", t.t("monitor.adv.installFail")),
+            _ => why.text(t),
+        };
+        c.add(egui::Label::new(RichText::new(text).size(12.5).color(P.soft)).wrap());
+        if self.install.running() {
+            c.horizontal(|ui| {
+                ui::spinner(ui);
+                ui::help(ui, t.t("monitor.adv.installing"));
+            });
+            return;
+        }
+        match why {
+            Blind::Off => {
+                if ui::act(c, "Power", t.tx("Ligar os sensores", "Turn the sensors on"), true).clicked() {
+                    cx.sensors.advanced.set_enabled(true);
+                }
+            }
+            Blind::Driver if !matches!(self.installed, Some(Ok(true))) => {
+                let text = t.tx("Ativar a temperatura", "Turn it on");
+                self.install_ask |= if main { ui::go(c, "Thermometer", text, true) } else { ui::act(c, "Thermometer", text, true) }.clicked();
+            }
+            Blind::Failed(_) => {
+                if ui::act(c, "RefreshCw", t.tx("Tentar de novo", "Try again"), true).clicked() {
+                    cx.sensors.advanced.restart();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---------------------------------------------------------------- temperatures
+
+    fn temps(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let (t, mut heats) = (cx.t, s.heats());
+        let why = blind(s, cx.sensors);
+        let soon = matches!(why, Some(Blind::Waiting));
+        if why.is_some() && !soon {
+            self.cpu_temp(ui, cx, s, &heats, 116.0, true);
+            ui.add_space(4.0);
+        }
+        // by part, so that each one stays in its place
+        heats.sort_by_key(|h| (h.of as u8, h.name.clone(), h.spot.map(|s| s[1])));
+        let seen = watch::with(|w| w.heats.clone());
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui::section(ui, t.tx("Temperaturas agora", "Temperatures now"));
+                ui::at_right(ui, |ui| {
+                    if ui::act(ui, "RotateCcw", t.t("monitor.lhm.reset"), true).clicked() {
+                        watch::with(|w| w.heats.clear());
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            if soon {
+                // the processor, which is the first of them
+                ui::skeleton(ui, vec2(ui.available_width(), 38.0));
+            }
+            for h in &heats {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+                let word = match h.state() { State::Failing => t.tx("Crítico", "Critical"), State::Attention => t.tx("Quente", "Hot"), _ => t.tx("Normal", "Normal") };
+                let spot = match h.spot {
+                    Some(s) => t.tx(s[0], s[1]),
+                    None if heats.iter().any(|x| x.of == h.of && x.name == h.name && x.spot.is_some()) => t.tx("núcleo", "core"),
+                    None => "",
+                };
+                resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{} {spot}: {}, {word}", h.name, opt(t, Some(h.value), 0, "°C"))));
+                if resp.hovered() {
+                    ui.painter().rect_filled(r.expand2(vec2(8.0, 0.0)), 8.0, P.raised.gamma_multiply(0.7));
+                }
+                const MORE: f32 = 230.0;
+                heat_line(ui, t, r.with_max_x(r.right() - MORE), h, &h.name, spot, (r.width() * 0.36).min(330.0));
+                let (lo, hi) = seen.get(&watch::heat_id(h)).copied().unwrap_or((h.value, h.value));
+                let text = format!("{} a {} °C", t.num(lo.into(), 0), t.num(hi.into(), 0)).replace(" a ", t.tx(" a ", " to "));
+                let g = ui::text_in(ui, &text, theme::mono(11.5), P.muted, 120.0, 1);
+                ui.painter().galley(pos2(r.right() - MORE + 24.0, r.center().y - g.size().y / 2.0), g, P.muted);
+                let g = ui::text_in(ui, word, theme::medium(12.0), P.text, 80.0, 1);
+                let x = r.right() - 78.0;
+                ui.painter().circle_filled(pos2(x, r.center().y), 3.5, h.state().color());
+                ui.painter().galley(pos2(x + 10.0, r.center().y - g.size().y / 2.0), g, P.text);
+                resp.on_hover_text_at_pointer(limits(t, h));
+            }
+            if heats.is_empty() && !soon {
+                ui::help(ui, t.t("monitor.hw.temps.noProbes"));
+            }
+        });
+        let main = s.main_gpu().map(|g| g.name.clone()).unwrap_or_default();
+        let limit = |m: Metric| s.heats().into_iter().find(|h| match m {
+            Metric::CpuTemp => h.of == Of::Cpu,
+            Metric::DiskTemp => h.of == Of::Drive,
+            _ => h.of == Of::Gpu && h.name == main && h.spot.is_none() == (m == Metric::GpuTemp),
+        });
+        let row = s.row();
+        let m: Vec<Metric> = [Metric::CpuTemp, Metric::GpuTemp, Metric::GpuHotspot, Metric::DiskTemp].into_iter().filter(|m| row[*m as usize].is_some()).collect();
+        disk_map::cells(ui, 400.0, m.len(), |ui, i| { Plot { seconds: 300.0, ..Plot::new(t, s, m[i]) }.heat(t, limit(m[i]).as_ref()).show(ui, cx, 168.0); });
+        if let Some(a) = s.advanced.as_ref().filter(|a| a.ring0) {
+            if !a.fans.is_empty() {
+                ui::section(ui, t.t("monitor.adv.fans"));
+                disk_map::cells(ui, 170.0, a.fans.len(), |ui, i| {
+                    let (name, v) = &a.fans[i];
+                    ui::metric(ui, ui::Metric { icon: "Fan", tint: P.sky, label: name, value: &opt(t, Some(*v), 0, "RPM"), detail: if *v < 1.0 { t.tx("parada", "stopped") } else { t.tx("girando", "spinning") }, level: None, alarm: false, link: false });
+                });
+            }
+            let rows = |v: &[(String, f32)], digits, unit: &str| v.iter().map(|(n, v)| (n.clone(), opt(t, Some(*v), digits, unit))).collect::<Vec<_>>();
+            for (title, rows) in [(t.t("monitor.adv.cores"), rows(&a.core_temps, 0, "°C")), (t.t("monitor.adv.volts"), rows(&a.volts, 3, "V"))] {
+                if !rows.is_empty() {
+                    ui::card(ui, |ui| ui::fold(format!("{title} ({})", rows.len())).id_salt(title).show(ui, |ui| ui::facts(ui, title, &rows)));
+                }
+            }
+        }
+        self.advanced(ui, t, cx.sensors);
+    }
+
+    fn advanced(&mut self, ui: &mut Ui, t: &I18n, x: &Sensors) {
+        ui::card(ui, |ui| {
+            let (was, driver) = (x.advanced.enabled(), x.advanced.sample().map(|a| a.pawnio));
+            let mut on = was;
+            let help = t.t(if !was { "monitor.adv.off2" } else if driver == Some(true) { "monitor.adv.onFull" } else { "monitor.adv.onPartial" });
+            ui::setting(ui, "Settings2", t.t("monitor.adv.title"), help, |ui| ui::switch(ui, &mut on, t.t("monitor.adv.title")));
+            if on != was {
+                x.advanced.set_enabled(on);
+            }
+            if let Some(e) = x.advanced.error().filter(|_| was) {
+                ui::notice(ui, P.warn, &e);
+            }
+            match &self.installed {
+                Some(Ok(true)) => ui::notice(ui, P.warn, t.t("monitor.adv.reboot")),
+                Some(Ok(false)) => ui::notice(ui, P.ok, t.tx("Driver instalado. Os sensores da CPU e da placa-mãe aparecem em alguns segundos.", "Driver installed. The CPU and motherboard sensors appear in a few seconds.")),
+                Some(Err(e)) => ui::notice(ui, P.bad, &format!("{} {e}", t.t("monitor.adv.installFail"))),
+                None => {}
+            }
+            if let Some(e) = &self.failed {
+                ui::notice(ui, P.bad, e);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- processor
+
+    fn cpu(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        ui::section(ui, &s.cpu_name);
+        let heats = s.heats();
+        let mut l = vec![Metric::CpuLoad, Metric::CpuClock, Metric::CpuTemp];
+        if s.cpu_power.is_some() {
+            l.push(Metric::CpuPower);
+        }
+        disk_map::cells(ui, 236.0, l.len(), |ui, i| match l[i] {
+            Metric::CpuTemp => self.cpu_temp(ui, cx, s, &heats, 158.0, false),
+            m => {
+                let detail = if m == Metric::CpuClock { s.cpu_clock_max.map_or(String::new(), |v| t.tx("maior {n}", "fastest {n}").replace("{n}", &ghz(t, Some(v)))) } else { String::new() };
+                Plot { detail, ..Plot::new(t, s, m) }.show(ui, cx, 158.0);
+            }
+        });
+        let (n, real) = (s.cores.len(), s.cores_physical.unwrap_or(0));
+        // cores of two kinds do not have the same number of threads: then each thread is shown by itself
+        let per = if real > 0 && n.is_multiple_of(real) { n / real } else { 1 };
+        let count = n / per.max(1);
+        ui.horizontal(|ui| {
+            ui::section(ui, t.tx("Núcleo por núcleo", "Core by core"));
+            ui::help(ui, &format!("{} {}  ·  {n} threads", s.cores_physical.map_or("--".into(), |c| c.to_string()), t.tx("núcleos", "cores")));
+        });
+        let of = |l: Option<&Vec<(String, f32)>>, i: usize| l.filter(|l| l.len() == count).map(|l| l[i].1);
+        let a = s.advanced.as_ref();
+        disk_map::cells(ui, if count > 16 { 160.0 } else { 220.0 }, count, |ui, i| {
+            let loads = &s.cores[i * per..(i + 1) * per];
+            let name = format!("{} {}", if per > 1 || real == n { t.tx("Núcleo", "Core") } else { "Thread" }, i + 1);
+            let more = [ghz(t, of(a.map(|a| &a.core_clocks), i)), opt(t, of(a.map(|a| &a.core_temps), i), 0, "°C")].into_iter().filter(|x| x != "--").collect::<Vec<_>>().join("  ");
+            let most = opt(t, Some(loads.iter().copied().fold(0.0, f32::max)), 0, "%");
+            let (r, resp) = board(ui, 58.0, None, &format!("{name}: {most} {more}"));
+            let (left, right) = (r.left() + 14.0, r.right() - 14.0);
+            let g = ui::text_in(ui, &name, FontId::proportional(12.0), P.muted, 80.0, 1);
+            ui.painter().galley(pos2(left, r.top() + 10.0), g, P.muted);
+            let v = ui::text_in(ui, &most, theme::mono(13.0), P.strong, 50.0, 1);
+            let x = right - v.size().x;
+            ui.painter().galley(pos2(x, r.top() + 9.0), v, P.strong);
+            let m = ui::text_in(ui, &more, theme::mono(11.0), P.muted, x - left - 78.0, 1);
+            ui.painter().galley(pos2(x - 10.0 - m.size().x, r.top() + 11.0), m, P.muted);
+            let tall = if per > 1 { 5.0 } else { 8.0 };
+            for (k, v) in loads.iter().enumerate() {
+                let bar = Rect::from_min_size(pos2(left, r.top() + 33.0 + k as f32 * (tall + 3.0)), vec2(right - left, tall));
+                ui.painter().rect_filled(bar, 2.5, P.line);
+                let v = ui::calm(ui, resp.id.with(k), v / 100.0).clamp(0.0, 1.0);
+                ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * v), 2.5, part::cpu());
+            }
+        });
+        self.stress(ui, t, s);
+        let none = Facts::default();
+        let f = self.facts.as_ref().unwrap_or(&none);
+        ui::card(ui, |ui| {
+            let w = &f.firmware;
+            let kb = |v: u64| if v == 0 { String::new() } else { t.bytes((v * 1024) as f64) };
+            ui::section(ui, t.tx("Ficha do processador", "About the processor"));
+            ui::facts(ui, "cpu", &[
+                (t.t("monitor.hw.cpu.socket").into(), w.socket.clone()),
+                (t.tx("Frequência base", "Base frequency").into(), f.cpu_base.map_or(String::new(), |v| ghz(t, Some(v as f32)))),
+                (t.tx("Máxima informada pela BIOS", "Maximum reported by the BIOS").into(), w.cpu_max.map_or(String::new(), |v| ghz(t, Some(v as f32)))),
+                ("Cache L1, L2, L3".into(), w.cache.map(kb).into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ")),
+                (t.tx("Família, modelo e revisão", "Family, model and stepping").into(), f.cpu_id.clone()),
+            ]);
+        });
+    }
+
+    fn stress(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot) {
+        ui::card(ui, |ui| {
+            let (hot, own) = stress::stop_at(s.advanced.as_ref().and_then(|a| a.cpu_limit));
+            ui.horizontal(|ui| {
+                ui::section(ui, t.tx("Teste de estresse", "Stress test"));
+                let limit = if own { t.tx("o limite deste processador", "the limit of this processor") } else { t.tx("limite de segurança do teste", "safety limit of the test") };
+                ui::tip(ui, &format!("{} {hot:.0} °C ({limit}), {}", t.tx("Ocupa todos os núcleos e confere cada resultado: um erro indica overclock ou tensão instável. Para sozinho ao chegar a", "Keeps every core busy and checks each result: an error points to an unstable overclock or voltage. It stops by itself at"), t.tx("mesmo com outra página aberta ou o DarkHub minimizado.", "even with another page open or DarkHub minimized.")));
+            });
+            ui::help(ui, t.tx("Leva o processador ao máximo para ver se ele aguenta sem errar nem esquentar demais.", "Takes the processor to its maximum to see if it holds without mistakes or too much heat."));
+            if s.cpu_temp.is_none() {
+                note(ui, "AlertTriangle", P.warn, t.tx("Sem a temperatura do processador, o teste não para sozinho quando esquenta. Acompanhe por outro meio.", "Without the temperature of the processor the test does not stop by itself when it gets hot. Watch it by other means."));
+            }
+            stress::current(|test| {
+                let running = test.as_mut().is_some_and(Test::running);
+                if self.stress_minutes == 0 {
+                    self.stress_minutes = 5;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if running {
+                        if ui::risk(ui, "X", t.tx("Parar", "Stop"), true).clicked() {
+                            test.iter().for_each(Test::stop);
+                        }
+                    } else {
+                        for m in [1, 5, 15, 30] {
+                            ui::choice(ui, &mut self.stress_minutes, m, format!("{m} min"));
+                        }
+                        ui.add_space(8.0);
+                        if ui::go(ui, "Flame", t.tx("Começar o teste", "Start the test"), true).clicked() {
+                            *test = Some(Test::start(Duration::from_secs(self.stress_minutes * 60), s.cores.len()));
+                        }
+                    }
+                });
+                let Some(x) = test else { return };
+                let secs = x.elapsed().as_secs();
+                if running {
+                    let w = ui.available_width();
+                    ui::bar(ui, x.elapsed().as_secs_f32() / x.length.as_secs_f32(), part::cpu(), w);
+                } else {
+                    let (c, text) = match x.end() {
+                        End::Finished => (P.ok, t.tx("Terminou sem erros.", "Finished with no errors.")),
+                        End::Stopped => (P.muted, t.tx("Parado por você, sem erros até ali.", "Stopped by you, no errors up to then.")),
+                        End::Hot if own => (P.warn, t.tx("Parado: a CPU chegou ao próprio limite de temperatura e reduz o clock para se proteger. Confira o cooler e a pasta térmica.", "Stopped: the CPU reached its own temperature limit and lowers its clock to protect itself. Check the cooler and the thermal paste.")),
+                        End::Hot => (P.warn, t.tx("Parado no limite de segurança do teste, sem erros até ali. Vários processadores atuais são feitos para trabalhar perto dessa temperatura: só confira o cooler se ela for mais alta do que era antes.", "Stopped at the safety limit of the test, no errors up to then. Several current processors are made to work near this temperature: only check the cooler if it is higher than it used to be.")),
+                        End::Wrong => (P.bad, t.tx("A CPU errou um cálculo: está instável. Volte o overclock ou a tensão ao padrão.", "The CPU got a calculation wrong: it is unstable. Return the overclock or voltage to stock.")),
+                    };
+                    ui::notice(ui, c, text);
+                }
+                let l = [
+                    ("Timer", t.tx("Tempo", "Time"), format!("{}:{:02}", secs / 60, secs % 60), t.tx("de {n} min", "of {n} min").replace("{n}", &(x.length.as_secs() / 60).to_string())),
+                    ("Trophy", t.tx("Pontuação", "Score"), t.num(x.score(), 0), t.tx("cálculos por segundo", "calculations per second").into()),
+                    ("Thermometer", t.tx("Temperatura máxima", "Highest temperature"), opt(t, x.hottest, 0, "°C"), String::new()),
+                    ("Gauge", t.tx("Clock mais baixo", "Lowest clock"), ghz(t, x.slowest), t.tx("sob carga", "under load").into()),
+                ];
+                disk_map::cells(ui, 200.0, l.len(), |ui, i| { disk_map::number(ui, l[i].0, part::cpu(), l[i].1, &l[i].2, &l[i].3); });
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- graphics
+
+    fn gpu(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        if s.gpus.is_empty() {
+            ui::empty(ui, "Gpu", t.tx("Nenhuma placa de vídeo encontrada", "No graphics card found"), "", |_| {});
         }
         let none = Facts::default();
         let f = self.facts.as_ref().unwrap_or(&none);
-        match self.tab {
-            Tab::Overview => {
-                let mut m = vec![Metric::CpuLoad, Metric::RamUsed, Metric::GpuLoad, Metric::GpuTemp, Metric::DiskActivity, Metric::Kernel];
-                if s.cpu_temp.is_some() {
-                    m[5] = Metric::CpuTemp;
-                }
-                grid(ui, if ui.available_width() < 720.0 { 2 } else { 3 }, m.len(), |ui, i| metric_card(ui, t, h, m[i], 60.0, 54.0));
-                if let Some(why) = no_cpu_temp(t, s, cx.sensors) {
-                    ui::help(ui, &format!("{}: --  {why}", t.t("monitor.hist.m.cpuTemp")));
-                }
-                ui.horizontal(|ui| {
-                    // without the parts the report would be half empty
-                    if ui::button(ui, t.t("monitor.copyReport"), self.facts.is_some()).clicked() {
-                        ctx.copy_text(report(t, s, f));
-                        self.copied = Some(std::time::Instant::now());
-                    }
-                    if self.copied.is_some_and(|c| c.elapsed().as_secs() < 5) {
-                        ui.label(RichText::new(t.tx("Relatório copiado.", "Report copied.")).color(P.ok));
-                    }
+        let heats = s.heats();
+        let main = s.main_gpu().map(|g| (g.name.clone(), g.vram_total));
+        // the one that does the work first: it has the charts
+        let mut cards: Vec<(bool, &Gpu)> = s.gpus.iter().map(|g| (main.as_ref() == Some(&(g.name.clone(), g.vram_total)), g)).collect();
+        cards.sort_by_key(|c| !c.0);
+        for (i, (charts, g)) in cards.into_iter().enumerate() {
+            let charts = charts && i == 0;
+            ui::section(ui, &g.name);
+            let heat = heats.iter().find(|h| h.of == Of::Gpu && h.name == g.name && h.spot.is_none());
+            if charts {
+                let l: Vec<Metric> = [Metric::GpuLoad, Metric::GpuTemp, Metric::GpuClock, Metric::GpuPower].into_iter().filter(|m| *m == Metric::GpuLoad || s.row()[*m as usize].is_some()).collect();
+                disk_map::cells(ui, 236.0, l.len(), |ui, i| {
+                    let p = Plot::new(t, s, l[i]);
+                    match l[i] {
+                        Metric::GpuTemp => p.heat(t, heat),
+                        Metric::GpuPower => Plot { limit: g.power_limit, detail: g.power_limit.map_or(String::new(), |v| t.tx("limite {n} W", "limit {n} W").replace("{n}", &t.num(v.into(), 0))), ..p },
+                        _ => p,
+                    }.show(ui, cx, 158.0);
                 });
             }
-            Tab::Temps => temps(ui, t, s, h, cx.sensors),
-            Tab::Cpu => {
-                cpu(ui, t, s, h, f);
-                self.stress(ui, t, s);
+            let c = f.cards.iter().find(|c| c.name == g.name || c.name.contains(&g.name));
+            let link = |(gen_, lanes): (u32, u32)| format!("PCIe {gen_}.0 x{lanes}");
+            let mut l: Vec<(&'static str, &str, String, String, Option<f32>)> = vec![];
+            if !charts {
+                l.push(("Gpu", t.tx("Uso", "Load"), opt(t, g.load, 0, "%"), String::new(), None));
+                l.push(("Thermometer", t.tx("Temperatura", "Temperature"), opt(t, g.temp, 0, "°C"), String::new(), None));
             }
-            Tab::Gpu => gpu(ui, t, s, h, f),
-            Tab::Ram => ram(ui, t, s, h, f),
-            Tab::Storage => storage(ui, t, s, h, self.smart.as_ref()),
-            Tab::Network => network(ui, t, h, f),
-            Tab::History => {
-                self.watching(ui, t, s, cx.sensors);
-                if self.minutes == 0 {
-                    self.minutes = 5;
-                }
-                ui::section(ui, t.t("monitor.hist.title"));
-                ui.horizontal(|ui| ui::tabs(ui, &mut self.minutes, &[(5, "5 min"), (15, "15 min"), (60, "60 min")]));
-                ui::help(ui, t.t("monitor.hist.help"));
-                let secs = f64::from(self.minutes) * 60.0;
-                let (seen, missing): (Vec<Metric>, Vec<Metric>) = Metric::ALL.iter().partition(|m| stats(&h.series(**m, 3600.0, 1)).is_some());
-                grid(ui, 2, seen.len(), |ui, i| metric_card(ui, t, h, seen[i], secs, 64.0));
-                if !missing.is_empty() {
-                    let names: Vec<&str> = missing.iter().map(|m| t.t(m.key())).collect();
-                    ui::help(ui, &format!("{} {}. {}", t.t("monitor.hist.missing"), names.join(", "), t.t("monitor.hist.missingHow")));
-                }
+            if let Some(all) = g.vram_total {
+                let (v, d) = g.vram_used.map_or((t.bytes(all as f64), String::new()), |u| (t.bytes(u as f64), t.tx("de {n}", "of {n}").replace("{n}", &t.bytes(all as f64))));
+                l.push(("MemoryStick", t.tx("Memória de vídeo", "Video memory"), v, d, g.vram_used.map(|u| u as f32 / all.max(1) as f32)));
             }
-            Tab::Latency => self.latency(ui, t, s, h),
-            Tab::Procs => self.procs(ui, t, s),
-            Tab::Sensors => self.sensors(ui, t, s, cx.sensors),
-            Tab::System => system(ui, t, s, f),
+            if g.fan.or(g.fan_rpm).is_some() {
+                let rpm = g.fan_rpm.filter(|v| *v > 0.0).map_or(if g.fan == Some(0.0) { t.tx("parada", "stopped").into() } else { String::new() }, |r| opt(t, Some(r), 0, "RPM"));
+                l.push(("Fan", t.tx("Ventoinha", "Fan"), opt(t, g.fan, 0, "%"), rpm, None));
+            }
+            l.extend(g.hotspot.map(|v| ("Flame", t.t("monitor.hist.m.gpuHotspot"), opt(t, Some(v), 0, "°C"), String::new(), None)));
+            l.extend(g.mem_temp.map(|v| ("Thermometer", t.t("monitor.adv.vram"), opt(t, Some(v), 0, "°C"), String::new(), None)));
+            l.extend(g.mem_clock.map(|v| ("Gauge", t.tx("Clock da memória", "Memory clock"), opt(t, Some(v), 0, "MHz"), String::new(), None)));
+            l.extend(g.pcie.map(|p| ("Board", t.tx("Ligação com a placa-mãe", "Link to the motherboard"), link(p), g.pcie_max.filter(|m| *m != p).map_or(String::new(), |m| t.tx("vai a {n} em uso", "goes to {n} in use").replace("{n}", &link(m))), None)));
+            l.extend(g.encoder.map(|v| ("Video", t.tx("Gravação de vídeo", "Video encoder"), opt(t, Some(v), 0, "%"), "NVENC".into(), Some(v / 100.0))));
+            l.extend(g.decoder.map(|v| ("Film", t.tx("Reprodução de vídeo", "Video decoder"), opt(t, Some(v), 0, "%"), "NVDEC".into(), Some(v / 100.0))));
+            disk_map::cells(ui, 190.0, l.len(), |ui, i| {
+                let (icon, label, value, detail, level) = &l[i];
+                ui::metric(ui, ui::Metric { icon, tint: part::gpu(), label, value, detail, level: *level, alarm: *icon == "MemoryStick", link: false });
+            });
+            ui::card(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if let Some(held) = &g.held {
+                    let text = if held.is_empty() { t.tx("Nada segura o clock agora.", "Nothing holds the clock back now.").to_string() } else { format!("{} {}.", t.tx("O clock está segurado agora por:", "The clock is held back now by:"), held.iter().map(|k| t.t(&format!("pwr.throttle.{k}")).to_string()).collect::<Vec<_>>().join(", ")) };
+                    note(ui, "Gauge", part::gpu(), &text);
+                }
+                if !g.rails.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui::section(ui, t.t("rails.title"));
+                        ui::tip(ui, t.t("rails.source"));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 34.0;
+                        for r in &g.rails {
+                            // the names it does not know come back as the key
+                            let (key, id) = (format!("rails.{}", r.id), r.id.as_str());
+                            let name = Some(t.t(&key)).filter(|n| *n != key).unwrap_or(id);
+                            let c = if r.volts.is_some_and(|v| r.low() && v < 11.0) { P.bad } else if r.low() { P.warn } else { P.strong };
+                            ui.vertical(|ui| {
+                                ui::stat(ui, name, &opt(t, r.watts, 0, "W"), P.strong);
+                                ui.label(RichText::new(format!("{}  ·  {}", opt(t, r.volts, 2, "V"), opt(t, r.amps, 1, "A"))).font(theme::mono(11.5)).color(if r.low() { c } else { P.muted }));
+                            });
+                        }
+                    });
+                    if g.rails.iter().any(|r| r.low()) {
+                        ui::notice(ui, P.warn, t.t("rails.lowV"));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui::at_right(ui, |ui| {
+                        if ui::more(ui, t.tx("Fonte, eficiência e custo", "Supply, efficiency and cost")).clicked() {
+                            self.go = Some(("overlay", "power".into()));
+                        }
+                        ui.add_space(8.0);
+                        if ui::more(ui, nav::name(t, "driver")).clicked() {
+                            self.go = Some(("driver", String::new()));
+                        }
+                    });
+                    let version = if g.driver.is_empty() { c.map_or(String::new(), |c| c.driver.clone()) } else { g.driver.clone() };
+                    let text = [version, c.map_or(String::new(), |c| date(t, &c.date)), c.map_or(String::new(), |c| c.provider.clone())].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                    ui::lines(ui, "Driver", if text.is_empty() { "--" } else { &text });
+                });
+            });
         }
-        drop(guard);
-        // what can open a window of Windows waits for the user: never with the sensors locked
-        if self.tab == Tab::Temps {
-            self.advanced(ui, t, cx.sensors);
+        if !f.screens.is_empty() {
+            ui::section(ui, t.t("monitor.tab.displays"));
         }
-        if std::mem::take(&mut self.save) {
-            let name = format!("DarkHub-sensores-{}.csv", chrono::Local::now().format("%Y-%m-%d-%H%M"));
-            self.saving.start(&ctx, move || rfd::FileDialog::new().set_file_name(name).add_filter("CSV", &["csv"]).save_file());
-        }
-        self.questions(&ctx, t);
+        ui::grid(ui, 400.0, f.screens.len(), |ui, i| {
+            let d = &f.screens[i];
+            ui::card(ui, |ui| {
+                // the panel can do more than Windows is using
+                let better = d.best.filter(|b| (b.0, b.1) == (d.width, d.height) && f64::from(b.2) > d.hz + 5.0);
+                let line = [format!("{} x {}", d.width, d.height), format!("{} Hz", t.num(d.hz, 0)), d.link.into()].into_iter().filter(|s: &String| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                headline(ui, "Monitor", part::gpu(), if d.name.is_empty() { t.tx("Tela", "Display") } else { &d.name }, &line, |ui| if d.primary {
+                    ui::badge(ui, t.t("monitor.hw.displays.primary"), P.soft);
+                });
+                if let Some(b) = better {
+                    ui.horizontal(|ui| {
+                        ui::at_right(ui, |ui| if ui::act(ui, "Settings", t.tx("Mudar no Windows", "Change it in Windows"), true).clicked() {
+                            sys::open_settings("ms-settings:display-advanced");
+                        });
+                        ui::icon(ui, "Lightbulb", 15.0, P.warn);
+                        ui.add(egui::Label::new(RichText::new(t.tx("Esta tela aceita {n} Hz.", "This display accepts {n} Hz.").replace("{n}", &b.2.to_string())).color(P.text)).truncate());
+                    });
+                }
+            });
+        });
     }
 
-    fn hidden(&mut self, cx: &mut Cx) {
-        cx.sensors.want_procs.store(false, std::sync::atomic::Ordering::Relaxed);
+    // ---------------------------------------------------------------- memory
+
+    fn ram(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        let bytes = |v: u64| t.bytes(v as f64);
+        let of = |v: String| t.tx("de {n}", "of {n}").replace("{n}", &v);
+        let m = self.facts.as_ref().map_or(&[][..], |f| &f.firmware.modules);
+        let used: Vec<&facts::Module> = m.iter().filter(|m| m.size > 0).collect();
+        Plot { detail: format!("{} {}", bytes(s.ram_used), of(bytes(s.ram_total))), ..Plot::new(t, s, Metric::RamUsed) }.show(ui, cx, 190.0);
+        let page = s.page_used.map(|v| v as f32 / s.page_total.max(1) as f32).filter(|_| s.page_total > 0);
+        let l = [
+            ("MemoryStick", t.tx("Livre agora", "Free now"), bytes(s.ram_total.saturating_sub(s.ram_used)), of(bytes(s.ram_total)), None),
+            ("File", t.tx("Arquivo de paginação", "Page file"), if s.page_total == 0 { t.tx("Desligado", "Off").into() } else { s.page_used.map_or("--".into(), bytes) }, if s.page_total == 0 { String::new() } else { of(bytes(s.page_total)) }, page),
+            ("Gauge", t.tx("Velocidade", "Speed"), used.first().and_then(|m| m.running.or(m.rated)).map_or("--".into(), |v| format!("{v} MT/s")), used.first().map_or(String::new(), |m| m.kind.clone()), None),
+            ("Layers", t.tx("Encaixes em uso", "Slots in use"), if m.is_empty() { "--".into() } else { used.len().to_string() }, if m.is_empty() { String::new() } else { of(m.len().to_string()) }, None),
+        ];
+        disk_map::cells(ui, 236.0, l.len(), |ui, i| {
+            let (icon, label, value, detail, level) = &l[i];
+            ui::metric(ui, ui::Metric { icon, tint: part::ram(), label, value, detail, level: *level, alarm: false, link: false });
+        });
+        if let Some((slow, rated, now)) = m.iter().find_map(|m| m.rated.zip(m.running).filter(|(r, n)| *r > n + 50).map(|(r, n)| (m, r, n))) {
+            // notebook and soldered memory has no such profile
+            let why = if slow.form == "DIMM" { t.tx("Se a BIOS oferecer o perfil XMP/EXPO, ative-o para usar a velocidade do módulo.", "If the BIOS offers the XMP/EXPO profile, turn it on to use the module's speed.") } else { t.tx("Em notebooks, o processador ou o fabricante costuma limitar essa velocidade.", "On laptops, the processor or the maker usually limits this speed.") };
+            let text = t.tx("A memória aceita {r} MT/s e está a {n} MT/s.", "The memory accepts {r} MT/s and runs at {n} MT/s.").replace("{r}", &rated.to_string()).replace("{n}", &now.to_string());
+            ui::card(ui, |ui| note(ui, "Lightbulb", P.warn, &format!("{text} {why}")));
+        }
+        if !m.is_empty() {
+            ui::section(ui, t.tx("Módulos", "Modules"));
+        }
+        ui::grid(ui, 400.0, m.len(), |ui, i| {
+            let m = &m[i];
+            ui::card(ui, |ui| {
+                if m.size == 0 {
+                    headline(ui, "MemoryStick", P.muted, t.tx("Vazio", "Empty"), &m.slot, |_| {});
+                    return;
+                }
+                headline(ui, "MemoryStick", part::ram(), &[bytes(m.size), m.kind.clone(), m.form.clone()].join(" "), &m.slot, |ui| {
+                    ui.label(RichText::new(m.running.or(m.rated).map_or("--".into(), |v| format!("{v} MT/s"))).font(theme::mono(13.0)).color(P.strong));
+                });
+                let l = [m.maker.clone(), m.part.clone(), opt(t, m.volts, 2, "V")];
+                ui.add(egui::Label::new(RichText::new(l.into_iter().filter(|s| !s.is_empty() && s != "--").collect::<Vec<_>>().join("  ·  ")).size(12.5).color(P.soft)).truncate());
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- drives
+
+    fn storage(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        if s.drives.is_empty() {
+            ui::grid(ui, 400.0, 2, |ui, _| disk_map::ghost(ui, true));
+        }
+        disk_map::cells(ui, 400.0, s.drives.len(), |ui, i| {
+            let d = &s.drives[i];
+            if disk_map::drive_card(ui, cx, d, false, true).on_hover_text(t.tx("Abrir no Disk Studio: saúde completa e ferramentas.", "Open in Disk Studio: complete health and tools.")).clicked() {
+                self.go = Some(("disk-rescue", format!("disk:{}", d.number)));
+            }
+        });
+        ui::section(ui, t.tx("Espaço", "Space"));
+        disk_map::cells(ui, 236.0, s.volumes.len(), |ui, i| {
+            let v = &s.volumes[i];
+            let used = v.total.saturating_sub(v.free) as f32 / v.total.max(1) as f32;
+            let (r, _) = board(ui, 86.0, None, &format!("{} {}, {} {} {}", v.mount, v.label, t.bytes(v.free as f64), t.t("home.freeOf"), t.bytes(v.total as f64)));
+            let (left, wide) = (r.left() + 16.0, r.width() - 32.0);
+            let name = ui::text_in(ui, &format!("{}  {}", v.mount.trim_end_matches('\\'), v.label), theme::semibold(14.0), P.strong, wide - 50.0, 1);
+            ui.painter().galley(pos2(left, r.top() + 13.0), name, P.strong);
+            let fs = ui::text_in(ui, &v.fs, FontId::proportional(11.5), P.muted, 50.0, 1);
+            ui.painter().galley(pos2(left + wide - fs.size().x, r.top() + 15.0), fs, P.muted);
+            let state = room(v.free, v.total);
+            let (alarm, c) = if state >= State::Attention { (true, state.color()) } else { (false, part::disk()) };
+            let bar = Rect::from_min_size(pos2(left, r.top() + 41.0), vec2(wide, 6.0));
+            ui.painter().rect_filled(bar, 3.0, P.line);
+            ui.painter().rect_filled(bar.with_max_x(bar.left() + wide * used), 3.0, c);
+            let mut x = left;
+            if alarm {
+                ui::icon_at(ui, "AlertTriangle", pos2(left + 6.0, r.top() + 65.0), 12.0, c);
+                x += 18.0;
+            }
+            let text = ui::text_in(ui, &format!("{} {} {}", t.bytes(v.free as f64), t.t("home.freeOf"), t.bytes(v.total as f64)), theme::mono(11.5), P.soft, wide - 18.0, 1);
+            ui.painter().galley(pos2(x, r.top() + 57.0), text, P.soft);
+        });
+        // which one it is, when there is more than one
+        let most = |v: fn(&Drive) -> Option<f32>| s.drives.iter().filter(|d| s.drives.len() > 1 && v(d).is_some()).max_by(|a, b| v(a).partial_cmp(&v(b)).unwrap_or(std::cmp::Ordering::Equal)).map_or(String::new(), |d| s.drive_name(d));
+        let l = [(Metric::DiskActivity, most(|d| d.busy)), (Metric::DiskTemp, most(|d| d.temp))];
+        disk_map::cells(ui, 400.0, 2, |ui, i| { Plot { detail: l[i].1.clone(), ..Plot::new(t, s, l[i].0) }.show(ui, cx, 158.0); });
+    }
+
+    // ---------------------------------------------------------------- network
+
+    fn network(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        traffic(ui, cx, s, 200.0, false);
+        let Some(f) = &self.facts else {
+            ui::grid(ui, 400.0, 2, |ui, _| { ui::skeleton(ui, vec2(ui.available_width(), 130.0)); });
+            return;
+        };
+        let hidden = f.adapters.iter().filter(|a| !a.real).count();
+        ui.horizontal(|ui| {
+            if hidden > 0 {
+                let name = t.tx("Mostrar VPN e redes virtuais ({n})", "Show VPN and virtual networks ({n})").replace("{n}", &hidden.to_string());
+                ui::at_right(ui, |ui| {
+                    ui::switch(ui, &mut self.virtuals, &name);
+                    ui.label(RichText::new(&name).size(12.5).color(P.muted));
+                });
+            }
+            ui::section(ui, t.tx("Placas de rede", "Network adapters"));
+            ui::tip(ui, t.tx("O gráfico soma só as placas físicas. VPN e redes virtuais passam por elas e contariam duas vezes.", "The chart adds the physical adapters only. VPN and virtual networks go through them and would count twice."));
+        });
+        let l: Vec<&facts::Adapter> = f.adapters.iter().filter(|a| a.real || self.virtuals).collect();
+        if l.is_empty() {
+            ui::help(ui, t.t("monitor.hw.net.none"));
+        }
+        ui::grid(ui, 400.0, l.len(), |ui, i| {
+            let a = l[i];
+            ui::card(ui, |ui| {
+                let icon = if a.wifi { "Wifi" } else if a.real { "Network" } else { "Layers" };
+                headline(ui, icon, if a.up { part::net() } else { P.muted }, &a.name, &a.device, |ui| {
+                    let speed = match a.bits as f64 / 1e6 {
+                        _ if !a.up => t.t("monitor.hw.net.disconnected").into(),
+                        v if v >= 1000.0 => format!("{} Gbps", t.num(v / 1000.0, usize::from(v % 1000.0 != 0.0))),
+                        v if v > 0.0 => format!("{} Mbps", t.num(v, 0)),
+                        _ => t.tx("Conectada", "Connected").into(),
+                    };
+                    ui.label(RichText::new(speed).font(theme::mono(13.0)).color(if a.up { P.strong } else { P.muted }));
+                });
+                let (six, four): (Vec<&String>, Vec<&String>) = a.ips.iter().partition(|ip| ip.contains(':'));
+                let all = |l: &[&String]| l.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n");
+                let mut rows = vec![(t.t("monitor.hw.net.mac").to_string(), a.mac.clone())];
+                if a.up {
+                    rows.insert(0, ("IPv4".into(), all(&four)));
+                }
+                ui::facts(ui, &format!("net{i}"), &rows);
+                if a.up && !six.is_empty() {
+                    ui::fold(format!("IPv6 ({})", six.len())).id_salt(("ipv6", i)).show(ui, |ui| ui.label(RichText::new(all(&six)).font(theme::mono(12.0))));
+                }
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- processes
+
+    fn procs(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot, x: &Sensors) {
+        x.list_procs();
+        let was = self.by_mem;
+        ui.horizontal(|ui| {
+            ui::search(ui, &mut self.filter, t.tx("Nome ou PID", "Name or PID"), 260.0);
+            ui.add_space(6.0);
+            ui::tabs_with(ui, &mut self.by_mem, &[(false, "Cpu", t.tx("Quem usa mais CPU", "Uses the most CPU")), (true, "MemoryStick", t.tx("Quem usa mais memória", "Uses the most memory"))]);
+        });
+        if s.procs.is_empty() {
+            for _ in 0..8 {
+                ui::skeleton(ui, vec2(ui.available_width(), 38.0));
+            }
+            return;
+        }
+        match &self.ended {
+            Some((name, Ok(()))) => ui::notice(ui, P.ok, &format!("{name}: {}", t.tx("encerrado.", "ended."))),
+            Some((name, Err(e))) => ui::notice(ui, if e == "gone" { P.muted } else { P.bad }, &format!("{name}: {}", end_error(t, e))),
+            None => {}
+        }
+        let q = self.filter.trim().to_lowercase();
+        let mut list: Vec<_> = s.procs.iter().filter(|p| p.pid != 0 && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.pid.to_string() == q)).collect();
+        if self.over && was == self.by_mem {
+            // nothing moves away from under the pointer; the new ones go to the end
+            let at: HashMap<u32, usize> = self.order.iter().enumerate().map(|(i, p)| (*p, i)).collect();
+            list.sort_by_key(|p| at.get(&p.pid).copied().unwrap_or(usize::MAX));
+        } else {
+            list.sort_by(|a, b| if self.by_mem || !s.procs_cpu { b.mem.cmp(&a.mem) } else { b.cpu.total_cmp(&a.cpu).then(b.mem.cmp(&a.mem)) });
+        }
+        self.order = list.iter().map(|p| p.pid).collect();
+        const SHOWN: usize = 60;
+        let mut count = format!("{} {}", list.len(), if list.len() == 1 { t.tx("processo", "process") } else { t.tx("processos", "processes") });
+        if list.len() > SHOWN {
+            count += &t.tx(", mostrando os {n} primeiros. Pesquise para achar os outros.", ", showing the first {n}. Search to find the others.").replace("{n}", &SHOWN.to_string());
+        }
+        let head = ui::help(ui, &count).rect;
+        const NUMBER: f32 = 146.0;
+        const BUTTON: f32 = 104.0;
+        const GAP: f32 = 30.0;
+        let mut right = ui.max_rect().right() - 12.0 - BUTTON - 8.0;
+        for name in [t.tx("Memória", "Memory"), "CPU"] {
+            let g = ui::text_in(ui, name, FontId::proportional(12.0), P.muted, NUMBER, 1);
+            ui.painter().galley(pos2(right - g.size().x, head.center().y - g.size().y / 2.0), g, P.muted);
+            right -= NUMBER + GAP;
+        }
+        let top = ui.cursor().min;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for p in list.iter().take(SHOWN) {
+            let (cpu, mem) = (if s.procs_cpu { opt(t, Some(p.cpu), 1, "%") } else { "--".into() }, t.bytes(p.mem as f64));
+            let chosen = self.focus == Some(p.pid);
+            let resp = ui::row(ui, p.pid, &format!("{}, PID {}, CPU {cpu}, {mem}", p.name, p.pid), chosen, 38.0, |ui| {
+                let hot = ui.rect_contains_pointer(ui.max_rect().expand(2.0));
+                ui::at_right(ui, |ui| {
+                    ui.allocate_ui_with_layout(vec2(BUTTON, 32.0), Layout::right_to_left(Align::Center), |ui| {
+                        ui.set_min_width(BUTTON);
+                        if protected(p.pid, &p.name) {
+                            if hot || chosen {
+                                ui.label(RichText::new("Windows").size(12.0).color(P.muted)).on_hover_text(t.tx("O Windows depende deste processo: ele não pode ser encerrado.", "Windows depends on this process: it cannot be ended."));
+                            }
+                        } else if (hot || chosen) && ui::act(ui, "X", t.tx("Encerrar", "End"), !self.end_job.running()).clicked() {
+                            self.ending = Some((p.pid, p.name.clone()));
+                        }
+                    });
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    for (text, part, tint, first) in [(&mem, p.mem as f32 / s.ram_total.max(1) as f32, part::ram(), self.by_mem), (&cpu, if s.procs_cpu { p.cpu / 100.0 } else { 0.0 }, part::cpu(), !self.by_mem)] {
+                        let (r, _) = ui.allocate_exact_size(vec2(NUMBER, 24.0), Sense::hover());
+                        let g = ui::text_in(ui, text, theme::mono(12.5), if first { P.strong } else { P.soft }, 78.0, 1);
+                        ui.painter().galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, P.strong);
+                        let bar = Rect::from_min_size(pos2(r.left(), r.center().y - 2.0), vec2(64.0, 4.0));
+                        ui.painter().rect_filled(bar, 2.0, P.line);
+                        ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * part.clamp(0.0, 1.0)), 2.0, tint);
+                    }
+                });
+                ui.label(RichText::new(&p.name).color(P.text));
+                ui.label(RichText::new(p.pid.to_string()).font(theme::mono(11.0)).color(P.faint));
+            });
+            if resp.clicked() {
+                self.focus = (!chosen).then_some(p.pid);
+            }
+        }
+        self.over = ui.rect_contains_pointer(Rect::from_min_max(top, pos2(ui.max_rect().right(), ui.cursor().top())));
+    }
+
+    // ---------------------------------------------------------------- history
+
+    fn history(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        if self.minutes == 0 {
+            self.minutes = 15;
+        }
+        let x = cx.sensors;
+        self.alerts(ui, t, s, x);
+        self.recording(ui, t);
+        ui.horizontal(|ui| {
+            ui::at_right(ui, |ui| for m in [60, 15, 5] {
+                ui::choice(ui, &mut self.minutes, m, format!("{m} min"));
+            });
+            ui::section(ui, t.t("monitor.hist.title"));
+            ui::tip(ui, t.t("monitor.hist.help"));
+        });
+        // once for each new sample: an hour of readings is not walked in every frame
+        let fresh = {
+            let g = x.shared.lock().unwrap_or_else(|e| e.into_inner());
+            g.1.span().filter(|(_, end)| self.past.as_ref().is_none_or(|p| (p.0, p.1) != (*end, self.minutes))).map(|(start, end)| {
+                // while there is less than that, only the minutes that there are
+                let seconds = (((end - start) / 60.0).ceil() * 60.0).clamp(60.0, f64::from(self.minutes) * 60.0);
+                let points = (seconds / 3.0).min(150.0) as usize;
+                (end, self.minutes, seconds, Metric::ALL.into_iter().map(|m| (m, g.1.series(m, seconds, points))).collect())
+            })
+        };
+        if fresh.is_some() {
+            self.past = fresh;
+        }
+        let Some((end, _, seconds, all)) = &self.past else {
+            ui::help(ui, t.t("monitor.hist.empty"));
+            return;
+        };
+        let l: Vec<(Metric, &Vec<Option<Bucket>>, Bucket)> = all.iter().filter_map(|(m, v)| Some((*m, v, stats(v)?))).collect();
+        disk_map::cells(ui, 400.0, l.len(), |ui, i| {
+            let (m, line, b) = l[i];
+            let ((icon, tint), name) = (look(m), t.t(m.key()));
+            let (r, resp) = board(ui, 150.0, None, &format!("{name}: {} {}, {} {}, {} {}", t.t("monitor.lhm.min"), say(t, m, Some(b.min)), t.tx("média", "average"), say(t, m, Some(b.avg)), t.t("monitor.lhm.max"), say(t, m, Some(b.max))));
+            if !ui.is_rect_visible(r) {
+                return;
+            }
+            title(ui, r, icon, tint, name);
+            let mut x = r.right() - 24.0;
+            for (word, v) in [(t.t("monitor.lhm.max"), b.max), (t.tx("Média", "Average"), b.avg), (t.t("monitor.lhm.min"), b.min)] {
+                let v = ui::text_in(ui, &say(t, m, Some(v)), theme::mono(12.0), P.text, 110.0, 1);
+                x -= v.size().x;
+                ui.painter().galley(pos2(x, r.top() + 13.0), v, P.text);
+                let w = ui::text_in(ui, word, FontId::proportional(11.0), P.muted, 60.0, 1);
+                x -= w.size().x + 5.0;
+                ui.painter().galley(pos2(x, r.top() + 14.0), w, P.muted);
+                x -= 12.0;
+            }
+            let at = Rect::from_min_max(pos2(r.left() + 14.0, r.top() + 40.0), r.max - vec2(14.0, 10.0));
+            chart::band(ui, at, &resp, t, &Look { now: *end, seconds: *seconds, least: least(m), limit: None, axis: true, say: &|v| say(t, m, Some(v)) }, line, tint);
+        });
+        let none: Vec<&str> = all.iter().filter(|(_, v)| v.iter().all(Option::is_none)).map(|(m, _)| t.t(m.key())).collect();
+        if !none.is_empty() {
+            ui::help(ui, &format!("{} {}.", t.t("monitor.hist.missing"), none.join(", ")));
+        }
+    }
+
+    fn alerts(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot, x: &Sensors) {
+        let mut a = watch::with(|w| w.alerts());
+        let before = a.clone();
+        ui::card(ui, |ui| {
+            ui::setting(ui, "Bell", t.t("monitor.alerts.title"), t.tx("O Windows avisa quando algo fica 10 segundos acima do limite, mesmo com o DarkHub minimizado.", "Windows warns when something stays above its limit for 10 seconds, even with DarkHub minimized."), |ui| ui::switch(ui, &mut a.on, t.t("monitor.alerts.title")));
+            let on = a.on;
+            // an alert without a reading never fires: say it here
+            let r = s.row();
+            let none = |m: Metric, pt, en| r[m as usize].is_none().then(|| t.tx(pt, en).to_string());
+            let why = [
+                blind(s, x).filter(|b| !matches!(b, Blind::Waiting)).map(|b| b.text(t)),
+                none(Metric::GpuTemp, "A placa de vídeo não informa a temperatura.", "The graphics card does not report its temperature."),
+                none(Metric::DiskTemp, "Nenhum disco informa a temperatura.", "No drive reports its temperature."),
+            ];
+            let mut own = a.disk_own == Some(true);
+            let mut blinds = vec![];
+            ui.add_enabled_ui(on, |ui| ui.horizontal_wrapped(|ui| {
+                ui.set_min_height(34.0);
+                for (i, (((name, v, range, usual), why), o)) in [("CPU", &mut a.cpu, Alerts::CPU, 90), ("GPU", &mut a.gpu, Alerts::GPU, 85), (t.tx("Discos", "Drives"), &mut a.disk, Alerts::DISK, Alerts::DISK_USUAL)].into_iter().zip(why).zip([Of::Cpu, Of::Gpu, Of::Drive]).enumerate() {
+                    if i > 0 {
+                        ui.add_space(26.0);
+                    }
+                    let mut watched = v.is_some();
+                    ui::icon(ui, of(o).0, 15.0, if on && watched { of(o).1 } else { P.faint });
+                    let l = ui::check(ui, &mut watched, name);
+                    if l.changed() {
+                        *v = watched.then_some(usual);
+                    }
+                    let Some(v) = v else { continue };
+                    blinds.extend(why);
+                    if i == 2 {
+                        ui::choice(ui, &mut own, true, t.tx("O limite de cada um", "The limit of each one"));
+                        ui::choice(ui, &mut own, false, t.tx("Escolher", "Choose"));
+                    }
+                    if i < 2 || !own {
+                        ui.add(egui::DragValue::new(v).range(range).suffix(" °C")).labelled_by(l.id);
+                    }
+                }
+            }));
+            for why in blinds.iter().filter(|_| on) {
+                note(ui, "AlertTriangle", P.warn, &format!("{} {why}", t.tx("Não vai avisar:", "Will not warn:")));
+            }
+            a.disk_own = Some(own);
+            if a != before {
+                self.failed = watch::with(|w| w.set_alerts(a)).err().map(|e| e.to_string());
+            }
+            if let Some(e) = &self.failed {
+                ui::notice(ui, P.bad, e);
+            }
+        });
+    }
+
+    fn recording(&mut self, ui: &mut Ui, t: &I18n) {
+        ui::card(ui, |ui| {
+            let (now, last, error) = watch::with(|w| (w.recording.as_ref().map(|r| (r.rows, r.file.clone())), w.last_file.clone(), w.error.clone()));
+            ui::setting(ui, "FileText", t.t("monitor.rec.title"), t.t("monitor.rec.help"), |ui| {
+                if now.is_some() {
+                    if ui::act(ui, "StopFill", t.t("monitor.rec.stop"), true).clicked() {
+                        watch::with(|w| w.stop_recording());
+                    }
+                } else if ui::act(ui, "Radio", t.t("monitor.rec.start"), !self.saving.running()).clicked() {
+                    self.saving.open(ui.ctx(), |d| d.add_filter("CSV", &["csv"]).set_file_name("darkhub-sensores.csv").save_file());
+                }
+            });
+            if let Some((rows, file)) = now {
+                ui.horizontal(|ui| {
+                    ui::spinner(ui);
+                    ui.add(egui::Label::new(format!("{rows} {} {}", t.t("monitor.rec.rows"), file.display())).wrap());
+                });
+                return;
+            }
+            if let Some(e) = error {
+                ui::notice(ui, P.bad, &format!("{} {e}", t.t("monitor.rec.failed")));
+            }
+            if let Some(f) = last {
+                ui.horizontal(|ui| {
+                    ui::at_right(ui, |ui| if ui::act(ui, "FolderOpen", t.t("monitor.rec.show"), true).clicked() {
+                        sys::show_in_folder(&f);
+                    });
+                    ui::icon(ui, "Check", 14.0, P.ok);
+                    ui.add(egui::Label::new(format!("{} {}", t.t("monitor.rec.saved"), f.display())).truncate());
+                });
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- latency
+
+    fn latency(&mut self, ui: &mut Ui, cx: &Cx, s: &Snapshot) {
+        let t = cx.t;
+        let (state, icon, text) = match verdict(s) {
+            None => (State::Unknown, "HelpCircle", t.t("monitor.hw.lat.noCounter")),
+            Some(2) => (State::Failing, "AlertTriangle", t.tx("Muito alto: um driver ocupa o processador e pode causar engasgos e estalos no som.", "Very high: a driver keeps the processor busy and can cause stutter and audio pops.")),
+            Some(1) => (State::Attention, "AlertTriangle", t.tx("Acima do normal. Se durar, atualize os drivers de rede, áudio e vídeo.", "Above normal. If it lasts, update the network, audio and video drivers.")),
+            _ => (State::Healthy, "CheckCircle", t.tx("Normal: os drivers quase não ocupam o processador.", "Normal: drivers barely use the processor.")),
+        };
+        ui::card(ui, |ui| {
+            headline(ui, icon, state.color(), text, t.tx("Quanto do processador os drivers ocupam, a cada segundo.", "How much of the processor the drivers take, every second."), |ui| {
+                ui::tip(ui, t.tx("Não mede quanto dura cada chamada: um atraso isolado de poucos milissegundos pode não aparecer aqui.", "It does not measure how long each call lasts: a single delay of a few milliseconds may not show here."));
+            });
+        });
+        disk_map::cells(ui, 400.0, 2, |ui, i| {
+            if i == 0 {
+                Plot::new(t, s, Metric::Kernel).show(ui, cx, 176.0);
+                return;
+            }
+            let name = t.t("monitor.hw.lat.dpcQueued");
+            let v = opt(t, s.dpcs, 0, "/s");
+            let (r, resp) = board(ui, 176.0, None, &format!("{name}: {v}"));
+            title(ui, r, "Activity", part::cpu(), name);
+            let g = ui::text_in(ui, &v, theme::mono(19.0), P.strong, r.width() - 28.0, 1);
+            ui.painter().galley(pos2(r.left() + 14.0, r.top() + 32.0), g, P.strong);
+            let now = cx.sensors.now();
+            let samples = watch::with(|w| w.dpcs.iter().map(|(at, v)| (now - at.elapsed().as_secs_f64(), *v)).collect());
+            chart::paint(ui, under_title(r), &resp, t, &Look { now, seconds: 60.0, least: Some(1000.0), limit: None, axis: false, say: &|v| opt(t, Some(v), 0, "/s") }, &[Line { samples, tint: part::cpu() }]);
+        });
+        let l = [
+            ("Cpu", t.tx("Núcleo mais ocupado por drivers", "Core most used by drivers"), s.kernel_peak.as_ref().map_or("--".into(), |p| opt(t, Some(p.1), 2, "%")), s.kernel_peak.as_ref().map_or(String::new(), |p| format!("CPU {}", p.0))),
+            ("Clock", t.t("monitor.hw.lat.dpcTime"), opt(t, s.dpc, 2, "%"), String::new()),
+            ("Clock", t.t("monitor.hw.lat.isrTime"), opt(t, s.isr, 2, "%"), String::new()),
+            ("Zap", t.tx("Interrupções por segundo", "Interrupts per second"), opt(t, s.interrupts, 0, "/s"), String::new()),
+        ];
+        disk_map::cells(ui, 236.0, l.len(), |ui, i| { disk_map::number(ui, l[i].0, part::cpu(), l[i].1, &l[i].2, &l[i].3); });
+        ui::card(ui, |ui| self.kernel_drivers(ui, t));
+        ui::fold(t.t("monitor.hw.lat.whatTitle")).id_salt("what is dpc").show(ui, |ui| {
+            for keys in [&["p1a", "p1b", "p1c"][..], &["p2a", "", "p2b"], &["tipLabel", " ", "tipBody"]] {
+                let text: String = keys.iter().map(|k| match *k {
+                    "" => "DPC (Deferred Procedure Call)".into(),
+                    " " => " ".into(),
+                    k => t.t(&format!("monitor.hw.lat.{k}")).to_string(),
+                }).collect();
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(P.soft)).wrap());
+            }
+        });
+    }
+
+    fn kernel_drivers(&mut self, ui: &mut Ui, t: &I18n) {
+        let all = self.facts.as_ref().map_or(&[][..], |f| &f.drivers);
+        let q = self.find_driver.trim().to_lowercase();
+        let list: Vec<&facts::Driver> = all.iter().filter(|d| d.name.to_lowercase().contains(&q) || d.display.to_lowercase().contains(&q)).collect();
+        ui.horizontal(|ui| {
+            ui::at_right(ui, |ui| ui::search(ui, &mut self.find_driver, t.tx("Nome do driver, ex.: nvlddmkm", "Name of the driver, e.g. nvlddmkm"), 300.0));
+            ui::section(ui, &t.tx("Drivers carregados ({shown} de {total})", "Loaded drivers ({shown} of {total})").replace("{shown}", &list.len().to_string()).replace("{total}", &all.len().to_string()));
+        });
+        if list.is_empty() {
+            ui::help(ui, if self.facts.is_none() { t.t("monitor.hw.lat.readingDrivers") } else if all.is_empty() { "--" } else { t.t("monitor.hw.lat.noDrivers") });
+            return;
+        }
+        let w = ui.available_width() - 40.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let high = ui.spacing().interact_size.y;
+        let row = |ui: &mut Ui, cells: [RichText; 3]| {
+            ui.horizontal(|ui| {
+                for (c, part) in cells.into_iter().zip([0.18, 0.36, 0.46]) {
+                    ui.allocate_ui_with_layout(vec2(w * part, high), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(w * part);
+                        ui.add(egui::Label::new(c).truncate());
+                    });
+                }
+            });
+        };
+        row(ui, [t.t("monitor.procs.name"), t.tx("Descrição", "Description"), t.tx("Arquivo", "File")].map(|n| RichText::new(n).size(11.5).color(P.muted)));
+        egui::ScrollArea::vertical().id_salt("kernel drivers").max_height(320.0).min_scrolled_height(320.0).auto_shrink([false, true]).show_rows(ui, high, list.len(), |ui, range| {
+            for d in &list[range] {
+                let or = |s: &str| if s.is_empty() { "--".to_string() } else { s.to_string() };
+                row(ui, [RichText::new(&d.name).font(theme::mono(12.0)).color(P.strong), RichText::new(or(&d.display)).size(12.5), RichText::new(or(&d.path)).font(theme::mono(11.5)).color(P.soft)]);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- all the sensors
+
+    fn sensors(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot, x: &Sensors) {
+        let Some(a) = &s.advanced else {
+            let (icon, text) = if !x.advanced.enabled() { ("Power", t.tx("Os sensores avançados estão desligados", "The advanced sensors are off")) } else if x.advanced.error().is_some() { ("AlertTriangle", t.tx("O leitor de sensores não respondeu", "The sensor reader did not answer")) } else {
+                for _ in 0..4 {
+                    ui::skeleton(ui, vec2(ui.available_width(), 46.0));
+                }
+                return;
+            };
+            ui::empty(ui, icon, text, &x.advanced.error().unwrap_or_else(|| t.tx("Eles mostram tensões, temperaturas, potência, clocks e ventoinhas de cada peça.", "They show voltages, temperatures, power, clocks and fans of each part.").into()), |ui| {
+                if ui::go(ui, "Power", if x.advanced.enabled() { t.tx("Tentar de novo", "Try again") } else { t.tx("Ligar os sensores", "Turn the sensors on") }, true).clicked() {
+                    if x.advanced.enabled() { x.advanced.restart() } else { x.advanced.set_enabled(true) }
+                }
+            });
+            return;
+        };
+        if !a.ring0 {
+            ui::card(ui, |ui| ui.horizontal(|ui| {
+                ui::at_right(ui, |ui| if ui::more(ui, t.tx("Ver Temperaturas", "See Temperatures")).clicked() {
+                    self.tab = Tab::Temps;
+                });
+                note(ui, "AlertTriangle", P.warn, if a.pawnio { t.tx("Faltam os sensores do processador e da placa-mãe: o driver PawnIO está instalado, mas não respondeu.", "The sensors of the processor and the motherboard are missing: the PawnIO driver is installed, but did not answer.") } else { t.tx("Faltam os sensores do processador e da placa-mãe: eles só respondem com o driver PawnIO.", "The sensors of the processor and the motherboard are missing: they only answer with the PawnIO driver.") });
+            }));
+        }
+        let all = watch::flat(s);
+        ui.horizontal(|ui| {
+            ui::at_right(ui, |ui| if ui::act(ui, "RotateCcw", t.t("monitor.lhm.reset"), true).clicked() {
+                watch::with(|w| w.extremes.clear());
+            });
+            ui::search(ui, &mut self.find, t.t("monitor.lhm.filter"), 260.0);
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(t.tx("{n} sensores em {h} peças", "{n} sensors in {h} parts").replace("{n}", &all.len().to_string()).replace("{h}", &a.all.len().to_string())).size(12.5).color(P.muted)).truncate());
+        });
+        let q = self.find.trim().to_lowercase();
+        let mut names = all.iter();
+        let mut any = false;
+        let seen = watch::with(|w| w.extremes.clone());
+        for (i, hw) in a.all.iter().enumerate() {
+            // `flat` lists them in this same order
+            let rows: Vec<_> = hw.sensors.iter().zip(names.by_ref()).filter(|(_, (k, _))| q.is_empty() || k.to_lowercase().contains(&q)).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            any = true;
+            let (icon, tint) = kind(&hw.kind);
+            let open = !q.is_empty() || self.open.get(&i).copied().unwrap_or(i < 2);
+            let count = t.tx("{n} sensores", "{n} sensors").replace("{n}", &rows.len().to_string());
+            let r = ui::row(ui, ("hw", i), &format!("{}, {count}", hw.name), open, 44.0, |ui| {
+                ui::at_right(ui, |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    ui::chevron(ui, r.center(), motion::on(ui.ctx(), ui.scope_id().with("turn"), open, motion::BASE), P.soft);
+                    ui.label(RichText::new(&count).size(12.0).color(P.muted));
+                });
+                ui::icon(ui, icon, 17.0, tint);
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(&hw.name).font(theme::semibold(13.5)).color(P.strong)).truncate());
+            });
+            if r.clicked() {
+                self.open.insert(i, !open);
+            }
+            if !open {
+                continue;
+            }
+            const VALUE: f32 = 110.0;
+            const TALL: f32 = 25.0;
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL * (rows.len() + 1) as f32), Sense::hover());
+            let line = |y: f32, group: &str, name: &str, l: [String; 3], c: Color32| {
+                let y = y + TALL / 2.0;
+                let put = |x: f32, s: &str, font: FontId, c: Color32, width: f32, right: bool| {
+                    let g = ui::text_in(ui, s, font, c, width, 1);
+                    ui.painter().galley(pos2(if right { x - g.size().x } else { x }, y - g.size().y / 2.0), g, c);
+                };
+                put(r.left() + 14.0, group, FontId::proportional(12.0), P.muted, 120.0, false);
+                put(r.left() + 144.0, name, FontId::proportional(13.0), c, r.width() - 158.0 - VALUE * 3.0, false);
+                for (k, s) in l.iter().enumerate() {
+                    put(r.right() - 14.0 - VALUE * (2 - k) as f32, s, theme::mono(12.0), if k == 0 { c } else { P.muted }, VALUE - 10.0, true);
+                }
+            };
+            line(r.top(), "", "", ["monitor.lhm.value", "monitor.lhm.min", "monitor.lhm.max"].map(|k| t.t(k).to_string()), P.muted);
+            let mut last = "";
+            for (n, (x, (key, _))) in rows.iter().enumerate() {
+                let y = r.top() + TALL * (n + 1) as f32;
+                let at = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), TALL));
+                let group = format!("monitor.lhm.type.{}", x.kind);
+                let new = last != x.kind;
+                last = &x.kind;
+                if !ui.is_rect_visible(at) {
+                    continue;
+                }
+                if new && n > 0 {
+                    ui.painter().hline(at.shrink2(vec2(14.0, 0.0)).x_range(), y, Stroke::new(1.0, P.line));
+                }
+                let e = seen.get(key);
+                line(y, if new { t.t(&group) } else { "" }, &x.name, [Some(x.value), e.map(|e| e.0), e.map(|e| e.1)].map(|v| reading(t, &x.kind, v)), P.text);
+            }
+        }
+        if !any {
+            ui::help(ui, t.t("monitor.lhm.noMatch"));
+        }
+    }
+
+    // ---------------------------------------------------------------- questions
+
+    fn questions(&mut self, ctx: &egui::Context, t: &I18n) {
+        if let Some((pid, name)) = self.ending.clone() {
+            let q = format!("{} {name}?", t.tx("Encerrar", "End"));
+            let text = format!("PID {pid}. {}", t.tx("O programa fecha na hora e o que não foi salvo se perde.", "The program closes at once and anything not saved is lost."));
+            if let Some(yes) = ui::confirm(ctx, t, "end", &q, &text, t.tx("Encerrar", "End")) {
+                self.ending = None;
+                if yes {
+                    self.ended = None;
+                    self.end_job.start(ctx, move || {
+                        let r = end_process(pid, &name);
+                        (name, r)
+                    });
+                }
+            }
+        }
+        if self.install_ask {
+            let text = t.tx("O DarkHub baixa o PawnIO 2.2.0 do autor (namazso, GitHub), confere o SHA-256 e a assinatura e instala o driver. Ele fica instalado até você removê-lo em Aplicativos do Windows.", "DarkHub downloads PawnIO 2.2.0 from its author (namazso, GitHub), checks the SHA-256 and the signature and installs the driver. It stays installed until you remove it in Windows Apps.");
+            if let Some(yes) = ui::confirm(ctx, t, "pawnio", t.tx("Instalar o driver dos sensores?", "Install the driver of the sensors?"), text, t.tx("Instalar", "Install")) {
+                self.install_ask = false;
+                if yes {
+                    self.install.start(ctx, || installer::install_pawnio(&Default::default()));
+                }
+            }
+        }
     }
 }
 
-/// Why the processor temperature is not shown, if it is not.
-fn no_cpu_temp(t: &I18n, s: &Snapshot, x: &Sensors) -> Option<String> {
-    if s.cpu_temp.is_some() {
-        return None;
-    }
-    Some(if !x.advanced.enabled() {
-        t.tx("Os sensores avançados estão desligados (aba Temperaturas).", "The advanced sensors are off (Temperatures tab).").into()
-    } else if !dh_core::sys::elevated() {
-        t.t("monitor.adv.needsAdmin").into()
-    } else {
-        match &s.advanced {
-            None => x.advanced.error().unwrap_or_else(|| t.t("monitor.adv.waiting").into()),
-            Some(a) if !a.pawnio => t.t("monitor.adv.needsPawnio").into(),
-            Some(_) => t.t("monitor.hw.temps.noSensor").into(),
+/// The parts that are hottest now, each one by its hottest place.
+fn hottest(ui: &mut Ui, t: &I18n, heats: &[Heat], tall: f32) -> Response {
+    let name = t.tx("Mais quentes agora", "Hottest now");
+    let mut l: Vec<&Heat> = vec![];
+    for h in heats {
+        if l.len() < 5 && !l.iter().any(|x| x.of == h.of && x.name == h.name) {
+            l.push(h);
         }
-    })
+    }
+    let (r, resp) = board(ui, tall, Some(part::heat()), &format!("{name}: {}", l.iter().map(|h| format!("{} {}", h.name, opt(t, Some(h.value), 0, "°C"))).collect::<Vec<_>>().join(", ")));
+    title(ui, r, "Flame", part::heat(), name);
+    let at = r.shrink2(vec2(16.0, 0.0)).with_min_y(r.top() + 38.0).with_max_y(r.bottom() - 8.0);
+    let step = at.height() / 5.0;
+    for (i, h) in l.iter().enumerate() {
+        let name = if matches!(h.of, Of::Cpu | Of::Gpu) { short_name(&h.name) } else { h.name.clone() };
+        heat_line(ui, t, Rect::from_min_size(at.min + vec2(0.0, step * i as f32), vec2(at.width(), step)), h, &name, h.spot.map_or("", |s| t.tx(s[0], s[1])), at.width() * 0.44);
+    }
+    if l.is_empty() {
+        let g = ui::text_in(ui, t.t("monitor.hw.temps.noProbes"), FontId::proportional(12.5), P.muted, at.width(), 2);
+        ui.painter().galley(at.min, g, P.muted);
+    }
+    resp
 }
 
 /// Drivers against the time of the processor. One busy core is enough to make sound pop, and the average hides it.
@@ -379,13 +1570,15 @@ fn no_cpu_temp(t: &I18n, s: &Snapshot, x: &Sensors) -> Option<String> {
 fn kernel_level(total: f32, core: f32) -> u8 {
     if total >= 8.0 || core >= 30.0 { 2 } else { u8::from(total >= 3.0 || core >= 15.0) }
 }
+fn verdict(s: &Snapshot) -> Option<u8> {
+    s.kernel().zip(s.kernel_peak.as_ref()).map(|(total, core)| kernel_level(total, core.1))
+}
 
-/// `end_process` answers with codes: the text depends on the language and the rights.
-fn end_error(t: &I18n, e: &str, elevated: bool) -> String {
+/// `end_process` answers with codes: the text depends on the language.
+fn end_error(t: &I18n, e: &str) -> String {
     match e {
         "gone" => t.tx("já estava encerrado.", "it had already ended.").into(),
-        "access" if elevated => t.tx("o Windows negou mesmo com administrador: o programa é protegido (antivírus, anticheat ou parte do sistema).", "Windows refused even with administrator: the program is protected (antivirus, anti-cheat or part of the system).").into(),
-        "access" => t.tx("o Windows negou. Abra o DarkHub como administrador, se o programa for seu.", "Windows refused. Open DarkHub as administrator if the program is yours.").into(),
+        "access" => t.tx("o Windows negou: o programa é protegido (antivírus, anticheat ou parte do sistema).", "Windows refused: the program is protected (antivirus, anti-cheat or part of the system).").into(),
         "critical" => t.tx("o Windows depende dele: encerrar causaria tela azul.", "Windows depends on it: ending it would cause a blue screen.").into(),
         "timeout" => t.tx("o Windows aceitou, mas o programa ainda não fechou depois de 5 segundos.", "Windows accepted, but the program has not closed after 5 seconds.").into(),
         "other" => t.tx("já tinha fechado, e outro programa usa esse número agora. Nada foi encerrado.", "it had already closed, and another program uses that number now. Nothing was ended.").into(),
@@ -435,302 +1628,6 @@ fn end_process(pid: u32, name: &str) -> Result<(), String> {
     }
 }
 
-impl Page {
-    fn questions(&mut self, ctx: &egui::Context, t: &I18n) {
-        if let Some((pid, name)) = self.ending.clone() {
-            let q = format!("{} {name}?", t.tx("Encerrar", "End"));
-            let text = format!("PID {pid}. {}", t.tx("O programa fecha na hora e o que não foi salvo se perde.", "The program closes at once and anything not saved is lost."));
-            if let Some(yes) = ui::confirm(ctx, t, "end", &q, &text, t.tx("Encerrar", "End")) {
-                self.ending = None;
-                if yes {
-                    self.ended = None;
-                    self.end_job.start(ctx, move || {
-                        let r = end_process(pid, &name);
-                        (name, r)
-                    });
-                }
-            }
-        }
-        if self.install_ask {
-            let text = t.tx("O DarkHub baixa o PawnIO 2.2.0 do autor (namazso, GitHub), confere o SHA-256 e a assinatura e instala o driver. Ele fica instalado até você removê-lo em Aplicativos do Windows.", "DarkHub downloads PawnIO 2.2.0 from its author (namazso, GitHub), checks the SHA-256 and the signature and installs the driver. It stays installed until you remove it in Windows Apps.");
-            if let Some(yes) = ui::confirm(ctx, t, "pawnio", &format!("{}?", t.t("monitor.adv.installPawnio")), text, t.t("monitor.adv.installPawnio")) {
-                self.install_ask = false;
-                if yes {
-                    self.install.start(ctx, || installer::install_pawnio(&Default::default()));
-                }
-            }
-        }
-    }
-
-    /// Outside the sensor lock: "reopen as administrator" waits for the question of Windows.
-    fn advanced(&mut self, ui: &mut Ui, t: &I18n, x: &Sensors) {
-        ui::card(ui, |ui| {
-            ui::section(ui, t.t("monitor.adv.title"));
-            let (on, driver) = (x.advanced.enabled(), x.advanced.sample().map(|a| a.pawnio));
-            ui::help(ui, t.t(if !on { "monitor.adv.off2" } else if driver == Some(true) { "monitor.adv.onFull" } else { "monitor.adv.onPartial" }));
-            if let Some(e) = x.advanced.error().filter(|_| on) {
-                ui::notice(ui, P.warn, &e);
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui::button(ui, t.t(if on { "monitor.adv.disable" } else { "monitor.adv.enable" }), true).clicked() {
-                    self.failed = x.advanced.set_enabled(!on).err().map(|e| e.to_string());
-                }
-                if on && driver == Some(false) {
-                    let admin = ui::admin_gate(ui, t, "monitor");
-                    if ui::button(ui, t.t("monitor.adv.installPawnio"), admin && !self.install.running()).clicked() {
-                        self.install_ask = true;
-                    }
-                } else if on && !dh_core::sys::elevated() {
-                    ui::admin_gate(ui, t, "monitor");
-                }
-                if self.install.running() {
-                    dh_core::ui::spinner(ui);
-                    ui.label(t.t("monitor.adv.installing"));
-                }
-            });
-            match &self.installed {
-                Some(Ok(true)) => ui::notice(ui, P.warn, t.t("monitor.adv.reboot")),
-                Some(Ok(false)) => ui::notice(ui, P.ok, t.tx("Driver instalado. Os sensores da CPU e da placa-mãe aparecem em alguns segundos.", "Driver installed. The CPU and motherboard sensors appear in a few seconds.")),
-                Some(Err(e)) => ui::notice(ui, P.bad, &format!("{} {e}", t.t("monitor.adv.installFail"))),
-                None => {}
-            }
-            if let Some(e) = &self.failed {
-                ui::notice(ui, P.bad, e);
-            }
-        });
-    }
-
-    fn stress(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot) {
-        ui::card(ui, |ui| {
-            ui::section(ui, t.tx("Teste de estresse da CPU", "CPU stress test"));
-            let (hot, own) = stress::stop_at(s.advanced.as_ref().and_then(|a| a.cpu_limit));
-            let limit = if own { t.tx("o limite deste processador", "the limit of this processor") } else { t.tx("limite de segurança do teste", "safety limit of the test") };
-            ui::help(ui, &format!("{} {hot:.0} °C ({limit}), {}", t.tx("Ocupa todos os núcleos e confere cada resultado: um erro indica overclock ou tensão instável. Para sozinho ao chegar a", "Keeps every core busy and checks each result: an error points to an unstable overclock or voltage. It stops by itself at"), t.tx("mesmo com outra página aberta ou o DarkHub minimizado.", "even with another page open or DarkHub minimised.")));
-            if s.cpu_temp.is_none() {
-                ui::help(ui, t.tx("Sem a temperatura da CPU, essa parada automática não funciona. Acompanhe por outro meio.", "Without the CPU temperature, that automatic stop does not work. Watch it by other means."));
-            }
-            stress::current(|test| {
-                let running = test.as_mut().is_some_and(Test::running);
-                if self.stress_minutes == 0 {
-                    self.stress_minutes = 5;
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if running {
-                        if ui::danger(ui, t.tx("Parar", "Stop"), true).clicked() {
-                            test.iter().for_each(Test::stop);
-                        }
-                    } else {
-                        ui::tabs(ui, &mut self.stress_minutes, &[(1, "1 min"), (5, "5 min"), (15, "15 min"), (30, "30 min")]);
-                        if ui::button(ui, t.tx("Começar", "Start"), true).clicked() {
-                            *test = Some(Test::start(std::time::Duration::from_secs(self.stress_minutes * 60), s.cores.len()));
-                        }
-                    }
-                });
-                let Some(x) = test else { return };
-                let secs = x.elapsed().as_secs();
-                if running {
-                    let w = ui.available_width();
-                    ui::bar(ui, x.elapsed().as_secs_f32() / x.length.as_secs_f32(), P.corona, w);
-                } else {
-                    let (c, text) = match x.end() {
-                        End::Finished => (P.ok, t.tx("Terminou sem erros.", "Finished with no errors.")),
-                        End::Stopped => (P.muted, t.tx("Parado por você, sem erros até ali.", "Stopped by you, no errors up to then.")),
-                        End::Hot if own => (P.warn, t.tx("Parado: a CPU chegou ao próprio limite de temperatura e reduz o clock para se proteger. Confira o cooler e a pasta térmica.", "Stopped: the CPU reached its own temperature limit and lowers its clock to protect itself. Check the cooler and the thermal paste.")),
-                        End::Hot => (P.warn, t.tx("Parado no limite de segurança do teste, sem erros até ali. Vários processadores atuais são feitos para trabalhar perto dessa temperatura: só confira o cooler se ela for mais alta do que era antes.", "Stopped at the safety limit of the test, no errors up to then. Several current processors are made to work near this temperature: only check the cooler if it is higher than it used to be.")),
-                        End::Wrong => (P.bad, t.tx("A CPU errou um cálculo: está instável. Volte o overclock ou a tensão ao padrão.", "The CPU got a calculation wrong: it is unstable. Return the overclock or voltage to stock.")),
-                    };
-                    ui::notice(ui, c, text);
-                }
-                ui::facts(ui, "stress", &[
-                    (t.tx("Tempo", "Time").into(), format!("{}:{:02}", secs / 60, secs % 60)),
-                    (t.tx("Pontuação (cálculos por segundo)", "Score (calculations per second)").into(), t.num(x.score(), 0)),
-                    (t.tx("Temperatura máxima", "Highest temperature").into(), opt(t, x.hottest, 0, "°C")),
-                    (t.tx("Clock mais baixo sob carga", "Lowest clock under load").into(), opt(t, x.slowest, 0, "MHz")),
-                ]);
-            });
-        });
-    }
-
-    /// Alerts and recording.
-    fn watching(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot, x: &Sensors) {
-        let mut a = watch::with(|w| w.alerts());
-        let before = a.clone();
-        ui::card(ui, |ui| {
-            ui::section(ui, t.t("monitor.alerts.title"));
-            ui::help(ui, t.t("monitor.alerts.help"));
-            dh_core::ui::check(ui, &mut a.on, t.tx("Avisar quando passar do limite", "Warn me above the limit"));
-            // an alert without a reading never fires: say it here
-            let r = s.row();
-            let none = |m: Metric, pt, en| r[m as usize].is_none().then(|| t.tx(pt, en).to_string());
-            let blind = [
-                no_cpu_temp(t, s, x),
-                none(Metric::GpuTemp, "A placa de vídeo não informa a temperatura.", "The graphics card does not report its temperature."),
-                none(Metric::DiskTemp, "Nenhum disco informa a temperatura.", "No drive reports its temperature."),
-            ];
-            for ((name, v, range, d), blind) in [(t.t("monitor.hw.temps.cpu"), &mut a.cpu, Alerts::CPU, 90), (t.t("monitor.hw.temps.gpu"), &mut a.gpu, Alerts::GPU, 85), (t.t("monitor.alerts.disk"), &mut a.disk, Alerts::DISK, 65)].into_iter().zip(blind) {
-                ui.horizontal_wrapped(|ui| {
-                    let mut on = v.is_some();
-                    let l = dh_core::ui::check(ui, &mut on, name);
-                    if l.changed() {
-                        *v = on.then_some(d);
-                    }
-                    if let Some(v) = v {
-                        ui.add(egui::DragValue::new(v).range(range).suffix(" °C")).labelled_by(l.id);
-                        if let Some(why) = blind {
-                            ui.label(RichText::new(format!("{} {why}", t.tx("Não vai avisar:", "Will not warn:"))).size(12.5).color(P.warn));
-                        }
-                    }
-                });
-            }
-            if a != before {
-                self.failed = watch::with(|w| w.set_alerts(a)).err().map(|e| e.to_string());
-            }
-            if let Some(e) = &self.failed {
-                ui::notice(ui, P.bad, e);
-            }
-        });
-        ui::card(ui, |ui| {
-            ui::section(ui, t.t("monitor.rec.title"));
-            ui::help(ui, t.t("monitor.rec.help"));
-            let (now, last, error) = watch::with(|w| (w.recording.as_ref().map(|r| (r.rows, r.file.clone())), w.last_file.clone(), w.error.clone()));
-            if let Some((rows, file)) = now {
-                ui.label(format!("{rows} {} {}", t.t("monitor.rec.rows"), file.display()));
-                if ui::button(ui, t.t("monitor.rec.stop"), true).clicked() {
-                    watch::with(|w| w.stop_recording());
-                }
-                return;
-            }
-            self.save |= ui::button(ui, t.t("monitor.rec.start"), !self.saving.running()).clicked();
-            if let Some(e) = error {
-                ui::notice(ui, P.bad, &format!("{} {e}", t.t("monitor.rec.failed")));
-            }
-            if let Some(f) = last {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("{} {}", t.t("monitor.rec.saved"), f.display()));
-                    if ui::button(ui, t.t("monitor.rec.show"), true).clicked() {
-                        dh_core::sys::show_in_folder(&f);
-                    }
-                });
-            }
-        });
-    }
-
-    fn sensors(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot, x: &Sensors) {
-        let go = |ui: &mut Ui, tab: &mut Tab| {
-            if ui::button(ui, t.tx("Abrir a aba Temperaturas", "Open the Temperatures tab"), true).clicked() {
-                *tab = Tab::Temps;
-            }
-        };
-        let Some(a) = &s.advanced else {
-            if !x.advanced.enabled() {
-                ui::help(ui, t.t("monitor.lhm.off"));
-            } else if let Some(e) = x.advanced.error() {
-                ui::notice(ui, P.bad, &format!("{} {e}", t.tx("Os sensores avançados não abriram. Desligue e ligue de novo na aba Temperaturas.", "The advanced sensors did not start. Turn them off and on in the Temperatures tab.")));
-            } else {
-                ui.horizontal(|ui| {
-                    dh_core::ui::spinner(ui);
-                    ui.label(t.t("monitor.adv.waiting"));
-                });
-                return;
-            }
-            go(ui, &mut self.tab);
-            return;
-        };
-        if !a.ring0 {
-            ui::notice(ui, P.warn, t.t(if a.pawnio || !dh_core::sys::elevated() { "monitor.lhm.needsAdmin" } else { "monitor.lhm.needsPawnio" }));
-            go(ui, &mut self.tab);
-        }
-        ui.horizontal_wrapped(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.find).hint_text(t.t("monitor.lhm.filter")).desired_width(260.0).margin(8));
-            crate::name(&r, egui::Role::TextInput, t.t("monitor.lhm.filter"));
-            if ui::button(ui, t.t("monitor.lhm.reset"), true).clicked() {
-                watch::with(|w| w.extremes.clear());
-            }
-        });
-        let all = watch::flat(s);
-        ui::help(ui, &t.t("monitor.lhm.summary").replace("{n}", &all.len().to_string()).replace("{h}", &a.all.len().to_string()));
-        let q = self.find.to_lowercase();
-        let mut names = all.iter();
-        let mut any = false;
-        watch::with(|w| {
-            for (i, hw) in a.all.iter().enumerate() {
-                // `flat` lists them in this same order
-                let rows: Vec<_> = hw.sensors.iter().zip(names.by_ref()).filter(|(_, (k, _))| q.is_empty() || k.to_lowercase().contains(&q)).collect();
-                if rows.is_empty() {
-                    continue;
-                }
-                any = true;
-                dh_core::ui::fold(RichText::new(format!("{} ({})", hw.name, rows.len())).font(theme::semibold(13.5))).id_salt(("hw", i, &q)).default_open(!q.is_empty() || i < 3).show(ui, |ui| {
-                    egui::Grid::new(("sensors", i)).num_columns(5).spacing([22.0, 4.0]).striped(true).show(ui, |ui| {
-                        for k in ["", "monitor.lhm.sensor", "monitor.lhm.value", "monitor.lhm.min", "monitor.lhm.max"] {
-                            ui.label(RichText::new(if k.is_empty() { "" } else { t.t(k) }).size(11.5).color(P.muted));
-                        }
-                        ui.end_row();
-                        let mut kind = "";
-                        for (r, (key, _)) in rows {
-                            let title = format!("monitor.lhm.type.{}", r.kind);
-                            ui.label(RichText::new(if kind == r.kind { "" } else { t.t(&title) }).size(12.0).color(P.muted));
-                            kind = &r.kind;
-                            ui.label(&r.name);
-                            let e = w.extremes.get(key);
-                            for v in [Some(r.value), e.map(|e| e.0), e.map(|e| e.1)] {
-                                ui.label(RichText::new(reading(t, &r.kind, v)).font(theme::mono(12.0)));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-            }
-        });
-        if !any {
-            ui::help(ui, t.t("monitor.lhm.noMatch"));
-        }
-    }
-}
-
-fn temps(ui: &mut Ui, t: &I18n, s: &Snapshot, h: &History, x: &Sensors) {
-    let level = |v: Option<f32>, warm, hot| match v { Some(v) if v >= hot => P.bad, Some(v) if v >= warm => P.warn, _ => P.strong };
-    ui::card(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 36.0;
-            ui::stat(ui, t.t("monitor.hw.temps.cpu"), &opt(t, s.cpu_temp, 0, "°C"), level(s.cpu_temp, 80.0, 90.0));
-            if let Some(g) = s.main_gpu() {
-                ui::stat(ui, t.t("monitor.hw.temps.gpu"), &opt(t, g.temp, 0, "°C"), level(g.temp, 75.0, 85.0));
-                if g.hotspot.is_some() {
-                    ui::stat(ui, t.t("monitor.adv.hotspot"), &opt(t, g.hotspot, 0, "°C"), level(g.hotspot, 90.0, 100.0));
-                }
-                if g.mem_temp.is_some() {
-                    ui::stat(ui, t.t("monitor.adv.vram"), &opt(t, g.mem_temp, 0, "°C"), level(g.mem_temp, 90.0, 100.0));
-                }
-            }
-            for d in &s.drives {
-                ui::stat(ui, &d.model, &opt(t, d.temp, 0, "°C"), level(d.temp, 60.0, 70.0));
-            }
-        });
-        if let Some(why) = no_cpu_temp(t, s, x) {
-            ui::help(ui, &format!("{}: --  {why}", t.t("monitor.hist.m.cpuTemp")));
-        }
-    });
-    let m: Vec<Metric> = [Metric::CpuTemp, Metric::GpuTemp, Metric::GpuHotspot, Metric::DiskTemp].into_iter().filter(|m| h.last(*m).is_some()).collect();
-    grid(ui, 2, m.len(), |ui, i| metric_card(ui, t, h, m[i], 300.0, 64.0));
-    if let Some(a) = s.advanced.as_ref().filter(|a| a.ring0) {
-        let rows = |v: &[(String, f32)], digits, unit: &str| v.iter().map(|(n, v)| (n.clone(), opt(t, Some(*v), digits, unit))).collect::<Vec<_>>();
-        for (title, empty, rows) in [
-            (t.t("monitor.adv.cores"), "", rows(&a.core_temps, 0, "°C")),
-            (t.t("monitor.adv.fans"), t.t("monitor.adv.noFans"), rows(&a.fans, 0, "RPM")),
-            (t.t("monitor.adv.volts"), t.t("monitor.adv.noVolts"), rows(&a.volts, 3, "V")),
-        ] {
-            if rows.is_empty() && empty.is_empty() {
-                continue;
-            }
-            ui::card(ui, |ui| {
-                ui::section(ui, title);
-                if rows.is_empty() { ui::help(ui, empty); } else { ui::facts(ui, title, &rows); }
-            });
-        }
-    }
-}
-
 /// Units of LibreHardwareMonitor.
 fn reading(t: &I18n, kind: &str, v: Option<f32>) -> String {
     let (digits, unit) = match kind {
@@ -763,86 +1660,44 @@ fn date(t: &I18n, mdy: &str) -> String {
     }
 }
 
-fn network(ui: &mut Ui, t: &I18n, h: &History, f: &Facts) {
-    grid(ui, 2, 2, |ui, i| metric_card(ui, t, h, [Metric::NetDown, Metric::NetUp][i], 60.0, 110.0));
-    ui::help(ui, t.tx("Soma das placas físicas. VPN e redes virtuais não contam duas vezes.", "Sum of the physical adapters. VPN and virtual networks are not counted twice."));
-    for (i, a) in f.adapters.iter().enumerate() {
-        ui::card(ui, |ui| {
-            ui::section(ui, &a.name);
-            ui::facts(ui, &format!("net{i}"), &[
-                (t.tx("Placa", "Adapter").into(), a.device.clone()),
-                (t.t("monitor.hw.net.linkStatus").into(), if a.up { if a.bits > 0 { format!("{} Mbps", t.num(a.bits as f64 / 1e6, 0)) } else { String::new() } } else { t.t("monitor.hw.net.disconnected").into() }),
-                (t.t("monitor.hw.net.adapterType").into(), if a.wifi { "Wi-Fi" } else { "Ethernet" }.into()),
-                ("IP".into(), a.ips.join("\n")),
-                (t.t("monitor.hw.net.mac").into(), a.mac.clone()),
-            ]);
-        });
+/// The icon of a part, by the kind that LibreHardwareMonitor gives it.
+fn kind(k: &str) -> (&'static str, Color32) {
+    match k {
+        "Cpu" => of(Of::Cpu),
+        k if k.starts_with("Gpu") => of(Of::Gpu),
+        "Memory" => of(Of::Memory),
+        "Storage" => of(Of::Drive),
+        "Network" => ("Network", part::net()),
+        "Battery" => ("Battery", P.soft),
+        "Cooler" => ("Fan", P.soft),
+        "Psu" => ("Zap", P.soft),
+        _ => of(Of::Board),
     }
-}
-
-fn ram(ui: &mut Ui, t: &I18n, s: &Snapshot, h: &History, f: &Facts) {
-    metric_card(ui, t, h, Metric::RamUsed, 60.0, 90.0);
-    ui::card(ui, |ui| ui::facts(ui, "ram", &[
-        (t.tx("Em uso", "In use").into(), t.bytes(s.ram_used as f64)),
-        (t.tx("Disponível", "Available").into(), t.bytes(s.ram_total.saturating_sub(s.ram_used) as f64)),
-        (t.tx("Instalada (utilizável)", "Installed (usable)").into(), t.bytes(s.ram_total as f64)),
-        (t.tx("Arquivo de paginação", "Page file").into(), if s.page_total == 0 { t.tx("Desligado", "Off").into() } else { format!("{} / {}", s.page_used.map_or("--".into(), |v| t.bytes(v as f64)), t.bytes(s.page_total as f64)) }),
-    ]));
-    let m = &f.firmware.modules;
-    if let Some(slow) = m.iter().find(|m| m.rated.zip(m.running).is_some_and(|(r, n)| r > n + 50)) {
-        // notebook and soldered memory has no such profile
-        let why = if slow.form == "DIMM" { t.tx("Se a BIOS oferecer o perfil XMP/EXPO, ative-o para usar a velocidade do módulo.", "If the BIOS offers the XMP/EXPO profile, turn it on to use the module's speed.") } else { t.tx("Em notebooks, o processador ou o fabricante costuma limitar essa velocidade.", "On laptops, the processor or the maker usually limits this speed.") };
-        ui::help(ui, &format!("{}: {} < {} MT/s. {}", slow.slot, slow.running.unwrap_or(0), slow.rated.unwrap_or(0), why));
-    }
-    grid(ui, 2, m.len(), |ui, i| {
-        let m = &m[i];
-        ui::card(ui, |ui| {
-            ui::section(ui, &m.slot);
-            if m.size == 0 {
-                ui::help(ui, t.tx("Vazio", "Empty"));
-                return;
-            }
-            ui::facts(ui, &format!("dimm{i}"), &[
-                (t.t("monitor.hw.ram.size").into(), format!("{} {} {}", t.bytes(m.size as f64), m.kind, m.form)),
-                (t.t("monitor.hw.ram.effectiveFreq").into(), m.running.or(m.rated).map_or(String::new(), |v| format!("{v} MT/s"))),
-                (t.t("monitor.hw.manufacturer").into(), m.maker.clone()),
-                (t.tx("Modelo", "Part number").into(), m.part.clone()),
-                (t.tx("Tensão", "Voltage").into(), opt(t, m.volts, 2, "V")),
-            ]);
-        });
-    });
 }
 
 fn system(ui: &mut Ui, t: &I18n, s: &Snapshot, f: &Facts) {
     let w = &f.firmware;
-    ui::card(ui, |ui| {
-        ui::section(ui, t.t("monitor.hw.mobo.baseboard"));
+    ui::grid(ui, 400.0, 2, |ui, i| ui::card(ui, |ui| if i == 0 {
+        headline(ui, "Board", P.sky, if w.board.is_empty() { "--" } else { &w.board }, t.tx("Placa-mãe", "Motherboard"), |_| {});
         ui::facts(ui, "board", &[
             (t.t("monitor.hw.manufacturer").into(), w.board_maker.clone()),
-            (t.tx("Modelo", "Model").into(), w.board.clone()),
-            (t.t("monitor.hw.mobo.revision").into(), w.board_version.clone()),
             (t.tx("Computador", "Computer").into(), w.system.clone()),
-            (t.t("monitor.hw.mobo.biosVendor").into(), w.bios_maker.clone()),
-            (t.t("monitor.hw.mobo.biosVersion").into(), w.bios_version.clone()),
-            (t.t("monitor.hw.mobo.releaseDate").into(), date(t, &w.bios_date)),
+            (t.tx("Revisão", "Revision").into(), w.board_version.clone()),
+            ("BIOS".into(), format!("{} {}", w.bios_maker, w.bios_version).trim().into()),
+            (t.tx("Data da BIOS", "BIOS date").into(), date(t, &w.bios_date)),
         ]);
-        dh_core::ui::fold(t.t("monitor.hw.mobo.serial")).show(ui, |ui| ui.label(if w.board_serial.is_empty() { "--" } else { &w.board_serial }));
-    });
-    ui::card(ui, |ui| {
-        ui::section(ui, t.t("monitor.tab.os"));
-        let (d, hh, m) = (s.uptime / 86400, s.uptime / 3600 % 24, s.uptime / 60 % 60);
+        // nobody should photograph it by accident
+        ui::fold(t.tx("Número de série", "Serial number")).show(ui, |ui| ui.label(if w.board_serial.is_empty() { "--" } else { &w.board_serial }));
+    } else {
+        headline(ui, "Laptop", P.violet, if s.os.is_empty() { "Windows" } else { &s.os }, t.tx("Sistema", "System"), |_| {});
+        let (d, h, m) = (s.uptime / 86400, s.uptime / 3600 % 24, s.uptime / 60 % 60);
         ui::facts(ui, "os", &[
-            (t.tx("Sistema", "System").into(), s.os.clone()),
-            (t.t("monitor.hw.os.displayVersion").into(), format!("{} {}", f.os_version, f.os_edition).trim().into()),
-            (t.t("monitor.hw.os.mainBuild").into(), f.os_build.clone()),
+            (t.tx("Versão", "Version").into(), format!("{} {}", f.os_version, f.os_edition).trim().into()),
+            (t.tx("Compilação", "Build").into(), f.os_build.clone()),
             (t.tx("Nome do computador", "Computer name").into(), s.host.clone()),
-            (t.tx("Ligado há", "Uptime").into(), format!("{d}d {hh}h {m}min")),
+            (t.tx("Ligado há", "Uptime").into(), if d > 0 { format!("{d} d {h} h {m} min") } else if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") }),
         ]);
-    });
-    ui::card(ui, |ui| {
-        ui::section(ui, t.tx("Consumo do DarkHub, com o leitor de sensores", "What DarkHub uses, with its sensor reader"));
-        ui::facts(ui, "own", &[("CPU".into(), opt(t, s.own_cpu, 1, "%")), ("RAM".into(), t.bytes(s.own_mem as f64))]);
-    });
+    }));
 }
 
 /// Plain text with the parts and the current readings: no serial numbers, addresses or names.
@@ -866,228 +1721,88 @@ fn report(t: &I18n, s: &Snapshot, f: &Facts) -> String {
     o
 }
 
-fn cpu(ui: &mut Ui, t: &I18n, s: &Snapshot, h: &History, f: &Facts) {
-    ui::section(ui, &s.cpu_name);
-    let m: Vec<Metric> = [Metric::CpuLoad, Metric::CpuClock, Metric::CpuTemp, Metric::CpuPower].into_iter().filter(|m| h.last(*m).is_some()).collect();
-    grid(ui, 2, m.len(), |ui, i| metric_card(ui, t, h, m[i], 60.0, 90.0));
-    ui::card(ui, |ui| {
-        ui::help(ui, &format!("{} {} · {} threads", s.cores_physical.map_or("--".into(), |c| c.to_string()), t.tx("núcleos", "cores"), s.cores.len()));
-        grid(ui, 4, s.cores.len(), |ui, i| {
-            let v = s.cores[i];
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{i:>2}")).font(theme::mono(12.0)).color(P.muted));
-                let w = ui.available_width() - 50.0;
-                ui::bar(ui, v / 100.0, if v > 90.0 { P.warn } else { P.corona }, w);
-                ui.label(RichText::new(format!("{v:.0}%")).font(theme::mono(12.0)));
-            });
-        });
-        if let Some(a) = s.advanced.as_ref().filter(|a| !a.core_clocks.is_empty()) {
-            ui.add_space(4.0);
-            ui.label(RichText::new(a.core_clocks.iter().map(|(n, v)| format!("{n} {v:.0} MHz")).collect::<Vec<_>>().join("   ")).font(theme::mono(11.5)).color(P.soft));
-        }
-    });
-    ui::card(ui, |ui| {
-        let w = &f.firmware;
-        let kb = |v: u64| if v == 0 { String::new() } else { t.bytes((v * 1024) as f64) };
-        ui::facts(ui, "cpu", &[
-            (t.t("monitor.hw.cpu.familyModelStepping").into(), f.cpu_id.clone()),
-            (t.t("monitor.hw.cpu.socket").into(), w.socket.clone()),
-            (t.t("monitor.hw.cpu.baseFreq").into(), f.cpu_base.map_or(String::new(), |v| format!("{v} MHz"))),
-            (t.tx("Máxima informada pela BIOS", "Maximum reported by the BIOS").into(), w.cpu_max.map_or(String::new(), |v| format!("{v} MHz"))),
-            ("Cache L1".into(), kb(w.cache[0])),
-            ("Cache L2".into(), kb(w.cache[1])),
-            ("Cache L3".into(), kb(w.cache[2])),
-        ]);
-    });
-}
-
-fn gpu(ui: &mut Ui, t: &I18n, s: &Snapshot, h: &History, f: &Facts) {
-    if s.gpus.is_empty() {
-        ui::help(ui, t.tx("Nenhuma placa de vídeo encontrada.", "No graphics card found."));
-    }
-    for (i, g) in s.gpus.iter().enumerate() {
-        ui::card(ui, |ui| {
-            ui::section(ui, &g.name);
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 36.0;
-                ui::stat(ui, t.tx("Uso", "Load"), &opt(t, g.load, 0, "%"), P.strong);
-                ui::stat(ui, t.tx("Temperatura", "Temperature"), &opt(t, g.temp, 0, "°C"), match g.temp { Some(v) if v >= 85.0 => P.bad, Some(v) if v >= 75.0 => P.warn, _ => P.strong });
-                ui::stat(ui, "Clock", &opt(t, g.clock, 0, "MHz"), P.strong);
-                ui::stat(ui, t.tx("Potência", "Power"), &opt(t, g.power, 1, "W"), P.strong);
-                ui::stat(ui, t.tx("Ventoinha", "Fan"), &g.fan_rpm.filter(|v| *v > 0.0).map_or_else(|| opt(t, g.fan, 0, "%"), |r| format!("{} · {r:.0} RPM", opt(t, g.fan, 0, "%"))), P.strong);
-            });
-            ui.add_space(6.0);
-            let vram = match (g.vram_used, g.vram_total) {
-                (Some(u), Some(tot)) => format!("{} / {}", t.bytes(u as f64), t.bytes(tot as f64)),
-                (None, Some(tot)) => t.bytes(tot as f64),
-                _ => String::new(),
-            };
-            ui::facts(ui, &format!("gpu{i}"), &[
-                (t.tx("Memória de vídeo", "Video memory").into(), vram),
-                (t.tx("Clock da memória", "Memory clock").into(), opt(t, g.mem_clock, 0, "MHz")),
-                (t.tx("Limite de potência", "Power limit").into(), opt(t, g.power_limit, 0, "W")),
-                (t.t("monitor.adv.hotspot").into(), opt(t, g.hotspot, 0, "°C")),
-                (t.t("monitor.adv.vram").into(), opt(t, g.mem_temp, 0, "°C")),
-                ("Driver".into(), {
-                    let c = f.cards.iter().find(|c| c.name == g.name || c.name.contains(&g.name));
-                    let version = if g.driver.is_empty() { c.map_or(String::new(), |c| c.driver.clone()) } else { g.driver.clone() };
-                    c.map_or(version.clone(), |c| format!("{version} · {} · {}", date(t, &c.date), c.provider))
-                }),
-            ]);
-        });
-    }
-    grid(ui, 2, 2, |ui, i| metric_card(ui, t, h, [Metric::GpuLoad, Metric::GpuTemp][i], 60.0, 80.0));
-    grid(ui, 2, f.screens.len(), |ui, i| {
-        let d = &f.screens[i];
-        ui::card(ui, |ui| {
-            ui::section(ui, &t.t("monitor.hw.displays.title").replace("{n}", &(i + 1).to_string()).replace("{name}", &d.name));
-            if d.primary {
-                ui::help(ui, t.t("monitor.hw.displays.primary"));
-            }
-            ui::facts(ui, &format!("screen{i}"), &[
-                (t.t("monitor.hw.displays.currentRes").into(), format!("{} x {}", d.width, d.height)),
-                (t.t("monitor.hw.displays.refreshRate").into(), format!("{} Hz", t.num(d.hz, 1))),
-                (t.tx("Melhor modo", "Best mode").into(), d.best.map_or(String::new(), |b| format!("{} x {} · {} Hz", b.0, b.1, b.2))),
-                (t.t("monitor.hw.displays.connection").into(), d.link.into()),
-            ]);
-            // the panel can do more than Windows is using
-            if d.best.is_some_and(|b| (b.0, b.1) == (d.width, d.height) && f64::from(b.2) > d.hz + 5.0) {
-                ui.label(RichText::new(t.tx("O monitor aceita uma taxa maior. Mude em Configurações, Tela, Tela avançada.", "The display accepts a higher rate. Change it in Settings, Display, Advanced display.")).color(P.warn));
-            }
-        });
-    });
-}
-
-fn storage(ui: &mut Ui, t: &I18n, s: &Snapshot, h: &History, smart: Option<&Result<Vec<serde_json::Value>, String>>) {
-    metric_card(ui, t, h, Metric::DiskActivity, 60.0, 60.0);
-    let rate = |v: Option<f64>| v.map_or("--".into(), |v| format!("{}/s", t.bytes(v)));
-    ui::help(ui, &format!("{} {}   ·   {} {}", t.tx("Leitura", "Read"), rate(s.disk_read), t.tx("Gravação", "Write"), rate(s.disk_write)));
-    grid(ui, 2, s.drives.len(), |ui, i| {
-        let d = &s.drives[i];
-        ui::card(ui, |ui| {
-            ui::section(ui, &d.model);
-            ui::help(ui, &format!("{} · {}", if d.bus.is_empty() { "--" } else { d.bus }, d.size.map_or("--".into(), |b| t.bytes(b as f64))));
-            ui.label(RichText::new(opt(t, d.temp, 0, "°C")).font(theme::mono(17.0)).color(if d.temp.is_some_and(|v| v >= 65.0) { P.bad } else { P.strong }));
-            if let Some(u) = d.used {
-                ui::help(ui, &format!("{} {u}%", t.tx("Vida útil consumida:", "Rated life used:")));
-            } else if d.temp.is_none() {
-                ui::help(ui, if dh_core::sys::elevated() { t.tx("Este disco não informa a temperatura.", "This drive does not report its temperature.") } else { t.tx("Este disco não informa a temperatura sem administrador.", "This drive does not report its temperature without administrator.") });
-            }
-        });
-    });
-    if let Some(Err(e)) = smart {
-        ui::notice(ui, P.warn, &format!("{} {e}", t.tx("Não deu para ler a saúde dos discos (SMART).", "Could not read the drive health (SMART).")));
-    } else if smart.is_none() {
-        ui.horizontal(|ui| {
-            dh_core::ui::spinner(ui);
-            ui.label(t.tx("Lendo a saúde dos discos (SMART)...", "Reading the drive health (SMART)..."));
-        });
-    }
-    if let Some(Ok(list)) = smart.filter(|r| r.as_ref().is_ok_and(|l| !l.is_empty())) {
-        dh_core::ui::fold(t.t("rescue.smart.title")).show(ui, |ui| {
-            for d in list {
-                ui::section(ui, d["model"].as_str().unwrap_or("--"));
-                crate::disk_page::smart_facts(ui, t, d);
-                ui.add_space(8.0);
-            }
-        });
-    }
-    ui::card(ui, |ui| {
-        for v in &s.volumes {
-            let used = v.total.saturating_sub(v.free);
-            let f = used as f32 / v.total.max(1) as f32;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&v.mount).font(theme::semibold(13.0)).color(P.strong));
-                ui.label(RichText::new(format!("{} {}", v.label, v.fs)).color(P.muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} {} {}", t.bytes(v.free as f64), t.t("home.freeOf"), t.bytes(v.total as f64))).font(theme::mono(12.0))));
-            });
-            let w = ui.available_width();
-            ui::bar(ui, f, if f > 0.95 { P.bad } else if f > 0.88 { P.warn } else { P.corona }, w);
-            ui.add_space(6.0);
-        }
-    });
-}
-
-impl Page {
-    fn latency(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot, h: &History) {
-        let level = s.kernel().zip(s.kernel_peak.as_ref()).map(|(total, core)| kernel_level(total, core.1));
-        let (c, text): (Color32, _) = match level {
-            None => (P.muted, t.t("monitor.hw.lat.noCounter")),
-            Some(2) => (P.bad, t.tx("Muito alto: um driver ocupa o processador e pode causar engasgos e estalos no som.", "Very high: a driver keeps the processor busy and can cause stutter and audio pops.")),
-            Some(1) => (P.warn, t.tx("Acima do normal. Se durar, atualize os drivers de rede, áudio e vídeo.", "Above normal. If it lasts, update the network, audio and video drivers.")),
-            _ => (P.ok, t.tx("Normal: os drivers quase não ocupam o processador.", "Normal: drivers barely use the processor.")),
-        };
-        ui::notice(ui, c, text);
-        ui::help(ui, t.tx("Mede quanto do tempo do processador os drivers ocupam, a cada segundo. Não mede quanto dura cada chamada: um atraso isolado de poucos milissegundos pode não aparecer aqui.", "It measures how much processor time drivers take, every second. It does not measure how long each call lasts: a single delay of a few milliseconds may not show here."));
-        metric_card(ui, t, h, Metric::Kernel, 60.0, 110.0);
-        ui::card(ui, |ui| {
-            ui::facts(ui, "lat", &[
-                (t.tx("Núcleo mais ocupado por drivers", "Core most used by drivers").into(), s.kernel_peak.as_ref().map_or("--".into(), |(n, v)| format!("{n} · {}", opt(t, Some(*v), 2, "%")))),
-                (t.t("monitor.hw.lat.dpcQueued").into(), opt(t, s.dpcs, 0, "/s")),
-                (t.t("monitor.hw.lat.dpcTime").into(), opt(t, s.dpc, 2, "%")),
-                (t.tx("Interrupções por segundo", "Interrupts per second").into(), opt(t, s.interrupts, 0, "/s")),
-                (t.t("monitor.hw.lat.isrTime").into(), opt(t, s.isr, 2, "%")),
-            ]);
-            let mut line: Vec<Option<Bucket>> = watch::with(|w| w.dpcs.iter().map(|v| v.map(|v| Bucket { min: v, avg: v, max: v })).collect());
-            if let Some(b) = stats(&line) {
-                line.splice(0..0, vec![None; 60 - line.len().min(60)]); // the right edge is now
-                ui.add_space(6.0);
-                ui::help(ui, t.t("monitor.hw.lat.history"));
-                chart(ui, &line, (b.max * 1.15).max(1000.0), 64.0);
-            }
-        });
-        ui::card(ui, |ui| self.kernel_drivers(ui, t));
-        dh_core::ui::fold(t.t("monitor.hw.lat.whatTitle")).id_salt("what is dpc").show(ui, |ui| {
-            for keys in [&["p1a", "p1b", "p1c"][..], &["p2a", "", "p2b"], &["tipLabel", " ", "tipBody"]] {
-                let text: String = keys.iter().map(|k| match *k {
-                    "" => "DPC (Deferred Procedure Call)".into(),
-                    " " => " ".into(),
-                    k => t.t(&format!("monitor.hw.lat.{k}")).to_string(),
-                }).collect();
-                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(P.soft)).wrap());
-            }
-        });
-    }
-
-    fn kernel_drivers(&mut self, ui: &mut Ui, t: &I18n) {
-        let all = self.facts.as_ref().map_or(&[][..], |f| &f.drivers);
-        let q = self.find_driver.trim().to_lowercase();
-        let list: Vec<&facts::Driver> = all.iter().filter(|d| d.name.to_lowercase().contains(&q) || d.display.to_lowercase().contains(&q)).collect();
-        ui::section(ui, &t.t("monitor.hw.lat.drivers").replace("{shown}", &list.len().to_string()).replace("{total}", &all.len().to_string()));
-        let hint = t.t("monitor.hw.lat.driverSearch");
-        let r = ui.add(egui::TextEdit::singleline(&mut self.find_driver).hint_text(hint).desired_width(360.0).margin(8));
-        crate::name(&r, egui::Role::TextInput, hint);
-        if list.is_empty() {
-            ui::help(ui, if self.facts.is_none() { t.t("monitor.hw.lat.readingDrivers") } else if all.is_empty() { "--" } else { t.t("monitor.hw.lat.noDrivers") });
-            return;
-        }
-        let w = ui.available_width() - 40.0;
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let high = ui.spacing().interact_size.y;
-        let row = |ui: &mut Ui, cells: [RichText; 3]| {
-            ui.horizontal(|ui| {
-                for (c, part) in cells.into_iter().zip([0.18, 0.36, 0.46]) {
-                    ui.allocate_ui_with_layout(vec2(w * part, high), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_width(w * part);
-                        ui.add(egui::Label::new(c).truncate());
-                    });
-                }
-            });
-        };
-        row(ui, ["monitor.procs.name", "monitor.hw.lat.colDisplayName", "monitor.hw.lat.colPath"].map(|k| RichText::new(t.t(k)).size(11.5).color(P.muted)));
-        egui::ScrollArea::vertical().id_salt("kernel drivers").max_height(320.0).min_scrolled_height(320.0).auto_shrink([false, true]).show_rows(ui, high, list.len(), |ui, range| {
-            for d in &list[range] {
-                let or = |s: &str| if s.is_empty() { "--".to_string() } else { s.to_string() };
-                row(ui, [RichText::new(&d.name).font(theme::mono(12.0)).color(P.strong), RichText::new(or(&d.display)).size(12.5), RichText::new(or(&d.path)).font(theme::mono(11.5)).color(P.soft)]);
-            }
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::{pc, screen_with, still};
+    use egui_kittest::kittest::Queryable;
+
+    fn on(tab: Tab, s: Snapshot) -> egui_kittest::Harness<'static, Page> {
+        let mut h = screen_with(Page { tab, facts: Some(Facts::default()), ..Default::default() }, Lang::Pt, still(s));
+        h.run_steps(3);
+        h
+    }
+    #[test]
+    fn every_part_of_a_complete_pc() {
+        for (tab, what) in [
+            (Tab::Overview, "Mais quentes agora: AMD Ryzen 7 5700 94 °C, NVIDIA GeForce RTX 5060 71 °C, WDC WD20EZRZ 52 °C"),
+            (Tab::Overview, "Temperatura da CPU: 94 °C. limite 90 °C"),
+            (Tab::Overview, "Atraso dos drivers (DPC/ISR): 0,73%"),
+            (Tab::Temps, "AMD Ryzen 7 5700 : 94 °C, Crítico"),
+            (Tab::Temps, "KINGSTON SNV3S1000G : 46 °C, Normal"),
+            (Tab::Cpu, "Clock da CPU: 4,39 GHz. maior 4,64 GHz"),
+            (Tab::Gpu, "Temperatura da GPU: 71 °C. limite 91 °C"),
+            (Tab::Gpu, "O clock está segurado agora por"),
+            (Tab::Ram, "Livre agora"),
+            (Tab::Storage, "WDC WD20EZRZ, E:, Atenção  ·  3 setores não puderam ser lidos, 52 °C"),
+            (Tab::Storage, "SanDisk Ultra, G:, Sem leitura  ·  O adaptador esconde a saúde, --"),
+            (Tab::Network, "Baixando"),
+            (Tab::Procs, "game.exe, PID 1000, CPU 38,2%, 4,7 GB"),
+            (Tab::History, "Alertas de temperatura"),
+            (Tab::Latency, "Normal: os drivers quase não ocupam o processador."),
+            (Tab::Sensors, "0 sensores em 0 peças"),
+            (Tab::System, "Windows 11 Pro"),
+        ] {
+            assert!(on(tab, pc()).query_all_by_label_contains(what).next().is_some(), "{tab:?}: {what}");
+        }
+    }
+    /// A card with several thermometers is one line of the summary, and in the list each line says which one it is.
+    #[test]
+    fn a_part_is_not_said_twice() {
+        let mut s = pc();
+        s.gpus[0].hotspot = Some(79.0);
+        on(Tab::Overview, s.clone()).get_by_label("Mais quentes agora: AMD Ryzen 7 5700 94 °C, NVIDIA GeForce RTX 5060 79 °C, WDC WD20EZRZ 52 °C, KINGSTON SNV3S1000G 46 °C, XrayDisk 1TB SSD 41 °C");
+        let h = on(Tab::Temps, s);
+        h.get_by_label("NVIDIA GeForce RTX 5060 núcleo: 71 °C, Normal");
+        h.get_by_label("NVIDIA GeForce RTX 5060 ponto mais quente: 79 °C, Normal");
+    }
+    /// Without readings there is a reason and a way out, never a zero.
+    #[test]
+    fn what_cannot_be_read_says_why() {
+        for tab in Tab::MENU.concat() {
+            on(tab, Snapshot { ready: true, ..Default::default() });
+            on(tab, Snapshot::default());
+        }
+        let h = on(Tab::Overview, Snapshot { ready: true, ..Default::default() });
+        assert!(h.query_all_by_label("Os sensores avançados estão desligados.").next().is_some());
+        h.get_by_label("Ligar os sensores");
+        let mut s = pc();
+        (s.cpu_temp, s.advanced) = (None, Some(std::sync::Arc::new(dh_core::sensors::lhm::Advanced::default())));
+        for tab in [Tab::Overview, Tab::Temps, Tab::Cpu] {
+            let h = on(tab, s.clone());
+            h.get_by_label("Ativar a temperatura");
+            assert!(h.query_by_label_contains("Temperatura da CPU: --").is_none(), "{tab:?}");
+        }
+        s.procs_cpu = false;
+        on(Tab::Procs, s).get_by_label("game.exe, PID 1000, CPU --, 4,7 GB");
+    }
+    /// A click must end the program that was under the pointer when the hand went down.
+    #[test]
+    fn the_list_of_programs_holds_still_under_the_pointer() {
+        let x = still(pc());
+        let shared = x.shared.clone();
+        let mut h = screen_with(Page { tab: Tab::Procs, facts: Some(Facts::default()), ..Default::default() }, Lang::Pt, x);
+        h.run_steps(3);
+        assert_eq!(h.state().order, [1000, 1001, 1002]);
+        h.get_by_label_contains("browser.exe, PID 1001").hover();
+        h.run_steps(2);
+        shared.lock().unwrap().0.procs.iter_mut().for_each(|p| p.cpu = 100.0 - p.cpu);
+        h.run_steps(2);
+        assert_eq!(h.state().order, [1000, 1001, 1002]);
+        h.hover_at(pos2(5.0, 5.0));
+        h.run_steps(3);
+        assert_eq!(h.state().order, [1002, 1001, 1000]);
+    }
     #[test]
     fn ends_only_the_chosen_program() {
         let mut c = dh_core::proc::hidden("ping.exe").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
@@ -1102,6 +1817,11 @@ mod tests {
             assert!(protected(pid, name));
         }
         assert!(!protected(900, "notepad.exe"));
+    }
+    #[test]
+    fn a_volume_without_room() {
+        const GB: u64 = 1 << 30;
+        assert_eq!([(105, 931), (74, 954), (150, 3725), (20, 931), (4, 118), (30, 118), (0, 0)].map(|(f, t)| room(f * GB, t * GB)), [State::Healthy, State::Attention, State::Healthy, State::Failing, State::Failing, State::Healthy, State::Unknown]);
     }
     #[test]
     fn one_busy_core_counts() {

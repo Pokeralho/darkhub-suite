@@ -121,11 +121,13 @@ Lista completa de mudanças: [CHANGELOG.md](./CHANGELOG.md).
 Uma ferramenta que mexe nas configurações do Windows precisa ser confiável. Esta seção explica, sem rodeios, as
 partes que costumam preocupar. Tudo aqui pode ser conferido no código-fonte indicado.
 
-**Direitos de administrador.** O app instalado pede esses direitos ao abrir (`requireAdministrator` no manifesto do
-Windows). Quase tudo o que o DarkHub faz grava em lugares que só um administrador pode alterar: chaves de registro do
-sistema (`HKLM`), serviços do Windows, planos de energia, drivers, o firewall e o arquivo `hosts`. Se você abrir sem
-administrador, ele oferece reabrir pelo aviso normal do UAC do Windows, ou continuar sem administrador com essas
-funções desligadas ([electron/services/ensureElevated.js](./electron/services/ensureElevated.js)).
+**Direitos de administrador.** Quase tudo o que o DarkHub faz grava em lugares que só um administrador pode alterar:
+chaves de registro do sistema (`HKLM`), serviços do Windows, planos de energia, drivers, o firewall e o arquivo `hosts`.
+A edição nativa (1.0) só abre como administrador: o Windows pergunta a cada vez, a menos que você ligue "Iniciar com o
+Windows", que já a abre com permissão (`elevate` em [rust/app/src/shell.rs](./rust/app/src/shell.rs)). Os jogos, links,
+pastas e programas que ela abre para você rodam como você, sem administrador
+([rust/core/src/user.rs](./rust/core/src/user.rs)). A edição Electron (0.9) também pede, e oferece continuar sem
+administrador com essas funções desligadas ([electron/services/ensureElevated.js](./electron/services/ensureElevated.js)).
 
 **Injetor de DLL.** Uma ferramenta para desenvolvimento e mods: carrega um arquivo `.dll` que você escolhe dentro de um
 processo em execução que você indica (a técnica clássica `CreateRemoteThread` + `LoadLibrary`, em

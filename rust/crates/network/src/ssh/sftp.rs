@@ -85,8 +85,8 @@ pub fn local_name(n: &str) -> bool {
     !n.is_empty() && !n.ends_with(['.', ' ']) && !n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) && !n.contains(|c: char| c.is_control()) && !reserved && n.encode_utf16().count() < 255
 }
 
-/// Refuses to change folders of Windows, of programs and of DarkHub. Links are resolved first.
-pub fn writable(p: &Path) -> Result<(), Say> {
+/// Folders of Windows, of programs and of DarkHub, and where `p` really is. In small letters, with the links resolved.
+fn places(p: &Path) -> Result<(Vec<String>, String), Say> {
     let e = |k: &str| std::env::var_os(k);
     let mut roots: Vec<PathBuf> = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(|k| e(k)).map(PathBuf::from).collect();
     roots.extend(e("ProgramData").map(|d| PathBuf::from(d).join("Microsoft")));
@@ -101,12 +101,15 @@ pub fn writable(p: &Path) -> Result<(), Say> {
         }
     };
     let low = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
-    let real = low(&real);
-    let hit = roots.iter().any(|r| {
-        let r = low(&r.canonicalize().unwrap_or(r.clone()));
-        real == r || real.strip_prefix(&r).is_some_and(|x| x.starts_with('\\'))
-    });
-    if hit { Err(say!("Pastas do Windows, de programas e do DarkHub não podem ser alteradas por aqui.", "Folders of Windows, of programs and of DarkHub cannot be changed here.")) } else { Ok(()) }
+    Ok((roots.iter().map(|r| low(&r.canonicalize().unwrap_or(r.clone()))).collect(), low(&real)))
+}
+fn inside(p: &str, dir: &str) -> bool {
+    p.strip_prefix(dir).is_some_and(|x| x.is_empty() || x.starts_with('\\'))
+}
+/// Refuses to change folders of Windows, of programs and of DarkHub.
+pub fn writable(p: &Path) -> Result<(), Say> {
+    let (roots, real) = places(p)?;
+    if roots.iter().any(|r| inside(&real, r)) { Err(say!("Pastas do Windows, de programas e do DarkHub não podem ser alteradas por aqui.", "Folders of Windows, of programs and of DarkHub cannot be changed here.")) } else { Ok(()) }
 }
 
 pub fn local_list(dir: &Path) -> Result<Vec<Entry>, Say> {
@@ -130,10 +133,15 @@ pub fn local_list(dir: &Path) -> Result<Vec<Entry>, Say> {
     Ok(l.collect())
 }
 
-/// Only answers; deletes nothing.
-fn deletable(p: &Path) -> Result<(), Say> {
+/// May it leave its place, deleted or with another name? Only answers.
+pub fn deletable(p: &Path) -> Result<(), Say> {
     if p.parent().is_none() {
         return Err(say!("Uma unidade inteira não pode ser apagada.", "A whole drive cannot be deleted."));
+    }
+    let (roots, real) = places(p)?;
+    // what is above one of them takes it along: C:\Users, C:\ProgramData, AppData
+    if let Some(r) = roots.iter().find(|r| inside(r, &real) && **r != real) {
+        return Err(say!("Esta pasta não pode ser apagada nem renomeada por aqui: dentro dela está {}.", "This folder cannot be deleted or renamed here: {} is inside it.", r));
     }
     writable(p)
 }
@@ -745,6 +753,13 @@ mod tests {
         writable(&std::env::temp_dir().join("x")).unwrap();
         assert_eq!((parent("/a/b/"), parent("/a"), join("/", "x")), ("/a".into(), "/".into(), "/x".into()));
         assert!(deletable(Path::new("C:\\")).is_err() && deletable(&win).is_err());
+        let data = PathBuf::from(std::env::var_os("ProgramData").unwrap());
+        assert!(writable(&data.join("x")).is_ok() && deletable(&std::env::current_exe().unwrap().with_file_name("deps")).is_err());
+        let mine = std::env::temp_dir().join(format!("dh-sftp-mine-{}", std::process::id()));
+        std::fs::create_dir_all(&mine).unwrap();
+        deletable(&mine).unwrap_or_else(|e| panic!("{}", e.en));
+        std::fs::remove_dir(&mine).unwrap();
+        assert!(deletable(&data).unwrap_err().pt.contains("microsoft") && deletable(dh_core::settings::data_dir().parent().unwrap()).is_err(), "what is above them");
     }
 
     #[test]

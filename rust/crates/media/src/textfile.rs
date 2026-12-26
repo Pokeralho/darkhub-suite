@@ -87,7 +87,9 @@ pub fn encode(text: &str, encoding: Encoding, eol: Eol) -> Option<Vec<u8>> {
 pub fn read(file: &Path, max: u64) -> Result<Option<Text>, String> {
     let n = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
     if n > max {
-        return Err(format!("{:.1} MB > {} MB", n as f64 / 1048576.0, max >> 20));
+        let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
+        let s = t.tx("O arquivo tem {n} e o limite aqui é {max}.", "The file has {n} and the limit here is {max}.");
+        return Err(s.replace("{n}", &t.bytes(n as f64)).replace("{max}", &t.bytes(max as f64)));
     }
     Ok(decode(&std::fs::read(file).map_err(|e| e.to_string())?))
 }

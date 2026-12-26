@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -14,18 +15,18 @@ use windows::Win32::NetworkManagement::IpHelper::{ICMP_ECHO_REPLY, IcmpCloseHand
 use windows::Win32::System::Threading::{HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, MB_ICONWARNING};
 
-/// Id (also of its text `ull.page.tweak.<id>`), part of the stable preset, needs the game chosen, needs administrator.
-pub const TWEAKS: [(&str, bool, bool, bool); 10] = [
-    ("powerPlanHigh", true, false, false),
-    ("processPriorityHigh", true, true, false),
-    ("disableMouseAcceleration", true, false, false),
-    ("timerResolution05", false, false, false),
-    ("disableFullscreenOptimizations", false, true, false),
-    ("gpuHighPerformance", false, true, false),
-    ("qosForExe", false, true, true),
-    ("tcpStack", false, false, true),
-    ("dnsCloudflare", false, false, true),
-    ("killBackground", false, false, false),
+/// Id, part of the stable preset, needs the game chosen.
+pub const TWEAKS: [(&str, bool, bool); 10] = [
+    ("powerPlanHigh", true, false),
+    ("processPriorityHigh", true, true),
+    ("disableMouseAcceleration", true, false),
+    ("timerResolution05", false, false),
+    ("disableFullscreenOptimizations", false, true),
+    ("gpuHighPerformance", false, true),
+    ("qosForExe", false, true),
+    ("tcpStack", false, false),
+    ("dnsCloudflare", false, false),
+    ("killBackground", false, false),
 ];
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -54,7 +55,7 @@ impl Default for Config {
     }
 }
 
-fn preset() -> Vec<String> {
+pub fn preset() -> Vec<String> {
     TWEAKS.iter().filter(|t| t.1).map(|t| t.0.into()).collect()
 }
 
@@ -72,7 +73,7 @@ impl Config {
         }
         self
     }
-    /// What will be applied: the stable preset in the simple view, the user's choice in the advanced one.
+    /// What will be applied: the stable preset until the person chooses one by one.
     pub fn chosen(&self) -> Vec<String> {
         if self.advanced { self.tweaks.clone() } else { preset() }
     }
@@ -315,7 +316,17 @@ pub fn give_back(limit: Duration) {
 pub fn guard() -> &'static Guard {
     static GUARD: LazyLock<Guard> = LazyLock::new(|| {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || run(&rx));
+        std::thread::spawn(move || {
+            while catch_unwind(AssertUnwindSafe(|| run(&rx))).is_err() {
+                // a mistake in one order does not end the others: what is still changed shows, with the way to give it back
+                let held = catch_unwind(|| engine().owners(crate::engine::TEMPORARY)).unwrap_or_default();
+                let mut s = lock(&guard().state);
+                (s.on, s.busy) = (false, false);
+                s.steps.clear();
+                s.applied.clear();
+                s.pending = held.iter().map(|o| (o[crate::engine::TEMPORARY.len()..].to_string(), "DarkHub failed".into())).collect();
+            }
+        });
         std::thread::spawn(pings);
         let mut c: Config = dh_core::settings::load::<Config>("latency").checked();
         if !c.imported {
@@ -346,7 +357,7 @@ impl Guard {
 
 /// Texts for what is said outside the window.
 fn words() -> dh_core::i18n::I18n {
-    dh_core::i18n::I18n::new(dh_core::settings::load::<dh_core::settings::Settings>("settings").lang())
+    dh_core::i18n::I18n::new(dh_core::settings::lang())
 }
 
 /// Measures only while someone looks at it.
@@ -403,6 +414,8 @@ fn run(rx: &mpsc::Receiver<Order>) {
     }
     let g = guard();
     let mut n = Now { boosted: None, hold: false, manual: false };
+    // nothing happens by itself before the app sends its first order: pictures and tests only look
+    let mut opened = false;
     let mut cleaned = Instant::now();
     let on = |n: &mut Now, manual: bool| {
         let c = lock(&g.config).clone();
@@ -451,6 +464,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
     };
     loop {
         let o = rx.recv_timeout(Duration::from_secs(2));
+        opened |= o.is_ok();
         let is_on = lock(&g.state).on;
         match o {
             Ok(Order::On) => {
@@ -489,6 +503,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
                     off(&mut n);
                 }
                 let _ = done.send(());
+                return; // the app is closing: with the game open, automatic mode would turn it on again
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -499,16 +514,17 @@ fn run(rx: &mpsc::Receiver<Order>) {
         if game.is_none() {
             n.hold = false;
         }
-        if c.auto && !n.hold && !is_on && game.is_some() {
+        if opened && c.auto && !n.hold && !is_on && game.is_some() {
             on(&mut n, false);
         } else if c.auto && is_on && !n.manual && game.is_none() {
             off(&mut n);
         }
         // the priority follows the game: opened later, or opened again
         if is_on && let Some((pid, name)) = &game && n.boosted.as_ref().is_none_or(|b| b.0 != *pid) {
-            let mut s = lock(&g.state);
-            if let Some(step) = s.steps.iter_mut().find(|s| s.0 == "processPriorityHigh" && s.1 == Step::Waiting) {
-                step.1 = match apps::set_priority(*pid, name, HIGH_PRIORITY_CLASS) {
+            // only this thread changes the steps; the page reads them on every frame and must not wait for the work
+            let waiting = lock(&g.state).steps.iter().position(|s| s.0 == "processPriorityHigh" && s.1 == Step::Waiting);
+            if let Some(at) = waiting {
+                let step = match apps::set_priority(*pid, name, HIGH_PRIORITY_CLASS) {
                     Ok(was) => {
                         let _ = dh_core::settings::save(BOOSTED, &Boosted::Some((*pid, name.clone(), was.0)));
                         n.boosted = Some((*pid, name.clone(), was));
@@ -516,6 +532,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
                     }
                     Err(e) => Step::Failed(e),
                 };
+                lock(&g.state).steps[at].1 = step;
             }
         } else if is_on && game.is_none() {
             // the next time it opens is a new try, after a failure too
@@ -524,7 +541,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
                 s.1 = Step::Waiting;
             }
         }
-        if c.clean_minutes == 0 {
+        if c.clean_minutes == 0 || !opened {
             cleaned = Instant::now();
         } else if cleaned.elapsed() >= Duration::from_secs(u64::from(c.clean_minutes) * 60) && (game.is_none() || c.clean_in_game) {
             let mut keep = foreground();
@@ -532,9 +549,10 @@ fn run(rx: &mpsc::Receiver<Order>) {
             maint::trim_ram(100 << 20, &keep);
             cleaned = Instant::now();
         }
+        let timer = win::timer_ms();
         let mut s = lock(&g.state);
         s.game = game;
-        s.timer = win::timer_ms();
+        s.timer = timer;
         s.busy = false;
     }
 }
@@ -560,6 +578,18 @@ mod tests {
             assert_eq!(parse_hotkey(bad), None, "{bad}");
         }
         assert!(valid_host("1.1.1.1") && valid_host("google.com") && !valid_host("-t") && !valid_host("a b") && !valid_host(""));
+    }
+
+    /// Nothing begins after the last order: with the game open, automatic mode would turn it all on again while the app closes.
+    #[test]
+    fn closing_is_the_end() {
+        let ((tx, rx), (done, closed)) = (mpsc::channel(), mpsc::channel());
+        tx.send(Order::Close(done)).unwrap();
+        let work = std::thread::spawn(move || run(&rx));
+        closed.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(work.is_finished());
+        drop(tx);
     }
 
     #[test]

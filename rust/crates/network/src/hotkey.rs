@@ -1,8 +1,9 @@
 //! Records a hotkey by pressing it, like the button of the Electron edition: any key, combination or side mouse button.
 //! Esc gives up, Tab moves on, and leaving the window stops.
 use dh_core::i18n::I18n;
+use dh_core::theme::P;
 use dh_core::ui;
-use eframe::egui::{self, Event, Ui};
+use eframe::egui::{self, Align, Event, Layout, RichText, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
@@ -61,8 +62,8 @@ impl Recorder {
         None
     }
 
-    /// One row: name, button and remove. Returns the new hotkey; empty when it was removed.
-    pub fn row(&mut self, ui: &mut Ui, t: &I18n, which: usize, label: &str, value: &str) -> Option<String> {
+    /// The hotkey as keycaps: a click records another. Returns the new one; empty when it was removed.
+    pub fn field(&mut self, ui: &mut Ui, t: &I18n, which: usize, label: &str, value: &str) -> Option<String> {
         let mine = self.on() && self.which == which;
         let mut got = None;
         let mut preview = String::new();
@@ -76,31 +77,45 @@ impl Recorder {
             }
             // the keys are for the recorder, not for the button
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_))));
-            ui.ctx().request_repaint_after(Duration::from_millis(10));
+            ui.ctx().request_repaint_after(Duration::from_millis(15)); // a quick tap must be seen
         }
         let listening = mine && matches!(self.phase, Phase::Before | Phase::Listen);
-        let none = t.t("autoclicker.hotkey.none");
-        let text = if listening { if preview.is_empty() { t.t("autoclicker.hotkey.press").to_string() } else { format!("{preview}+…") } } else if value.is_empty() { none.into() } else { value.into() };
-        ui.label(label);
-        let r = ui.add(egui::Button::new(&text).selected(listening).min_size(egui::vec2(170.0, 0.0)));
-        crate::named(&r, &format!("{label}: {}", if listening { t.t("autoclicker.hotkey.press") } else if value.is_empty() { none } else { value }));
+        let press = t.tx("Pressione as teclas (Esc cancela)", "Press the keys (Esc cancels)");
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+        let enabled = ui.is_enabled();
+        let none = t.tx("sem atalho", "no hotkey");
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, listening, format!("{label}: {}", if listening { press } else if value.is_empty() { none } else { value })));
+        let hot = ui::surface(ui, r, &resp, ui::here(ui.ctx()).tint, listening);
+        let mut clear = false;
+        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui::at_right(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if !listening && !value.is_empty() {
+                    clear = ui::icon_button(ui, "X", &format!("{}: {label}", t.t("autoclicker.hotkey.clear"))).clicked();
+                }
+                if !listening && r.width() > 215.0 {
+                    ui::icon(ui, "Edit3", 14.0, ui::quiet(hot));
+                }
+            });
+            if !listening && !value.is_empty() || !preview.is_empty() {
+                // a long one is cut before the button, never under it
+                ui.shrink_clip_rect(ui.available_rect_before_wrap().expand2(vec2(8.0, 4.0)));
+                ui::keys(ui, if listening { &preview } else { value });
+            } else {
+                ui.add(egui::Label::new(RichText::new(if listening { press } else { none }).size(12.5).color(if listening { P.corona } else { P.muted })).truncate());
+            }
+        });
         if listening {
             // arrows and Esc belong to the recorder; Tab still moves on
-            ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
-        if r.clicked() {
-            r.request_focus();
+        let resp = if listening { resp } else { resp.on_hover_text(format!("{}\n{}", if value.is_empty() { none } else { value }, t.tx("Clique e pressione as teclas novas", "Click and press the new keys"))) };
+        if resp.clicked() && !clear {
+            resp.request_focus();
             (self.phase, self.which) = if listening { (Phase::Off, which) } else { (Phase::Before, which) };
             ui.ctx().request_repaint();
         }
-        if !value.is_empty() && !listening {
-            let x = ui::button(ui, t.t("autoclicker.hotkey.clear"), true);
-            crate::named(&x, &format!("{}: {label}", t.t("autoclicker.hotkey.clear")));
-            if x.clicked() {
-                got = Some(String::new());
-            }
-        }
-        got
+        if clear { Some(String::new()) } else { got }
     }
 }
 

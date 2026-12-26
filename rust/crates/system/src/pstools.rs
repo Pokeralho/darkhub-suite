@@ -47,7 +47,6 @@ pub struct Tool {
     pub params: Vec<Param>,
     #[serde(default)]
     pub admin: bool,
-    pub admin_when: Option<When>,
     pub mutating_when: Option<When>,
     #[serde(default)]
     hidden: bool,
@@ -70,9 +69,6 @@ impl Tool {
     }
     pub fn changes(&self, v: &Values) -> bool {
         self.mutating_when.as_ref().is_some_and(|w| v.get(&w.key) == Some(&w.equals))
-    }
-    pub fn needs_admin(&self, v: &Values) -> bool {
-        self.admin || self.admin_when.as_ref().is_some_and(|w| v.get(&w.key) == Some(&w.equals))
     }
 }
 
@@ -184,7 +180,7 @@ pub fn run(t: &Tool, v: &Values, live: &Live) -> Result<Out, String> {
         return Err(format!("{k}: {e}"));
     }
     let _busy = t.changes(v).then(|| proc::Busy::new("uma ferramenta do PowerShell que altera o Windows", "a PowerShell tool that changes Windows"));
-    if (t.needs_admin(v) || t.id == "sfc" || t.id == "dism") && !dh_core::sys::elevated() {
+    if t.admin && !dh_core::sys::elevated() {
         return Err("administrator".into());
     }
     let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -220,8 +216,8 @@ pub fn run(t: &Tool, v: &Values, live: &Live) -> Result<Out, String> {
             // sfc writes UTF-16 when its output is not a console
             let arg = if s("mode") == "scannow" { "/scannow" } else { "/verifyonly" };
             let code = format!("[Console]::OutputEncoding=[Text.Encoding]::Unicode;$o=[Console]::OpenStandardOutput();& $env:SystemRoot\\System32\\sfc.exe {arg}|%{{$b=[Text.Encoding]::UTF8.GetBytes([string]$_+\"`n\");$o.Write($b,0,$b.Length);$o.Flush()}};exit $LASTEXITCODE");
-            let mut c = proc::hidden(system32(r"WindowsPowerShell\v1.0\powershell.exe"));
-            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &code]);
+            let mut c = proc::powershell();
+            c.args(["-Command", &code]);
             return console(c, live, &[0, 1]).map(|()| Out::Text);
         }
         "dism" => {
@@ -303,10 +299,12 @@ pub fn plain(rows: &[Map<String, Value>]) -> String {
 
 // ---------- the user's own scripts
 
-/// Runs a script the user wrote and shows everything it prints. The text goes through stdin, never a file.
-pub fn custom(script: &str, pwsh: Option<&Path>, live: &Live) -> Result<i32, String> {
+/// Runs a script the user wrote, with their rights or with the ones of DarkHub, and shows everything it prints. The text
+/// goes through stdin, never a file.
+pub fn custom(script: &str, pwsh: Option<&Path>, admin: bool, live: &Live) -> Result<i32, String> {
     let _busy = proc::Busy::new("um script do PowerShell", "a PowerShell script");
-    let mut c = proc::hidden(pwsh.map_or_else(|| system32(r"WindowsPowerShell\v1.0\powershell.exe"), Into::into));
+    let exe: PathBuf = pwsh.map_or_else(|| system32(r"WindowsPowerShell\v1.0\powershell.exe"), Into::into);
+    let mut c = if admin { proc::hidden(exe) } else { proc::for_user(exe) };
     c.args([
         "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
         "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;$r=New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8);$s=$r.ReadToEnd();$global:LASTEXITCODE=0;try{& ([ScriptBlock]::Create($s)) *>&1|Out-String -Stream -Width 220|%{[Console]::Out.WriteLine($_);[Console]::Out.Flush()}}catch{[Console]::Out.WriteLine('ERROR: '+$_.Exception.Message);exit 1};exit $LASTEXITCODE",
@@ -361,7 +359,7 @@ mod tests {
             assert_eq!(cleaning_refused(Path::new(d)), Some("system"), "{d}");
         }
         assert!(cleaning_refused(Path::new(&std::env::var("USERPROFILE").unwrap())).is_some());
-        assert_eq!(cleaning_refused(&std::env::temp_dir()), None);
+        assert_eq!(cleaning_refused(&std::env::temp_dir().join("some folder")), None);
         assert_eq!(cleaning_refused(Path::new("D:\\some folder")), None);
     }
     #[test]
@@ -425,12 +423,12 @@ mod tests {
     #[test]
     fn own_script_shows_everything_and_can_be_stopped() {
         let l = live();
-        assert_eq!(custom("Write-Output 'ação'; Write-Warning 'w'; Write-Host 'h'; cmd /c exit 3", None, &l), Ok(3));
+        assert_eq!(custom("Write-Output 'ação'; Write-Warning 'w'; Write-Host 'h'; cmd /c exit 3", None, false, &l), Ok(3));
         let t: Vec<String> = l.text.lock().unwrap().1.iter().cloned().collect();
         assert!(t.iter().any(|x| x == "ação") && t.iter().any(|x| x == "w") && t.iter().any(|x| x == "h"), "{t:?}");
-        assert_eq!(custom("throw 'no'", None, &l), Ok(1));
+        assert_eq!(custom("throw 'no'", None, false, &l), Ok(1));
         l.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(custom("Start-Sleep 60", None, &l), Err("cancelled".into()));
+        assert_eq!(custom("Start-Sleep 60", None, false, &l), Err("cancelled".into()));
         let p = |s: &str, v: &str| (s.to_string(), v.to_string());
         assert_eq!(effective(&[p("LocalMachine", "RemoteSigned"), p("CurrentUser", "Undefined")]), "RemoteSigned");
         assert_eq!(effective(&[]), "Restricted");

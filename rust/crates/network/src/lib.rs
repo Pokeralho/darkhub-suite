@@ -1,6 +1,7 @@
 //! Network area: diagnostics, SSH, downloads, sharing, catalogue sites and extensions. See rust/PORTING.md.
 use dh_core::{Page, i18n::I18n, i18n::Lang};
 
+mod bits;
 mod downloads;
 mod hotkey;
 mod hub;
@@ -77,6 +78,16 @@ pub(crate) fn hinted(ui: &mut eframe::egui::Ui, e: eframe::egui::TextEdit, hint:
     r
 }
 
+/// A line of a menu; the menu closes with the click.
+pub(crate) fn menu_item(ui: &mut eframe::egui::Ui, icon: &'static str, text: &str, on: bool) -> bool {
+    use eframe::egui::{Button, vec2};
+    let yes = ui.add_enabled(on, Button::new((dh_core::ui::icon_image(icon, 15.0, dh_core::theme::P.soft), text)).frame_when_inactive(false).min_size(vec2(230.0, 32.0)).right_text("")).clicked();
+    if yes {
+        ui.close();
+    }
+    yes
+}
+
 /// A QR code drawn on a white square.
 pub(crate) fn qr(ui: &mut eframe::egui::Ui, text: &str, side: f32, label: &str) {
     use eframe::egui::{Color32, Rect, Sense, vec2};
@@ -103,7 +114,26 @@ pub(crate) fn api(limit: std::time::Duration) -> ureq::Agent {
 
 /// The language of the app, for threads that write text without a screen.
 pub(crate) fn lang() -> Lang {
-    dh_core::settings::load::<dh_core::settings::Settings>("settings").lang()
+    dh_core::settings::lang()
+}
+
+/// How soon a page that nobody touches asks to be drawn again, after it settled.
+#[cfg(test)]
+fn pace(page: &mut dyn Page) -> std::time::Duration {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    egui_extras::install_image_loaders(&ctx);
+    dh_core::theme::install(&ctx);
+    let (t, sensors) = (I18n::new(Lang::Pt), dh_core::sensors::Sensors::start(|| {}));
+    let mut wait = std::time::Duration::ZERO;
+    for n in 0..12 {
+        let i = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 900.0))), time: Some(f64::from(n)), ..Default::default() };
+        let mut o = ctx.run_ui(i, |ui| if n > 0 { page.show(ui, &mut dh_core::Cx { t: &t, sensors: &sensors, go: &mut None }) });
+        o.textures_delta.clear();
+        wait = o.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        std::thread::sleep(std::time::Duration::from_millis(40)); // what is read on other threads arrives
+    }
+    wait
 }
 
 #[cfg(test)]

@@ -5,6 +5,9 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, Response, RichText, Sens
 use std::collections::HashMap;
 use std::sync::{LazyLock, mpsc};
 
+pub use crate::kit::*;
+
+/// The icons of the house, written by `core/assets/icons.py`. `Name*` is only the iris of `Name`.
 static ICONS: LazyLock<HashMap<String, String>> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/icons.json")).expect("bundled icons are valid JSON"));
 
 pub fn has_icon(name: &str) -> bool {
@@ -25,13 +28,20 @@ pub fn icon_at(ui: &Ui, name: &'static str, center: egui::Pos2, size: f32, color
     icon_image(name, size, color).paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(size)));
 }
 
-pub fn title(ui: &mut Ui, title: &str, sub: &str) {
-    ui.label(RichText::new(title).font(theme::display(25.0)).color(P.strong));
-    if !sub.is_empty() {
-        ui.add_space(-2.0);
-        ui.label(RichText::new(sub).color(P.muted));
+/// The same, and its iris wakes up: `lit` 0..1. True when this icon has one.
+pub fn icon_lit(ui: &Ui, name: &'static str, center: egui::Pos2, size: f32, color: Color32, lit: f32) -> bool {
+    icon_at(ui, name, center, size, color);
+    let Some((key, svg)) = ICONS.get_key_value(&format!("{name}*")) else { return false };
+    if lit > 0.0 {
+        let r = egui::Rect::from_center_size(center, Vec2::splat(size));
+        egui::Image::from_bytes(format!("bytes://dh-{key}.svg"), svg.as_bytes()).fit_to_exact_size(r.size()).tint(P.iris.gamma_multiply(lit)).paint_at(ui, r);
     }
-    ui.add_space(8.0);
+    true
+}
+
+/// Header of a page without actions.
+pub fn title(ui: &mut Ui, title: &str, sub: &str) {
+    page(ui, title, sub, |_| {});
 }
 
 pub fn section(ui: &mut Ui, text: &str) {
@@ -44,16 +54,13 @@ pub fn help(ui: &mut Ui, text: &str) -> Response {
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     motion::staged(ui, |ui| {
-        egui::Frame::new()
-            .fill(P.card)
-            .stroke(Stroke::new(1.0, P.line))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(Margin::same(16))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                add(ui)
-            })
-            .inner
+        let back = ui.painter().add(egui::Shape::Noop);
+        let r = egui::Frame::new().inner_margin(Margin::same(17)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+        ui.painter().set(back, plate(r.response.rect, P.card, P.line));
+        r.inner
     })
 }
 
@@ -83,39 +90,88 @@ fn soft_button(ui: &mut Ui, enabled: bool, b: egui::Button, rest: Look, hot: Loo
     r
 }
 
+/// A button with its icon at the left; without text only the icon.
+fn with_icon<'a>(icon: Option<&'static str>, text: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    let b = match icon {
+        Some(i) => egui::Button::image_and_text(icon_image(i, 14.0, Color32::WHITE), text).image_tint_follows_text_color(true).gap(7.0),
+        None => egui::Button::new(text.into()),
+    };
+    b.min_size(vec2(0.0, 32.0))
+}
+fn main_button(ui: &mut Ui, icon: Option<&'static str>, text: &str, enabled: bool) -> Response {
+    let b = with_icon(icon, RichText::new(text).font(theme::semibold(12.5)));
+    // while it waits for something it does not call for the eye
+    let off = (P.card, P.line_strong, P.soft);
+    let (rest, hot) = if enabled && ui.is_enabled() { ((P.corona, P.corona, P.ink), (P.corona_hover, P.corona_hover, P.ink)) } else { (off, off) };
+    soft_button(ui, enabled, b, rest, hot)
+}
+/// A body of its own, also at rest: what can be pressed looks like it.
+fn plain() -> (Look, Look) {
+    ((P.raised, P.line_strong, P.text), (P.raised.lerp_to_gamma(P.line_strong, 0.5), P.faint, P.strong))
+}
+/// It cannot be pressed now: no body, so that it is not taken for one that can.
+fn off() -> (Look, Look) {
+    let l = (P.card.gamma_multiply(0.5), P.line, P.muted);
+    (l, l)
+}
+fn plain_button(ui: &mut Ui, icon: Option<&'static str>, text: &str, enabled: bool) -> Response {
+    let (rest, hot) = if enabled && ui.is_enabled() { plain() } else { off() };
+    soft_button(ui, enabled, with_icon(icon, text), rest, hot)
+}
+fn risky_button(ui: &mut Ui, icon: Option<&'static str>, text: &str, enabled: bool) -> Response {
+    let (rest, hot) = if enabled && ui.is_enabled() { ((P.card, P.bad.gamma_multiply(0.5), P.bad), (P.bad.gamma_multiply(0.14), P.bad, P.bad)) } else { off() };
+    soft_button(ui, enabled, with_icon(icon, text), rest, hot)
+}
+
 /// The one main action of a view.
 pub fn primary(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    let b = egui::Button::new(RichText::new(text).font(theme::semibold(12.5))).min_size(vec2(0.0, 30.0));
-    soft_button(ui, enabled, b, (P.corona, P.corona, P.ink), (P.corona_hover, P.corona_hover, P.ink))
+    main_button(ui, None, text, enabled)
+}
+/// The one main action of a view, with an icon.
+pub fn go(ui: &mut Ui, icon: &'static str, text: &str, enabled: bool) -> Response {
+    main_button(ui, Some(icon), text, enabled)
 }
 
 pub fn button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    soft_button(ui, enabled, egui::Button::new(text).min_size(vec2(0.0, 30.0)), (P.card, P.line, P.text), (P.raised, P.line_strong, P.strong))
+    plain_button(ui, None, text, enabled)
+}
+/// Any other action, with an icon.
+pub fn act(ui: &mut Ui, icon: &'static str, text: &str, enabled: bool) -> Response {
+    plain_button(ui, Some(icon), text, enabled)
 }
 
 pub fn danger(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    soft_button(ui, enabled, egui::Button::new(text).min_size(vec2(0.0, 30.0)), (P.card, P.bad.gamma_multiply(0.5), P.bad), (P.bad.gamma_multiply(0.14), P.bad, P.bad))
+    risky_button(ui, None, text, enabled)
+}
+/// Deletes or cannot be undone, with an icon.
+pub fn risk(ui: &mut Ui, icon: &'static str, text: &str, enabled: bool) -> Response {
+    risky_button(ui, Some(icon), text, enabled)
 }
 
 /// For rows and lists, where a full button would be too much.
 pub fn small<'a>(ui: &mut Ui, text: impl egui::IntoAtoms<'a>) -> Response {
-    soft_button(ui, true, egui::Button::new(text).small().min_size(vec2(0.0, 24.0)), (P.card, P.line, P.text), (P.raised, P.line_strong, P.strong))
+    let (rest, hot) = plain();
+    soft_button(ui, true, egui::Button::new(text).small().min_size(vec2(0.0, 26.0)), rest, hot)
 }
 
 /// Small button with only an icon; `name` is what it says to the mouse and to the screen reader.
 pub fn icon_button(ui: &mut Ui, icon: &'static str, name: &str) -> Response {
-    let r = soft_button(ui, true, egui::Button::new("").min_size(vec2(26.0, 24.0)), (P.card, P.line, P.text), (P.raised, P.line_strong, P.strong));
-    icon_at(ui, icon, r.rect.center(), 13.0, if r.hovered() { P.strong } else { P.soft });
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    // in a list there is one on every line: they show their body under the mouse
+    let none = Color32::TRANSPARENT;
+    let r = soft_button(ui, true, egui::Button::new("").min_size(vec2(30.0, 28.0)), (none, none, P.text), plain().1);
+    icon_at(ui, icon, r.rect.center(), 15.0, if r.hovered() { P.strong } else { P.soft });
+    let enabled = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     r.on_hover_text(name)
 }
 
 /// One option of a few; the chosen one is lit.
 pub fn pick<'a>(ui: &mut Ui, on: bool, text: impl egui::IntoAtoms<'a>) -> Response {
     let v = motion::to(ui.ctx(), ui.next_auto_id().with("on"), f32::from(u8::from(on)), motion::BASE);
-    let none = Color32::TRANSPARENT;
     let lit = |rest: Color32, to: Color32| rest.lerp_to_gamma(to, v);
-    let r = soft_button(ui, true, egui::Button::new(text), (lit(none, P.raised), lit(none, P.line_strong), lit(P.soft, P.strong)), (lit(P.card, P.raised), lit(none, P.line_strong), P.strong));
+    let edge = P.corona.gamma_multiply(0.65);
+    let chosen = |power: f32| P.raised.lerp_to_gamma(P.corona, power);
+    let r = soft_button(ui, true, egui::Button::new(text), (lit(P.raised.gamma_multiply(0.6), chosen(0.13)), lit(P.line, edge), lit(P.soft, P.strong)), (lit(P.raised, chosen(0.18)), lit(P.line_strong, edge), P.strong));
     r.ctx.accesskit_node_builder(r.id, |n| n.set_selected(on));
     r
 }
@@ -131,18 +187,29 @@ pub fn choice<'a, T: PartialEq>(ui: &mut Ui, now: &mut T, value: T, text: impl e
 
 /// Row of tabs that wraps, so none is ever hidden. What comes after them in the same column fades in when the tab changes.
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, &str)]) {
+    tab_row(ui, current, &items.iter().map(|(t, s)| (*t, None, *s)).collect::<Vec<_>>());
+}
+/// The same with an icon in each one.
+pub fn tabs_with<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, &'static str, &str)]) {
+    tab_row(ui, current, &items.iter().map(|(t, i, s)| (*t, Some(*i), *s)).collect::<Vec<_>>());
+}
+fn tab_row<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, Option<&'static str>, &str)]) {
     let ctx = ui.ctx().clone();
     let id = ui.next_auto_id().with("tabs");
     let old = *current;
+    ui.add_space(3.0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+        // they sit on a track, so that a word alone also looks like something to choose
+        let track = ui.painter().add(egui::Shape::Noop);
         let back = ui.painter().add(egui::Shape::Noop);
         let origin = ui.min_rect().min;
-        let mut here = None;
-        for (tab, label) in items {
+        let (mut here, mut all) = (None, egui::Rect::NOTHING);
+        for (tab, icon, label) in items {
             let c = if old == *tab { P.strong } else { P.soft };
             let none = Color32::TRANSPARENT;
-            let r = soft_button(ui, true, egui::Button::new(*label), (none, none, c), (if old == *tab { none } else { P.card }, none, P.strong));
+            let r = soft_button(ui, true, with_icon(*icon, *label), (none, none, c), (if old == *tab { none } else { P.raised.gamma_multiply(0.8) }, none, P.strong));
+            all |= r.rect;
             if old == *tab {
                 here = Some(r.rect);
                 ctx.accesskit_node_builder(r.id, |n| n.set_selected(true));
@@ -157,9 +224,10 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, &str
             let r = egui::Rect::from_min_size(origin + vec2(go("x", r.left() - origin.x), go("y", r.top() - origin.y)), vec2(go("w", r.width()), r.height()));
             ui.painter().set(back, egui::epaint::RectShape::new(r, 8, P.raised, Stroke::new(1.0, P.line_strong), egui::StrokeKind::Inside));
         }
+        ui.painter().set(track, egui::epaint::RectShape::new(all.expand(3.0), 11, P.bg.gamma_multiply(0.7), Stroke::new(1.0, P.line), egui::StrokeKind::Inside));
     });
-    ui.add_space(4.0);
-    let n = items.iter().position(|(t, _)| *t == old).unwrap_or(0);
+    ui.add_space(7.0);
+    let n = items.iter().position(|i| i.0 == old).unwrap_or(0);
     ui.multiply_opacity(motion::changed(&ctx, id, n));
 }
 
@@ -242,7 +310,8 @@ pub fn spinner(ui: &mut Ui) -> Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
     r.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
     if ui.is_rect_visible(rect) {
-        ui.ctx().request_repaint();
+        // thirty times a second is enough for a bead; a 240 Hz screen would draw the whole window for it
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         let a = ui.input(|i| i.time * 1.25 % 1.0) as f32 * std::f32::consts::TAU;
         let c = rect.center();
         ui.painter().circle_stroke(c, 6.0, Stroke::new(1.5, P.line_strong));
@@ -330,11 +399,18 @@ impl<T> Default for Job<T> {
 
 impl<T: Send + 'static> Job<T> {
     pub fn start(&mut self, ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) {
+        struct Wake(egui::Context);
+        impl Drop for Wake {
+            fn drop(&mut self) {
+                self.0.request_repaint_of(egui::ViewportId::ROOT); // the plain one goes to the window being drawn now
+            }
+        }
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
+        let wake = Wake(ctx.clone());
         std::thread::spawn(move || {
+            let _wake = wake; // last, also when the work died: the frame it asks for already sees how it ended
+            let tx = tx;
             let _ = tx.send(work());
-            ctx.request_repaint();
         });
         self.0 = Some(rx);
     }
@@ -357,11 +433,54 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+/// A window of Windows to choose files or a folder. It opens on its own thread, over DarkHub, which goes on drawing.
+pub struct Ask<T>(Job<Option<T>>);
+impl<T> Default for Ask<T> {
+    fn default() -> Self {
+        Self(Job::default())
+    }
+}
+impl<T: Send + 'static> Ask<T> {
+    /// `f` gets the dialog to fill in: `|d| d.add_filter("ISO", &["iso"]).pick_file()`. Does nothing while one is open.
+    pub fn open(&mut self, ctx: &egui::Context, f: impl FnOnce(rfd::FileDialog) -> Option<T> + Send + 'static) {
+        if !self.0.running() {
+            self.0.start(ctx, || f(file_dialog()));
+        }
+    }
+    pub fn running(&self) -> bool {
+        self.0.running()
+    }
+    /// What was chosen, once. Closing the dialog without choosing says nothing.
+    pub fn poll(&mut self) -> Option<T> {
+        self.0.poll()?.ok()?
+    }
+}
+/// Over the window of DarkHub. Only for a thread that is not the window's: it waits for the person.
+pub fn file_dialog() -> rfd::FileDialog {
+    use raw_window_handle::*;
+    struct Main(std::num::NonZeroIsize);
+    impl HasWindowHandle for Main {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            Ok(unsafe { WindowHandle::borrow_raw(Win32WindowHandle::new(self.0).into()) })
+        }
+    }
+    impl HasDisplayHandle for Main {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(DisplayHandle::windows())
+        }
+    }
+    let d = rfd::FileDialog::new();
+    match std::num::NonZeroIsize::new(crate::sys::window()) {
+        Some(h) => d.set_parent(&Main(h)),
+        None => d,
+    }
+}
+
 /// Set by `quit`: closing must not go to the notification area.
 pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn quit(ctx: &egui::Context) {
     QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
-    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
 }
 
 /// A question or form over the page.
@@ -381,29 +500,6 @@ pub fn confirm(ctx: &egui::Context, t: &crate::i18n::I18n, id: &str, question: &
     });
     let (yes, no) = m.inner;
     if yes { Some(true) } else { (no || m.should_close()).then_some(false) }
-}
-
-/// Line for actions that need administrator, with the button that reopens the app on `page`. True when already elevated.
-pub fn admin_gate(ui: &mut Ui, t: &crate::i18n::I18n, page: &str) -> bool {
-    if crate::sys::elevated() {
-        return true;
-    }
-    ui.horizontal(|ui| {
-        icon(ui, "Lock", 14.0, P.warn);
-        ui.label(RichText::new(t.tx("Para alterar aqui, o DarkHub precisa abrir como administrador.", "To make changes here, DarkHub must open as administrator.")).color(P.soft));
-        reopen_admin(ui, t, page);
-    });
-    false
-}
-/// The button alone.
-pub fn reopen_admin(ui: &mut Ui, t: &crate::i18n::I18n, page: &str) {
-    let free = crate::proc::busy().is_empty();
-    let r = button(ui, t.tx("Reabrir como administrador", "Reopen as administrator"), free);
-    if !free {
-        r.on_disabled_hover_text(t.tx("Espere terminar o que está em andamento: reabrir fecha esta janela.", "Wait for the work in progress: reopening closes this window."));
-    } else if r.clicked() && crate::sys::relaunch_admin(page) {
-        quit(ui.ctx());
-    }
 }
 
 #[cfg(test)]

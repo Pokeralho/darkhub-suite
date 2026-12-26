@@ -1,6 +1,8 @@
 //! See rust/PORTING.md.
 mod coderun;
+mod colours;
 mod converter;
+mod desk;
 mod docs;
 mod examples;
 mod heif;
@@ -12,7 +14,9 @@ mod metadata;
 mod ocr;
 mod page;
 mod pdf;
+mod recognize;
 mod region;
+mod sketch;
 mod summarizer;
 mod tesseract;
 mod texteditor;

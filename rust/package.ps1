@@ -7,7 +7,7 @@ $root = Split-Path $PSScriptRoot
 if (-not $Vendor) { $Vendor = Join-Path $root 'vendor' }
 Push-Location $PSScriptRoot
 try {
-  cargo build --release -p darkhub
+  cargo build --release -p darkhub --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
   if ($LASTEXITCODE) { throw 'cargo build failed' }
   $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\w.-]+)"').Groups[1].Value
   $stage = Join-Path $PSScriptRoot 'dist\DarkHub'

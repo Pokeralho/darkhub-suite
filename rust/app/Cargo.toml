@@ -25,10 +25,10 @@ dh_games = { workspace = true, optional = true }
 dh_hardware = { workspace = true, optional = true }
 dh_media = { workspace = true, optional = true }
 dh_tools = { workspace = true, optional = true }
+chrono.workspace = true
 image.workspace = true
 winreg.workspace = true
-windows.workspace = true
-rfd.workspace = true
+windows = { workspace = true, features = ["Win32_System_Shutdown", "Win32_UI_HiDpi"] }
 tray-icon = { version = "0.28.0", default-features = false }
 raw-window-handle = "0.6"
 

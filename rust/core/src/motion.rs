@@ -90,6 +90,11 @@ pub fn to(ctx: &Context, id: Id, goal: f32, secs: f32) -> f32 {
     tween(ctx, id, goal, goal, secs)
 }
 
+/// Whether something may move all the time: a chart that glides. Not while another window is in use, a game for one.
+pub fn flows(ctx: &Context) -> bool {
+    level(ctx) == Level::Full && ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false))
+}
+
 /// 0..1 while `on`; for colours and light.
 pub fn on(ctx: &Context, id: Id, on: bool, secs: f32) -> f32 {
     let goal = f32::from(u8::from(on));
@@ -100,6 +105,11 @@ pub fn on(ctx: &Context, id: Id, on: bool, secs: f32) -> f32 {
 /// 0..1 since it came on screen.
 pub fn enter(ctx: &Context, id: Id, secs: f32) -> f32 {
     if level(ctx) == Level::Off { 1.0 } else { tween(ctx, id, 1.0, 0.0, secs) }
+}
+
+/// The same for something that grows or turns: there at once when Windows' animation effects are off.
+pub fn grow(ctx: &Context, id: Id, secs: f32) -> f32 {
+    if level(ctx) == Level::Full { enter(ctx, id, secs) } else { 1.0 }
 }
 
 /// 0..1 since `n` changed; 1 when it was there from the start.
@@ -170,9 +180,10 @@ pub fn staged<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let e = if level(&ctx) == Level::Off { 1.0 } else {
         ctx.data_mut(|d| {
             let s = d.get_temp_mut_or_default::<Scene>(Id::NULL);
-            let n = s.count;
-            if s.pass != pass || s.inside || n >= s.born.len() {
-                return 1.0; // another window, a card in a card, or a long list
+            // the rest of a long list comes with the last one that has a turn, and not before the first ones
+            let n = s.count.min(s.born.len() - 1);
+            if s.pass != pass || s.inside {
+                return 1.0; // another window, or a card in a card
             }
             s.count += 1;
             if n >= s.seen {
@@ -257,6 +268,7 @@ impl egui::Plugin for Overlays {
 
     fn on_end_pass(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        hand(&ctx);
         if ctx.viewport_id() != egui::ViewportId::ROOT {
             return;
         }
@@ -315,6 +327,18 @@ impl egui::Plugin for Overlays {
     }
 }
 
+/// The mouse turns into a hand over whatever can be clicked, unless the widget asked for another shape.
+fn hand(ctx: &Context) {
+    if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default {
+        return;
+    }
+    let over: Vec<Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
+    // windows and dialogs take clicks and drags all over: they are not a button
+    if over.iter().filter_map(|id| ctx.read_response(*id)).any(|r| r.enabled() && r.sense.senses_click() && !r.sense.senses_drag() && r.id != r.layer_id.id.with("move")) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +376,30 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_is_a_hand_only_over_what_can_be_clicked() {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        let mut at = [Pos2::ZERO; 3];
+        let mut look = |p: Pos2| {
+            let mut icon = egui::CursorIcon::None;
+            for _ in 0..3 {
+                let input = egui::RawInput { events: vec![egui::Event::PointerMoved(p)], ..Default::default() };
+                let mut o = ctx.run_ui(input, |ui| {
+                    at[0] = ui.button("yes").rect.center();
+                    at[1] = ui.add_enabled(false, egui::Button::new("no")).rect.center();
+                    at[2] = ui.add(egui::Label::new("text").selectable(false)).rect.center();
+                });
+                o.textures_delta.clear();
+                icon = o.platform_output.cursor_icon;
+            }
+            (icon, at)
+        };
+        let at = look(Pos2::ZERO).1;
+        use egui::CursorIcon::{Default as Arrow, PointingHand};
+        assert_eq!(at.map(|p| look(p).0), [PointingHand, Arrow, Arrow]);
+    }
+
+    #[test]
     fn nothing_waits_for_itself() {
         let ctx = Context::default();
         set(&ctx, Level::Full);
@@ -366,6 +414,21 @@ mod tests {
                 crate::ui::spinner(ui);
             });
         }
+    }
+
+    #[test]
+    fn no_card_arrives_before_the_one_above_it() {
+        let ctx = Context::default();
+        set(&ctx, Level::Full);
+        let mut seen: Vec<f32> = vec![];
+        for n in 0..60 {
+            frame(&ctx, f64::from(n) / 60.0, |ui| {
+                page(&ui.ctx().clone(), Id::unique("p"));
+                seen = (0..14).map(|_| staged(ui, |ui| ui.opacity())).collect();
+            });
+            assert!(seen.is_sorted_by(|a, b| a >= b), "{seen:?}");
+        }
+        assert!(seen.iter().all(|e| *e == 1.0), "{seen:?}");
     }
 
     #[test]

@@ -1,27 +1,28 @@
 //! DarkPacer: FPS limit and even frame delivery. The shipped limiter does the work and decides which games it may enter
 //! (never one with anti-cheat, never a protected process); this file only starts it, talks to it and shows what it says.
-use crate::float::{self, Hotkey};
+use crate::frames;
 use crate::fsx::{self, Fail, Res, fail};
 use crate::layer::{self, Mode};
 use crate::library::{self, Game};
+use crate::overlay;
 use crate::say::{Say, fill, settle};
-use dh_core::i18n::{I18n, Lang};
+use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
-use dh_core::{Cx, proc, settings};
-use eframe::egui::{self, Color32, Margin, RichText, Ui, vec2};
+use dh_core::{Background, Cx, chart, motion, nav, proc, settings};
+use eframe::egui::{self, Color32, Rect, RichText, Role, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const HUD: &str = "DarkPacer";
-const KEYS: &str = "Ctrl+Shift+F";
 const FILES: [&str; 4] = ["DarkHub.FrameLimiter.exe", "DarkHub.PacerHook.x64.dll", "DarkHub.PacerHook.x86.dll", "DarkHub.PacerInject.x86.exe"];
 const PRESETS: [u32; 8] = [60, 75, 120, 144, 165, 240, 360, 0];
-const MODES: [&str; 2] = ["flatline", "reflex"];
+/// And their icons.
+const MODES: [(&str, &str); 2] = [("flatline", "Activity"), ("reflex", "Zap")];
 /// Below this a game is not playable, and passing through 1, 2, 3 while typing 144 would freeze it.
 const LEAST: u32 = 20;
 
@@ -31,21 +32,20 @@ struct Config {
     /// 0: no limit.
     fps: u32,
     mode: String,
-    through: bool,
     /// Program of the only game to enter. Empty: any game of the library or of a store folder.
     game: String,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { fps: 144, mode: MODES[0].into(), through: false, game: String::new() }
+        Self { fps: 144, mode: MODES[0].0.into(), game: String::new() }
     }
 }
 impl Config {
     fn checked(mut self) -> Self {
         // "only measure" of earlier versions: the same as no limit
         self.fps = if self.fps == 0 || self.mode == "uncapped" { 0 } else { self.fps.clamp(LEAST, 1000) };
-        if !MODES.contains(&self.mode.as_str()) {
-            self.mode = MODES[0].into();
+        if !MODES.iter().any(|m| m.0 == self.mode) {
+            self.mode = MODES[0].0.into();
         }
         self
     }
@@ -58,6 +58,13 @@ impl Config {
     fn target(&self) -> Option<f32> {
         (self.fps > 0).then(|| 1000.0 / self.fps as f32)
     }
+}
+
+/// Milliseconds a frame is held to right now, as bits; 0: no game is limited.
+static HELD: AtomicU32 = AtomicU32::new(0);
+/// The target line of the overlay's graph.
+pub fn holding() -> Option<f32> {
+    Some(f32::from_bits(HELD.load(Relaxed))).filter(|v| *v > 0.0)
 }
 
 /// One line of the limiter.
@@ -93,8 +100,8 @@ impl Metrics {
         }
         Some((match code {
             "anticheat" => "framepacer.refused.anticheat",
-            "protected_process" => "framepacer.refused.protected_process",
-            "access_denied" => "framepacer.refused.access_denied",
+            // DarkHub is an administrator: what still says no is protected
+            "protected_process" | "access_denied" => "framepacer.refused.protected_process",
             _ => "framepacer.refused.other",
         }, code))
     }
@@ -111,11 +118,12 @@ struct State {
     /// Inside the game, and no frame came since.
     silent: Option<Instant>,
     error: Option<Fail>,
-    input: Option<ChildStdin>,
+    input: Option<Sender<String>>,
     child: Option<Arc<Mutex<Child>>>,
 }
+/// The second: when the page was last drawn, in ms of `frames::real`.
 #[derive(Default)]
-struct Engine(Mutex<State>);
+struct Engine(Mutex<State>, AtomicU64);
 impl Engine {
     fn get(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -143,7 +151,7 @@ impl Engine {
                 s.child = None;
             }
             drop(s);
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
     }
     /// Until stopped. A limiter that dies comes back, but not forever.
@@ -161,7 +169,7 @@ impl Engine {
             let child = Arc::new(Mutex::new(child));
             {
                 let mut s = self.get();
-                s.input = input;
+                s.input = input.map(writer);
                 s.child = Some(child.clone());
                 if s.turn != turn || !s.on {
                     drop(s);
@@ -178,19 +186,25 @@ impl Engine {
                     break;
                 }
                 s.silent = (m.game().is_some() && !m.has_live_telemetry && m.inject_status.starts_with("ok:")).then(|| s.silent.unwrap_or_else(Instant::now));
+                HELD.store(s.config.target().filter(|_| m.has_live_telemetry && m.refused().is_none()).unwrap_or(0.0).to_bits(), Relaxed);
+                let what = |m: &Metrics| (m.active_game.clone(), m.inject_status.clone(), m.has_live_telemetry);
+                let new = what(&s.metrics) != what(&m);
                 s.metrics = m;
                 drop(s);
-                if Instant::now() >= next {
+                // the numbers are only on its own page: over another one, or beside a game, they would paint for nobody
+                let seen = frames::real() - (self.1.load(Relaxed) as f64) < 1000.0;
+                if new || seen && Instant::now() >= next {
                     next = Instant::now() + Duration::from_millis(150);
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             }
-            let code = child.lock().unwrap_or_else(|e| e.into_inner()).wait().ok().and_then(|s| s.code());
+            let code = ended(&child);
             {
                 let mut s = self.get();
                 if s.turn != turn || !s.on {
                     return Ok(());
                 }
+                HELD.store(0, Relaxed);
                 s.metrics = Metrics::default();
             }
             falls.retain(|t| t.elapsed() < Duration::from_secs(60));
@@ -210,6 +224,7 @@ impl Engine {
             let mut s = self.get();
             s.on = false;
             s.turn += 1;
+            HELD.store(0, Relaxed);
             s.metrics = Metrics::default();
             (s.input.take(), s.child.take()?)
         };
@@ -222,19 +237,40 @@ impl Engine {
     }
 }
 impl State {
-    fn send(&mut self) {
-        let l = self.config.line(&self.library);
-        if let Some(i) = &mut self.input {
-            // a closed pipe means the limiter died: the next one starts with this configuration
-            let _ = writeln!(i, "{l}").and_then(|()| i.flush());
+    fn send(&self) {
+        if let Some(i) = &self.input {
+            let _ = i.send(self.config.line(&self.library));
         }
     }
 }
-fn stop(input: Option<ChildStdin>, child: Arc<Mutex<Child>>) {
-    if let Some(mut i) = input {
-        let _ = writeln!(i, "STOP").and_then(|()| i.flush());
+/// Writes to the limiter from a thread of its own: one that does not read never holds DarkHub's window.
+fn writer(mut i: ChildStdin) -> Sender<String> {
+    let (tx, rx) = channel::<String>();
+    std::thread::spawn(move || {
+        for l in rx {
+            // a closed pipe means the limiter died: the next one starts with the configuration of that moment
+            if writeln!(i, "{l}").and_then(|()| i.flush()).is_err() {
+                return;
+            }
+        }
+    });
+    tx
+}
+/// Waits for its end and returns its code. The program is let go of between two looks: `stop` needs it to end one that does not obey.
+fn ended(child: &Mutex<Child>) -> Option<i32> {
+    loop {
+        let now = child.lock().unwrap_or_else(|e| e.into_inner()).try_wait();
+        match now {
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            now => return now.ok().flatten()?.code(),
+        }
+    }
+}
+fn stop(input: Option<Sender<String>>, child: Arc<Mutex<Child>>) {
+    if let Some(i) = input {
+        let _ = i.send("STOP".into());
         for _ in 0..10 {
-            // busy: the reading thread already waits for its end
+            // busy: the reading thread is looking at it too
             if child.try_lock().is_ok_and(|mut c| matches!(c.try_wait(), Ok(Some(_)))) {
                 return;
             }
@@ -247,31 +283,15 @@ fn stop(input: Option<ChildStdin>, child: Arc<Mutex<Child>>) {
 }
 
 #[derive(Default)]
-struct Hud {
-    open: Arc<AtomicBool>,
-    through: Arc<AtomicBool>,
-    placed: AtomicBool,
-    /// Where the user left it.
-    at: Mutex<Option<egui::Pos2>>,
-    /// Dragged since it opened.
-    moved: AtomicBool,
-}
-/// English texts in the display: it is drawn away from the page that knows the language.
-static ENGLISH: AtomicBool = AtomicBool::new(false);
-
-#[derive(Default)]
 pub struct Page {
     engine: Arc<Engine>,
-    hud: Arc<Hud>,
     config: Option<Config>,
     games: Vec<Game>,
     list: Job<Vec<Game>>,
+    /// The game whose page sent the user here, until the library is read.
+    want: Option<String>,
     /// When the page was last drawn.
     seen: f64,
-    /// Taken: another program holds the shortcut.
-    key: Option<Result<Hotkey, &'static str>>,
-    /// Not a picture or a test: shortcuts and displays may be used.
-    live: bool,
     layer: Option<Mode>,
     look: Job<Mode>,
     change: Job<Res<bool>>,
@@ -281,49 +301,52 @@ pub struct Page {
     nvidia_anyway: bool,
     say: Say,
 }
-impl Drop for Page {
-    fn drop(&mut self) {
-        if let Some(j) = self.engine.stop() {
-            let _ = j.join(); // half a second at most; the game must not stay limited after DarkHub closes
-        }
-    }
-}
 
 impl dh_core::Page for Page {
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(&mut self, _: &egui::Context) {
         self.load();
-        let (e, h) = (self.engine.clone(), self.hud.clone());
-        float::window(ctx, HUD, h.open.clone(), h.through.clone(), move |ui| hud(ui, &e, &h));
-        self.live = true;
+    }
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        // half a second at most: the game must not stay limited after DarkHub closes
+        let j = self.engine.stop()?;
+        Some(Box::new(move || drop(j.join())))
+    }
+    fn open_tab(&mut self, id: &str) {
+        self.want = id.strip_prefix("game:").filter(|g| !g.is_empty()).map(String::from);
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        let s = self.engine.get();
+        s.on.then(|| (if s.config.fps == 0 { t.tx("Ligado", "On").into() } else { format!("{} FPS", s.config.fps) }, P.ok))
+    }
+    fn background(&self, t: &I18n) -> Option<Background> {
+        let s = self.engine.get();
+        let line = if s.on { state(t, &s) } else { t.tx("Limita o FPS dos jogos da biblioteca e das lojas.", "Limits the FPS of the games of the library and of the stores.").into() };
+        Some(Background { on: s.on, line })
+    }
+    fn set_background(&mut self, on: bool, ctx: &egui::Context) {
+        if on {
+            self.engine.start(ctx);
+        } else {
+            self.engine.stop();
+        }
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         self.load();
-        ENGLISH.store(t.lang == Lang::En, Relaxed);
-        let (on, m, error, silent) = {
+        self.engine.1.store(frames::real() as u64, Relaxed);
+        let (on, m, error, silent, line) = {
             let s = self.engine.get();
-            (s.on, s.metrics.clone(), s.error.clone(), s.silent.is_some_and(|i| i.elapsed() > Duration::from_secs(10)))
+            (s.on, s.metrics.clone(), s.error.clone(), s.silent.is_some_and(|i| i.elapsed() > Duration::from_secs(10)), state(t, &s))
         };
-        // the shortcut is taken from other programs only while there is something to show or hide
-        let useful = self.live && (on || self.hud.open.load(Relaxed));
-        if useful != self.key.is_some() {
-            let (h, c) = (self.hud.clone(), ui.ctx().clone());
-            self.key = useful.then(|| Hotkey::new(KEYS, move || h.toggle(&c)));
-        }
-        ui::title(ui, "DarkPacer", t.t("framepacer.pageSubtitle"));
-        ui.horizontal(|ui| {
+        ui::page(ui, nav::name(t, "darkpacer"), &line, |ui| {
             if on {
-                if ui::button(ui, t.t("framepacer.disable"), true).clicked() {
+                if ui::act(ui, "Power", t.tx("Desligar", "Turn off"), true).clicked() {
                     self.engine.stop();
                 }
-                ui.label(RichText::new(t.t("framepacer.running")).color(P.ok));
-            } else if ui::primary(ui, t.t("framepacer.activate"), true).clicked() {
+            } else if ui::go(ui, "Power", t.t("framepacer.activate"), true).clicked() {
                 self.engine.start(ui.ctx());
             }
         });
-        if !on {
-            ui::help(ui, t.tx("Ligado, o DarkPacer carrega um componente dentro do jogo. Jogos com anti-cheat conhecido são recusados; mesmo assim, não o use em jogos online competitivos.", "While on, DarkPacer loads a component inside the game. Games with a known anti-cheat are refused; even so, do not use it in competitive online games."));
-        }
         if let Some(e) = &error {
             ui::notice(ui, P.bad, &e.text(t));
         }
@@ -334,13 +357,23 @@ impl dh_core::Page for Page {
             ui::notice(ui, P.warn, t.tx("O jogo está aberto, mas nenhum quadro chegou em 10 segundos, então o FPS não está limitado. Se ele não está minimizado, provavelmente usa Vulkan ou DirectX 9, que o DarkPacer não limita: use o limite do próprio jogo ou do driver.", "The game is open, but no frame arrived in 10 seconds, so FPS is not limited. If it is not minimized, it probably uses Vulkan or DirectX 9, which DarkPacer does not limit: use the cap in the game or the driver."));
         }
         let mut c = self.config.clone().unwrap_or_default();
-        self.metrics(ui, t, on, &m, &c);
-        self.which(ui, t, &mut c);
-        limits(ui, t, &mut c, &m);
-        self.display(ui, t, &mut c);
+        limit(ui, t, &mut c);
+        modes(ui, t, &mut c, &m);
+        pace(ui, t, on, &m, &c);
+        ui::card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            self.which(ui, t, &mut c);
+            let e = &overlay::ENGINE;
+            let mut over = e.on();
+            let name = t.tx("Mostrar no jogo", "Show in the game");
+            ui::setting(ui, "Overlay", name, t.tx("O overlay ganha a linha do limite e marca de vermelho os quadros que passam dela.", "The overlay gets the line of the limit and marks in red the frames that miss it."), |ui| {
+                if ui.add_enabled_ui(e.config().is_some(), |ui| ui::switch(ui, &mut over, name)).inner.clicked() {
+                    e.change(|c| c.settings.on = over);
+                }
+            });
+            e.need(ui.ctx());
+        });
         if self.config.as_ref() != Some(&c) {
-            self.hud.through.store(c.through, Relaxed);
-            float::wake(ui.ctx(), HUD);
             self.config = Some(c);
         }
         // sent and written when the slider is let go, not on every step: the game would follow all of them
@@ -348,12 +381,22 @@ impl dh_core::Page for Page {
             let c = self.config.take().expect("set above").checked();
             self.config = Some(c.clone());
             self.engine.set(c.clone());
-            if let Err(e) = keep(&c) {
-                self.say.bad(t, &e.into());
-            }
+            keep(&c);
         }
         self.vulkan(ui, cx);
         self.say.show(ui);
+    }
+}
+/// What it is doing, in words.
+fn state(t: &I18n, s: &State) -> String {
+    let named = |exe| s.library.iter().find(|g| file(&g.exe_path) == file(exe)).map_or(exe, |g| g.name.as_str());
+    match (s.on, s.metrics.game().map(named), s.config.fps) {
+        (false, ..) => t.tx("Desligado. Trava o FPS num valor que o jogo aguenta, e os quadros saem no mesmo ritmo.", "Off. It holds the FPS at a value the game can keep, and the frames come out at an even pace.").into(),
+        (true, Some(g), _) if s.metrics.refused().is_some() => fill(t.tx("{g} está aberto, sem limite.", "{g} is open, with no limit."), &[("g", g)]),
+        (true, Some(g), 0) => fill(t.tx("Medindo {g}, sem limite.", "Measuring {g}, no limit."), &[("g", g)]),
+        (true, Some(g), n) if s.metrics.has_live_telemetry => fill(t.tx("Segurando {g} em {n} FPS.", "Holding {g} at {n} FPS."), &[("g", g), ("n", &n.to_string())]),
+        (true, Some(g), _) => fill(t.tx("{g} está aberto. Esperando os quadros dele.", "{g} is open. Waiting for its frames."), &[("g", g)]),
+        (true, None, _) => t.tx("Ligado. Entra em ação quando um jogo abrir.", "On. It starts working when a game opens.").into(),
     }
 }
 
@@ -362,19 +405,9 @@ static SAVED: Mutex<Option<Config>> = Mutex::new(None);
 fn saved() -> Config {
     SAVED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| settings::load::<Config>("pacer").checked()).clone()
 }
-fn keep(c: &Config) -> std::io::Result<()> {
-    // also after a failure: once is enough to say it
+fn keep(c: &Config) {
     *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
-    settings::save("pacer", c)
-}
-
-impl Hud {
-    fn toggle(&self, ctx: &egui::Context) {
-        self.open.fetch_xor(true, Relaxed);
-        self.moved.store(false, Relaxed);
-        self.placed.store(false, Relaxed); // a new window: it is put back where it was
-        float::wake(ctx, HUD);
-    }
+    settings::save_later("pacer", c);
 }
 fn ms(t: &I18n, v: f32) -> String {
     format!("{} ms", t.num(v as f64, 2))
@@ -385,71 +418,33 @@ impl Page {
         if self.config.is_none() {
             let c = saved();
             self.engine.get().config = c.clone();
-            self.hud.through.store(c.through, Relaxed);
             self.config = Some(c);
         }
     }
     fn which(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config) {
         // read again each time the page is opened: a game may have been added meanwhile
         let now = ui.input(|i| i.time);
-        if self.live && now - std::mem::replace(&mut self.seen, now) > 1.0 && !self.list.running() {
+        if now - std::mem::replace(&mut self.seen, now) > 1.0 && !self.list.running() || self.want.is_some() && self.games.is_empty() && !self.list.running() {
             self.list.start(ui.ctx(), || library::all().games);
         }
         if let Some(Ok(l)) = self.list.poll() {
             self.engine.get().library = l.clone();
             self.games = l;
+            if let Some(g) = self.want.take().and_then(|w| wanted(&self.games, &w)) {
+                c.game = g;
+            }
         }
-        ui::card(ui, |ui| {
-            ui::section(ui, t.tx("Jogo", "Game"));
-            let auto = t.tx("Automático: jogos da biblioteca e das pastas de lojas", "Automatic: library games and store folders");
+        let name = t.tx("Jogo", "Game");
+        ui::setting(ui, "Gamepad2", name, t.tx("Nenhum outro programa é tocado. Se o seu jogo fica em outra pasta, adicione-o à Biblioteca.", "No other program is touched. If your game is in another folder, add it to the Library."), |ui| {
+            let auto = t.tx("Todos da biblioteca e das lojas", "All of the library and stores");
             let text = if c.game.is_empty() { auto } else { self.games.iter().find(|g| g.exe_path == c.game).map_or(c.game.as_str(), |g| &g.name) }.to_string();
-            let r = dh_core::ui::combo("pacer-game").width(420.0).selected_text(text).show_ui(ui, |ui| {
-                dh_core::ui::choice(ui, &mut c.game, String::new(), auto);
+            let r = ui::combo("pacer-game").width(270.0).truncate().selected_text(&text).show_ui(ui, |ui| {
+                ui::choice(ui, &mut c.game, String::new(), auto);
                 for g in &self.games {
-                    dh_core::ui::choice(ui, &mut c.game, g.exe_path.clone(), &g.name);
+                    ui::choice(ui, &mut c.game, g.exe_path.clone(), &g.name);
                 }
             }).response;
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t.tx("Jogo", "Game")));
-            ui::help(ui, t.tx("Nenhum outro programa é tocado. Se o seu jogo fica em outra pasta, adicione-o à Biblioteca e escolha-o aqui.", "No other program is touched. If your game is in another folder, add it to the Library and choose it here."));
-        });
-    }
-    fn metrics(&self, ui: &mut Ui, t: &I18n, on: bool, m: &Metrics, c: &Config) {
-        let live = on && m.has_live_telemetry;
-        ui::card(ui, |ui| {
-            ui.label(RichText::new(m.game().filter(|_| on).unwrap_or(t.t("framepacer.noGame"))).font(theme::semibold(15.0)).color(P.strong));
-            let v = |x: String| if live { x } else { "--".into() };
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 30.0;
-                ui::stat(ui, "FPS", &v(t.num(m.current_fps as f64, 0)), P.strong);
-                ui::stat(ui, t.tx("Média", "Average"), &v(t.num(m.avg_fps as f64, 0)), P.strong);
-                ui::stat(ui, "1% low", &v(t.num(m.low1_percent as f64, 0)), P.strong);
-                ui::stat(ui, "0.1% low", &m.low01_percent.filter(|_| live).map_or("--".into(), |x| t.num(x as f64, 0)), P.strong);
-                ui::stat(ui, "Frametime", &v(ms(t, m.current_frametime_ms)), P.strong);
-                ui::stat(ui, t.tx("Variação", "Jitter"), &v(ms(t, m.frametime_jitter_ms)), P.strong);
-                ui::stat(ui, t.tx("Engasgos", "Stutters"), &v(m.stutter_count.to_string()), if live && m.stutter_count > 0 { P.warn } else { P.strong });
-            });
-            let w = ui.available_width();
-            let label = format!("{}: {}", t.t("framepacer.oscilloscope"), v(ms(t, m.current_frametime_ms)));
-            float::scope(ui, vec2(w, 130.0), if live { &m.history } else { &[] }, c.target(), &label);
-            ui::help(ui, t.t(if live { "framepacer.pacingHelp" } else if on { "framepacer.waitingTelemetry" } else { "framepacer.inactiveHint" }));
-        });
-    }
-    fn display(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config) {
-        ui::card(ui, |ui| {
-            ui::section(ui, t.tx("Mostrador sobre o jogo", "Display over the game"));
-            let open = self.hud.open.load(Relaxed);
-            ui.horizontal(|ui| {
-                if ui::button(ui, t.t(if open { "framepacer.hud.hide" } else { "framepacer.hud.show" }), self.live).clicked() {
-                    self.hud.toggle(ui.ctx());
-                }
-                dh_core::ui::check(ui, &mut c.through, t.t("framepacer.hud.clickDesc"));
-            });
-            match &self.key {
-                Some(Err(k)) => ui::notice(ui, P.warn, &format!("{KEYS}: {}", t.t(k))),
-                _ => {
-                    ui::help(ui, &format!("{KEYS}: {}. {}", t.t("framepacer.hud.hotkeyDesc"), t.tx("O atalho vale com o limitador ligado ou o mostrador aberto. Arraste o mostrador para mudá-lo de lugar quando os cliques não o atravessam. Ele não liga o limitador.", "The shortcut works while the limiter is on or the display is open. Drag the display to move it while clicks do not pass through it. It does not turn the limiter on.")));
-                }
-            }
+            r.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{name}: {text}")));
         });
     }
     fn vulkan(&mut self, ui: &mut Ui, cx: &Cx) {
@@ -472,7 +467,7 @@ impl Page {
             }
             self.layer = None;
         }
-        dh_core::ui::fold(format!("{} ({})", t.t("lowlatency.title"), t.t("lowlatency.badge"))).show(ui, |ui| {
+        ui::fold(format!("{} ({})", t.t("lowlatency.title"), t.t("lowlatency.badge"))).show(ui, |ui| {
             ui::help(ui, t.t("lowlatency.desc"));
             let gpus = cx.sensors.snapshot().gpus;
             ui.label(format!("{} {}", t.t("lowlatency.gpu"), if gpus.is_empty() { t.t("lowlatency.gpuUnknown").into() } else { gpus.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(", ") }));
@@ -480,20 +475,18 @@ impl Page {
             let nvidia = !gpus.is_empty() && gpus.iter().all(|g| ["nvidia", "geforce", "quadro", "rtx"].iter().any(|n| g.name.to_lowercase().contains(n)));
             if nvidia {
                 ui::notice(ui, P.warn, t.t("lowlatency.nvidiaNote"));
-                dh_core::ui::check(ui, &mut self.nvidia_anyway, t.t("lowlatency.nvidiaAllow"));
+                ui::check(ui, &mut self.nvidia_anyway, t.t("lowlatency.nvidiaAllow"));
             }
             for (m, k) in [(Mode::Off, "off"), (Mode::AntiLag, "antilag"), (Mode::Reflex, "reflex")] {
-                ui.add_enabled_ui(m == Mode::Off || !nvidia || self.nvidia_anyway, |ui| dh_core::ui::radio(ui, &mut self.wanted, m, t.t(&format!("lowlatency.mode.{k}"))));
+                ui.add_enabled_ui(m == Mode::Off || !nvidia || self.nvidia_anyway, |ui| ui::radio(ui, &mut self.wanted, m, t.t(&format!("lowlatency.mode.{k}"))));
                 ui.indent(k, |ui| ui::help(ui, t.t(&format!("lowlatency.mode.{k}Desc"))));
             }
-            if ui::admin_gate(ui, t, "darkpacer") {
-                let ready = self.layer.is_some_and(|m| m != self.wanted || (self.left && m == Mode::Off)) && !self.change.running();
-                if ui::button(ui, t.tx("Aplicar", "Apply"), ready).clicked() {
-                    self.say.clear();
-                    let m = self.wanted;
-                    self.left = false;
-                    self.change.start(ui.ctx(), move || layer::apply(m));
-                }
+            let ready = self.layer.is_some_and(|m| m != self.wanted || (self.left && m == Mode::Off)) && !self.change.running();
+            if ui::button(ui, t.tx("Aplicar", "Apply"), ready).clicked() {
+                self.say.clear();
+                let m = self.wanted;
+                self.left = false;
+                self.change.start(ui.ctx(), move || layer::apply(m));
             }
             for k in ["noteVulkanOnly", "noteRestart", "noteAntiCheat", "noteCredits"] {
                 ui::help(ui, t.t(&format!("lowlatency.{k}")));
@@ -502,64 +495,167 @@ impl Page {
     }
 }
 
-fn limits(ui: &mut Ui, t: &I18n, c: &mut Config, m: &Metrics) {
-    ui::card(ui, |ui| {
+/// The game that a link named: by its program, with or without the folder.
+fn wanted(all: &[Game], w: &str) -> Option<String> {
+    all.iter().find(|g| fsx::key(&g.exe_path) == fsx::key(w)).or_else(|| all.iter().find(|g| file(&g.exe_path) == file(w))).map(|g| g.exe_path.clone())
+}
+fn file(path: &str) -> String {
+    fsx::key(path).rsplit('\\').next().unwrap_or("").to_string()
+}
+
+/// The limit: the number on an eclipse, and what changes it beside it.
+fn limit(ui: &mut Ui, t: &I18n, c: &mut Config) {
+    const TALL: f32 = 206.0;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL), Sense::hover());
+    ui.painter().add(ui::plate(r, P.card, P.line));
+    let tint = ui::here(ui.ctx()).tint;
+    let (mid, out) = (pos2(r.left() + 118.0, r.center().y), 78.0);
+    let share = motion::to(ui.ctx(), ui.scope_id().with("limit"), if c.fps == 0 { 1.0 } else { (c.fps as f32 / 360.0).min(1.0) }, motion::SLOW);
+    ui::glow(ui, r.shrink(1.0), mid, 190.0, tint, 0.10);
+    let p = ui.painter();
+    ui::engraving(p, mid, out + 6.0, out + 21.0, 120, tint.gamma_multiply(0.55), |at| {
+        // the needles are lit up to the limit, like the scale of an instrument
+        let a = (at - mid).angle() + std::f32::consts::FRAC_PI_2;
+        if a.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU <= share { 1.0 } else { 0.16 }
+    });
+    p.circle_filled(mid, out, P.bg);
+    ui::crescent(p, mid, out, 5.0, -2.2, P.corona);
+    let (n, unit) = if c.fps == 0 { (t.tx("Livre", "Free").to_string(), t.tx("sem limite", "no limit").to_string()) } else { (c.fps.to_string(), "FPS".into()) };
+    let g = ui::text_in(ui, &n, theme::display(if c.fps == 0 { 34.0 } else { 46.0 }), P.strong, out * 2.0, 1);
+    let u = ui::text_in(ui, &unit, theme::medium(12.5), P.soft, out * 2.0, 1);
+    let top = mid.y - (g.size().y + u.size().y - 4.0) / 2.0;
+    let under = top + g.size().y - 4.0;
+    ui.painter().galley(pos2(mid.x - g.size().x / 2.0, top), g, P.strong);
+    ui.painter().galley(pos2(mid.x - u.size().x / 2.0, under), u, P.soft);
+    let side = Rect::from_min_max(pos2(mid.x + out + 52.0, r.top() + 22.0), r.max - vec2(24.0, 12.0));
+    // a child of its own: the page goes on under the card, not under what is in it
+    let mut child = ui.new_child(UiBuilder::new().max_rect(side));
+    {
+        let ui = &mut child;
+        ui.spacing_mut().item_spacing.y = 9.0;
         ui::section(ui, t.t("framepacer.fpsTargetTitle"));
-        ui::help(ui, t.t("framepacer.fpsTargetDesc"));
+        let frame = c.target().map(|v| fill(t.tx("Um quadro a cada {n}. ", "One frame every {n}. "), &[("n", &ms(t, v))])).unwrap_or_default();
+        ui::help(ui, &(frame + if c.fps == 0 { t.tx("O DarkPacer só mede.", "DarkPacer only measures.") } else { t.t("framepacer.fpsTargetDesc") }));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 58.0).max(80.0);
+            let s = ui.add(egui::Slider::new(&mut c.fps, 0..=360).update_while_editing(false).clamping(egui::SliderClamping::Never)).on_hover_text(t.tx("0 deixa sem limite; o menor limite é 20. Digite o número para passar de 360.", "0 means no limit; the lowest limit is 20. Type the number to go over 360."));
+            s.widget_info(|| WidgetInfo::labeled(Role::Slider, true, t.t("framepacer.fpsTargetTitle")));
+        });
+        c.fps = c.fps.min(1000);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             for p in PRESETS {
-                dh_core::ui::choice(ui, &mut c.fps, p, if p == 0 { t.t("framepacer.preset.unlocked").into() } else { p.to_string() });
+                ui::choice(ui, &mut c.fps, p, if p == 0 { t.tx("Sem limite", "No limit").into() } else { p.to_string() });
             }
         });
-        ui.spacing_mut().slider_width = 420.0;
-        ui.add(egui::Slider::new(&mut c.fps, 0..=360).update_while_editing(false).clamping(egui::SliderClamping::Never).suffix(" FPS")).on_hover_text(t.tx("0 deixa sem limite; o menor limite é 20. Digite o número para passar de 360.", "0 means no limit; the lowest limit is 20. Type the number to go over 360."));
-        c.fps = c.fps.min(1000);
-        ui.add_space(6.0);
-        ui::section(ui, t.t("framepacer.pacingModeTitle"));
-        for k in MODES {
-            dh_core::ui::radio(ui, &mut c.mode, k.into(), t.t(&format!("framepacer.mode.{k}.title")));
-            ui.indent(k, |ui| ui::help(ui, t.t(&format!("framepacer.mode.{k}.desc"))));
+        // beside what turns it on: who plays online has to know it before
+        ui.horizontal_top(|ui| {
+            ui::icon(ui, "AlertTriangle", 14.0, P.soft);
+            ui.vertical(|ui| ui::help(ui, t.tx("Ligado, o DarkPacer carrega um componente dentro do jogo. Jogos com anti-cheat conhecido são recusados; mesmo assim, não o use em jogos online competitivos.", "While on, DarkPacer loads a component inside the game. Games with a known anti-cheat are refused; even so, do not use it in competitive online games.")));
+        });
+    }
+}
+/// What matters more: two cards.
+fn modes(ui: &mut Ui, t: &I18n, c: &mut Config, m: &Metrics) {
+    let tint = ui::here(ui.ctx()).tint;
+    ui::grid(ui, 380.0, MODES.len(), |ui, i| {
+        let (k, icon) = MODES[i];
+        let (on, name) = (c.mode == k, t.t(&format!("framepacer.mode.{k}.title")).to_string());
+        let wide = ui.available_width();
+        let about = |k: &str| ui::text_in(ui, t.t(&format!("framepacer.mode.{k}.desc")), egui::FontId::proportional(12.0), P.muted, wide - 118.0, 9);
+        // both as tall as the longer text asks for: what it costs is said at its end
+        let tall = MODES.iter().map(|m| about(m.0).size().y + 46.0).fold(104.0, f32::max);
+        let (a, b) = (ui::text_in(ui, &name, theme::semibold(14.0), P.strong, wide - 118.0, 1), about(k));
+        let (r, resp) = ui.allocate_exact_size(vec2(wide, tall), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, &name));
+        let hot = ui::surface(ui, r, &resp, if on { P.corona } else { tint }, on);
+        ui::glyph_at(ui, icon, tint, Rect::from_center_size(pos2(r.left() + 40.0, r.center().y), Vec2::splat(46.0)), hot);
+        let left = r.left() + 78.0;
+        let top = r.center().y - (a.size().y + 3.0 + b.size().y) / 2.0;
+        let y = top + a.size().y + 3.0;
+        ui.painter().galley(pos2(left, top), a, P.strong);
+        ui.painter().galley(pos2(left, y), b, P.muted);
+        let v = motion::on(ui.ctx(), resp.id.with("on"), on, motion::BASE);
+        if v > 0.0 {
+            let at = pos2(r.right() - 22.0, r.bottom() - 22.0);
+            ui.painter().circle_filled(at, 9.0 * v, P.corona);
+            ui::icon_at(ui, "Check", at, 11.0 * v, P.ink);
         }
-        if c.mode == "reflex" && m.inject_status == "ok:x86" {
-            ui::notice(ui, P.warn, t.t("framepacer.mode.reflex32"));
+        if resp.clicked() {
+            c.mode = k.into();
+        }
+    });
+    if c.mode == "reflex" && m.inject_status == "ok:x86" {
+        ui::notice(ui, P.warn, t.t("framepacer.mode.reflex32"));
+    }
+}
+/// How even the frames of the game come out. While it is off, what it does, as a picture.
+fn pace(ui: &mut Ui, t: &I18n, on: bool, m: &Metrics, c: &Config) {
+    // nothing will come from a game that it does not enter
+    if on && m.refused().is_some() {
+        return;
+    }
+    ui::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            if !on {
+                ui::at_right(ui, |ui| ui.label(RichText::new(t.tx("Exemplo", "Sample")).font(theme::medium(11.5)).color(P.muted)));
+            }
+            ui::section(ui, t.tx("Ritmo dos quadros", "Frame pace"));
+            ui::tip(ui, t.t("framepacer.pacingHelp"));
+        });
+        if !on {
+            // the same time each time it is drawn, in ms
+            let target = c.target().unwrap_or(16.0);
+            let luck = |i: u32| ((i as f32 * 12.9898).sin() * 43758.547).rem_euclid(1.0);
+            let loose: Vec<f32> = (0..90).map(|i| target * (0.62 + luck(i) * 0.5 + if i % 23 == 11 { 0.9 } else { 0.0 })).collect();
+            let held: Vec<f32> = (0..90).map(|i| target * (0.99 + luck(i) * 0.02)).collect();
+            ui.spacing_mut().item_spacing.x = 26.0;
+            ui.columns(2, |cols| {
+                for (ui, (name, v)) in cols.iter_mut().zip([(t.tx("Sem o DarkPacer", "Without DarkPacer"), loose), (t.tx("Com o DarkPacer", "With DarkPacer"), held)]) {
+                    ui.label(RichText::new(name).size(12.5).color(P.soft));
+                    scope(ui, 74.0, &v, Some(target), name);
+                }
+            });
+            return;
+        }
+        let live = m.has_live_telemetry;
+        if live {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 30.0;
+                ui::stat(ui, "FPS", &t.num(m.current_fps as f64, 0), P.strong);
+                ui::stat(ui, t.tx("Média", "Average"), &t.num(m.avg_fps as f64, 0), P.strong);
+                ui::stat(ui, "1% low", &t.num(m.low1_percent as f64, 0), P.strong);
+                ui::stat(ui, "0.1% low", &m.low01_percent.map_or("--".into(), |x| t.num(x as f64, 0)), P.strong);
+                ui::stat(ui, t.t("ovl.m.frametime"), &ms(t, m.current_frametime_ms), P.strong);
+                ui::stat(ui, t.tx("Variação", "Jitter"), &ms(t, m.frametime_jitter_ms), P.strong);
+                ui::stat(ui, t.tx("Engasgos", "Stutters"), &m.stutter_count.to_string(), if m.stutter_count > 0 { P.warn } else { P.strong });
+            });
+        }
+        let label = format!("{}: {}", t.t("framepacer.oscilloscope"), if live { ms(t, m.current_frametime_ms) } else { "--".into() });
+        scope(ui, if live { 130.0 } else { 64.0 }, if live { &m.history } else { &[] }, c.target(), &label);
+        if !live {
+            ui::help(ui, t.t("framepacer.waitingTelemetry"));
         }
     });
 }
-
-fn hud(ui: &mut Ui, e: &Engine, h: &Hud) {
-    let (on, m, c) = {
-        let s = e.get();
-        (s.on, s.metrics.clone(), s.config.clone())
-    };
-    let en = ENGLISH.load(Relaxed);
-    let (size, live) = (vec2(320.0, 150.0), on && m.has_live_telemetry);
-    if !h.placed.load(Relaxed) {
-        if let Some(area) = ui.ctx().input(|i| i.viewport().monitor_size) {
-            let left = *h.at.lock().unwrap_or_else(|e| e.into_inner());
-            float::settle(ui, left.unwrap_or_else(|| float::place(egui::Rect::from_min_size(egui::Pos2::ZERO, area), size, "tr", vec2(-16.0, 16.0))), size);
-            h.placed.store(true, Relaxed);
-        }
+/// Frame times: a flat line is an even pace. The dashed line is the target, and red is what the player feels.
+fn scope(ui: &mut Ui, tall: f32, v: &[f32], target: Option<f32>, label: &str) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, label));
+    let top = target.map_or(33.3, |t| t * 2.2);
+    let y = |ms: f32| r.bottom() - (ms / top).clamp(0.0, 1.0) * r.height();
+    let p = ui.painter();
+    p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, P.line));
+    if let Some(t) = target {
+        p.extend(Shape::dashed_line(&[pos2(r.left(), y(t)), pos2(r.right(), y(t))], Stroke::new(1.0, P.corona.gamma_multiply(0.5)), 4.0, 4.0));
     }
-    let r = ui.interact(ui.ctx().content_rect(), ui.scope_id().with("drag"), egui::Sense::drag());
-    if r.drag_started() {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        h.moved.store(true, Relaxed);
+    chart::spark(ui, r, v, top, P.corona);
+    let step = r.width() / v.len().saturating_sub(1).max(1) as f32;
+    for (i, ms) in v.iter().enumerate().filter(|(_, ms)| target.is_some_and(|t| **ms > t * 1.35)) {
+        let at = pos2(r.left() + step * i as f32, y(*ms));
+        p.vline(at.x, at.y..=r.bottom(), Stroke::new(1.0, P.bad.gamma_multiply(0.5)));
+        p.circle_filled(at, 2.5, P.bad);
     }
-    // only after a drag: a window that just opened is not where the user put it yet
-    if h.moved.load(Relaxed) {
-        if let Some(r) = ui.ctx().input(|i| i.viewport().outer_rect) {
-            *h.at.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.min);
-        }
-    }
-    egui::Frame::new().fill(Color32::from_rgba_unmultiplied(9, 9, 11, 200)).corner_radius(8.0).inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.set_min_size(size - vec2(20.0, 20.0));
-        let what = if live { format!("{:.0} FPS   {:.1} ms   1% {:.0}", m.current_fps, m.current_frametime_ms, m.low1_percent) } else if !on { if en { "Limiter off" } else { "Limitador desligado" }.into() } else if en { "Waiting for the game".into() } else { "Aguardando o jogo".into() };
-        ui.label(RichText::new(&what).font(theme::mono(16.0)).color(P.strong));
-        ui.label(RichText::new(m.game().filter(|_| live).unwrap_or("DarkPacer")).size(11.0).color(P.muted));
-        let w = ui.available_width();
-        float::scope(ui, vec2(w, 78.0), if live { &m.history } else { &[] }, c.target(), &what);
-    });
-    ui.ctx().request_repaint_after(Duration::from_millis(if live { 80 } else { 500 }));
 }
 
 #[cfg(test)]
@@ -583,17 +679,68 @@ mod tests {
         assert_eq!((c.fps, c.mode.as_str(), c.target()), (1000, "flatline", Some(1.0)));
         let c = Config { game: r"C:\Jogos\Ação\a.exe".into(), ..c };
         assert_eq!(c.line(&[Game::from_exe("b", std::path::Path::new(r"D:\b.exe")), Game::from_exe("c", std::path::Path::new(r"D:\c.exe"))]), r#"{"targetFps":1000,"pacingMode":"flatline","adapterLuid":"0","game":"C:/Jogos/Ação/a.exe","library":"D:/b.exe|D:/c.exe"}"#);
+        // the switch of the display that it no longer has is not in the way
+        assert_eq!(serde_json::from_str::<Config>(r#"{"fps":90,"through":true}"#).unwrap().fps, 90);
         assert_eq!((Config { fps: 3, ..Default::default() }.checked().fps, Config { fps: 90, mode: "uncapped".into(), ..Default::default() }.checked()), (LEAST, Config { fps: 0, ..Default::default() }));
         assert_eq!(Config { fps: 0, ..Default::default() }.target(), None);
+    }
+    #[test]
+    fn a_link_finds_its_game() {
+        let all = [Game::from_exe("b", std::path::Path::new(r"D:\x\b.exe")), Game::from_exe("c", std::path::Path::new(r"D:\Jogos\C.exe"))];
+        assert_eq!((wanted(&all, "c.EXE").as_deref(), wanted(&all, "d:/x/B.exe").as_deref(), wanted(&all, "z.exe")), (Some(r"D:\Jogos\C.exe"), Some(r"D:\x\b.exe"), None));
+    }
+    /// The page draws, off and holding a game, and changes nothing by itself. A folder in `DH_RASTER` gets the picture.
+    #[test]
+    fn the_page_draws() {
+        use dh_core::Page as _;
+        let (t, sensors) = (I18n::new(dh_core::i18n::Lang::Pt), dh_core::sensors::Sensors::start(|| {}));
+        for name in ["off", "on", "refused"] {
+            let mut p = Page { config: Some(Config::default()), ..Default::default() };
+            if name != "off" {
+                let line = r#"{"isRunning":true,"hasLiveTelemetry":true,"currentFps":143.9,"avgFps":143,"low1Percent":130,"currentFrametimeMs":6.95,"frametimeJitterMs":0.1,"stutterCount":2,"activeGame":"hl2.exe","injectStatus":"ok:x64"}"#;
+                let mut s = p.engine.get();
+                s.on = true;
+                s.library = vec![Game { name: "Half-Life 2".into(), ..Game::from_exe("hl2", std::path::Path::new(r"D:\Jogos\hl2.exe")) }];
+                assert!(s.metrics.game().is_none());
+                s.metrics = Metrics { history: (0..200).map(|i| 6.94 + (i as f32 * 1.7).sin() * 0.2 + if i == 120 { 7.0 } else { 0.0 }).collect(), ..Metrics::parse(line).unwrap() };
+                if name == "refused" {
+                    s.metrics = Metrics { inject_status: "refused:anticheat".into(), active_game: "hl2.exe".into(), ..Default::default() };
+                }
+            }
+            let size = [1060, 900];
+            let px = crate::raster::shots::frame(size, 1.0, |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0, P.panel);
+                ui::set_here(ui.ctx(), ui::Here { id: "darkpacer", icon: "Activity", tint: P.violet });
+                ui.scope_builder(UiBuilder::new().max_rect(ui.max_rect().shrink(17.0)), |ui| p.show(ui, &mut Cx { t: &t, sensors: &sensors, go: &mut None }));
+            });
+            assert_eq!(p.config, Some(Config::default()));
+            crate::raster::shots::save(&format!("pacer-{name}"), size, &px);
+        }
     }
     /// The same life cycle with a harmless program in the limiter's place.
     #[test]
     fn stops_a_program_that_ignores_the_request() {
-        let child = proc::hidden("ping.exe").args(["-n", "30", "127.0.0.1"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map(|mut c| (c.stdin.take(), Arc::new(Mutex::new(c)))).unwrap();
+        let mut child = proc::hidden("ping.exe").args(["-n", "30", "127.0.0.1"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        // it reads nothing: far more than the pipe holds, and what changes the limit still answers at once
+        let s = State { config: Config { game: "x".repeat(200_000), ..Default::default() }, input: child.stdin.take().map(writer), ..Default::default() };
         let t = Instant::now();
-        stop(child.0, child.1.clone());
+        (0..5).for_each(|_| s.send());
+        assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+        let child = Arc::new(Mutex::new(child));
+        // the reading thread already waits for its end
+        let reader = std::thread::spawn({ let c = child.clone(); move || ended(&c) });
+        std::thread::sleep(Duration::from_millis(100));
+        let t = Instant::now();
+        stop(s.input, child.clone());
         assert!(t.elapsed() < Duration::from_secs(5));
-        assert!(child.1.lock().unwrap().try_wait().unwrap().is_some());
+        assert!(reader.join().unwrap().is_some());
+        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+    }
+    #[test]
+    fn a_refused_game_is_not_held() {
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        let game = |status: &str, fps| state(&t, &State { on: true, config: Config { fps, ..Default::default() }, metrics: Metrics { active_game: "hl2.exe".into(), has_live_telemetry: true, inject_status: status.into(), ..Default::default() }, ..Default::default() });
+        assert_eq!([game("ok:x64", 60), game("ok:x64", 0), game("refused:anticheat", 60), game("refused:anticheat", 0)], ["Segurando hl2.exe em 60 FPS.", "Medindo hl2.exe, sem limite.", "hl2.exe está aberto, sem limite.", "hl2.exe está aberto, sem limite."]);
     }
     #[test]
     #[ignore = "changes Windows: only in the test VM"]
@@ -607,7 +754,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(4));
         e.start(&egui::Context::default());
         for (fps, mode) in [(60, "flatline"), (30, "flatline"), (60, "reflex"), (0, "flatline")] {
-            e.set(Config { fps, mode: mode.into(), through: false, game: game.clone() });
+            e.set(Config { fps, mode: mode.into(), game: game.clone() });
             std::thread::sleep(Duration::from_secs(6));
             let s = e.get();
             println!("{fps} {mode}: on={} game={:?} inject={} fps={:.1} avg={:.1} low1={:.1} ms={:.2} jitter={:.3} error={:?}\n   {}", s.on, s.metrics.game(), s.metrics.inject_status, s.metrics.current_fps, s.metrics.avg_fps, s.metrics.low1_percent, s.metrics.current_frametime_ms, s.metrics.frametime_jitter_ms, s.error, std::fs::read_to_string(r"C:\dh\game.txt").unwrap().lines().last().unwrap_or(""));

@@ -136,6 +136,10 @@ pub fn plan_name(g: &GUID) -> String {
     let r = unsafe { PowerReadFriendlyName(None, Some(g), None, None, Some(b.as_mut_ptr().cast()), &mut n) };
     if r.is_err() { guid_text(g) } else { String::from_utf16_lossy(&b).trim_end_matches('\0').into() }
 }
+/// The same from the text of the `power` piece.
+pub fn plan_text(id: &str) -> String {
+    parse_guid(id).map_or_else(|| id.into(), |g| plan_name(&g))
+}
 /// 1 = high performance family, 2 = balanced, 0 = power saver.
 pub fn plan_personality(g: &GUID) -> Option<u32> {
     let mut v = 0;
@@ -155,13 +159,22 @@ pub fn plan_is(want: &str, now: &str) -> bool {
     };
     parse_guid(now).is_some_and(|n| named.contains(&n))
 }
-pub fn set_plan(to: &str) -> Result<(), String> {
-    let (real, copy) = match to {
+/// The plan, and the copy that stands for it where Windows hides it.
+fn plan_for(to: &str) -> Result<(GUID, Option<GUID>), String> {
+    Ok(match to {
         "balanced" => (BALANCED, None),
         "high" => (HIGH, Some(HIGH_COPY)),
         "ultimate" => (ULTIMATE, Some(ULTIMATE_COPY)),
-        g => (parse_guid(g).ok_or("not a power plan")?, None),
-    };
+        g => match parse_guid(g).ok_or("not a power plan")? {
+            // the copy was deleted when another plan came: it is made again
+            HIGH_COPY => (HIGH, Some(HIGH_COPY)),
+            ULTIMATE_COPY => (ULTIMATE, Some(ULTIMATE_COPY)),
+            g => (g, None),
+        },
+    })
+}
+pub fn set_plan(to: &str) -> Result<(), String> {
+    let (real, copy) = plan_for(to)?;
     let was = active_plan()?;
     if plan_exists(&real) || copy.is_none() {
         activate_plan(&real)?;
@@ -480,23 +493,19 @@ fn write_qos(name: &str, exe: &str) -> Result<(), String> {
 fn read_slow(names: &[&str]) -> HashMap<String, Read> {
     let mut out = HashMap::new();
     let mut script = String::from("$ErrorActionPreference='Stop'\n");
-    let admin = sys::elevated();
-    if admin {
-        if names.contains(&"reservedstorage") {
-            script += "try{'DH|reservedstorage|'+(Get-WindowsReservedStorageState).ReservedStorageState}catch{'DHERR|reservedstorage|'+$_.Exception.Message}\n";
-        }
-        if names.iter().any(|n| n.starts_with("capability:")) {
-            script += "try{foreach($c in Get-WindowsCapability -Online){'DH|capability:'+($c.Name -split '~')[0]+'|'+$c.State}}catch{'DHERR|capability:|'+$_.Exception.Message}\n";
-        }
-        for n in names.iter().filter_map(|n| n.strip_prefix("feature:")) {
-            script += &format!("try{{$f=Get-WindowsOptionalFeature -Online -FeatureName {0};if($f){{'DH|feature:'+{0}+'|'+$f.State}}}}catch{{}}\n", proc::ps_quote(n));
-        }
+    if names.contains(&"reservedstorage") {
+        script += "try{'DH|reservedstorage|'+(Get-WindowsReservedStorageState).ReservedStorageState}catch{'DHERR|reservedstorage|'+$_.Exception.Message}\n";
     }
-    let text = if script.lines().count() > 1 { proc::ps(&script, Duration::from_secs(180)) } else { Ok(String::new()) };
+    if names.iter().any(|n| n.starts_with("capability:")) {
+        script += "try{foreach($c in Get-WindowsCapability -Online){'DH|capability:'+($c.Name -split '~')[0]+'|'+$c.State}}catch{'DHERR|capability:|'+$_.Exception.Message}\n";
+    }
+    for n in names.iter().filter_map(|n| n.strip_prefix("feature:")) {
+        script += &format!("try{{$f=Get-WindowsOptionalFeature -Online -FeatureName {0};if($f){{'DH|feature:'+{0}+'|'+$f.State}}}}catch{{}}\n", proc::ps_quote(n));
+    }
+    let text = proc::ps(&script, Duration::from_secs(180));
     for n in names {
         let v = match &text {
             Err(e) => Err(e.clone()),
-            Ok(_) if !admin => Err("administrator".into()),
             Ok(t) => t.lines().filter_map(|l| l.split_once('|')).find_map(|(tag, l)| {
                 let (id, v) = l.split_once('|')?;
                 match tag {
@@ -523,7 +532,6 @@ pub fn read_piece(p: &str) -> Read {
         }
         ("service", n) => read_service(n),
         ("task", n) => Ok(with_task(n, |t| unsafe { t.Enabled() })?.map(|e| Val::Text(if e.as_bool() { "on" } else { "off" }.into()))),
-        ("bcd", _) if !sys::elevated() => Err("administrator".into()),
         ("bcd", e) => some(bcd_value(&tool("bcdedit.exe", &["/enum", "{current}"])?, e)),
         ("lastaccess", _) => some(match reg::get_raw(&path(FILESYSTEM)?, "NtfsDisableLastAccessUpdate")? {
             Some((4, b)) if b.len() == 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]).to_string(),
@@ -716,8 +724,14 @@ pub fn timer(on: bool) -> Result<(), String> {
     if !on || r >= 0 { Ok(()) } else { Err(format!("NTSTATUS {r:#x}")) }
 }
 
-/// Ends the desktop's Explorer; Windows starts it again by itself, and DarkHub does when it does not.
+/// Ends the desktop's Explorer; Windows starts it again by itself. When it does not, DarkHub does, with the rights that the
+/// old one had: an Explorer with the ones of an administrator would hand them to every program that is opened from it.
 pub fn restart_explorer() -> Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary};
+    use windows::Win32::System::Threading::{CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW};
+    use windows::core::Owned;
+    let words = |e: windows::core::Error| e.message();
     unsafe {
         let shell = GetShellWindow();
         let mut pid = 0;
@@ -727,19 +741,38 @@ pub fn restart_explorer() -> Result<(), String> {
         }
         // some settings are read from this message, without waiting for the new Explorer
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None);
-        let p = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| e.to_string())?;
-        let r = TerminateProcess(p, 1).map_err(|e| e.to_string());
-        let _ = windows::Win32::Foundation::CloseHandle(p);
-        r?;
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(6) {
-            std::thread::sleep(Duration::from_millis(300));
-            if !GetShellWindow().is_invalid() && IsWindow(Some(GetShellWindow())).as_bool() && GetShellWindow() != shell {
-                return Ok(());
+        let old = Owned::new(OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(words)?);
+        // before it ends: without its rights there would be no way back
+        let (mut token, mut own) = (HANDLE::default(), HANDLE::default());
+        OpenProcessToken(*old, TOKEN_DUPLICATE | TOKEN_QUERY, &mut token).map_err(words)?;
+        let token = Owned::new(token);
+        let rights = TOKEN_ACCESS_MASK(TOKEN_QUERY.0 | TOKEN_DUPLICATE.0 | TOKEN_ASSIGN_PRIMARY.0 | TOKEN_ADJUST_DEFAULT.0 | TOKEN_ADJUST_SESSIONID.0);
+        DuplicateTokenEx(*token, rights, None, SecurityImpersonation, TokenPrimary, &mut own).map_err(words)?;
+        let own = Owned::new(own);
+        TerminateProcess(*old, 1).map_err(words)?;
+        let back = || {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(300));
+                let now = GetShellWindow();
+                if now != shell && !now.is_invalid() && IsWindow(Some(now)).as_bool() {
+                    return true;
+                }
             }
+            false
+        };
+        if back() {
+            return Ok(());
         }
+        let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
+        let (exe, dir) = (HSTRING::from(exe.as_os_str()), HSTRING::from(system32("").as_os_str()));
+        let (info, mut new) = (STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() }, PROCESS_INFORMATION::default());
+        let started = CreateProcessWithTokenW(*own, Default::default(), &exe, None, CREATE_UNICODE_ENVIRONMENT, None, &dir, &info, &mut new);
+        if started.is_ok() {
+            drop((Owned::new(new.hProcess), Owned::new(new.hThread)));
+        }
+        if started.is_ok() && back() { Ok(()) } else { Err("Explorer did not come back".into()) }
     }
-    std::process::Command::new("explorer.exe").spawn().map(drop).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -761,6 +794,9 @@ mod tests {
         assert!(plan_is("high", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") && !plan_is("ultimate", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"));
         assert_eq!(parse_guid(&guid_text(&ULTIMATE)), Some(ULTIMATE));
         assert_eq!(parse_guid("381b4222-f694-41f0-9685-ff5bb260df2"), None);
+        // the plan before was a copy that is deleted by now: it can be made again
+        assert_eq!([guid_text(&HIGH_COPY), guid_text(&ULTIMATE_COPY)].map(|g| plan_for(&g)), [plan_for("high"), plan_for("ultimate")]);
+        assert_eq!(plan_for(&guid_text(&BALANCED)), Ok((BALANCED, None)));
         assert!(write_piece("power", "x").is_err() && write_piece("service:Fax", "0|0").is_err() && write_piece("bcd:x", "a b").is_err() && write_piece("dns:x", "1.1.1.1;calc").is_err() && write_piece("dns:x", "::1;::1").is_err() && write_piece("tcp:rss", "on off").is_err(), "refused before anything runs");
     }
 

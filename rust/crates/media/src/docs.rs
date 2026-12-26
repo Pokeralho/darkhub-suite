@@ -5,6 +5,7 @@ use regex::Regex;
 use serde_json::{Map, Number, Value};
 use std::collections::HashMap;
 use std::io::Read;
+use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex};
@@ -109,6 +110,10 @@ fn routes(ext: &str) -> Vec<Route> {
         r.push(("json", Engine::Own));
     }
     r
+}
+/// Whether LibreOffice, or the library that reads PDF and comes in its folder, does this one.
+pub fn by_office(ext: &str, to: &str) -> bool {
+    routes(ext).iter().any(|r| r.0 == to && matches!(r.1, Engine::Office(..) | Engine::Pdf))
 }
 /// What every one of these files can become.
 pub fn targets<'a>(exts: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
@@ -504,7 +509,7 @@ pub fn convert(files: &[PathBuf], to: &str, names: &[PathBuf], home: &Path, canc
                     Ok(src) => {
                         let (out, base) = (export(family, to), tool::stem(&src).to_lowercase());
                         // the results take the name of the source: two with alike names cannot go together
-                        match groups.iter_mut().find(|g| g.0 == filter && g.1 == out && g.2.iter().all(|i| !alike(&i.base, &base))) {
+                        match groups.iter_mut().find(|g| g.0 == filter && g.1 == out && fits(&g.2, &src) && g.2.iter().all(|i| !alike(&i.base, &base))) {
                             Some(g) => g.2.push(Item { n, src, base }),
                             None => groups.push((filter, out, vec![Item { n, src, base }])),
                         }
@@ -567,6 +572,11 @@ pub fn convert(files: &[PathBuf], to: &str, names: &[PathBuf], home: &Path, canc
     Ok(())
 }
 
+/// Whether one more file goes in the same start of LibreOffice: Windows takes 32,767 characters, and some are for the rest of the line.
+fn fits(items: &[Item], src: &Path) -> bool {
+    let long = |p: &Path| p.as_os_str().encode_wide().count() + 3;
+    items.iter().map(|i| long(&i.src)).sum::<usize>() + long(src) < 28_000
+}
 /// Puts what LibreOffice made for one file in its place. An empty error means that it made nothing.
 fn collect(list: &[PathBuf], i: &Item, to: &str, name: &Path) -> R<Vec<PathBuf>> {
     let low = |p: &Path| tool::name(p).to_lowercase();
@@ -687,6 +697,9 @@ mod tests {
     #[test]
     fn alike_names_go_apart() {
         assert!(alike("vendas", "vendas-2024") && alike("a_b", "a") && alike("a", "a"));
+        // a start of the program has a limit of length
+        let i = |n: usize| Item { n, src: format!(r"C:\{}.docx", "a".repeat(190)).into(), base: String::new() };
+        assert!(fits(&[], &i(0).src) && fits(&(0..100).map(i).collect::<Vec<_>>(), &i(0).src) && !fits(&(0..150).map(i).collect::<Vec<_>>(), &i(0).src));
         assert!(!alike("vendas", "vendas2") && !alike("vendas-1", "vendas-2"));
     }
 

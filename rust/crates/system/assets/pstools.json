@@ -333,18 +333,7 @@
    "output": "table",
    "name": "Saúde dos discos",
    "desc": "Estado físico (Get-PhysicalDisk) e contadores de confiabilidade: temperatura, desgaste, erros e horas ligadas.",
-   "adminWhen": {
-    "key": "asAdmin",
-    "equals": true
-   },
-   "params": [
-    {
-     "key": "asAdmin",
-     "type": "bool",
-     "default": false,
-     "label": "Ler contadores como administrador (temperatura e desgaste costumam exigir)"
-    }
-   ]
+   "params": []
   },
   {
    "id": "largeFiles",

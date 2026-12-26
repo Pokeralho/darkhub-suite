@@ -32,8 +32,8 @@ pub struct Ask {
 pub enum AskKind {
     /// `old`: the fingerprint trusted before, when the key changed.
     HostKey { host: String, kind: String, fingerprint: String, old: Option<String> },
-    /// `wrong`: the one just typed was refused.
-    Password { host: String, wrong: bool },
+    /// `wrong`: the one just typed was refused. `keep`: it can be saved with the server; a second answer says yes to that.
+    Password { host: String, wrong: bool, keep: bool },
     /// Login questions from the server (2FA codes...). The flag says if the answer may be shown.
     Form { host: String, text: String, fields: Vec<(String, bool)> },
 }
@@ -41,7 +41,7 @@ pub enum AskKind {
 /// What a connection needs from the page.
 #[derive(Clone)]
 pub struct Env {
-    pub store: Arc<Mutex<Store>>,
+    pub store: Arc<Store>,
     pub asks: Arc<Mutex<Vec<Ask>>>,
     pub wake: Arc<dyn Fn() + Send + Sync>,
     pub logs: PathBuf,
@@ -69,8 +69,8 @@ impl Keep {
 }
 
 impl Env {
-    pub fn vault(&self) -> Vault {
-        lock(&self.store).v.clone()
+    pub fn vault(&self) -> Arc<Vault> {
+        self.store.vault()
     }
     async fn ask(&self, kind: AskKind, limit: Duration) -> Option<Vec<String>> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -109,6 +109,8 @@ pub struct Client {
     refused: Arc<Mutex<Option<Say>>>,
     remote: Option<Arc<Flow>>,
     agent: bool,
+    /// What the server calls itself.
+    said: Arc<Mutex<String>>,
 }
 
 const AGENT: &str = r"\\.\pipe\openssh-ssh-agent";
@@ -120,7 +122,7 @@ impl client::Handler for Client {
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let key = key.public_key();
         let (fp, kind) = (fingerprint(&key), key.algorithm().to_string());
-        let old = lock(&self.env.store).v.known(&self.host, self.port).cloned();
+        let old = self.env.vault().known(&self.host, self.port).cloned();
         let host = format!("{}:{}", self.host, self.port);
         let same = old.as_ref().is_some_and(|k| k.fingerprint_sha256 == fp);
         if !same {
@@ -132,7 +134,7 @@ impl client::Handler for Client {
         }
         let trusted_at = old.filter(|_| same).map_or_else(now, |k| k.trusted_at);
         let k = Known { hostname: self.host.clone(), port: self.port, key_type: kind, fingerprint_sha256: fp, trusted_at, last_seen_at: now() };
-        let saved = lock(&self.env.store).change(|v| {
+        let saved = self.env.store.change(|v| {
             v.trust(k);
             Ok(())
         });
@@ -142,6 +144,11 @@ impl client::Handler for Client {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    async fn kex_done(&mut self, _: Option<&[u8]>, _: &russh::Names, s: &mut client::Session) -> Result<(), Self::Error> {
+        *lock(&self.said) = String::from_utf8_lossy(s.remote_sshid()).into_owned();
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(&mut self, channel: Channel<Msg>, _: &str, _: u32, _: &str, _: u32, reply: client::ChannelOpenHandle, _: &mut client::Session) -> Result<(), Self::Error> {
@@ -177,7 +184,7 @@ impl client::Handler for Client {
     }
 }
 
-fn bare(h: &str) -> &str {
+pub fn bare(h: &str) -> &str {
     h.trim_start_matches('[').trim_end_matches(']')
 }
 
@@ -242,10 +249,11 @@ pub async fn connect(env: &Env, host: &Host, remote: Option<Arc<Flow>>) -> Resul
     let route = v.route(host)?;
     let mut done: Vec<Handle<Client>> = vec![];
     let mut password = None;
+    let said = Arc::new(Mutex::new(String::new()));
     let last = route.len() - 1;
     for (i, h) in route.iter().enumerate() {
         let refused = Arc::new(Mutex::new(None));
-        let c = Client { env: env.clone(), host: h.hostname.clone(), port: h.port, refused: refused.clone(), remote: remote.clone().filter(|_| i == last), agent: i == last && h.agent_forward };
+        let c = Client { env: env.clone(), host: h.hostname.clone(), port: h.port, refused: refused.clone(), remote: remote.clone().filter(|_| i == last), agent: i == last && h.agent_forward, said: said.clone() };
         let cfg = Arc::new(config(h, v.known(&h.hostname, h.port)));
         let r = match done.last() {
             None => {
@@ -269,8 +277,14 @@ pub async fn connect(env: &Env, host: &Host, remote: Option<Arc<Flow>>) -> Resul
     let h = done.pop().expect("the route has at least the host");
     if v.host(&host.id).is_some() {
         // only the date in the list; the connection does not depend on it
-        let _ = lock(&env.store).change(|v| {
-            v.hosts.iter_mut().filter(|x| x.id == host.id).for_each(|x| x.last_connected_at = now());
+        let os = super::look::system(&lock(&said));
+        let _ = env.store.change(|v| {
+            for x in v.hosts.iter_mut().filter(|x| x.id == host.id) {
+                x.last_connected_at = now();
+                if let Some(os) = os.filter(|_| super::look::vague(&x.os_icon)) {
+                    x.os_icon = os.into();
+                }
+            }
             Ok(())
         });
     }
@@ -334,17 +348,29 @@ async fn login(env: &Env, v: &Vault, h: &Host, c: &mut Handle<Client>) -> Result
         _ => None,
     };
     let had = saved.is_some();
-    let mut used = None;
+    let (mut used, mut keep) = (None, false);
     if left.contains(&MethodKind::Password) {
         for _ in 0..3 {
             let p = match saved.take() {
                 Some(p) => p,
                 None if had && used.is_some() => break, // the saved one is wrong: say so instead of trying others
-                None => env.ask(AskKind::Password { host: name.clone(), wrong: used.is_some() }, Duration::from_secs(120)).await.and_then(|mut v| v.pop()).ok_or_else(unanswered)?,
+                None => {
+                    let can = v.host(&h.id).is_some_and(|h| h.credential_id.is_empty());
+                    let mut a = env.ask(AskKind::Password { host: name.clone(), wrong: used.is_some(), keep: can }, Duration::from_secs(120)).await.ok_or_else(unanswered)?;
+                    keep = can && a.len() > 1;
+                    a.truncate(1);
+                    a.pop().ok_or_else(unanswered)?
+                }
             };
             used = Some(p.clone());
-            match c.authenticate_password(&user, p).await.map_err(text)? {
-                AuthResult::Success => return Ok(used),
+            match c.authenticate_password(&user, p.clone()).await.map_err(text)? {
+                AuthResult::Success => {
+                    if keep {
+                        // if it cannot be saved, it is only asked again the next time
+                        let _ = env.store.change(|v| v.remember(&h.id, &p));
+                    }
+                    return Ok(used);
+                }
                 AuthResult::Failure { remaining_methods, partial_success } => {
                     left = remaining_methods;
                     if partial_success || !left.contains(&MethodKind::Password) {
@@ -474,10 +500,11 @@ impl Session {
     }
 
     pub fn ssh(env: &Env, host: Host) -> Self {
-        let set = env.vault().settings.terminal;
-        let (mut me, mut rx) = Self::new(host.label.clone(), &set);
+        let v = env.vault();
+        let set = &v.settings.terminal;
+        let (mut me, mut rx) = Self::new(host.label.clone(), set);
         me.host = Some(host.clone());
-        let (env, s, tx, slot, keep) = (env.clone(), me.s.clone(), me.tx.clone(), me.link.clone(), me.keep.clone());
+        let (env, s, tx, slot, keep, log_all) = (env.clone(), me.s.clone(), me.tx.clone(), me.link.clone(), me.keep.clone(), set.log_by_default);
         RT.spawn(async move {
             // closing the tab while it connects must cancel the connection
             let mut early = vec![];
@@ -493,7 +520,7 @@ impl Session {
             };
             let Some(link) = link else { return };
             let started = now();
-            let log = (host.log_session || set.log_by_default).then(|| open_log(&env.logs, &host.label));
+            let log = (host.log_session || log_all).then(|| open_log(&env.logs, &host.label));
             let r = match link {
                 Err(e) => Err(e),
                 Ok(l) => {
@@ -528,10 +555,10 @@ impl Session {
                 host: format!("{}@{}:{}", host.username, host.hostname, host.port),
                 started_at: started,
                 ended_at: now(),
-                error: r.as_ref().err().map(|e| e.en.clone()).unwrap_or_default(),
+                error: r.as_ref().err().map(|e| if crate::lang() == dh_core::i18n::Lang::Pt { e.pt.clone() } else { e.en.clone() }).unwrap_or_default(),
                 log_file_path: lock(&s).log.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             };
-            let _ = lock(&env.store).change(|v| {
+            let _ = env.store.change(|v| {
                 v.session_logs.insert(0, entry);
                 v.session_logs.truncate(500);
                 Ok(())

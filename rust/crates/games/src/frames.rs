@@ -1,5 +1,6 @@
 //! Frame times of a game, from the lines Intel's PresentMon writes.
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// Without a new frame for this long the numbers are old news: the game is minimized, loading or closed.
@@ -62,6 +63,70 @@ fn low(sorted: &[f64], p: f64) -> f64 {
     1000.0 * k as f64 / sorted[sorted.len() - k..].iter().sum::<f64>()
 }
 
+/// Milliseconds since DarkHub opened: the clock the frames are compared with.
+pub fn real() -> f64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs_f64() * 1000.0
+}
+/// Recent average of the frame times. A stutter is a frame over twice of it and at least 8 ms longer.
+#[derive(Clone, Default, Debug)]
+struct Pace(f64);
+impl Pace {
+    fn stutter(&mut self, ms: f64) -> bool {
+        let felt = self.0 > 0.0 && ms > self.0 * 2.0 && ms - self.0 >= 8.0;
+        self.0 = if self.0 > 0.0 { self.0 * 0.95 + ms * 0.05 } else { ms };
+        felt
+    }
+}
+
+/// The last seconds, for a graph that glides. Its time is the sum of the frame times: the game's own clock.
+#[derive(Clone, Default, Debug)]
+pub struct Trace {
+    /// When each frame ended (ms), how long it took, and whether it was a stutter.
+    pub frames: Vec<(f64, f32, bool)>,
+    /// The game's clock minus ours, when the frames came the soonest.
+    base: f64,
+    /// Frames come in groups. This far behind, the graph never waits for one.
+    gap: f64,
+}
+impl Trace {
+    pub fn last(&self) -> f64 {
+        self.frames.last().map_or(0.0, |f| f.0)
+    }
+    /// The frames of the last `span` ms up to `edge`.
+    pub fn within(&self, edge: f64, span: f64) -> impl Iterator<Item = &(f64, f32, bool)> {
+        self.frames.iter().filter(move |f| f.0 > edge - span && f.0 <= edge)
+    }
+    /// The slowest frame of each slice of time as (0 to 1 from left to right, ms), so a spike is never lost between two
+    /// points. The slices are fixed on the game's clock: the line glides, it does not tremble.
+    pub fn slices(&self, edge: f64, span: f64, n: usize) -> Vec<(f32, f32)> {
+        let step = span / n.max(1) as f64;
+        let mut out: Vec<(i64, f32)> = vec![];
+        for (t, ms, _) in self.within(edge + step, span + step * 3.0) {
+            let i = (t / step).floor() as i64;
+            match out.last_mut().filter(|l| l.0 == i) {
+                Some(l) => l.1 = l.1.max(*ms),
+                None => out.push((i, *ms)),
+            }
+        }
+        out.into_iter().map(|(i, ms)| ((1.0 - (edge - (i as f64 + 0.5) * step) / span) as f32, ms)).collect()
+    }
+}
+/// The right end of a graph that moves: it follows our clock, whatever way the frames come.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Edge(Option<(f64, f64)>);
+impl Edge {
+    pub fn at(&mut self, real: f64, t: &Trace) -> f64 {
+        let goal = t.base - t.gap;
+        let off = match self.0 {
+            Some((off, last)) if (goal - off).abs() < 1000.0 => off + (goal - off) * ((real - last) / 350.0).clamp(0.0, 1.0),
+            _ => goal,
+        };
+        self.0 = Some((off, real));
+        real + off
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub fps: f64,
@@ -83,10 +148,29 @@ pub struct Window {
     render: Vec<f64>,
     mode: String,
     last: Option<Instant>,
+    pace: Pace,
+    trace: Trace,
+    /// Of the groups of the last seconds: when it came, the game's clock minus ours, and the clock before it.
+    came: Vec<(f64, f64, f64)>,
 }
 const KEEP: usize = 3000;
+/// A graph shows 4 seconds; a page may stop it for a moment to look at it.
+const TRACE: f64 = 8000.0;
 impl Window {
-    pub fn push(&mut self, f: &Frame) {
+    /// The frames that came together, at `real` of our clock.
+    pub fn add(&mut self, real: f64, frames: &[Frame]) {
+        if frames.is_empty() {
+            return;
+        }
+        let before = self.trace.last();
+        frames.iter().for_each(|f| self.push(f));
+        self.came.retain(|c| real - c.0 < 2000.0);
+        self.came.push((real, self.trace.last() - real, before));
+        self.trace.base = self.came.iter().map(|c| c.1).fold(f64::MIN, f64::max);
+        let late = |c: &(f64, f64, f64)| c.0 + self.trace.base - c.2;
+        self.trace.gap = self.came.iter().skip(1).map(late).fold(100.0, f64::max).min(800.0);
+    }
+    fn push(&mut self, f: &Frame) {
         let add = |v: &mut Vec<f64>, x: Option<f64>| {
             v.extend(x);
             // in blocks, so a frame does not move the whole list
@@ -102,15 +186,18 @@ impl Window {
         if !f.mode.is_empty() && self.mode != f.mode {
             self.mode = f.mode.clone();
         }
+        let (at, felt) = (self.trace.last() + f.ms, self.pace.stutter(f.ms));
+        self.trace.frames.push((at, f.ms as f32, felt));
+        let old = self.trace.frames.partition_point(|x| x.0 < at - TRACE);
+        if old > 500 {
+            self.trace.frames.drain(..old);
+        }
     }
     fn fresh(&self) -> bool {
         self.last.is_some_and(|l| l.elapsed() < STALE)
     }
-    pub fn graph(&self) -> Vec<f32> {
-        if !self.fresh() {
-            return vec![];
-        }
-        self.ms[self.ms.len().saturating_sub(240)..].iter().map(|x| *x as f32).collect()
+    pub fn trace(&self) -> Trace {
+        if self.fresh() { self.trace.clone() } else { Trace::default() }
     }
     pub fn stats(&self) -> Option<Stats> {
         let (mut sum, mut n) = (0.0, 0);
@@ -142,7 +229,9 @@ impl Window {
 }
 
 const BUCKETS: usize = 2501; // 0 to 250 ms in steps of 0.1
-/// The whole session in constant memory. A stutter is a frame over twice the recent average and at least 8 ms longer.
+/// Points of the drawing of a session; past them each one covers twice the time.
+const LINE: usize = 120;
+/// The whole session in constant memory.
 #[derive(Clone)]
 pub struct Session {
     pub frames: u64,
@@ -153,8 +242,12 @@ pub struct Session {
     /// Time of the frames past the last bucket.
     over: f64,
     pub stutters: u32,
-    ema: f64,
+    pace: Pace,
     second: (f64, u32),
+    /// FPS along the session, each point `stretch` seconds long.
+    pub line: Vec<f32>,
+    stretch: u32,
+    part: (f32, u32),
     pub min: Option<f64>,
     pub max: Option<f64>,
     /// Render latency: smallest, sum, largest, count.
@@ -162,7 +255,7 @@ pub struct Session {
 }
 impl Default for Session {
     fn default() -> Self {
-        Self { frames: 0, total: 0.0, squares: 0.0, worst: 0.0, hist: vec![0; BUCKETS], over: 0.0, stutters: 0, ema: 0.0, second: (0.0, 0), min: None, max: None, render: (f64::MAX, 0.0, 0.0, 0) }
+        Self { frames: 0, total: 0.0, squares: 0.0, worst: 0.0, hist: vec![0; BUCKETS], over: 0.0, stutters: 0, pace: Pace::default(), second: (0.0, 0), line: vec![], stretch: 1, part: (0.0, 0), min: None, max: None, render: (f64::MAX, 0.0, 0.0, 0) }
     }
 }
 impl Session {
@@ -177,19 +270,29 @@ impl Session {
         if at == BUCKETS - 1 {
             self.over += ms;
         }
-        if self.ema > 0.0 && ms > self.ema * 2.0 && ms - self.ema >= 8.0 {
-            self.stutters += 1;
-        }
-        self.ema = if self.ema > 0.0 { self.ema * 0.95 + ms * 0.05 } else { ms };
+        self.stutters += u32::from(self.pace.stutter(ms));
         self.second = (self.second.0 + ms, self.second.1 + 1);
         if self.second.0 >= 1000.0 {
             let fps = self.second.1 as f64 * 1000.0 / self.second.0;
             self.min = Some(self.min.map_or(fps, |x| x.min(fps)));
             self.max = Some(self.max.map_or(fps, |x| x.max(fps)));
             self.second = (0.0, 0);
+            self.draw(fps as f32);
         }
         if let Some(r) = f.render {
             self.render = (self.render.0.min(r), self.render.1 + r, self.render.2.max(r), self.render.3 + 1);
+        }
+    }
+    fn draw(&mut self, fps: f32) {
+        self.part = (self.part.0 + fps, self.part.1 + 1);
+        if self.part.1 < self.stretch {
+            return;
+        }
+        self.line.push(self.part.0 / self.part.1 as f32);
+        self.part = (0.0, 0);
+        if self.line.len() >= LINE * 2 {
+            self.line = self.line.chunks(2).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
+            self.stretch *= 2;
         }
     }
     pub fn seconds(&self) -> f64 {
@@ -250,7 +353,7 @@ mod tests {
         assert!(w.stats().is_none() && s.low(1.0).is_none());
         for i in 0..1000 {
             let x = f(if i % 100 == 99 { 50.0 } else { 10.0 });
-            w.push(&x);
+            w.add(f64::from(i), std::slice::from_ref(&x));
             s.push(&x);
         }
         let t = w.stats().unwrap();
@@ -258,11 +361,58 @@ mod tests {
         assert_eq!((t.low1.round(), t.low01.round(), t.max), (20.0, 20.0, 50.0));
         assert_eq!((s.frames, s.stutters, s.low(0.1).unwrap().round(), s.low(2.0).unwrap().round()), (1000, 10, 20.0, 33.0));
         w.last = Instant::now().checked_sub(STALE);
-        assert!(w.stats().is_none() && w.graph().is_empty(), "old frames are not shown as if they were now");
+        assert!(w.stats().is_none() && w.trace().frames.is_empty(), "old frames are not shown as if they were now");
         assert!((s.fps().unwrap() - 96.15).abs() < 0.1 && s.deviation().unwrap() > 3.9 && s.min.is_some());
-        for _ in 0..9000 {
-            w.push(&f(5.0));
+        w.add(0.0, &vec![f(5.0); 9000]);
+        assert!(w.ms.len() <= KEEP + 500 && w.trace().frames.len() <= (TRACE / 5.0) as usize + 502);
+        // hours of play are drawn with the same number of points
+        assert_eq!(s.line.len(), 10);
+        for _ in 0..3 * 3600 * 10 {
+            s.push(&f(100.0));
         }
-        assert!(w.ms.len() <= KEEP + 500 && w.graph().len() == 240);
+        assert!((LINE..LINE * 2).contains(&s.line.len()) && s.line.iter().skip(1).all(|v| (*v - 10.0).abs() < 0.2), "{:?}", s.line);
+    }
+    /// Frames come in uneven groups; the graph glides at the pace of the clock and never runs out of them.
+    #[test]
+    fn a_graph_glides() {
+        for fps in [30.0, 60.0, 240.0, 900.0] {
+            let (mut w, mut e, ms) = (Window::default(), Edge::default(), 1000.0 / fps);
+            let (mut made, mut last, mut late) = (0.0, None::<f64>, 0);
+            for tick in 0..900 {
+                let real = f64::from(tick) * 16.0;
+                // every quarter of a second, with what left the game up to 0 to 90 ms before
+                if tick % 16 == 0 {
+                    let until = real - f64::from(tick / 16 * 37 % 90);
+                    let n = ((until - made) / ms).max(0.0) as usize;
+                    made += n as f64 * ms;
+                    w.add(real, &vec![f(ms); n]);
+                }
+                let t = w.trace();
+                if t.frames.is_empty() {
+                    continue;
+                }
+                let at = e.at(real, &t);
+                if tick > 300 {
+                    let step = at - last.unwrap();
+                    assert!((8.0..26.0).contains(&step), "{fps}: it moved {step} ms in 16");
+                    late += u32::from(at > t.last() + ms);
+                    let s = t.slices(at, 4000.0, 100);
+                    assert!((95..=104).contains(&s.len()) && s.windows(2).all(|p| p[0].0 < p[1].0) && s.last().unwrap().0 > 0.98, "{fps}: {} {:?}", s.len(), s.last());
+                }
+                last = Some(at);
+            }
+            assert_eq!(late, 0, "{fps}: the end of the graph was empty");
+        }
+    }
+    #[test]
+    fn a_spike_is_drawn_and_marked() {
+        let mut w = Window::default();
+        let all: Vec<Frame> = (0..2000).map(|i| f(if i == 1700 { 60.0 } else { 4.0 })).collect();
+        w.add(0.0, &all);
+        let t = w.trace();
+        let s = t.slices(t.last(), 4000.0, 50);
+        assert_eq!(s.iter().filter(|p| p.1 == 60.0).count(), 1);
+        assert_eq!(t.within(t.last(), 4000.0).filter(|x| x.2).count(), 1);
+        assert_eq!(t.within(t.last(), 500.0).filter(|x| x.2).count(), 0);
     }
 }

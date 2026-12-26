@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-24T11:14:48. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2026-12-26T12:00:12. NAO edite a mao: rode `npm run map`. -->
 
 # Indice de simbolos (arquivo -> funcoes com linha)
 
@@ -2374,11 +2374,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `native_cleaner/src/files.rs`
 
-`is_reparse`:12, `check_links`:25, `fresh`:77, `shred_file`:87, `open_for_shred`:121, `open_for_shred`:137, `delete_file`:146, `walk`:165, `run`:228
+`is_reparse`:12, `check_links`:25, `fresh`:77, `shred_file`:87, `open_for_shred`:121, `open_for_shred`:137, `delete_file`:146, `hold`:169, `hold`:177, `hold_way`:182, `walk`:191, `run`:274
 
 ## `native_cleaner/src/lib.rs`
 
-`parse`:45, `get`:65, `flag`:68, `env_of`:73, `read_winapp2`:81, `read_ids`:90, `reg_exists`:96, `reg_sources`:107, `recycle_target`:117, `recycle_run`:126, `run`:172, `execute`:255, `execute_watched`:260
+`parse`:46, `get`:66, `flag`:69, `env_of`:74, `read_winapp2`:82, `read_ids`:91, `reg_exists`:97, `reg_sources`:108, `recycle_target`:118, `recycle_run`:128, `run`:177, `execute`:262, `execute_watched`:267
 
 ## `native_cleaner/src/main.rs`
 
@@ -2386,7 +2386,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `native_cleaner/src/recycle.rs`
 
-`query`:7, `empty`:17, `size_of`:42, `is_reparse`:55, `is_reparse`:60, `orphans_in`:65, `remove_orphan`:84, `user_bin_dirs`:97, `current_user_sid`:118
+`query`:7, `empty`:17, `size_of`:42, `is_reparse`:55, `is_reparse`:60, `orphans_in`:65, `newer_in`:84, `remove_orphan`:90, `user_bin_dirs`:103, `current_user_sid`:124
 
 ## `native_cleaner/src/registry.rs`
 
@@ -2394,11 +2394,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `native_cleaner/src/safety.rs`
 
-`from_process`:38, `rooted`:77, `one`:101, `roots`:105, `check_rule`:137, `is_temp`:180, `matched_root`:188, `denied_programdata`:193, `is_protected_file`:206, `is_personal`:212, `is_personal_rule`:219, `is_protected_pattern`:226, `is_protected_dir`:230, `norm`:235, `is_plain_absolute`:244, `depth_under`:250
+`from_process`:38, `rooted`:77, `one`:101, `roots`:105, `check_rule`:141, `is_temp`:184, `matched_root`:192, `denied_programdata`:197, `is_protected_file`:210, `is_personal`:216, `is_personal_rule`:223, `is_protected_pattern`:230, `is_protected_dir`:234, `kept_in_temp`:240, `norm`:246, `is_plain_absolute`:255, `depth_under`:261
 
 ## `native_cleaner/src/tests.rs`
 
-`tmp`:13, `put`:20, `opts`:25, `age`:31, `no_reg`:38, `wildcard_matching`:43, `rules_outside_expected_folders_are_refused`:53, `winapp2_parsing_detection_and_validation`:74, `protected_files_survive_and_shred_unlinks`:135, `shred_overwrites_before_unlink`:156, `shred_never_overwrites_through_hard_links`:172, `builtin_targets_parse`:186, `make_db`:194, `browser_vacuum_shrinks_and_keeps_rows`:205, `values_of`:240, `command_lines`:247, `wow_redirect_is_case_insensitive`:257, `scan_backup_clean_and_restore`:266, `test_root_is_confined`:344, `rules_aimed_at_passwords_are_refused`:351, `recycle_bin_is_never_touched_in_test_mode`:367, `junction`:379, `literal_segments_through_junctions_are_refused`:387, `recycle_orphans_found_and_removed_without_following_junctions`:433, `new_files_stay`:464, `cookies_history_and_sessions_are_pointed_out`:500
+`tmp`:13, `put`:20, `opts`:25, `age`:31, `no_reg`:38, `wildcard_matching`:43, `rules_outside_expected_folders_are_refused`:53, `winapp2_parsing_detection_and_validation`:80, `protected_files_survive_and_shred_unlinks`:144, `shred_overwrites_before_unlink`:165, `shred_never_overwrites_through_hard_links`:181, `builtin_targets_parse`:195, `make_db`:203, `browser_vacuum_shrinks_and_keeps_rows`:214, `values_of`:249, `command_lines`:256, `wow_redirect_is_case_insensitive`:266, `scan_backup_clean_and_restore`:275, `test_root_is_confined`:353, `rules_aimed_at_passwords_are_refused`:360, `recycle_bin_is_never_touched_in_test_mode`:376, `junction`:388, `literal_segments_through_junctions_are_refused`:396, `recycle_orphans_found_and_removed_without_following_junctions`:442, `new_files_stay`:476, `a_temp_folder_follows_the_rules_of_the_dashboard`:514, `a_folder_being_cleaned_cannot_be_swapped`:541, `cookies_history_and_sessions_are_pointed_out`:559
 
 ## `native_cleaner/src/util.rs`
 
@@ -2406,7 +2406,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `native_cleaner/src/winapp2.rs`
 
-`excluded`:125, `personal`:137, `to_json`:141, `parse`:154, `category_of`:172, `expand`:190, `expand_wild`:214, `exists_wild`:241, `detected`:245, `build`:286, `load_all`:360
+`excluded`:126, `personal`:141, `to_json`:145, `parse`:158, `category_of`:176, `expand`:194, `expand_wild`:218, `exists_wild`:245, `detected`:249, `build`:290, `load_all`:366
 
 ## `native_disk/src/carve.rs`
 
@@ -2510,95 +2510,131 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/app/src/app.rs`
 
-`pages`:23, `show_page`:43, `ask_to_leave`:151, `open`:170, `best`:191, `save_settings`:202, `title_bar`:210, `menu`:241, `update_notice`:389, `home_notices`:431, `start_card`:468, `settings_page`:498, `lit`:584, `ring`:589, `icon_button`:596, `menu_item`:605, `resize_border`:631, `on_exit`:660, `raw_input_hook`:673, `logic`:680, `ui`:699, `take_shot`:797, `harness`:819, `wait`:835, `every_page_draws_in_both_languages`:847, `the_template_has_every_text`:860, `rust`:862, `every_menu_item_has_a_page`:910, `cleaner_simulates_and_asks_before_deleting`:918, `youtube_refuses_a_bad_link_without_the_network`:933
+`net`:31, `draw_in_net`:40, `show`:57, `start`:60, `hidden`:63, `open_tab`:66, `badge`:69, `background`:72, `set_background`:75, `close`:78, `widget`:81, `pages`:86, `show_page`:107, `draw_page`:117, `hue`:143, `ask_to_leave`:274, `page_hidden`:294, `open`:300, `keep_place`:331, `save_settings`:338, `pin`:345, `tools`:355, `title_bar`:375, `rail`:408, `folded`:461, `column`:466, `tool`:581, `update_notice`:593, `home_notices`:635, `known`:655, `lit`:660, `ring`:665, `icon_button`:671, `narrow`:682, `aside`:687, `rail_item`:694, `menu_item`:725, `scroll_keys`:779, `resize_border`:796, `on_exit`:825, `raw_input_hook`:869, `logic`:880, `ui`:919, `take_shot`:1064, `follow_focus`:1082, `a_page_that_fails_stops_alone_until_the_person_asks`:1103, `show`:1106, `badge`:1111, `the_keyboard_never_works_on_what_is_out_of_sight`:1136, `harness`:1172, `wait`:1189, `every_page_draws_in_both_languages`:1201, `what_can_be_clicked_answers_to_the_mouse`:1215, `the_template_has_every_text`:1250, `rust`:1252, `every_menu_item_has_a_page`:1300, `cleaner_simulates_and_asks_before_deleting`:1308, `youtube_refuses_a_bad_link_without_the_network`:1321
 
 ## `rust/app/src/film.rs`
 
-`from_env`:22, `input`:27, `frame`:66
+`trace`:36, `report`:47, `from_env`:69, `live`:74, `input`:78, `frame`:131
 
 ## `rust/app/src/home.rs`
 
-`eclipse_gauge`:8, `show`:61
+`eye`:13, `notes`:41, `asks`:60, `quick`:83, `hero`:111, `live`:166, `hub_card`:176, `show`:212, `takes`:242, `files`:259, `section`:294, `a_file_goes_only_to_tools_that_exist_and_take_it`:340, `a_full_drive_asks_for_the_user`:347
 
 ## `rust/app/src/main.rs`
 
 `main`:12
 
+## `rust/app/src/prefs.rs`
+
+`group`:13, `settings_page`:23, `tray_texts`:62, `background`:69, `records`:86, `opening`:110, `language`:140
+
 ## `rust/app/src/shell.rs`
 
-`first_copy`:15, `link_file`:40, `take_link`:44, `package`:50, `is_package`:56, `of`:66, `show`:73, `visible`:80, `place`:84, `put`:94, `hide`:102, `fit`:110, `texts`:129, `show_event`:137, `tray`:150, `run_line`:212, `schtasks`:215, `approved`:219, `in_run_list`:223, `autostart`:229, `may_start_as_admin`:236, `set_autostart`:240, `old_settings`:274, `old_language`:285, `crash_log`:297, `last_crash`:301, `log_crashes`:305, `the_last_language_of_the_electron_edition`:322, `turned_off_in_the_task_manager`:331, `only_package_links_are_understood`:336
+`first_copy`:25, `closing`:49, `call_open`:56, `only_our_code`:71, `no_admin`:87, `say`:91, `elevate`:97, `wait_for_taskbar`:119, `link_file`:134, `take_link`:138, `package`:144, `is_package`:150, `of`:160, `handle`:167, `show`:170, `visible`:177, `place`:181, `put`:191, `hide`:219, `inside`:227, `fit`:234, `drop_again`:249, `dropped`:253, `path`:257, `bytes`:260, `listen`:271, `on`:276, `slow_log`:321, `watch_stops`:326, `slow_close`:347, `end_now`:354, `add_line`:359, `there`:378, `overlay`:382, `texts`:387, `show_event`:396, `tray`:410, `my_task`:479, `task`:483, `old_task`:489, `is_of`:494, `is_on`:497, `run_line`:501, `schtasks`:504, `approved`:508, `in_run_list`:512, `in_tasks`:518, `autostart`:522, `move_autostart`:527, `other_copy_in_tasks`:535, `may_start_as_admin`:540, `set_autostart`:546, `old_settings`:583, `old_language`:594, `crash_log`:606, `last_crash`:610, `log_crashes`:614, `whose_task_it_is`:625, `the_last_language_of_the_electron_edition`:631, `the_window_comes_back_all_on_a_screen`:640, `turned_off_in_the_task_manager`:648, `only_package_links_are_understood`:653
 
 ## `rust/app/src/update.rs`
 
-`number`:27, `newest`:34, `check`:46, `watch`:55, `folder`:76, `clean`:81, `install`:87, `launch`:101, `offers_only_a_newer_release_with_its_hash`:114, `a_changed_installer_does_not_run`:125
+`number`:28, `newest`:40, `check`:52, `watch`:62, `folder`:90, `clean`:95, `install`:101, `launch`:115, `offers_only_a_newer_release_with_its_hash`:128, `a_changed_installer_does_not_run`:143
+
+## `rust/core/src/activity.rs`
+
+`add`:24, `list`:34
+
+## `rust/core/src/chart.rs`
+
+`nice`:40, `top`:50, `runs`:69, `moment`:93, `ago`:104, `axis`:115, `pill`:123, `nearest`:144, `paint`:152, `way`:206, `pace`:214, `under`:219, `live`:234, `band`:244, `spark`:289, `the_scale_uses_round_numbers`:304, `the_past_does_not_change`:311, `it_moves_the_same_distance_every_time`:322, `a_jump_is_followed`:331, `a_gap_is_not_a_line`:338
+
+## `rust/core/src/drive.rs`
+
+`id`:32, `of`:46, `word`:164, `color`:172, `state`:202, `text`:209, `windows`:236, `efi`:239, `letters`:243, `life`:247, `own_limits`:250, `limits`:254, `state`:268, `worst`:306, `drop`:317, `open`:331, `drive`:336, `ask`:340, `property`:348, `nvme`:354, `num`:366, `celsius`:369, `identity`:374, `layout`:399, `places`:424, `name`:434, `nvme_log`:446, `sata_table`:466, `thermometer`:480, `ask`:495, `id`:503, `read`:507, `examine`:524, `volumes`:549, `list`:555, `drives`:571, `again`:584, `start`:599, `get`:631, `add`:645, `said`:672, `read`:689, `rates`:703, `kingston`:715, `table`:726, `nvme`:737, `sata`:741, `a_healthy_nvme_drive`:747, `a_worn_or_failing_nvme_drive`:756, `sata_drives_by_their_table`:773, `a_drive_that_says_nothing`:789, `the_most_urgent_one_and_every_reason_has_words`:804, `limits_of_each_kind`:816, `partition_tables`:822, `speeds_between_two_answers`:859, `a_question_that_is_refused_is_not_repeated_forever`:865, `drives_of_this_pc`:877, `the_thread_brings_them_and_ends`:902
 
 ## `rust/core/src/history.rs`
 
-`key`:29, `unit`:48, `push`:76, `last`:82, `series`:86, `stats`:116, `row`:127, `indexes_match_the_list`:131, `spikes_survive_and_gaps_stay_gaps`:137, `slow_ticks_are_not_gaps`:151, `unread_is_not_zero_and_old_samples_leave`:159
+`key`:30, `unit`:49, `push`:80, `push_drives`:86, `drive`:97, `last`:101, `span`:105, `window`:109, `average`:114, `series`:120, `stats`:156, `row`:167, `indexes_match_the_list`:171, `spikes_survive_and_gaps_stay_gaps`:177, `a_finished_bucket_stays_as_it_was`:192, `slow_ticks_are_not_gaps`:207, `unread_is_not_zero_and_old_samples_leave`:215, `speeds_are_kept_by_drive`:224
 
 ## `rust/core/src/i18n.rs`
 
-`of_windows`:11, `load`:25, `imported`:55, `clear_import`:58, `model`:62, `keys`:69, `t`:73, `tx`:78, `num`:82, `bytes`:100, `numbers_follow_the_language`:115, `a_translation_covers_both_kinds_of_text_and_survives_a_wrong_file`:124, `catalogues_have_the_same_keys`:135
+`of_windows`:12, `load`:26, `catalogue`:32, `imported`:66, `clear_import`:69, `model`:73, `keys`:80, `t`:84, `tx`:88, `num`:92, `bytes`:110, `numbers_follow_the_language`:125, `a_translation_covers_both_kinds_of_text_and_survives_a_wrong_file`:134, `catalogues_have_the_same_keys`:145
+
+## `rust/core/src/icon.rs`
+
+`get`:21, `keep`:29, `place`:46, `picture`:53, `the_icon_of_a_program_on_this_pc`:96
+
+## `rust/core/src/kit.rs`
+
+`set_here`:15, `here`:18, `set_words`:23, `words`:26, `text_in`:31, `glow`:39, `plate`:62, `crescent`:73, `glyph`:95, `glyph_at`:100, `dock`:112, `echo`:140, `engraving`:147, `measured`:173, `head`:181, `page`:187, `tile`:225, `quiet`:257, `surface`:262, `level_tint`:293, `metric`:300, `calm`:335, `dial`:356, `dial_tall`:360, `ring`:397, `ring_at`:405, `badge`:426, `empty`:437, `middle`:456, `skeleton`:470, `grid`:484, `spans`:505, `row`:532, `at_right`:551, `lines`:560, `side`:577, `strip`:635, `tip`:684, `keys`:698, `drop_zone`:715, `rounded`:743, `waiting`:749, `play`:762, `stop`:766, `big`:769, `setting`:821, `search`:859, `more`:882, `the_pieces_answer_to_the_mouse_and_have_a_name`:899, `many_parts_stay_on_one_line`:958, `the_header_does_not_grow_into_place`:986, `a_search_with_words_in_it_can_be_cleared`:1007, `cells_fill_the_line_without_leaving_it`:1025
 
 ## `rust/core/src/lib.rs`
 
-`show`:25, `start`:27, `hidden`:29, `open_tab`:31
+`show`:40, `start`:42, `hidden`:44, `open_tab`:46, `badge`:48, `background`:53, `set_background`:57, `close`:60, `widget`:64
+
+## `rust/core/src/links.rs`
+
+`nvidia`:7, `amd_gpu`:10, `gpu_links`:14, `cpu_links`:27, `board_links`:32, `sound_links`:54, `net_links`:70, `each_part_has_its_maker`:85
 
 ## `rust/core/src/motion.rs`
 
-`set`:18, `of_windows`:23, `level`:31, `out`:36, `dt`:49, `tween`:54, `to`:81, `on`:94, `enter`:101, `changed`:106, `cascade`:140, `page`:145, `staged`:167, `arriving`:196, `moved`:209, `scale`:224, `pressed`:229, `modals`:236, `modal`:241, `debug_name`:254, `on_end_pass`:258, `frame`:322, `moves_turn_back_from_where_they_are_and_then_rest`:330, `nothing_waits_for_itself`:355, `off_is_the_final_state_at_once`:372, `the_curve_starts_and_ends_where_it_should`:381
+`set`:18, `of_windows`:23, `level`:31, `out`:36, `dt`:49, `tween`:54, `to`:81, `flows`:94, `on`:99, `enter`:106, `grow`:111, `changed`:116, `cascade`:150, `page`:155, `staged`:177, `arriving`:207, `moved`:220, `scale`:235, `pressed`:240, `modals`:247, `modal`:252, `debug_name`:265, `on_end_pass`:269, `hand`:331, `frame`:346, `moves_turn_back_from_where_they_are_and_then_rest`:354, `the_mouse_is_a_hand_only_over_what_can_be_clicked`:379, `nothing_waits_for_itself`:403, `no_card_arrives_before_the_one_above_it`:420, `off_is_the_final_state_at_once`:435, `the_curve_starts_and_ends_where_it_should`:444
 
 ## `rust/core/src/nav.rs`
 
-`title`:91, `extra_id`:98, `set_extra`:111, `extra`:115, `host`:123, `id`:127, `find`:139, `plain`:144, `matches`:158, `names_and_icons_exist`:168, `extensions_in_the_menu`:179, `search_ignores_accents`:188
+`name`:20, `about`:30, `tint`:39, `section`:115, `name`:120, `about`:156, `go_to`:209, `call`:215, `called`:225, `take_tab`:231, `set_switch`:244, `switches`:248, `text`:268, `note`:273, `unnote`:281, `notes`:285, `asks`:293, `set_asks`:296, `title`:312, `extra_id`:319, `set_extra`:332, `extra`:336, `host`:344, `id`:348, `find`:361, `plain`:366, `find_tools`:381, `one_off`:401, `names_and_icons_exist`:418, `notes_are_replaced_and_the_urgent_ones_come_first`:437, `a_tab_waits_only_for_its_page`:449, `extensions_in_the_menu`:456, `search_ignores_accents`:465, `enter_opens_what_was_meant`:474
+
+## `rust/core/src/parts.rs`
+
+`dial`:26, `once`:30, `both`:39, `cpu`:43, `gpu`:48, `memory`:54, `drives`:62, `network`:70, `system_drive`:77, `a_card_says_only_what_was_read`:89
 
 ## `rust/core/src/proc.rs`
 
-`hidden`:13, `drop`:40, `busy`:52, `limit`:72, `release`:78, `drop`:83, `fmt`:98, `run`:113, `pump`:162, `output`:191, `ps`:199, `ps_quote`:213, `ps_lines`:226, `busy_lives_as_long_as_the_work`:239, `powershell`:250, `a_line_being_redrawn_is_a_sign_of_life`:256, `limits`:265
+`hidden`:14, `gentle`:24, `for_user`:29, `start`:35, `drop`:71, `busy`:83, `limit`:102, `release`:108, `drop`:113, `fmt`:128, `run`:143, `pump`:190, `output`:219, `powershell`:227, `script`:236, `ps`:244, `ps_quote`:255, `ps_lines`:268, `busy_lives_as_long_as_the_work`:278, `powershell`:289, `modules_of_the_person_are_not_found`:295, `a_line_being_redrawn_is_a_sign_of_life`:300, `limits`:309
 
 ## `rust/core/src/sensors.rs`
 
-`ram_pct`:106, `main_gpu`:110, `kernel`:113, `add`:117, `row`:146, `observe`:184, `start`:189, `snapshot`:217, `open_cards`:250, `read`:265, `gpus`:328, `net_rate`:363, `reopen`:377, `peak`:382, `own_use`:387, `net_totals`:403, `adapters`:416, `volumes`:437, `drop`:443, `drives`:454, `nvme_health`:495, `parse_nvme_health`:512, `query`:518, `open`:546, `collect`:574, `value`:577, `each`:587, `gpu_load`:606, `drop`:623, `parse_engine`:631, `engine_names`:643, `busiest_core_and_reopening`:649, `nvme_log`:656, `main_gpu_is_the_dedicated_one`:664, `advanced_sensors_fill_only_what_is_missing`:671, `reads_this_pc`:682
+`letter`:60, `room`:64, `state`:148, `heats`:156, `drive_name`:184, `ram_pct`:191, `main_gpu`:195, `kernel`:198, `add`:202, `row`:237, `observe`:280, `start`:285, `still`:318, `list_procs`:323, `now`:329, `snapshot`:332, `open_cards`:370, `read`:386, `net_rate`:450, `gpus`:463, `reopen`:516, `peak`:521, `own_use`:526, `net_totals`:542, `adapters`:555, `drop`:578, `open`:600, `collect`:626, `value`:629, `each`:639, `gpu_load`:658, `drop`:675, `short_name`:683, `parse_engine`:692, `a_page_that_fails_does_not_stop_the_readings`:704, `engine_names`:714, `names_fit_a_card`:720, `a_volume_without_room`:740, `busiest_core_and_reopening`:747, `main_gpu_is_the_dedicated_one`:754, `advanced_sensors_fill_only_what_is_missing`:761, `heats_come_with_the_limits_of_each_part`:774, `reads_this_pc`:791
 
 ## `rust/core/src/sensors/lhm.rs`
 
-`is_core`:57, `summarize`:63, `start`:145, `enabled`:155, `set_enabled`:158, `restart`:164, `helper`:167, `sample`:171, `error`:174, `lock`:177, `supervise`:181, `read_from`:220, `checked_exe`:270, `sample`:294, `real_readings_with_the_driver`:304, `limit_of_an_intel_processor`:313, `placeholders_are_dropped_without_it`:319, `helper_answers_and_stops`:330, `core_names`:349
+`low`:60, `is_core`:90, `is_reading`:97, `summarize`:101, `start`:197, `still`:208, `enabled`:211, `set_enabled`:214, `restart`:219, `helper`:223, `sample`:227, `error`:230, `lock`:233, `supervise`:237, `read_from`:277, `checked_exe`:327, `sample`:351, `real_readings_with_the_driver`:362, `limit_of_an_intel_processor`:373, `a_drive_without_a_real_life`:380, `placeholders_are_dropped_without_it`:385, `helper_answers_and_stops`:396, `core_names`:415
 
 ## `rust/core/src/settings.rs`
 
-`default`:24, `data_dir`:29, `read`:37, `load`:50, `save`:70, `write_atomic`:78, `electron_dir`:91, `electron_installed`:96, `lang`:102, `a_file_in_use_is_not_an_empty_one`:111
-
-## `rust/core/src/shot.rs`
-
-`run`:14, `ui`:32
+`default`:25, `data_dir`:30, `read`:38, `no_bom`:51, `load`:56, `lang`:77, `save`:87, `save_later`:95, `flush`:102, `put`:111, `write_atomic`:119, `electron_dir`:135, `electron_installed`:140, `lang`:146, `a_file_in_use_is_not_an_empty_one`:155
 
 ## `rust/core/src/sys.rs`
 
-`elevated`:8, `shell`:12, `relaunch_admin`:18, `run_admin`:23, `open_url`:28, `open_settings`:33, `notify`:38, `each`:71, `default`:97, `drop`:102, `open_path`:115, `show_in_folder`:120, `is_darkos`:127, `bundled`:133, `only_in_vm`:146, `on_path`:151, `protect`:159, `unprotect`:162, `dpapi`:165, `secrets_round_trip`:183, `only_web_links_open`:190
+`keep_com`:11, `elevated`:19, `window`:29, `set_window`:32, `shell`:36, `run_admin`:42, `open`:49, `open_now`:58, `open_and_wait`:66, `open_url`:71, `open_address`:76, `open_settings`:81, `notify`:86, `each`:119, `default`:145, `drop`:150, `open_path`:163, `open_folder`:168, `show_in_folder`:177, `is_darkos`:182, `bundled`:188, `only_in_vm`:201, `on_path`:206, `screens`:228, `each`:234, `in_use`:286, `admin_dir`:302, `make_admin_dir`:309, `admin_only`:322, `protect`:343, `unprotect`:346, `dpapi`:349, `secrets_round_trip`:367, `an_ordinary_folder_is_not_for_administrators_only`:374, `vm_admin_dir_is_made_kept_and_refused`:379, `screens_are_told_apart`:390, `only_web_links_open`:398
 
 ## `rust/core/src/theme.rs`
 
-`oklch`:6, `medium`:63, `semibold`:66, `display`:69, `mono`:72, `install`:76, `lum`:157, `contrast`:164, `text_is_readable_on_every_surface`:169
+`oklch`:6, `cpu`:81, `gpu`:82, `ram`:83, `disk`:84, `net`:85, `heat`:86, `medium`:89, `semibold`:92, `display`:95, `mono`:98, `fonts`:103, `install`:141, `lum`:198, `contrast`:205, `digits_have_one_width`:210, `text_is_readable_on_every_surface`:223
 
 ## `rust/core/src/ui.rs`
 
-`has_icon`:10, `icon_image`:14, `icon`:19, `icon_at`:24, `title`:28, `section`:37, `help`:41, `card`:45, `soft_button`:64, `primary`:87, `button`:92, `danger`:96, `small`:101, `icon_button`:106, `pick`:114, `choice`:123, `tabs`:133, `check`:179, `radio`:183, `ui`:193, `spinner`:241, `chevron`:259, `fold`:266, `combo`:274, `stat`:282, `facts`:291, `notice`:301, `bar`:309, `default`:326, `start`:332, `running`:341, `poll`:345, `quit`:362, `modal`:368, `confirm`:374, `admin_gate`:387, `reopen_admin`:399, `controls_change_what_they_should_and_only_that`:415
+`has_icon`:13, `icon_image`:17, `icon`:22, `icon_at`:27, `icon_lit`:32, `title`:43, `section`:47, `help`:51, `card`:55, `soft_button`:71, `with_icon`:94, `main_button`:101, `plain`:109, `off`:113, `plain_button`:117, `risky_button`:121, `primary`:127, `go`:131, `button`:135, `act`:139, `danger`:143, `risk`:147, `small`:152, `icon_button`:158, `pick`:169, `choice`:179, `tabs`:189, `tabs_with`:193, `tab_row`:196, `check`:247, `radio`:251, `ui`:261, `spinner`:309, `chevron`:328, `fold`:335, `combo`:343, `stat`:351, `facts`:360, `notice`:370, `bar`:378, `default`:395, `start`:401, `drop`:404, `running`:417, `poll`:421, `default`:439, `open`:445, `running`:450, `poll`:454, `file_dialog`:459, `window_handle`:463, `display_handle`:468, `quit`:481, `modal`:487, `confirm`:493, `controls_change_what_they_should_and_only_that`:511
+
+## `rust/core/src/user.rs`
+
+`as_raw_handle`:27, `from`:32, `file`:33, `try_wait`:41, `wait`:44, `ended`:47, `kill`:59, `quote`:65, `arguments`:90, `no_desktop`:101, `desktop`:105, `account`:110, `me`:126, `is_at_desktop`:130, `spawn`:145, `launch`:230, `drop`:247, `drop`:255, `shell`:261, `open`:280, `properties`:289, `arguments_arrive_as_they_were`:302, `a_program_runs_as_a_child_of_the_desktop`:311, `who_is_at_the_desktop`:325, `a_program_that_is_not_there_is_an_error`:329
 
 ## `rust/core/src/web.rs`
 
-`agent`:9, `get_text`:14, `get_json`:18, `sha256_file`:22, `download_long`:30, `resume`:47, `download`:123, `the_iso_server_goes_on_from_the_middle`:175, `read`:192, `a_long_download_goes_on_from_where_it_fell`:204
+`agent`:9, `shared`:15, `get_text`:20, `get_json`:24, `sha256_file`:28, `download_long`:36, `resume`:53, `download`:129, `the_iso_server_goes_on_from_the_middle`:181, `read`:198, `a_long_download_goes_on_from_where_it_fell`:210
 
-## `rust/crates/games/examples/shot_games.rs`
+## `rust/core/src/work.rs`
 
-`main`:1
+`send`:17, `stopped`:23, `flag`:27, `drop`:32, `default`:42, `start`:47, `running`:59, `died`:63, `poll`:67, `stop`:79, `drop`:86, `quiet`:92, `each`:98, `wait`:122, `pieces_arrive_in_order_and_the_end_is_known`:131, `a_new_start_stops_the_old_work_and_drops_its_pieces`:145, `each_item_once_and_an_early_end`:163
+
+## `rust/crates/games/src/art.rs`
+
+`shelf`:71, `key`:85, `get`:93, `again`:133, `soon`:137, `fits`:142, `forget`:146, `hire`:163, `next`:180, `done`:193, `read`:215, `picture`:235, `open`:239, `within`:243, `soft`:247, `light`:255, `logo_of`:261, `tint_of`:289, `icon`:312, `crop`:356, `tint`:362, `arrive`:377, `cover`:382, `card`:412, `ramp`:440, `shown`:452, `wide`:460, `shade`:485, `dusk`:494, `title`:500, `a_picture_fills_without_being_squeezed`:525, `what_was_not_there_is_looked_for_again`:533, `logos_lose_their_borders_and_dark_ones_give_way`:545, `the_colour_of_a_picture`:559, `a_frame_sends_little_but_always_something`:569, `a_wide_picture_out_of_a_cover`:584, `icon_of_a_program_of_windows`:590
 
 ## `rust/crates/games/src/bench.rs`
 
-`median`:63, `metric`:73, `compare`:86, `unfair`:99, `d`:100, `kernel`:111, `mops`:122, `cpu`:125, `cpu_all`:131, `random`:153, `bandwidth`:170, `latency`:178, `timer`:190, `noise`:199, `disk_write`:203, `disk_4k`:217, `size`:241, `measure`:248, `sweep`:288, `context`:299, `history`:329, `show`:356, `name`:447, `value`:457, `pick`:463, `save`:468, `start`:473, `comparison`:491, `only_real_differences_count`:541, `electron_history_is_read_and_flagged`:553, `a_small_real_run`:563, `vm_full_run_and_cancel`:591
+`median`:63, `metric`:73, `compare`:86, `unfair`:99, `d`:100, `kernel`:111, `mops`:122, `cpu`:125, `cpu_all`:131, `random`:153, `bandwidth`:170, `latency`:178, `timer`:190, `noise`:199, `disk_write`:203, `disk_4k`:217, `size`:241, `measure`:248, `sweep`:288, `context`:299, `history`:329, `guide`:360, `progress`:364, `badge`:371, `close`:374, `show`:383, `name`:449, `value`:459, `pick`:465, `save`:473, `start`:478, `part`:500, `measuring`:575, `options`:593, `list`:612, `comparison`:662, `pair`:696, `only_real_differences_count`:756, `the_guide_goes_step_by_step`:768, `a_result_not_shown_yet_is_kept_on_closing`:783, `electron_history_is_read_and_flagged`:792, `a_small_real_run`:802, `vm_full_run_and_cancel`:830
 
 ## `rust/crates/games/src/covers.rs`
 
-`clean_name`:9, `enc`:31, `candidates`:36, `bytes`:47, `folder`:54, `found`:58, `cache`:61, `find`:68, `decode`:94, `names_and_addresses`:103
+`paint`:15, `clean_name`:20, `same_name`:43, `enc`:53, `folder`:57, `found`:61, `hash`:65, `saved`:69, `local`:75, `may_be_online`:87, `fresh`:91, `candidates`:97, `bytes`:116, `number`:127, `pick`:146, `fetch`:152, `names_and_addresses`:184, `only_the_same_game_gives_its_picture`:196, `a_picture_of_the_edition_before_is_not_a_choice`:207
 
 ## `rust/crates/games/src/css.rs`
 
@@ -2606,83 +2642,95 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/games/src/discover.rs`
 
-`vdf`:19, `steam_libraries`:25, `steam_in`:49, `steam`:69, `epic_item`:73, `epic`:84, `gog_exe`:91, `gog`:98, `xbox`:112, `alnum`:119, `helper_exe`:124, `score`:129, `main_exe`:158, `walk`:159, `all`:192, `known`:206, `steam_manifests`:221, `epic_and_gog_files`:234, `the_game_is_told_from_its_helpers`:243
+`store`:17, `stamp`:47, `steam_in`:54, `steam`:78, `epic_item`:91, `epic`:105, `gog_exe`:112, `gog_in`:119, `gog`:131, `drives`:155, `xbox_config`:161, `xbox_in`:167, `xbox`:178, `riot_settings`:183, `riot_notes`:191, `riot`:194, `of_riot`:206, `riots`:209, `riot_client_in`:215, `riot_client`:219, `alnum`:223, `helper_exe`:228, `score`:233, `main_exe`:262, `walk`:263, `stores`:296, `file`:304, `saved`:307, `before`:311, `known_before`:315, `to_walk`:325, `look`:332, `known`:360, `folder_size`:372, `steam_manifests`:396, `epic_items`:413, `gog_folders`:422, `xbox_folders`:435, `riot_products`:456, `a_folder_is_walked_only_once`:469, `the_game_is_told_from_its_helpers`:491
 
 ## `rust/crates/games/src/dlss.rs`
 
-`first`:26, `behind`:29, `kind`:34, `scan`:44, `files`:52, `kept`:70, `latest`:75, `nvidia`:84, `official`:89, `swap`:104, `history`:128, `last`:131, `update`:137, `restore`:164, `tier`:186, `autopilot_dir`:199, `autopilot_exe`:202, `autopilot`:209, `autopilot_latest`:212, `autopilot_install`:215, `autopilot_open`:237, `old_install`:252, `old_remove`:258, `swap_and_restore`:338, `only_nvidia_signed_files_pass`:377, `real_nvidia_release`:383, `tiers`:394, `old_installs_come_out_and_stay_inside`:398, `vm_update_an_older_release`:416
-
-## `rust/crates/games/src/dlss_page.rs`
-
-`row`:20, `open_tab`:54, `show`:57, `scan`:123, `on`:139, `updater`:148, `autopilot`:255
+`kept`:18, `latest`:23, `number`:29, `nvidia`:33, `official`:38, `swap`:59, `history`:83, `last`:96, `update`:102, `restore`:129, `tier`:150, `autopilot_exe`:163, `autopilot`:167, `autopilot_closed`:171, `autopilot_latest`:174, `autopilot_install`:177, `autopilot_remove`:202, `autopilot_open`:207, `old_remove`:220, `fake`:297, `swap_and_restore`:312, `an_update_takes_what_is_older_and_comes_back`:354, `only_nvidia_signed_files_pass`:383, `real_nvidia_release`:389, `tiers`:400, `old_installs_come_out_and_stay_inside`:404, `vm_update_an_older_release`:421
 
 ## `rust/crates/games/src/float.rs`
 
-`parse_hotkey`:14, `drop`:70, `window`:79, `id`:96, `wake`:100, `clear`:105, `place`:115, `settle`:130, `scope`:142, `shortcuts`:170, `corners`:179
+`parse_hotkey`:10, `drop`:66, `place`:75, `scene`:99, `tower`:202, `shortcuts`:227, `corners`:236
 
 ## `rust/crates/games/src/frames.rs`
 
-`fields`:9, `line`:35, `mean`:56, `low`:60, `push`:89, `fresh`:106, `graph`:109, `stats`:115, `default`:164, `push`:169, `seconds`:195, `fps`:198, `low`:202, `deviation`:219, `render`:224, `f`:233, `lines_of_presentmon`:237, `window_and_session`:248
+`fields`:10, `line`:36, `mean`:57, `low`:61, `real`:67, `stutter`:75, `last`:93, `within`:97, `slices`:102, `at`:119, `add`:161, `push`:173, `fresh`:196, `trace`:199, `stats`:202, `default`:257, `push`:262, `draw`:286, `seconds`:298, `fps`:301, `low`:305, `deviation`:322, `render`:327, `f`:336, `lines_of_presentmon`:340, `window_and_session`:351, `a_graph_glides`:377, `a_spike_is_drawn_and_marked`:408
 
 ## `rust/crates/games/src/fsx.rs`
 
-`fail`:21, `text`:29, `network`:36, `from`:56, `from`:65, `from`:70, `now_ms`:75, `when`:80, `stamp`:88, `key`:93, `inside`:98, `is_link`:105, `copy_tree`:109, `shipped`:125, `pe_machine`:144, `is_x64`:158, `version_in`:162, `file_version`:177, `older`:188, `signer`:198, `drop`:228, `wide`:235, `processes`:240, `process_path`:255, `running_in`:266, `close_game`:270, `anticheat_dir`:278, `shelf`:284, `anticheat_near`:292, `look`:293, `unpack`:320, `release`:338, `github`:341, `asset`:348, `temp`:360, `windows_files_are_read_right`:372, `version_and_containment`:382, `own_process_is_listed`:389, `anticheat_is_found_from_the_binaries_folder`:396, `a_release_needs_a_published_hash`:416
+`fail`:21, `text`:29, `network`:36, `from`:56, `from`:65, `from`:70, `now_ms`:75, `when`:80, `stamp`:88, `key`:93, `inside`:98, `is_link`:105, `copy_tree`:109, `shipped`:125, `pe_machine`:144, `is_x64`:158, `maybe_x64`:162, `version_in`:166, `file_version`:181, `older`:192, `signer`:202, `drop`:232, `wide`:239, `processes`:244, `process_path`:259, `running_in`:270, `close_game`:274, `anticheat_dir`:282, `shelf`:288, `anticheat_near`:296, `look`:297, `unpack`:327, `release`:345, `github`:348, `asset`:355, `temp`:367, `done_with`:375, `windows_files_are_read_right`:390, `version_and_containment`:401, `own_process_is_listed`:408, `anticheat_is_found_from_the_binaries_folder`:415, `a_release_needs_a_published_hash`:435
+
+## `rust/crates/games/src/game_page.rs`
+
+`time`:36, `upper`:45, `files`:49, `ago`:53, `days`:58, `facts_line`:73, `store_name`:94, `stage`:101, `place`:136, `jump`:141, `words`:147, `low`:163, `beside`:167, `state`:172, `controls`:181, `item`:221, `menu`:229, `read`:288, `drop`:351, `write`:356, `leave`:371, `unsaved`:378, `changed`:384, `set`:388, `follow`:398, `show`:429, `top`:466, `numbers`:488, `tools`:525, `windows`:571, `rest`:618, `counted`:716, `on_art`:734, `tool`:742, `add`:775, `steam_id`:806, `name_of`:812, `shortcut`:826, `hours_and_days_as_people_say_them`:855, `hours_of_two_counts_are_told_apart`:864, `names_from_programs_and_shortcuts`:874, `what_is_typed_is_not_lost_when_the_hours_change`:883, `another_page_may_change_the_game_after_this_one_is_left`:889
+
+## `rust/crates/games/src/glass.rs`
+
+`is_glass`:28, `default`:57, `open`:71, `wake`:87, `cost`:91, `alive`:95, `at`:100, `drop`:106, `post`:115, `modifiers`:137, `key`:142, `heard`:162, `pixels`:256, `show`:260, `drop`:267, `style`:276, `create`:286, `drop`:305, `run`:323, `has_a_life_of_its_own`:457, `until`:511, `a_display_does_not_disturb`:520, `ends_from_inside_and_after_a_panic`:548, `the_same_picture_has_the_same_number`:574
 
 ## `rust/crates/games/src/gpubench.rs`
 
-`frame_us`:28, `frame_stats`:32, `score`:43, `driver_flags`:49, `mean`:63, `top`:67, `summary`:70, `plan`:80, `verdict`:86, `device_lost`:132, `set`:157, `start`:186, `sample`:201, `next`:214, `ask`:237, `ready`:241, `segment`:246, `drop`:252, `software`:258, `seed`:261, `gpu_info`:266, `why`:269, `bench`:280, `stress`:315, `stored`:361, `default`:386, `open_tab`:392, `show`:395, `n`:441, `test_name`:444, `driver_text`:447, `save`:459, `begin`:465, `running`:473, `bench`:504, `stress`:561, `details`:636, `chart`:651, `frames_and_score`:683, `l`:695, `verdicts`:699, `shipped_engine_keeps_the_scene_contract`:719, `a_proof_path_leads_to_the_root`:727
+`frame_us`:30, `frame_stats`:34, `score`:45, `driver_flags`:51, `mean`:65, `top`:69, `summary`:72, `plan`:82, `verdict`:88, `device_lost`:134, `set`:159, `start`:188, `sample`:203, `next`:216, `ask`:239, `ready`:243, `segment`:248, `drop`:254, `software`:260, `seed`:263, `gpu_info`:268, `why`:271, `bench`:282, `stress`:317, `stored`:363, `default`:390, `open_tab`:396, `badge`:399, `close`:403, `show`:411, `n`:461, `opt`:464, `test_name`:467, `driver_text`:470, `points`:481, `shares`:486, `newest`:493, `save`:497, `begin`:503, `running`:514, `bench`:557, `result`:617, `stress`:658, `outcome`:707, `stage`:767, `numbers`:801, `line`:815, `details`:823, `cycles`:858, `frames_and_score`:902, `results_stand_next_to_the_best_of_their_kind`:915, `a_result_not_shown_yet_is_kept_on_closing`:923, `l`:931, `verdicts`:935, `shipped_engine_keeps_the_scene_contract`:955, `a_proof_path_leads_to_the_root`:963
+
+## `rust/crates/games/src/hud.rs`
+
+`on_screen`:48, `who`:84, `known`:88, `found`:92, `follow`:103, `press`:109, `hide`:127, `preview`:139, `left`:142, `seen`:146, `framed`:149, `has_frames`:152, `gone`:156, `tired`:160, `phase`:167, `in_sight`:198, `margin`:209, `spot`:215, `dropped`:223, `open`:281, `show`:290, `alive`:294, `cost`:297, `paint`:320, `drag`:384, `line`:410, `keys`:457, `soft`:468, `group`:485, `a_window_does_what_it_is_told`:492, `what_is_beside_the_layout`:533, `game`:566, `a_game_from_its_start_to_its_end`:570, `buttons_say_what_they_do`:608, `the_shortcut_only_shows_and_hides`:624, `a_program_chosen_with_the_shortcut`:651, `the_sample`:666, `the_sample_does_not_stay_for_a_mouse_that_rests`:692, `when_the_game_can_be_seen`:724, `places_on_two_monitors`:734
+
+## `rust/crates/games/src/hud_panel.rs`
+
+`open`:33, `fit`:38, `paint`:51, `content`:80, `stays_on_its_monitor`:195, `fits_what_is_in_it`:210
 
 ## `rust/crates/games/src/injector.rs`
 
-`refused`:19, `check`:32, `check_dll`:50, `small`:61, `inject`:71, `inject_x86`:79, `answer`:95, `inject_x64`:112, `programs`:173, `show`:181, `protected_targets_are_refused`:289, `only_real_dlls`:300, `kinds_and_answers`:305, `vm_x86_dll`:319, `vm_harmless_dll`:343
+`refused`:25, `check`:38, `check_dll`:56, `small`:67, `inject`:77, `inject_x86`:85, `answer`:101, `inject_x64`:118, `programs`:211, `titles`:225, `each`:228, `still`:245, `judge`:250, `remember`:258, `file_of`:263, `goes`:266, `show`:271, `chosen`:301, `arrived`:304, `find`:359, `choose_program`:366, `choose_dll`:416, `question`:461, `dock`:477, `step`:506, `protected_targets_are_refused`:519, `the_list_stays_still_and_the_choice_is_found_again`:530, `the_page_says_what_is_missing`:549, `the_programs_answer_to_the_mouse`:583, `what_was_loaded_is_told_and_not_what_was_chosen_since`:600, `a_dll_let_go_on_the_page_is_taken`:621, `path`:626, `bytes`:629, `only_real_dlls`:640, `kinds_and_answers`:645, `vm_x86_dll`:659, `vm_harmless_dll`:683
 
 ## `rust/crates/games/src/launch.rs`
 
-`with_fso_off`:34, `with_fast_gpu`:44, `active_plan`:49, `plan_name`:61, `plan_is_fast`:69, `set_plan`:73, `mouse`:76, `set_mouse`:82, `reg_get`:85, `reg_put`:88, `plan`:100, `apply`:126, `undo`:133, `record`:141, `revert`:145, `revert_leftovers`:162, `split_args`:169, `now`:198, `set_playing`:201, `leave`:207, `left`:211, `alive`:216, `play`:226, `session`:244, `run`:259, `patience`:313, `raise`:317, `arguments`:329, `registry_values_keep_what_was_there`:334, `undo_is_kept_until_it_works`:341, `registry_round_trip_in_a_test_key`:352, `a_stub_gets_time_for_its_launcher`:363, `a_plan_only_reads`:368, `vm_profile_and_playing_time`:374
+`with_fso_off`:37, `with_fast_gpu`:47, `active_plan`:52, `plan_name`:64, `plan_is_fast`:72, `set_plan`:76, `mouse`:79, `set_mouse`:85, `reg_get`:88, `reg_put`:91, `plan`:103, `apply`:129, `undo`:136, `record`:144, `write_down`:148, `revert`:154, `leftovers`:171, `session_file`:178, `note`:182, `count`:186, `split_args`:195, `playing`:231, `now`:234, `leaving`:239, `leave`:243, `left`:249, `rest`:253, `end`:257, `way`:275, `alive`:293, `drop`:304, `claim`:309, `play`:321, `session`:336, `folder`:352, `run`:356, `follow`:442, `patience`:464, `raise`:468, `arguments`:480, `registry_values_keep_what_was_there`:485, `undo_is_kept_until_it_works`:492, `registry_round_trip_in_a_test_key`:507, `a_stub_gets_time_for_its_launcher`:518, `a_game_that_was_left_is_not_waited_for`:523, `each_store_opens_its_games`:543, `the_time_of_a_session_that_was_cut`:557, `a_plan_only_reads`:576, `vm_profile_and_playing_time`:582
 
 ## `rust/crates/games/src/layer.rs`
 
-`real`:28, `mode`:33, `env`:43, `off`:54, `on`:68, `mode`:93, `apply`:97, `on_and_off_leave_nothing_behind`:128
+`real`:28, `mode`:33, `env`:43, `off`:54, `on`:68, `mode`:93, `apply`:97, `on_and_off_leave_nothing_behind`:125
 
 ## `rust/crates/games/src/layout.rs`
 
-`metric`:84, `lhm`:89, `vcore`:94, `read`:102, `series`:211, `is_default`:223, `default`:334, `default`:357, `new_id`:364, `cut`:369, `limit`:374, `opt`:377, `color`:381, `check`:407, `check`:430, `set_item`:461, `item`:465, `checked`:470, `code`:507, `from_code`:511, `preset`:528, `c`:598, `part`:602, `put`:611, `show`:625, `label`:649, `name`:655, `small`:659, `value`:662, `head`:709, `line`:721, `graph`:738, `bars`:783, `stats`:795, `block`:810, `frame`:892, `framed`:905, `sheet`:921, `draw`:932, `name`:993, `sample`:998, `every_metric_reads_and_has_a_name`:1024, `layouts_survive_the_trip_and_bad_ones_are_tamed`:1038, `colours`:1055, `every_preset_draws`:1061, `css_is_drawn`:1076
+`metric`:90, `lhm`:95, `vcore`:100, `read`:108, `past`:217, `is_default`:228, `default`:357, `default`:380, `icon_name`:388, `tint`:393, `new_id`:402, `cut`:407, `limit`:412, `opt`:415, `color`:419, `check`:445, `check`:469, `set_item`:507, `item`:511, `checked`:516, `without`:557, `code`:570, `from_code`:574, `ready`:593, `preset`:666, `wide`:742, `push`:745, `push_next`:752, `places`:757, `c`:784, `part`:788, `font`:797, `piece`:809, `icon`:817, `set`:821, `line`:850, `name`:866, `small`:870, `number`:874, `value`:878, `head`:935, `metrics`:945, `big`:987, `graph`:1017, `bars`:1086, `stats`:1099, `dials`:1128, `value_as`:1174, `block`:1180, `held`:1239, `settle`:1250, `ring`:1261, `frame`:1277, `framed`:1290, `body`:1307, `sheet`:1334, `draw`:1351, `name`:1427, `sample`:1432, `every_metric_reads_and_has_a_name`:1459, `layouts_survive_the_trip_and_bad_ones_are_tamed`:1472, `colours`:1489, `every_preset_draws`:1495, `pictures`:1510, `css_is_drawn`:1538
 
 ## `rust/crates/games/src/lib.rs`
 
-`pages`:35
+`pages`:42
 
 ## `rust/crates/games/src/library.rs`
 
-`default`:56, `new_id`:70, `cut`:76, `from_exe`:81, `dir`:84, `profile`:87, `tidy`:91, `load`:128, `save`:141, `get`:147, `upsert`:150, `add_new`:166, `bak`:179, `from_electron`:184, `file`:219, `read`:226, `get`:240, `all`:247, `change`:253, `game`:269, `limits_and_required_fields`:273, `save_recover_and_import`:282, `electron_file_is_understood`:316
+`any`:72, `default`:90, `new_id`:118, `cut`:124, `from_exe`:129, `dir`:132, `root`:136, `profile`:139, `change_exe`:143, `last`:150, `played`:154, `prepare`:158, `tidy`:175, `load`:212, `save`:225, `get`:231, `upsert`:234, `add_new`:250, `merge`:264, `count`:304, `remove`:317, `bak`:326, `from_electron`:331, `file`:367, `lib`:373, `read`:379, `shared`:393, `loaded`:396, `get`:405, `all`:412, `change`:418, `refresh`:432, `game`:450, `limits_and_required_fields`:454, `save_recover_and_import`:463, `found`:496, `none`:500, `games_of_the_stores_enter_once`:504, `a_game_that_was_here_is_the_same_game`:520, `removing`:540, `a_session_counts_once`:553, `one_switch_for_the_options_of_windows`:565, `a_file_of_before_the_stores_still_reads`:577, `electron_file_is_understood`:586
 
 ## `rust/crates/games/src/library_page.rs`
 
-`hours`:49, `session`:54, `start`:79, `show`:82, `change`:131, `events`:136, `picked`:161, `choose`:179, `load_covers`:198, `grid`:228, `found`:321, `edit`:352, `profiles`:424, `grid_and_editor`:468
+`default`:37, `start`:97, `close`:101, `hidden`:108, `open_tab`:121, `badge`:128, `widget`:135, `show`:150, `read`:195, `news`:199, `event`:249, `find`:264, `change`:278, `add`:284, `choose`:297, `enter`:303, `act`:311, `asked`:368, `drops`:381, `all`:389, `hero`:422, `again`:467, `nothing`:475, `tools`:499, `grid`:558, `cell_id`:635, `count`:638, `front`:642, `list`:647, `moved`:672, `short`:682, `dashes`:695, `lit`:704, `round`:729, `button`:736, `cell`:745, `shelf`:797, `coming`:857, `bones`:866, `game`:884, `what_is_shown_and_in_which_order`:888, `arrows_over_the_covers`:912, `the_page_by_mouse_and_keyboard`:918
 
 ## `rust/crates/games/src/optiscaler.rs`
 
-`default`:31, `from`:37, `store`:42, `gpu`:59, `detect`:97, `active`:139, `read_record`:187, `walk`:192, `is_opti`:212, `release_dir`:224, `version`:232, `latest`:236, `download`:240, `update`:254, `fsr4_dll`:274, `analyze`:292, `pick_loader`:352, `ini_patch`:368, `set_ini`:417, `get_ini`:435, `keep`:446, `note`:465, `new_backup`:469, `check_target`:477, `same`:485, `apply`:491, `install`:509, `rollback`:599, `remove`:615, `put_back`:621, `live`:645, `retire`:650, `backups`:659, `usable`:669, `originals`:682, `restore`:701, `snapshot`:769, `delete_backup`:787, `setup`:802, `listing`:820, `install_twice_and_restore_gives_the_original_folder`:827, `failed_install_rolls_back_and_a_changed_backup_is_refused`:886, `a_crafted_record_cannot_reach_outside`:907, `ini_keeps_everything_else`:925, `cards`:937, `vm_real_release_in_and_out`:947
-
-## `rust/crates/games/src/optiscaler_page.rs`
-
-`pick`:48, `choices`:61, `suggested`:84, `open_tab`:97, `show`:100, `jobs`:223, `select`:274, `pick_game`:279, `questions`:309, `games`:339
+`default`:29, `modern`:34, `from`:38, `from`:44, `store`:50, `gpu`:67, `see`:109, `active`:149, `there`:153, `choose`:157, `read_record`:237, `is_loader`:255, `is_opti`:259, `tag_of`:273, `packs`:278, `pack`:283, `latest`:287, `knows`:291, `download`:303, `shelve`:320, `real`:338, `root_of`:350, `loaders`:354, `broken`:368, `placed`:372, `past`:376, `read`:386, `analyze`:416, `pick_loader`:422, `ini_patch`:442, `aka`:491, `offers`:501, `term`:518, `lacks`:526, `values`:544, `set_ini`:555, `get_ini`:573, `keep`:584, `note`:603, `new_backup`:607, `check_target`:615, `same`:623, `apply`:631, `put`:646, `install`:664, `rollback`:758, `remove`:774, `put_back`:780, `live`:804, `spare`:808, `retire`:813, `backups`:822, `usable`:832, `originals`:838, `restore`:858, `loose`:917, `snapshot`:921, `delete_backup`:939, `setup`:956, `listing`:974, `install_twice_and_restore_gives_the_original_folder`:981, `failed_install_rolls_back_and_a_changed_backup_is_refused`:1051, `ini`:1072, `both_generations_of_the_ini_are_understood`:1080, `a_newer_layout_goes_in_with_what_the_person_changed_and_comes_out`:1092, `a_game_with_anti_cheat_is_asked_about_first`:1127, `the_shelf_keeps_one_release_before`:1139, `a_crafted_record_cannot_reach_outside`:1166, `ini_keeps_everything_else`:1184, `cards`:1196, `vm_real_release_in_and_out`:1206
 
 ## `rust/crates/games/src/overlay.rs`
 
-`default`:46, `checked`:59, `from_electron`:92, `load`:103, `save`:106, `current`:110, `simple`:128, `monitors`:154, `each`:158, `monitor`:170, `pick`:180, `windows_of_programs`:191, `each`:195, `front`:219, `shell`:237, `cursor`:241, `exe`:274, `start`:277, `drop`:305, `has_gpu`:312, `args`:316, `private_dir`:320, `drop`:343, `seen`:390, `follow`:394, `watts`:409, `get`:414, `toggle`:417, `hide`:420, `end`:424, `finish`:432, `worker`:439, `show`:442, `run`:465, `look`:531, `close`:581, `attach`:592, `paint`:597, `nvidia`:620, `ram_rate`:635, `smbios_rate`:641, `write`:664, `settings_come_from_electron_and_are_checked`:687, `monitor_choice`:704, `this_pc_can_be_read`:713, `firmware_tables`:719, `log_has_one_file_per_session`:733, `a_session_is_kept_when_it_measured_something`:750, `vm_measures_a_real_window`:766
+`default`:70, `shows`:77, `show_in`:81, `same_keys`:105, `checked`:119, `renew`:159, `from_electron`:202, `load`:214, `own`:218, `current`:222, `dressed`:230, `look`:245, `set_look`:249, `set_corner`:265, `simple`:274, `tool`:298, `locked`:304, `shell`:309, `read`:321, `name`:332, `title`:338, `game`:349, `size`:378, `class`:382, `desktop`:388, `owner`:392, `on`:403, `windows`:407, `each`:408, `over`:432, `moved`:436, `inside`:444, `pick`:452, `programs`:460, `present_mon`:485, `has_gpu`:503, `args`:507, `end_trace`:511, `sweep`:529, `held`:544, `start`:548, `take`:569, `drop`:574, `of`:602, `config`:670, `on`:673, `view`:676, `past`:679, `set`:682, `change`:687, `send`:696, `forget`:704, `edit_past`:708, `listen`:717, `pretend`:723, `watch`:727, `speaks`:734, `read`:743, `need`:752, `start`:761, `guard`:769, `quit`:784, `closed`:800, `t`:874, `config`:877, `able`:881, `phase`:884, `run`:888, `quit`:913, `wait`:921, `hear`:934, `changed`:975, `path`:1006, `program`:1009, `in_front`:1015, `find`:1026, `begin`:1046, `measure`:1055, `end_session`:1062, `finish`:1076, `place`:1083, `probe`:1130, `prepare`:1138, `sample`:1154, `tick`:1217, `tag`:1253, `hide`:1276, `display`:1284, `bind`:1315, `publish`:1340, `refused`:1356, `same`:1360, `sensed`:1367, `follow`:1371, `watts`:1386, `nvidia`:1391, `ram_rate`:1406, `smbios_rate`:1412, `logger`:1435, `write`:1453, `old`:1478, `settings_come_from_electron_and_are_checked`:1482, `there_is_always_a_shortcut`:1498, `settings_of_the_alpha_are_renewed`:1513, `place_and_size_belong_to_the_layout_in_use`:1538, `one_game_has_its_own_switch`:1565, `monitor_choice`:1579, `a_window_over_the_game`:1588, `which_programs_are_games`:1605, `this_pc_can_be_read`:1636, `firmware_tables`:1650, `log_has_one_file_per_session`:1664, `a_session_is_kept_when_it_says_something`:1681, `two_hands_on_the_list_of_sessions`:1700, `a_worker_that_fails_says_so`:1711, `a_trace_that_is_not_there_is_no_error`:1730, `vm_measures_a_real_window`:1735
 
 ## `rust/crates/games/src/overlay_editor.rs`
 
-`show`:35, `blocks`:173, `preview`:233, `css_tab`:267, `tag`:296, `field`:302, `colour`:309, `colour_opt`:321, `number`:326, `metric_box`:333, `value`:348, `block`:376, `theme`:492, `edit_and_use`:525
+`open`:38, `name`:46, `unsaved`:50, `show`:54, `preview`:114, `list`:138, `tabs`:205, `kind_icon`:241, `kind_name`:254, `block_name`:268, `css_tab`:280, `tag`:309, `field`:315, `colour`:322, `colour_opt`:334, `number`:339, `metric_box`:346, `value`:361, `few`:390, `removable`:398, `on_off`:410, `block`:416, `look`:560, `pictures`:609, `edit_and_use`:628
 
 ## `rust/crates/games/src/overlay_page.rs`
 
-`watts`:37, `drop`:83, `start`:89, `open_tab`:98, `show`:105, `shot`:145, `accept`:150, `bind`:161, `main`:170, `look`:263, `power`:348, `units`:429, `calibrate`:492, `percent`:595, `corner`:599, `meter_readings`:631, `tabs_draw_without_touching_the_settings`:639
+`default`:59, `start`:65, `close`:69, `hidden`:73, `open_tab`:76, `badge`:97, `background`:104, `set_background`:109, `show`:112, `state`:152, `title`:169, `places`:175, `digits`:221, `typed`:228, `level`:232, `percent`:252, `offsets`:256, `stage`:279, `monitor`:324, `skies`:331, `card`:351, `main`:380, `trouble`:437, `look`:473, `place`:499, `blocks`:539, `choose`:598, `paste`:646, `when`:674, `hear`:772, `shortcut`:782, `sessions`:842, `add`:934, `create`:945, `part`:979, `missing`:995, `combination`:1014, `chip`:1019, `number`:1030, `long`:1037, `details`:1046, `watts`:1075, `show`:1107, `units`:1196, `calibrate`:1259, `meter_readings`:1369, `shortcuts_by_their_keys`:1376, `page`:1384, `tabs_draw_without_touching_the_settings`:1393, `a_link_does_not_lose_an_edit`:1408, `hearing_a_shortcut_ends`:1437, `every_state_has_its_way_out`:1476, `pictures`:1511
+
+## `rust/crates/games/src/overlay_vm.rs`
+
+`window`:13, `seen`:16, `rect`:19, `front`:24, `soon`:28, `always`:37, `click`:45, `press`:54, `drop`:83, `middle`:98, `play`:103, `drop`:112, `CreateDesktopW`:121, `OpenInputDesktop`:122, `SwitchDesktop`:123, `CloseDesktop`:124, `drop`:137, `clicks`:145, `measuring`:149, `trace`:152, `vm_never_in_the_way`:159, `vm_the_sample_ends`:250, `vm_nobody_waits_for_it`:284, `vm_another_resolution`:310, `drop`:327, `vm_a_killed_darkhub_leaves_nothing`:349, `vm_child`:370
 
 ## `rust/crates/games/src/pacer.rs`
 
-`default`:39, `checked`:44, `line`:52, `target`:58, `parse`:80, `game`:84, `refused`:89, `get`:120, `start`:123, `run`:150, `stop`:208, `set`:218, `send`:225, `stop`:233, `drop`:285, `start`:293, `show`:299, `saved`:362, `keep`:365, `toggle`:372, `ms`:379, `load`:384, `which`:392, `metrics`:416, `display`:437, `vulkan`:455, `limits`:505, `hud`:529, `limiter_lines`:570, `configuration_is_checked`:580, `stops_a_program_that_ignores_the_request`:591, `vm_limits_a_real_window`:600
+`default`:39, `checked`:44, `line`:52, `target`:58, `holding`:66, `parse`:87, `game`:91, `refused`:96, `get`:128, `start`:131, `run`:158, `stop`:222, `set`:233, `send`:240, `writer`:247, `ended`:260, `stop`:269, `start`:306, `close`:309, `open_tab`:314, `badge`:317, `background`:321, `set_background`:326, `show`:333, `state`:391, `saved`:405, `keep`:408, `ms`:412, `load`:417, `which`:424, `vulkan`:450, `wanted`:499, `file`:502, `limit`:507, `modes`:559, `pace`:593, `scope`:642, `limiter_lines`:666, `configuration_is_checked`:676, `a_link_finds_its_game`:688, `the_page_draws`:694, `stops_a_program_that_ignores_the_request`:722, `a_refused_game_is_not_held`:740, `vm_limits_a_real_window`:747
 
 ## `rust/crates/games/src/power.rs`
 
@@ -2692,97 +2740,169 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 `percent`:38, `entry`:42, `parse`:67, `key`:75, `search`:79, `catalog`:99, `list_and_search`:124, `real_list`:139
 
+## `rust/crates/games/src/raster.rs`
+
+`at`:12, `sample`:18, `textures`:46, `free`:50, `load`:55, `paint`:74, `fingerprint`:91, `over`:113, `paint`:125, `triangle`:139, `mix`:202, `frame`:216, `timed`:220, `save`:240, `see_through_colours_are_painted_once`:255, `text_and_icons_are_there_at_any_scale`:275
+
 ## `rust/crates/games/src/saves.rs`
 
-`default`:35, `load`:39, `known_folder`:59, `var`:74, `windows`:122, `index`:129, `hkcu`:145, `list`:151, `name_key`:186, `matches`:205, `resolve`:228, `prefix`:261, `template_prefix`:264, `wild`:267, `expand`:273, `tree`:274, `walk`:289, `collect`:324, `safe_name`:381, `game_dir`:386, `is_id`:390, `versions`:395, `backup`:414, `store`:419, `fill`:438, `system`:496, `targets`:501, `reg_only`:520, `reg_text`:529, `restore`:536, `remove`:588, `row`:604, `same_game`:609, `with_custom`:613, `scan`:624, `after_game`:633, `manifest`:655, `own_folders_join_the_game`:666, `names`:673, `templates`:679, `registry_files_stay_in_their_place`:689, `versions_rotate_and_restore`:697, `real_manifest`:761, `vm_real_folder_registry_and_exit`:776
+`default`:36, `load`:40, `known_folder`:60, `var`:75, `windows`:123, `index`:130, `hkcu`:146, `list`:152, `name_key`:191, `matches`:210, `resolve`:233, `prefix`:266, `template_prefix`:269, `wild`:272, `expand`:278, `tree`:279, `walk`:294, `collect`:336, `safe_name`:396, `game_dir`:401, `is_id`:405, `versions`:410, `backup`:429, `store`:434, `fill`:453, `system`:512, `targets`:517, `reg_only`:536, `reg_text`:545, `writable`:551, `restore`:559, `remove`:613, `row`:637, `same_game`:657, `with_custom`:661, `scan`:673, `of`:680, `after_game`:689, `listed`:704, `one`:708, `manifest`:719, `own_folders_join_the_game`:730, `names`:737, `templates`:743, `registry_files_stay_in_their_place`:753, `versions_rotate_and_restore`:761, `real_manifest`:843, `vm_real_folder_registry_and_exit`:858
 
 ## `rust/crates/games/src/saves_page.rs`
 
-`scan`:47, `finish`:59, `run`:92, `label`:103, `show`:112, `row`:247, `questions`:322, `backup_change_and_restore_on_the_screen`:352
+`start`:81, `hidden`:84, `open_tab`:87, `badge`:90, `background`:93, `set_background`:96, `show`:102, `keep`:137, `news`:143, `did`:224, `arrive`:264, `look`:279, `run`:290, `backup`:301, `everything`:305, `choose`:324, `all`:332, `numbers`:418, `one`:440, `form`:554, `questions`:575, `busy`:591, `can`:595, `size`:599, `state`:607, `places`:616, `before`:630, `auto`:648, `card`:668, `small`:718, `backup_change_and_restore_on_the_screen`:744, `a_change_after_the_last_copy_is_told`:794
 
 ## `rust/crates/games/src/say.rs`
 
 `ok`:11, `warn`:14, `bad`:17, `clear`:20, `show`:23, `settle`:31, `fill`:36
 
+## `rust/crates/games/src/steam.rs`
+
+`parse`:18, `at`:55, `text`:58, `num`:61, `reg`:66, `roots`:72, `as_on_disk`:76, `root`:81, `exe`:84, `libraries`:88, `hours`:118, `merge`:124, `account`:138, `last_account`:144, `played`:150, `running`:161, `picture`:167, `a_nested_file_is_a_tree`:186, `a_cut_or_broken_file_keeps_what_was_read`:195, `hours_are_of_the_account_that_played_last`:242, `pictures_by_their_names_also_one_folder_deeper`:252
+
 ## `rust/crates/games/src/testing.rs`
 
-`harness`:7, `test_game`:26
+`harness`:7, `test_game`:28
 
-## `rust/crates/hardware/examples/shot_hardware.rs`
+## `rust/crates/games/src/upscale.rs`
 
-`main`:1
+`name`:28, `nvidia`:31, `kind`:36, `name_of`:46, `first`:62, `find`:69, `version`:87, `part`:97, `parts`:103, `own`:108, `admin_dir`:113, `key`:150, `part`:154, `any`:158, `fixed`:162, `game`:166, `legible`:174, `places`:180, `look`:211, `nvidia`:265, `behind`:268, `due`:274, `gpu`:317, `find`:320, `named`:324, `opti`:329, `newer`:334, `compared`:341, `held`:345, `steps`:348, `todo`:352, `state`:356, `put`:367, `merge`:374, `cell`:385, `now`:389, `load`:393, `change`:401, `tell`:413, `card`:431, `reading`:442, `scan`:446, `drop`:452, `again`:474, `about`:480, `point`:484, `learn`:497, `hold`:501, `on_launch`:509, `autopilot_now`:515, `check`:520, `check_now`:553, `watch`:565, `open`:584, `offer`:593, `name`:637, `supply`:651, `run`:702, `put`:776, `install`:780, `take_out`:794, `gone`:804, `in_library`:808, `alone`:820, `program`:835, `write`:839, `seen`:843, `known`:846, `part`:849, `package`:853, `tree`:860, `a_game_is_read_wherever_its_files_are`:865, `versions_of_fsr_come_from_the_names_before_4`:898, `what_to_do_with_each_game`:908, `each_card_gets_its_own_advice`:939, `asks_once_a_day`:963, `a_slow_reading_does_not_bring_back_what_changed`:972, `a_batch_does_what_it_can_and_says_the_rest`:988, `a_download_that_fails_leaves_out_only_the_games_that_need_it`:1060, `real_games`:1083
+
+## `rust/crates/games/src/upscale_page.rs`
+
+`changes`:63, `word`:122, `short`:143, `lines`:158, `brand`:177, `advice`:188, `card_name`:202, `ago`:207, `games_word`:218, `log`:222, `told`:227, `rank`:230, `label`:242, `pick`:248, `upscalers`:259, `advanced`:263, `pill`:287, `versions`:295, `inside`:305, `progress`:308, `start`:320, `hidden`:323, `open_tab`:330, `badge`:334, `show`:338, `idle`:379, `reading`:382, `arrived`:387, `ended`:472, `look_after`:477, `refresh`:492, `find_wanted`:504, `open_sheet`:519, `add`:522, `begin`:546, `job`:552, `batch`:571, `one`:576, `wish`:587, `act`:598, `question`:659, `dock`:677, `list`:724, `header`:809, `choose`:870, `card`:878, `foot`:961, `newest`:1008, `leave`:1059, `game`:1071, `beside`:1152, `hero`:1177, `another`:1240, `wait`:1323, `way_back`:1328, `autopilot`:1387, `best_of`:1448, `input_names`:1456, `number`:1461, `steps`:1469, `has`:1479, `upscaler_tile`:1502, `plain_question`:1527, `summary`:1539, `game`:1566, `store`:1573, `until`:1577, `version`:1587, `the_games_are_there_at_once_with_what_each_one_has`:1592, `the_search_finds_games_without_an_upscaler_too`:1614, `nothing_is_up_to_date_before_the_first_answer`:1631, `a_game_that_is_open_is_said_before_the_click`:1645, `a_game_that_is_still_read_says_nothing_about_itself`:1661, `a_game_opens_and_goes_back_to_its_own_files`:1672, `a_copy_is_made_by_hand_and_deleted_after_a_yes`:1702, `anti_cheat_asks_first_and_what_is_not_there_is_said`:1728, `without_games_the_page_says_where_they_come_from`:1750, `the_words`:1760
 
 ## `rust/crates/hardware/src/disk.rs`
 
-`job`:14, `busy_with`:17, `progress`:20, `take`:27, `drop`:43, `engine`:49, `stream`:55, `cancel`:72, `drop`:86, `disk_number`:92, `identity`:97, `id_arg`:101, `valid_target`:106, `backup_dir`:112, `backup_path`:120, `gpt_mode`:132, `run`:152, `preview`:162, `apply`:167, `write_flags`:183, `exclusive`:197, `args`:216, `check`:242, `run`:252, `smart`:272, `temp`:295, `targets_and_confirmation`:302, `copies_images_and_repairs_with_backup`:327, `one_long_job_at_a_time`:364, `the_windows_disk_is_refused_by_the_engine`:378, `health_of_this_pc`:388, `id`:394, `go`:397, `vm_edit_sector`:404, `vm_unplugged`:431, `vm_rescue`:459
+`job`:21, `now`:24, `busy`:27, `take`:34, `drop`:50, `engine`:56, `stream`:62, `cancel`:79, `drop`:93, `disk_number`:99, `identity`:104, `id_arg`:108, `valid_target`:113, `backup_dir`:119, `backup_path`:127, `gpt_mode`:139, `run`:159, `preview`:169, `apply`:174, `write_flags`:190, `exclusive`:204, `args`:223, `check`:249, `run`:259, `temp`:282, `targets_and_confirmation`:289, `copies_images_and_repairs_with_backup`:314, `one_long_job_at_a_time`:345, `the_windows_disk_is_refused_by_the_engine`:355, `health_of_this_pc`:366, `id`:384, `go`:387, `vm_edit_sector`:394, `vm_unplugged`:421, `vm_rescue`:449
+
+## `rust/crates/hardware/src/disk_map.rs`
+
+`from`:18, `pieces`:28, `of_engine`:41, `role_name`:55, `title`:69, `kind`:80, `widths`:95, `map`:116, `legend`:178, `thousands`:194, `speed`:202, `line`:206, `word`:210, `heat`:219, `advice`:231, `health_ring`:243, `drive_card`:264, `activity`:357, `moving`:368, `ghost`:386, `even`:391, `cells`:397, `number`:403, `arrow`:408, `part`:420, `holes_between_partitions`:425, `every_piece_can_be_clicked_and_all_fit`:436, `names_of_the_pieces`:452, `the_map_of_an_image_comes_from_the_engine`:466, `no_card_alone_on_a_line`:478, `sizes_as_on_the_box`:484, `a_drive_in_words`:490
 
 ## `rust/crates/hardware/src/disk_page.rs`
 
-`default`:84, `s`:122, `n`:125, `yes`:128, `arr`:131, `size`:134, `whole`:137, `error_text`:142, `drive_name`:168, `say`:182, `part_name`:189, `drive_target`:192, `map_bar`:203, `fs_color`:230, `progress`:243, `blocks`:262, `open_tab`:282, `show`:294, `system_disk`:371, `id`:376, `args`:380, `name_of`:383, `readable`:387, `reload`:391, `choose`:398, `inspect`:413, `collect`:425, `health`:498, `plan`:604, `guard`:613, `guard_answer`:681, `boot`:690, `show_review`:735, `read`:815, `editor`:820, `carve`:932, `clone_tab`:1011, `smart_facts`:1214, `hex_bytes`:1238, `changed_rows`:1244, `write_diff`:1251, `write_from_screen`:1276, `repairs_an_image_from_the_screen`:1299, `edits_a_sector_from_the_screen`:1337, `hexadecimal`:1415, `diff_shows_what_changes_and_its_neighbours`:1421
+`about`:39, `copies`:54, `text`:67, `short`:74, `no_write`:84, `no_erase`:93, `current`:153, `default`:170, `s`:226, `n`:229, `yes`:232, `arr`:235, `size`:238, `whole`:241, `count`:245, `error_text`:250, `drive_target`:277, `plain`:281, `marks`:291, `file_name`:294, `image_filter`:297, `slot`:301, `left`:307, `took`:315, `worst`:325, `start`:330, `badge`:347, `open_tab`:353, `show`:372, `cards`:392, `target_of`:408, `name_of`:412, `no_write`:415, `id`:420, `args`:424, `readable`:428, `reload`:432, `choose`:438, `inspect`:449, `open_image`:460, `collect`:467, `listed`:543, `end`:571, `home`:578, `pieces`:656, `choose_piece`:663, `map_card`:683, `piece_line`:701, `table_line`:746, `tools`:779, `enter`:822, `tool`:831, `banner`:902, `health`:989, `place`:1111, `surface`:1131, `plan`:1176, `repair`:1185, `guard_answer`:1277, `boot`:1287, `show_review`:1328, `read`:1413, `sectors`:1418, `carve`:1536, `types`:1628, `collect_copy`:1665, `copy`:1694, `surface_text`:1892, `carve_text`:1911, `copy_text`:1928, `sector_words`:1957, `sector_facts`:1969, `counter`:1988, `family`:2017, `line`:2029, `group`:2034, `tool`:2046, `slab`:2086, `chooser`:2106, `strip`:2138, `closing`:2151, `ask_number`:2161, `blocks`:2169, `ascii`:2192, `hex_table`:2196, `hex_bytes`:2233, `changed_rows`:2239, `write_diff`:2247, `at`:2290, `there`:2298, `the_first_view_shows_the_disks_and_what_can_be_done`:2303, `a_pc_whose_disks_all_start_windows_gets_one_calm_line`:2325, `another_page_opens_a_disk`:2338, `what_may_be_written_to`:2364, `a_copy_cannot_choose_a_disk_that_starts_a_system`:2376, `a_check_of_another_choice_is_thrown_away`:2415, `a_running_job_is_always_in_sight`:2426, `results_in_a_sentence`:2440, `write_from_screen`:2458, `repairs_an_image_from_the_screen`:2466, `edits_a_sector_from_the_screen`:2504, `hexadecimal`:2558, `diff_shows_what_changes_and_its_neighbours`:2564
+
+## `rust/crates/hardware/src/driver/areas.rs`
+
+`name`:14, `icon`:29, `key`:45, `picture`:51, `kind`:75, `by_ids`:105, `areas`:158, `d`:195, `each_device_has_its_place`:199, `each_device_has_its_picture`:211, `one_line_per_thing`:221, `what_asks_comes_first`:240
+
+## `rust/crates/hardware/src/driver/backup.rs`
+
+`read`:32, `size`:51, `packs`:60, `check`:72, `copy_out`:80, `inside`:117, `restore`:131, `own_copy`:152, `place`:172, `folder`:175, `kept`:179, `versions_in`:182, `forget`:191, `tidy`:196, `spare`:200, `go_back`:208, `temp`:223, `reads_a_folder_of_copies`:230, `copies_each_one_to_its_folder`:249, `the_way_back_stays`:274, `this_pc`:291, `vm_backup_and_restore`:305
 
 ## `rust/crates/hardware/src/driver/camera.rs`
 
-`failed_usb`:45, `capture_services`:49, `consent`:53, `obstacles`:59, `cameras`:97, `fixable`:103, `needs_driver`:106, `read`:111, `undo`:130, `ours`:133, `repair`:146, `puts_back_only_its_own`:176, `what_the_repair_can_do`:182, `this_pc`:188, `vm_camera`:200
+`failed_usb`:46, `capture_services`:50, `consent`:54, `obstacles`:60, `cameras`:99, `standard`:106, `issue`:109, `fixable`:115, `needs_driver`:118, `read`:123, `undo`:142, `ours`:146, `repair`:159, `puts_back_only_its_own`:199, `what_the_repair_can_do`:205, `this_pc`:213, `vm_camera`:222
 
 ## `rust/crates/hardware/src/driver/catalog.rs`
 
-`text`:13, `date`:20, `rows`:34, `details`:59, `cabs`:75, `floor`:94, `wanted`:116, `ranked`:119, `queries`:128, `retry`:142, `get`:154, `page`:170, `find`:182, `for_devices`:218, `for_update`:253, `files`:265, `row`:282, `search`:285, `page`:295, `ids`:298, `reads_pages`:302, `only_microsoft_files_with_a_hash`:311, `windows_versions`:321, `order_and_queries`:340, `finds_what_fits`:354, `live`:372
+`text`:15, `date`:22, `rows`:36, `details`:61, `cabs`:77, `floor`:96, `wanted`:118, `ranked`:121, `queries`:130, `retry`:144, `get`:160, `page`:177, `find`:189, `for_devices`:226, `for_update`:263, `files`:275, `row`:292, `search`:295, `page`:305, `ids`:308, `reads_pages`:312, `only_microsoft_files_with_a_hash`:321, `windows_versions`:331, `order_and_queries`:350, `finds_what_fits`:364, `a_request_is_left_behind_when_the_person_stops`:385, `live`:404
 
 ## `rust/crates/hardware/src/driver/darkos.rs`
 
-`version`:13, `trusted`:19, `cli`:38, `revert_camera`:46, `revert`:51, `answer`:62, `answers`:76, `the_module_knows_the_items`:88, `vm_darkos_items`:103
+`version`:13, `trusted`:19, `cli`:38, `revert_camera`:46, `revert`:51, `answer`:61, `answers`:75, `the_module_knows_the_items`:87, `vm_darkos_items`:102
+
+## `rust/crates/hardware/src/driver/install.rs`
+
+`last_point`:34, `add_cabs`:88, `versions`:100, `verdict`:106, `served`:118, `free`:123, `room`:133, `say`:138, `status`:142, `get_cabs`:146, `get_maker`:165, `install_cabs`:190, `from_catalog`:216, `update_run`:238, `windows_update`:261, `update_script`:288, `progress`:319, `walk`:337, `inf_text`:349, `chosen`:357, `unpack`:362, `install_cab`:374, `add_driver`:390, `fetch`:402, `amd_download`:411, `restore_point`:431, `install`:457, `go`:476, `entries`:595, `installer_codes`:612, `a_package_that_did_not_serve`:626, `shared_packages`:633, `progress_lines`:640, `picks_our_infs`:647, `what_the_journal_says`:661, `room_for_the_package`:673, `scripts_parse`:683, `live_package`:692, `found`:711, `vm_drivers`:724, `vm_intel_package`:745, `vm_restore_point`:764
 
 ## `rust/crates/hardware/src/driver/mod.rs`
 
-`last_point`:43, `reg`:56, `devices`:61, `reboot_pending`:85, `blockers`:90, `left_on`:138, `unlock`:143, `lock`:151, `ours`:160, `search_updates`:177, `maker`:186, `find`:218, `add_intel`:273, `add_cabs`:326, `versions`:338, `verdict`:344, `served`:353, `never`:357, `system32`:361, `say`:366, `status`:370, `get_cabs`:374, `install_cabs`:392, `from_catalog`:418, `update_run`:439, `windows_update`:462, `update_script`:489, `progress`:520, `walk`:536, `inf_text`:545, `chosen`:553, `unpack`:558, `install_cab`:570, `amd_download`:597, `restore_point`:617, `install`:638, `this_pc`:785, `puts_back_only_its_own`:791, `one_old_card_does_not_stop_the_other`:796, `installer_codes`:808, `a_package_that_did_not_serve`:817, `shared_packages`:825, `progress_lines`:832, `picks_our_infs`:838, `scripts_parse`:853, `live_package`:862, `live_makers`:880, `vm_drivers`:889, `vm_intel_package`:909, `vm_update_left_on`:929, `vm_restore_point`:947
+`alone`:63, `aside`:72, `reg`:88, `never`:91, `windows_dir`:95, `system32`:98, `devices`:103, `reboot_pending`:130, `blockers`:135, `left_on`:151, `unlock`:155, `lock`:162, `ours`:170, `this_pc`:181, `puts_back_only_its_own`:191, `vm_update_left_on`:198
 
 ## `rust/crates/hardware/src/driver/page.rs`
 
-`dim`:47, `final_status`:50, `status_text`:53, `source`:66, `why`:75, `problem`:84, `search`:100, `look`:109, `run`:115, `item`:140, `missing`:200, `result`:344, `cards`:410, `camera`:457, `start`:536, `show`:545, `plan_on_screen`:601
+`count`:151, `drivers`:154, `date`:158, `when`:166, `status`:175, `why`:199, `reason`:219, `source`:230, `versions`:238, `brings`:246, `line`:250, `head`:255, `search`:260, `stop`:275, `pause`:280, `busy`:286, `install`:290, `change`:327, `act`:336, `choose`:368, `look_again`:373, `changed`:377, `go_on`:385, `hear`:390, `status`:457, `said`:481, `start`:547, `badge`:554, `hidden`:557, `open_tab`:560, `show`:574, `wishes`:626
+
+## `rust/crates/hardware/src/driver/page/cam.rs`
+
+`again`:16, `points`:29, `point`:39, `names`:51, `problem`:55, `camera`:72, `check`:158
+
+## `rust/crates/hardware/src/driver/page/pc.rs`
+
+`pc`:23, `words`:50, `compared`:65, `nothing`:70, `first`:89, `shape`:164, `menu`:205, `choices_of`:209, `part`:251, `links`:307, `offer`:332, `device_row`:336, `details`:368, `entry`:425, `card_line`:430, `maker_of`:436, `restartable`:440
+
+## `rust/crates/hardware/src/driver/page/saved.rs`
+
+`hear`:33, `window`:47, `saved`:54, `copying`:126, `kept`:144, `journal`:169, `started`:203, `how_it_went`:207, `line_of`:220
+
+## `rust/crates/hardware/src/driver/page/tests.rs`
+
+`dev`:7, `pc`:11, `two`:25, `page`:33, `has`:36, `all`:40, `my_pc_on_screen`:47, `updates_on_screen`:68, `the_sources_in_a_small_window`:114, `a_search_that_was_stopped`:128, `a_change_does_not_wait_for_the_search`:151, `an_installation_on_screen`:163, `camera_and_backup_on_screen`:202, `who_made_it`:219, `a_thread_that_dies_is_said`:229, `how_an_installation_ended`:245, `how_a_change_is_remembered`:262, `words`:271
+
+## `rust/crates/hardware/src/driver/page/updates.rs`
+
+`heard`:30, `updates`:36, `picked`:124, `answers`:130, `sources`:152, `silence`:181, `windows_update`:191, `none`:221, `offer_row`:246, `offer_menu`:291, `missing_row`:306, `nobody`:321, `intel`:335, `progress`:366, `plate_row`:463, `face`:474, `step`:482, `verdict`:512
+
+## `rust/crates/hardware/src/driver/page/window.rs`
+
+`versions`:28, `frame`:34, `last`:51, `end`:57, `detail`:61, `note`:64, `way`:72, `windows`:88, `counted`:164, `install_window`:169, `versions_window`:238, `part_of`:286, `packs_window`:290, `diagnosis_window`:332
+
+## `rust/crates/hardware/src/driver/picture.rs`
+
+`card`:8, `eye`:44
 
 ## `rust/crates/hardware/src/driver/plan.rs`
 
-`cap`:13, `name`:20, `from_pci`:27, `pages`:36, `signed_by`:44, `signed_by_microsoft`:53, `board_partner`:58, `reason`:78, `needs`:126, `number`:130, `has`:133, `is_guid`:149, `updates`:152, `trusted`:178, `https_host`:188, `path_ends`:192, `nvidia_url`:197, `encode`:204, `nvidia_answer`:208, `nvidia_version`:218, `newer`:229, `amd_page`:238, `intel_page`:243, `intel_package`:263, `silent`:267, `plan`:312, `uncovered`:347, `hint`:352, `card`:378, `basic`:381, `nic`:384, `codes`:388, `devices`:393, `wu`:404, `update_list`:408, `package`:414, `choices`:418, `catalogue_only_fills_gaps`:440, `who_is_trusted`:449, `makers`:461, `intel_file`:477, `hints`:489
+`cap`:14, `name`:21, `from_pci`:28, `pages`:37, `cleaner`:45, `signed_by`:49, `signed_by_microsoft`:58, `board_partner`:63, `reason`:83, `own`:143, `virtual_one`:147, `in_catalog`:152, `dedicated`:156, `shown`:160, `needs`:163, `number`:167, `has`:170, `real_names`:177, `is_guid`:207, `updates`:210, `trusted`:246, `https_host`:256, `path_ends`:260, `nvidia_url`:265, `encode`:272, `nvidia_answer`:276, `nvidia_version`:287, `newer`:298, `amd_page`:307, `intel_page`:312, `intel_package`:332, `silent`:349, `part`:387, `wanted`:421, `package_item`:427, `plan`:439, `uncovered`:489, `hint`:495, `card`:521, `basic`:524, `nic`:527, `codes`:531, `devices`:536, `wu`:547, `update_list`:551, `package`:561, `choices`:565, `working_devices`:590, `catalogue_only_fills_gaps`:604, `who_is_trusted`:613, `makers`:625, `intel_file`:645, `hints`:659
+
+## `rust/crates/hardware/src/driver/repair.rs`
+
+`usual`:10, `ours`:13, `undoable`:18, `put_back`:21, `aside`:33, `settle`:58, `from_zero`:69, `folders_go_aside_and_come_back`:95, `puts_back_only_its_own`:113, `vm_update_from_zero`:119
+
+## `rust/crates/hardware/src/driver/search.rs`
+
+`read`:35, `session`:81, `online`:85, `search_updates`:89, `ask_update`:99, `maker`:121, `length`:147, `run`:153, `again`:218, `before`:225, `take`:229, `end`:251, `incomplete`:257, `was_cut`:260, `ready`:264, `answered`:267, `sort`:270, `changed`:281, `asks`:293, `missing`:296, `card`:299, `package`:302, `intel`:307, `add_intel`:311, `badge`:334, `set`:342, `notes`:352, `background`:375, `dev`:409, `up`:412, `answers`:416, `orders`:427, `a_row_never_changes_after_it_was_shown`:434, `nothing_is_final_before_its_turn`:457, `what_was_installed_leaves_the_list`:480, `one_old_card_does_not_stop_the_other`:498, `what_the_home_page_says`:510, `live_search`:527
+
+## `rust/crates/hardware/src/driver/store.rs`
+
+`load`:21, `save`:24, `default`:37, `load`:42, `save`:45, `key`:49, `ignores`:52, `journal`:69, `write`:72, `joined`:77, `e`:88, `the_journal_keeps_the_newest`:92, `an_ignored_version_is_only_that_one`:102
+
+## `rust/crates/hardware/src/driver/versions.rs`
+
+`file`:21, `microsoft`:24, `shown`:28, `drop`:39, `text`:43, `of`:47, `all`:59, `can_choose`:86, `others`:96, `sorted`:99, `change`:112, `put`:122, `f`:133, `only_what_makes_sense`:137, `this_pc`:151, `vm_change_and_back`:165
 
 ## `rust/crates/hardware/src/engine_text.rs`
 
-`engine_text`:57, `fill`:64, `english_keeps_the_values`:81
+`engine_text`:64, `fill`:77, `english_keeps_the_values`:94
 
 ## `rust/crates/hardware/src/facts.rs`
 
-`live`:87, `read`:92, `drivers`:113, `driver_path`:138, `smbios`:153, `clean`:163, `parse`:171, `cards`:235, `screens`:246, `adapters`:294, `kernel_drivers`:348, `structure`:361, `firmware_table`:376, `this_pc`:396
+`live`:89, `read`:94, `drivers`:115, `driver_path`:142, `smbios`:157, `clean`:167, `parse`:175, `cards`:239, `screens`:250, `adapters`:298, `kernel_drivers`:356, `structure`:369, `firmware_table`:384, `this_pc`:404
 
 ## `rust/crates/hardware/src/installer.rs`
 
-`create`:17, `drop`:36, `random`:41, `sweep`:47, `signers`:59, `signer`:65, `pawnio_service`:69, `install_pawnio`:74, `private_folder_and_sweep`:103, `signatures`:121
+`create`:17, `drop`:36, `random`:41, `sweep`:47, `signers`:59, `signatures`:67, `signer`:73, `pawnio_service`:77, `install_pawnio`:82, `private_folder_and_sweep`:108, `who_signed`:126
 
 ## `rust/crates/hardware/src/lib.rs`
 
-`pages`:25, `name`:36
+`pages`:27, `name`:38
 
 ## `rust/crates/hardware/src/monitor.rs`
 
-`opt`:59, `format_metric`:63, `chart`:73, `scale`:117, `metric_card`:125, `grid`:146, `procs`:159, `start`:207, `open_tab`:211, `show`:228, `hidden`:354, `no_cpu_temp`:360, `kernel_level`:379, `end_error`:384, `protected`:397, `end_process`:403, `questions`:439, `advanced`:466, `stress`:503, `watching`:555, `sensors`:618, `temps`:691, `reading`:735, `date`:757, `network`:766, `ram`:783, `system`:816, `report`:849, `cpu`:869, `gpu`:904, `storage`:962, `latency`:1013, `kernel_drivers`:1053, `ends_only_the_chosen_program`:1092, `one_busy_core_counts`:1107, `units_and_dates`:1111
+`about`:36, `opt`:95, `ghz`:98, `rate`:101, `say`:104, `least`:113, `look`:124, `of`:142, `board`:153, `under_title`:165, `note`:169, `headline`:176, `title`:185, `draw`:191, `heat`:218, `show`:225, `traffic`:247, `columns`:270, `room`:298, `heat_line`:305, `limits`:330, `blind`:342, `text`:358, `start`:370, `background`:373, `set_background`:376, `open_tab`:380, `show`:398, `hidden`:444, `collect`:450, `part`:480, `overview`:504, `cpu_temp`:555, `temps`:606, `advanced`:687, `cpu`:713, `stress`:777, `gpu`:837, `ram`:960, `storage`:1005, `network`:1047, `procs`:1099, `history`:1183, `alerts`:1243, `recording`:1295, `latency`:1331, `kernel_drivers`:1379, `sensors`:1415, `questions`:1517, `hottest`:1545, `kernel_level`:1570, `verdict`:1573, `end_error`:1578, `protected`:1590, `end_process`:1596, `reading`:1632, `date`:1654, `kind`:1664, `system`:1678, `report`:1704, `on`:1730, `every_part_of_a_complete_pc`:1736, `a_part_is_not_said_twice`:1761, `what_cannot_be_read_says_why`:1771, `the_list_of_programs_holds_still_under_the_pointer`:1791, `ends_only_the_chosen_program`:1807, `a_volume_without_room`:1822, `one_busy_core_counts`:1827, `units_and_dates`:1831
 
 ## `rust/crates/hardware/src/partition.rs`
 
-`name`:29, `max_label`:36, `max_size`:43, `id`:61, `view_only`:134, `part`:160, `valid`:166, `disk_blockers`:223, `in_use`:243, `evaluate`:248, `free_gaps`:346, `align`:366, `predict`:372, `verify`:402, `role`:433, `bitlocker_state`:458, `list`:467, `num`:474, `text`:477, `letter`:484, `shape`:491, `settle_bitlocker`:559, `fingerprint`:570, `list`:632, `system_disks`:633, `inspect`:634, `first_sector`:636, `locks`:637, `limits`:638, `busy`:639, `backup`:640, `run`:642, `read`:665, `app_letters`:686, `plan`:691, `apply`:699, `payload`:747, `limits_of`:771, `list`:778, `system_disks`:782, `inspect`:787, `first_sector`:796, `locks`:800, `limits`:804, `busy`:807, `backup`:810, `run`:816, `part`:850, `disk`:853, `dd`:861, `ctx`:866, `cc`:869, `req`:874, `del`:877, `resize`:880, `format`:883, `change`:886, `blocked`:890, `allowed`:895, `requests_are_validated`:900, `whole_disk_rules`:913, `partition_rules`:947, `bitlocker_blocks_what_it_must`:969, `create_and_resize_limits`:989, `only_a_blank_disk_is_initialised`:1025, `predicts_and_verifies`:1037, `reads_the_listing`:1054, `gaps_drop_alignment_leftovers`:1087, `list`:1110, `system_disks`:1113, `inspect`:1116, `first_sector`:1119, `locks`:1122, `limits`:1125, `busy`:1128, `backup`:1131, `run`:1134, `gone`:1142, `runs_only_what_was_previewed_and_confirmed`:1147, `success_is_checked_on_the_disk`:1176, `this_pc`:1186, `ask`:1199, `go`:1202, `done`:1212, `refused`:1217, `new_part`:1221, `blank`:1225, `vm_partition_life`:1233, `vm_partition_life_then_delete`:1272, `l_part`:1281, `vm_partition_usb_mbr`:1287, `logical_is_what_lies_inside_the_extended`:1313, `vm_partition_windows_disk_is_refused`:1327
+`name`:30, `max_label`:37, `max_size`:44, `view_only`:107, `part`:133, `valid`:139, `disk_blockers`:196, `in_use`:216, `evaluate`:221, `free_gaps`:319, `align`:339, `predict`:345, `verify`:375, `bitlocker_state`:407, `list`:416, `num`:423, `text`:426, `letter`:433, `shape`:440, `settle_bitlocker`:508, `fingerprint`:519, `list`:581, `system_disks`:582, `inspect`:583, `first_sector`:585, `locks`:586, `limits`:587, `busy`:588, `backup`:589, `run`:591, `read`:614, `app_letters`:635, `plan`:641, `apply`:652, `payload`:700, `limits_of`:724, `list`:731, `system_disks`:735, `inspect`:740, `first_sector`:749, `locks`:753, `limits`:757, `busy`:760, `backup`:763, `run`:769, `part`:802, `disk`:805, `dd`:813, `ctx`:818, `cc`:821, `req`:826, `del`:829, `resize`:832, `format`:835, `change`:838, `blocked`:842, `allowed`:847, `requests_are_validated`:852, `whole_disk_rules`:865, `partition_rules`:899, `bitlocker_blocks_what_it_must`:921, `create_and_resize_limits`:941, `only_a_blank_disk_is_initialised`:977, `predicts_and_verifies`:989, `reads_the_listing`:1006, `gaps_drop_alignment_leftovers`:1037, `list`:1060, `system_disks`:1063, `inspect`:1066, `first_sector`:1069, `locks`:1072, `limits`:1075, `busy`:1078, `backup`:1081, `run`:1084, `gone`:1092, `runs_only_what_was_previewed_and_confirmed`:1097, `success_is_checked_on_the_disk`:1130, `this_pc`:1140, `ask`:1153, `plan_now`:1156, `go`:1160, `done`:1170, `refused`:1175, `new_part`:1179, `blank`:1183, `vm_partition_life`:1191, `vm_partition_life_then_delete`:1230, `l_part`:1239, `vm_partition_usb_mbr`:1245, `logical_is_what_lies_inside_the_extended`:1271, `vm_partition_windows_disk_is_refused`:1285
 
 ## `rust/crates/hardware/src/partition_page.rs`
 
-`segments`:60, `role_name`:73, `coded`:76, `detail`:81, `forget`:104, `start_plan`:108, `show`:114, `actions`:237, `size_field`:339, `fs_fields`:345, `letter_field`:359, `show_review`:374, `details_in_words`:454
+`pieces`:60, `coded`:68, `detail`:76, `error_words`:97, `forget`:104, `asking`:109, `look`:113, `show`:122, `choose`:203, `chosen`:213, `init`:267, `form`:279, `size_field`:355, `fs_field`:364, `label_field`:378, `letter_field`:384, `show_review`:399, `fixed`:511, `part`:522, `disk`:525, `screen`:528, `choosing_shows_what_can_be_done`:546, `a_disk_with_an_efi_partition_offers_nothing`:563, `the_map_is_in_the_order_of_the_disk`:576, `details_in_words`:582
 
 ## `rust/crates/hardware/src/pnp.rs`
 
-`strings`:12, `ids`:17, `node`:33, `raw`:40, `list`:52, `text`:55, `num`:58, `time`:62, `problem`:67, `parent`:72, `enable`:81, `disable`:86, `stays_off`:102, `eject`:106
+`strings`:12, `ids`:17, `present`:21, `present_on`:25, `known`:28, `node`:43, `raw`:50, `list`:65, `text`:68, `num`:71, `guid`:75, `time`:79, `problem`:84, `parent`:89, `enable`:98, `disable`:103, `stays_off`:119, `eject`:123
 
 ## `rust/crates/hardware/src/startup.rs`
 
-`decode`:47, `encode`:56, `hive`:65, `approved`:69, `part_of_windows`:73, `care`:85, `essential`:99, `program`:106, `file_name`:115, `expand`:120, `on_disk`:133, `host`:145, `description`:151, `resource`:177, `shortcut`:188, `drop`:210, `list`:217, `package_text`:251, `store`:259, `services`:278, `tasks`:295, `one`:297, `walk`:326, `scheduler`:345, `history`:371, `from_electron`:379, `can_change`:400, `id`:407, `set`:421, `undo`:458, `switch_task`:462, `admin`:499, `impact`:506, `boots`:520, `parse_boots`:534, `write_approved`:556, `same_bytes_as_task_manager`:565, `writes_and_reads_back`:574, `item`:584, `what_needs_care`:588, `programs_in_commands`:601, `boot_log`:607, `old_history`:627, `names_and_paths`:632, `refuses_what_is_not_listed`:643, `lists_this_pc`:647, `vm_startup`:667
+`decode`:49, `encode`:58, `hive`:67, `approved`:71, `part_of_windows`:75, `care`:89, `essential`:105, `program`:112, `file_name`:121, `expand`:126, `on_disk`:139, `host`:151, `about`:157, `resource`:185, `shortcut`:196, `drop`:218, `list`:225, `run`:255, `folders`:268, `package_text`:287, `store`:295, `services`:314, `tasks`:332, `one`:334, `walk`:363, `scheduler`:382, `history`:408, `from_electron`:416, `can_change`:437, `file`:441, `id`:446, `set`:460, `switch_task`:495, `of`:532, `impact`:539, `boots`:553, `parse_boots`:567, `write_approved`:589, `boots_of`:598, `same_bytes_as_task_manager`:602, `writes_and_reads_back`:611, `item`:621, `what_needs_care`:625, `programs_in_commands`:639, `boot_log`:645, `old_history`:665, `names_and_paths`:670, `refuses_what_is_not_listed`:682, `lists_this_pc`:686, `vm_startup`:710
 
 ## `rust/crates/hardware/src/startup_page.rs`
 
-`seconds`:26, `day`:29, `open_tab`:43, `show`:52, `asks_before_turning_off_security`:272
+`seconds`:50, `day`:53, `when`:56, `icon`:59, `many`:68, `weight`:72, `look`:77, `arrived`:88, `on`:132, `all`:139, `hero`:144, `tools`:189, `list`:208, `history`:295, `bars`:335, `details`:374, `open_tab`:412, `show`:421, `page`:487, `app`:490, `asks_before_turning_off_what_protects`:495, `a_click_opens_the_details`:516, `what_was_asked_is_shown_before_it_is_done`:530
 
 ## `rust/crates/hardware/src/stress.rs`
 
@@ -2790,7 +2910,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/hardware/src/testkit.rs`
 
-`screen`:5, `wait`:20
+`screen`:9, `screen_with`:13, `wait`:28, `alone`:40, `still`:45, `pc`:54
 
 ## `rust/crates/hardware/src/undo.rs`
 
@@ -2798,31 +2918,39 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/hardware/src/usb.rs`
 
-`starts`:44, `location`:49, `is_hub`:55, `generic`:61, `ports`:66, `device`:138, `read`:152, `drives`:172, `eject`:229, `dword`:252, `put_dword`:255, `read`:266, `on`:280, `half_blocked`:288, `put_back`:307, `write`:317, `to`:362, `changes`:366, `note`:370, `forget`:377, `from`:394, `set_rule`:399, `change_rule`:410, `set_device`:428, `is_off`:449, `off_for_good`:452, `undo`:461, `keep_file`:480, `revert_script`:487, `arm`:495, `keep_off`:516, `came_back`:522, `dev`:532, `sample`:535, `groups_by_port`:549, `locations`:564, `rules_go_back`:569, `old_notes_still_open`:587, `dword_in_a_test_key`:594, `script_survives_odd_names`:606, `this_pc`:611, `ask`:621, `vm_usb_safety_net`:628, `vm_usb`:658
+`starts`:58, `location`:63, `is_hub`:69, `generic`:75, `ports`:80, `hubs`:129, `device`:177, `read`:191, `drives`:216, `eject`:273, `dword`:296, `put_dword`:299, `read`:310, `on`:324, `half_blocked`:332, `put_back`:351, `other_plan`:361, `write`:365, `device`:410, `is_back`:414, `to`:422, `changes`:426, `note`:430, `forget`:437, `from`:453, `set_rule`:458, `change_rule`:466, `set_device`:484, `is_off`:502, `off_for_good`:505, `undo`:514, `keep_file`:536, `revert_script`:543, `arm`:551, `keep_off`:573, `came_back`:579, `dev`:589, `sample`:592, `groups_by_port`:606, `hubs_that_answer_and_hubs_that_do_not`:621, `locations`:631, `rules_go_back`:636, `old_notes_still_open`:658, `dword_in_a_test_key`:665, `script_survives_odd_names`:677, `this_pc`:682, `ask`:694, `vm_usb_safety_net`:701, `vm_usb_suspend_of_another_plan`:731, `vm_usb`:749
+
+## `rust/crates/hardware/src/usb_hub.rs`
+
+`seen`:42, `is`:58, `le`:63, `link`:67, `connector`:85, `read`:95, `sockets`:127, `plugged`:154, `ex`:162, `v2`:168, `speed_and_power`:172, `a_connector_names_its_other_half`:182, `two_ports_are_one_connector`:189
 
 ## `rust/crates/hardware/src/usb_page.rs`
 
-`icon`:28, `show`:42, `device`:244, `draws_and_counts_down`:259
+`icon`:58, `kind`:71, `speed`:86, `rule`:95, `run`:104, `letters`:120, `why`:123, `read`:134, `act`:137, `arrived`:141, `asked`:193, `on`:197, `countdown`:202, `ports`:226, `rules`:271, `seen`:307, `changes`:330, `heading`:370, `group`:383, `panel`:391, `count`:472, `socket`:477, `device`:505, `drive`:564, `open_tab`:592, `show`:601, `only_one`:647, `mouse`:659, `page`:662, `draws_and_counts_down`:669, `asks_before_turning_off`:686, `the_only_one_of_its_kind`:699, `a_change_is_shown_while_it_settles`:709
 
 ## `rust/crates/hardware/src/watch.rs`
 
-`default`:22, `valid`:30, `load`:36, `from_electron`:43, `check`:61, `start`:120, `message`:159, `alerts`:169, `set_alerts`:172, `start_recording`:178, `stop_recording`:185, `record`:188, `write`:202, `flat`:230, `alerts_wait_rearm_and_repeat`:245, `reads_the_old_settings`:259, `spreadsheet`:264
-
-## `rust/crates/media/examples/shot_media.rs`
-
-`main`:1
+`default`:26, `valid`:35, `load`:43, `from_electron`:50, `seen`:72, `check`:86, `heat_id`:148, `start`:153, `message`:201, `alerts`:213, `set_alerts`:216, `start_recording`:222, `stop_recording`:227, `wrote`:231, `write`:246, `flat`:279, `alerts_wait_rearm_and_repeat`:294, `each_drive_has_its_own_limit`:309, `reads_the_old_settings`:327, `spreadsheet`:335
 
 ## `rust/crates/media/src/coderun.rs`
 
-`for_file`:32, `find`:37, `major`:52, `runtime`:55, `runtimes`:69, `run`:83, `go`:91, `once`:142, `examples_run_in_every_installed_language`:149
+`for_file`:32, `find`:37, `major`:48, `runtime`:51, `runtimes`:65, `run`:79, `go`:87, `once`:138, `examples_run_in_every_installed_language`:145
+
+## `rust/crates/media/src/colours.rs`
+
+`of`:12, `code_has_its_colours`:77
 
 ## `rust/crates/media/src/converter.rs`
 
-`kind`:25, `fits`:42, `work`:78, `bsdtar`:184, `operands`:191, `compress`:217, `extract`:229, `from_internet`:256, `why`:304, `choose`:326, `refresh`:332, `add`:352, `start`:369, `queue`:382, `options`:486, `output`:581, `start`:643, `show`:646, `open_tab`:688, `order`:696, `go`:699, `first`:704, `kinds`:712, `a_queue_never_replaces_and_survives_a_bad_file`:718, `another_kind_is_refused_and_the_folder_follows_the_queue`:737, `the_mark_of_the_internet_goes_along`:760, `archives_go_and_come_back`:779, `screen_converts`:815
+`kind`:33, `formats`:51, `work`:94, `bsdtar`:185, `names_inside`:192, `read`:208, `add`:228, `end`:291, `compress`:301, `extract`:321, `unpack`:356, `from_internet`:386, `run`:463, `inside`:479, `clock`:488, `look`:493, `icon`:505, `kind_name`:508, `ideas`:519, `label`:566, `option`:575, `thumb`:597, `why`:610, `add`:633, `learn`:643, `groups`:683, `goal`:706, `orders`:716, `undone`:740, `start`:744, `pick`:765, `first`:779, `queue`:802, `output`:910, `options`:954, `pills`:956, `list`:961, `foot`:1053, `clear`:1129, `count`:1138, `about`:1141, `start`:1156, `show`:1159, `open_tab`:1215, `badge`:1218, `close`:1222, `order`:1239, `go`:1242, `first`:1247, `kinds`:1261, `a_mixed_queue_is_sorted_by_itself`:1274, `a_queue_never_replaces_and_survives_a_bad_file`:1318, `the_mark_of_the_internet_goes_along`:1337, `archives_go_and_come_back`:1356, `screen_converts`:1416
+
+## `rust/crates/media/src/desk.rs`
+
+`room`:15, `split`:20, `panel`:26, `field`:39, `copy`:71, `dashes`:89, `words`:97, `dropped`:112, `handed`:117
 
 ## `rust/crates/media/src/docs.rs`
 
-`inputs`:36, `routes`:81, `targets`:114, `re`:130, `escape`:147, `wrap`:151, `clean`:155, `markdown`:160, `text_of`:168, `html_of`:175, `plain`:186, `offline`:203, `epub`:216, `percent`:267, `join`:289, `separator`:306, `csv_to_json`:318, `word`:338, `json_to_csv`:345, `xml`:362, `to_yaml`:380, `from_yaml`:396, `own`:409, `alike`:454, `convert`:466, `collect`:571, `office`:599, `pictures`:620, `print`:648, `alike_names_go_apart`:688, `what_can_become_what`:694, `data_goes_and_comes_back`:705, `pages_are_harmless_and_readable`:719, `real_files`:732, `book`:750, `every_route_works`:770
+`inputs`:37, `routes`:82, `by_office`:115, `targets`:119, `re`:135, `escape`:152, `wrap`:156, `clean`:160, `markdown`:165, `text_of`:173, `html_of`:180, `plain`:191, `offline`:208, `epub`:221, `percent`:272, `join`:294, `separator`:311, `csv_to_json`:323, `word`:343, `json_to_csv`:350, `xml`:367, `to_yaml`:385, `from_yaml`:401, `own`:414, `alike`:459, `convert`:471, `fits`:576, `collect`:581, `office`:609, `pictures`:630, `print`:658, `alike_names_go_apart`:698, `what_can_become_what`:707, `data_goes_and_comes_back`:718, `pages_are_harmless_and_readable`:732, `real_files`:745, `book`:763, `every_route_works`:783
 
 ## `rust/crates/media/src/examples.rs`
 
@@ -2834,7 +2962,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/media/src/img.rs`
 
-`default`:34, `ff`:39, `png`:44, `load`:53, `to_srgb`:72, `open`:103, `by_ffmpeg`:150, `plane`:165, `heic`:193, `svg`:219, `dds_read`:243, `raw`:252, `fit`:275, `exact`:284, `frames`:295, `convert`:327, `metadata`:343, `write_png`:351, `on_white`:358, `encode`:369, `animated`:475, `icon`:500, `no`:530, `sample`:534, `near`:537, `every_output_opens_again`:543, `sizes_rotation_svg_animation`:581, `camera_samples`:620
+`default`:34, `ff`:39, `png`:44, `load`:53, `to_srgb`:72, `open`:103, `by_ffmpeg`:150, `plane`:165, `heic`:193, `svg`:219, `dds_read`:243, `raw`:252, `small`:276, `fit`:292, `exact`:301, `frames`:312, `convert`:344, `metadata`:360, `write_png`:368, `on_white`:375, `encode`:386, `animated`:492, `icon`:517, `no`:547, `sample`:551, `near`:554, `every_output_opens_again`:560, `sizes_rotation_svg_animation`:598, `camera_samples`:637
 
 ## `rust/crates/media/src/kind.rs`
 
@@ -2842,23 +2970,23 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/media/src/lib.rs`
 
-`pages`:28, `harness`:41
+`pages`:32, `harness`:45
 
 ## `rust/crates/media/src/media.rs`
 
-`default`:34, `target`:48, `codecs`:64, `takes`:67, `video`:93, `parse`:98, `hardware`:129, `strings`:157, `encoder`:161, `sound`:194, `plan`:205, `progress`:371, `probe`:376, `run`:385, `say`:426, `reads_and_plans`:430, `every_format_works`:458
+`default`:37, `target`:51, `codecs`:67, `takes`:70, `video`:97, `size`:100, `parse`:105, `hardware`:136, `strings`:164, `encoder`:168, `sound`:201, `budget`:212, `small`:225, `plan`:258, `progress`:427, `probe`:432, `look`:440, `convert`:461, `run`:478, `say`:519, `reads_and_plans`:523, `make`:557, `a_video_for_a_chat_never_passes_the_limit`:565, `every_format_works`:600
 
 ## `rust/crates/media/src/meta.rs`
 
-`plan`:129, `re`:146, `exiftool`:151, `read_tags`:167, `text`:172, `riff`:182, `split`:187, `empty`:191, `outside`:194, `by_name`:197, `by_key`:200, `gps_tags`:203, `cover_tag`:207, `when`:212, `show_date`:228, `same`:232, `list`:247, `value`:271, `read`:282, `changes`:353, `from`:389, `write`:398, `drop`:604, `swap`:610, `replace`:631, `get`:650, `open_zip`:659, `part`:662, `office_parts`:672, `element_re`:680, `element`:683, `set_element`:688, `office_write`:702, `disk`:769, `stream`:780, `streams`:786, `remove_stream`:807, `attributes`:814, `set_disk`:825, `disk_date`:843, `write`:850, `edit`:855, `field`:858, `picture`:861, `dates`:866, `picture_in_place`:876, `sample`:906, `every_field`:914, `sound`:926, `video`:948, `office`:964
+`plan`:129, `re`:146, `exiftool`:151, `read_tags`:168, `text`:173, `riff`:183, `split`:188, `empty`:192, `outside`:195, `by_name`:198, `by_key`:201, `gps_tags`:204, `cover_tag`:208, `when`:213, `show_date`:229, `same`:233, `list`:248, `value`:272, `read`:283, `changes`:354, `from`:390, `write`:399, `drop`:606, `swap`:614, `replace`:640, `get`:659, `open_zip`:668, `part`:671, `office_parts`:681, `element_re`:689, `element`:692, `set_element`:697, `office_write`:711, `disk`:778, `stream`:789, `streams`:795, `remove_stream`:816, `attributes`:823, `set_disk`:834, `disk_date`:852, `the_only_copy_left_is_not_removed`:859, `write`:870, `edit`:875, `field`:878, `picture`:881, `dates`:886, `picture_in_place`:896, `sample`:926, `every_field`:934, `sound`:946, `video`:968, `office`:984
 
 ## `rust/crates/media/src/metadata.rs`
 
-`of`:26, `pending`:41, `default`:74, `drop`:81, `why`:93, `label`:105, `checks`:110, `saving`:120, `apply`:124, `ask`:147, `load`:154, `fields`:160, `options`:205, `results`:282, `tags`:329, `file`:366, `disk_again`:434, `show`:445, `open_tab`:584, `the_same_change_in_many_files_never_overwrites`:593
+`of`:28, `pending`:46, `personal`:68, `tells`:90, `about`:108, `default`:151, `why`:156, `label`:169, `checks`:174, `saving`:184, `beside`:187, `apply`:191, `picture_of`:210, `told`:214, `ask`:237, `load`:244, `reload`:249, `take`:258, `write`:272, `start_batch`:292, `on_disk`:305, `pick`:314, `first`:322, `several`:343, `progress`:404, `hero`:418, `fields`:494, `foot`:555, `results`:589, `tags`:635, `file`:683, `answers`:752, `questions`:808, `where_to`:835, `tail`:848, `show`:853, `open_tab`:912, `badge`:924, `close`:928, `the_same_change_in_many_files_never_overwrites`:947, `what_a_file_tells`:973, `screen_cleans_a_photo`:993
 
 ## `rust/crates/media/src/ocr.rs`
 
-`languages`:25, `prepare`:39, `read`:77, `text`:103, `default`:179, `load`:184, `put`:189, `set`:196, `run`:203, `choices`:228, `show`:296, `open_tab`:445, `drawing`:453, `a_corrected_text_is_not_lost`:460, `reads_light_dark_small_and_tables`:472, `tesseract_reads_and_says_how_sure`:495
+`of`:103, `moved`:110, `put`:127, `begin`:136, `again`:151, `arrive`:161, `piece`:199, `show_sheet`:256, `turn_to`:261, `take`:269, `bring`:298, `ways`:319, `picture`:353, `text`:427, `language`:490, `nothing`:495, `options`:513, `languages`:603, `search`:645, `trust`:653, `show`:662, `open_tab`:780, `a_corrected_text_is_not_lost`:791, `words_keep_their_place_while_the_text_is_corrected`:804, `a_word_of_the_picture_is_found_in_the_text`:815
 
 ## `rust/crates/media/src/page.rs`
 
@@ -2868,61 +2996,69 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 `load`:18, `nothing`:61, `pages`:69, `text`:121, `pictures`:146, `text_and_pictures`:175
 
+## `rust/crates/media/src/recognize.rs`
+
+`default`:67, `fit`:73, `look`:98, `to_load`:102, `languages`:108, `flat`:123, `prepare`:135, `lines`:166, `tight`:192, `table`:198, `text`:206, `place`:258, `picture`:270, `color`:350, `unpack`:353, `go`:358, `pages`:409, `why`:433, `windows_still_reads_after_another_thread_leaves_com`:448, `drawing`:463, `windows`:469, `reads_light_dark_small_and_tables`:474, `words_find_their_place_and_letters_without_spaces_stay_together`:506, `a_table_is_seen_and_an_article_stays_in_columns`:516, `tesseract_reads_and_says_how_sure`:529, `what_was_saved_fits_this_pc`:550, `a_pdf_gives_its_own_text_or_is_read`:566
+
 ## `rust/crates/media/src/region.rs`
 
 `bytes`:36, `drop`:44, `screens`:54, `grab`:60, `area`:71, `cut`:75, `proc`:92, `write`:144, `pick`:158, `selection_and_pixels`:192
 
+## `rust/crates/media/src/sketch.rs`
+
+`p`:16, `r`:19, `beam`:28, `read`:42, `gist`:85, `keys`:112, `screen`:128
+
 ## `rust/crates/media/src/summarizer.rs`
 
-`sentences`:16, `words`:50, `summarize`:54, `default`:88, `show`:94, `splits_like_a_reader`:171, `opening_a_file_asks_before_replacing`:177, `keeps_what_matters_in_order`:193
+`sentences`:27, `words`:65, `choose`:70, `open`:94, `docx`:106, `of`:139, `default`:179, `put`:187, `open`:194, `arrive`:198, `source`:226, `pick`:257, `result`:264, `show`:298, `open_tab`:380, `of`:390, `splits_like_a_reader`:394, `keeps_what_matters_in_order`:403, `the_summary_follows_the_text_and_a_replaced_text_comes_back`:413, `a_word_document_gives_its_paragraphs`:438
 
 ## `rust/crates/media/src/tesseract.rs`
 
-`find`:41, `folder`:44, `data`:47, `sized`:50, `missing`:54, `text`:69, `check`:82, `fetch`:101, `confidence`:128, `read`:137, `lists_are_complete`:169, `confidence_counts_words_only`:183, `a_changed_file_never_runs`:190
+`find`:42, `folder`:45, `data`:48, `sized`:51, `missing`:55, `text`:70, `check`:83, `fetch`:102, `words`:129, `confidence`:141, `read`:147, `lists_are_complete`:184, `confidence_counts_words_only`:198, `a_changed_file_never_runs`:207
 
 ## `rust/crates/media/src/texteditor.rs`
 
-`dirty`:40, `title`:43, `lang`:46, `pattern`:64, `replace`:68, `default`:109, `hash`:114, `char_at`:120, `unsaved`:125, `save_keys`:131, `add`:137, `open`:148, `save`:166, `close`:201, `run`:209, `example`:220, `stored`:232, `keep_now`:242, `keep`:258, `step`:297, `find_bar`:305, `editor`:362, `runner`:438, `write`:492, `show`:502, `hidden`:692, `open_tab`:695, `drop`:704, `open_edit_save_keeps_the_bytes`:715, `save_takes_letters_typed_in_the_same_frame`:745, `save_as_is_not_save`:767, `text_that_could_not_be_kept_makes_closing_ask`:776, `output_stays_in_its_tab`:792, `find_and_replace`:814
+`look`:51, `title`:55, `lang`:58, `pattern`:78, `replace`:82, `default`:166, `char_at`:171, `byte_at`:174, `save_keys`:178, `modified`:182, `touch`:191, `add`:195, `open`:207, `opened`:216, `save`:231, `write`:251, `saved`:268, `close_tab`:292, `run`:301, `example`:312, `stored`:328, `unsaved`:338, `keep_now`:341, `keep`:358, `arrive`:397, `look_for`:444, `step`:456, `tabs`:466, `find_bar`:502, `editor`:568, `begin`:674, `status`:723, `runner`:763, `runner_head`:836, `questions`:865, `tab`:889, `write`:928, `show`:938, `hidden`:1027, `open_tab`:1031, `drop`:1038, `page`:1047, `settle`:1053, `open_edit_save_keeps_the_bytes`:1066, `save_takes_letters_typed_in_the_same_frame`:1107, `save_as_is_not_save`:1135, `text_that_could_not_be_kept_makes_closing_ask`:1144, `tabs_close_and_each_one_keeps_its_output`:1160, `an_empty_tab_offers_programs`:1189, `find_and_replace`:1199
 
 ## `rust/crates/media/src/textfile.rs`
 
-`decode`:36, `encode`:65, `read`:87, `every_encoding_comes_back_the_same`:99
+`decode`:36, `encode`:65, `read`:87, `every_encoding_comes_back_the_same`:101
 
 ## `rust/crates/media/src/tool.rs`
 
-`shipped`:11, `ffmpeg`:15, `texconv`:19, `dcraw`:23, `exiftool`:26, `soffice`:30, `ok`:41, `why`:45, `last_lines`:50, `run_live`:59, `run`:96, `gentle`:104, `ext`:111, `stem`:114, `name`:117, `free_name`:122, `place`:130, `notes`:137, `sweep`:141, `beside`:168, `make`:171, `drop`:190, `runs_are_bounded`:211, `leftovers_go_and_the_rest_stays`:222, `names_never_collide`:241
+`shipped`:11, `ffmpeg`:15, `texconv`:19, `dcraw`:23, `exiftool`:26, `soffice`:30, `ok`:41, `why`:45, `last_lines`:50, `run_live`:59, `run`:96, `gentle`:105, `denied`:111, `as_person`:115, `drop`:123, `ext`:141, `stem`:144, `name`:147, `free_name`:152, `place`:160, `notes`:167, `sweep`:171, `beside`:199, `make`:205, `drop`:225, `runs_are_bounded`:246, `the_person_writes_only_where_they_may`:258, `leftovers_go_and_the_rest_stays`:269, `names_never_collide`:288
 
 ## `rust/crates/media/src/youtube.rs`
 
-`default`:38, `tools`:62, `clock`:66, `more`:71, `signing`:145, `start`:183, `hidden`:187, `show`:190
+`stop`:39, `stopping`:45, `default`:95, `tools`:100, `clock`:103, `pasted`:108, `says`:111, `ideas`:120, `names`:130, `pills`:134, `field`:140, `more`:146, `signing`:212, `search`:251, `add`:267, `next`:276, `answers`:298, `link`:346, `found`:396, `quality`:448, `list`:479, `account`:594, `login`:655, `keep`:671, `wants_login`:684, `start`:689, `hidden`:693, `show`:697, `open_tab`:758, `badge`:764, `close`:769, `only_a_pasted_link_searches_by_itself`:792, `the_cards_say_what_is_downloaded`:799, `what_was_found_goes_to_the_list`:815
 
 ## `rust/crates/media/src/ytdlp.rs`
 
-`default`:63, `fail`:81, `clean_url`:85, `one_video`:94, `parse_time`:101, `connection`:105, `download_args`:127, `default`:263, `at`:269, `push`:273, `classify`:308, `summarize`:356, `picture`:375, `node`:383, `ffmpeg`:387, `parse_sums`:391, `installed`:395, `engine`:399, `version`:423, `run`:428, `lookup`:438, `connected`:466, `session`:474, `download`:479, `opts`:501, `args`:504, `refused`:507, `urls`:511, `a_video_inside_a_playlist`:516, `names_tell_downloads_apart`:525, `arguments`:532, `progress_never_goes_back`:553, `errors_and_sums`:572, `downloads_a_real_file`:582
+`default`:63, `fail`:81, `clean_url`:85, `one_video`:94, `parse_time`:101, `connection`:105, `download_args`:127, `default`:263, `at`:269, `push`:273, `classify`:308, `summarize`:357, `picture`:376, `node`:384, `ffmpeg`:388, `parse_sums`:392, `installed`:396, `engine`:400, `version`:424, `run`:430, `lookup`:440, `connected`:468, `session`:476, `download`:481, `opts`:503, `args`:506, `refused`:509, `urls`:513, `a_video_inside_a_playlist`:518, `names_tell_downloads_apart`:527, `arguments`:534, `progress_never_goes_back`:555, `errors_and_sums`:574, `downloads_a_real_file`:584
 
 ## `rust/crates/media/src/ytlogin.rs`
 
-`saved`:13, `open_file`:16, `signed`:19, `sweep`:23, `forget`:26, `keep`:33, `has_login`:38, `file`:46, `lend`:50, `drop`:59, `host`:68, `stay`:74, `open`:87, `site`:92, `done`:96, `netscape`:112, `only_google_and_youtube`:129, `session_is_locked_lent_renewed_and_forgotten`:139
+`saved`:13, `signed`:17, `sweep`:21, `forget`:26, `keep`:33, `has_login`:38, `file`:46, `lend`:50, `drop`:61, `host`:70, `stay`:76, `open`:89, `site`:94, `done`:98, `netscape`:114, `only_google_and_youtube`:131, `session_is_locked_lent_renewed_and_forgotten`:141
 
-## `rust/crates/network/examples/shot_network.rs`
+## `rust/crates/network/src/bits.rs`
 
-`main`:1
+`item`:9, `dots`:13, `context`:22, `toggle`:30, `round`:37, `card`:51, `opened`:65, `title`:73, `light`:88, `said`:103, `ago`:134, `day`:148, `moment`:152, `here`:155, `eclipse`:161, `how_long_ago`:176
 
 ## `rust/crates/network/src/downloads.rs`
 
-`default`:33, `default`:46, `done`:97, `part`:100, `take`:131, `from`:159, `agent`:164, `net`:181, `lost`:193, `http`:198, `get`:215, `probe`:232, `open`:253, `turn`:279, `edit`:360, `add`:369, `pause`:390, `resume`:400, `cancel`:405, `run`:434, `reserve`:619, `piece`:632, `read`:647, `early`:660, `check_url`:697, `clean_name`:706, `disposition`:728, `auto`:747, `plan`:757, `category`:762, `unique`:775, `minutes`:780, `inside`:786, `free_space`:794, `open`:813, `add`:818, `settings`:847, `item`:894, `start`:989, `show`:992, `names_and_plans`:1097, `web`:1131, `serve`:1134, `drop`:1160, `lab`:1164, `until`:1171, `bytes`:1182, `item`:1185, `pieces_resume_and_checksum`:1190, `server_without_ranges`:1240, `what_began_waits_for_the_network`:1260, `a_page_is_not_the_file`:1284, `what_closing_stopped_goes_on`:1293, `electron_list`:1307, `vm_a_real_download_survives_a_dead_network`:1322
+`default`:37, `default`:50, `done`:101, `part`:104, `take`:141, `from`:171, `agent`:176, `net`:193, `broke`:207, `lost`:211, `http`:216, `get`:233, `probe`:250, `open`:271, `turn`:302, `edit`:402, `add`:411, `pause`:431, `resume`:441, `cancel`:446, `run`:483, `reserve`:679, `piece`:698, `read`:713, `early`:726, `check_url`:763, `clean_name`:772, `disposition`:794, `auto`:813, `plan`:823, `category`:828, `unique`:841, `minutes`:846, `inside`:852, `free_space`:860, `kind`:867, `name_in`:879, `links`:883, `lasts`:898, `open`:932, `add`:937, `pasted`:962, `field`:984, `seen`:1043, `more`:1072, `first`:1098, `choose`:1119, `settings`:1123, `total`:1181, `item`:1217, `line`:1288, `menu`:1314, `limit`:1336, `bar`:1342, `start`:1360, `show`:1363, `badge`:1456, `names_and_plans`:1469, `it_is_drawn_again_only_while_something_moves`:1499, `links_in_a_pasted_text`:1510, `web`:1522, `serve`:1525, `drop`:1551, `lab`:1555, `until`:1562, `bytes`:1573, `item`:1576, `pieces_resume_and_checksum`:1581, `a_list_that_cannot_be_read_is_not_replaced`:1632, `paused_at_the_end_does_not_start_again`:1648, `server_without_ranges`:1672, `what_began_waits_for_the_network`:1692, `a_page_is_not_the_file`:1716, `what_closing_stopped_goes_on`:1725, `electron_list`:1739, `vm_a_real_download_survives_a_dead_network`:1754
 
 ## `rust/crates/network/src/hotkey.rs`
 
-`key`:18, `held`:25, `on`:45, `step`:48, `row`:65, `records_what_is_pressed`:112
+`key`:19, `held`:26, `on`:46, `step`:49, `field`:66, `records_what_is_pressed`:127
 
 ## `rust/crates/network/src/hub/catalog.rs`
 
-`default`:22, `trusted`:28, `good_id`:39, `good_version`:42, `verify`:47, `growth`:68, `server`:76, `set_server`:80, `tier`:99, `search`:103, `detail`:114, `download`:123, `install_online`:133, `updates`:140, `update_online`:155, `approve_growth`:160, `here`:171, `call`:174, `signed`:203, `signed_downloads_from_a_local_server`:213
+`default`:22, `trusted`:28, `good_id`:39, `good_version`:42, `verify`:47, `growth`:68, `server`:76, `set_server`:80, `tier`:99, `search`:103, `detail`:114, `download`:123, `install_online`:133, `updates`:140, `update_online`:155, `approve_growth`:160, `here`:171, `call`:174, `signed`:204, `serve`:212, `a_catalogue_for_pictures`:233, `signed_downloads_from_a_local_server`:282
 
 ## `rust/crates/network/src/hub/ext.rs`
 
-`shipped`:44, `scan`:61, `list`:90, `has`:93, `check`:98, `rows`:126, `page`:142, `readings`:172, `local`:186, `pack`:191, `store_file`:227, `log`:230, `call`:239, `preview_json`:335, `asked`:342, `answer`:362, `fetch`:371, `repo`:414, `extensions_of_the_repository`:419, `frames_cannot_break_out`:433, `bridge`:449
+`shipped`:44, `scan`:61, `list`:90, `has`:93, `check`:98, `rows`:126, `page`:142, `readings`:172, `local`:186, `pack`:191, `store_file`:227, `log`:230, `call`:239, `preview_json`:335, `asked`:342, `answer`:359, `fetch`:368, `repo`:411, `extensions_of_the_repository`:416, `frames_cannot_break_out`:430, `bridge`:446
 
 ## `rust/crates/network/src/hub/frame.rs`
 
@@ -2930,7 +3066,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/network/src/hub/import.rs`
 
-`read`:16, `list`:19, `piece`:22, `value`:26, `number`:36, `nic`:43, `extra`:58, `shared`:62, `tweak`:65, `changes`:82, `task`:125, `op`:137, `undo`:268, `import_official`:321, `bring`:332, `mark`:353, `lost_note`:357, `write`:368, `a_package_of_electron_is_undone_here`:375, `operations_services_and_tasks`:423, `vm_a_service_of_electron_goes_back`:465
+`read`:16, `list`:19, `piece`:22, `value`:26, `number`:36, `nic`:43, `extra`:58, `shared`:62, `tweak`:65, `changes`:82, `task`:125, `op`:137, `undo`:268, `import_official`:324, `bring`:335, `mark`:359, `lost_note`:363, `write`:374, `a_package_of_electron_is_undone_here`:381, `operations_services_and_tasks`:429, `vm_a_service_of_electron_goes_back`:471
 
 ## `rust/crates/network/src/hub/mcp.rs`
 
@@ -2938,7 +3074,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/network/src/hub/mod.rs`
 
-`is_ext`:71, `hub`:151, `hardware`:159, `read_hardware`:163, `wired`:204, `open`:224, `write`:240, `keep`:245, `forget`:250, `list`:255, `record`:258, `ask`:263, `dev_load`:285, `dev_try`:296, `dev_save`:310, `dev_drop`:313, `dev_watch`:320, `inspect`:340, `row`:368, `install`:444, `put`:452, `run`:510, `first_new`:596, `restore`:608, `back`:621, `uninstall`:688, `take_out`:696, `undo_needs_admin`:721, `update`:730, `preset`:760, `stamp`:790, `canon_user`:806, `hive`:809, `tree`:814, `clash`:836, `check`:863, `read`:868, `write`:871, `key_exists`:876, `drop_empty_key`:879, `delete_tree`:883, `live`:887, `facts`:890, `elevated`:893, `test_hub`:897, `install_and_remove_put_everything_back`:906, `extension_from_a_folder`:967, `asks_for_administrator`:992, `this_pc_and_presets`:1001, `previews_of_what_ships`:1013
+`is_ext`:72, `hub`:155, `hardware`:167, `read_hardware`:171, `wired`:212, `open`:232, `write`:265, `readable`:273, `keep`:279, `forget`:284, `list`:289, `record`:292, `ask`:297, `dev_load`:319, `dev_try`:330, `dev_save`:344, `dev_drop`:347, `dev_watch`:354, `inspect`:374, `row`:404, `install`:477, `put`:485, `run`:541, `first_new`:627, `restore`:639, `back`:652, `uninstall`:719, `take_out`:727, `update`:750, `checked`:781, `preset`:825, `stamp`:855, `canon_user`:871, `hive`:874, `tree`:879, `clash_key`:901, `clash`:907, `check`:931, `read`:936, `write`:939, `key_exists`:944, `drop_empty_key`:947, `delete_tree`:951, `live`:955, `facts`:958, `elevated`:961, `test_hub`:965, `install_and_remove_put_everything_back`:974, `extension_from_a_folder`:1035, `the_list_moves_to_the_folder_of_administrators_once`:1061, `a_list_that_cannot_be_read_is_not_replaced`:1092, `this_pc_and_presets`:1117, `previews_of_what_ships`:1129
 
 ## `rust/crates/network/src/hub/model.rs`
 
@@ -2946,71 +3082,99 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/network/src/hub/page.rs`
 
-`begin`:26, `to_front`:47, `questions`:60, `question`:76, `risk`:91, `preview`:95, `run`:220, `inspect`:224, `online_preview`:230, `find`:236, `answers`:245, `package`:299, `save`:379, `catalog`:387, `installed`:480, `file`:542, `ai`:652, `token_question`:696, `extension`:706, `package_id`:761, `item`:766, `drop`:792, `start`:797, `hidden`:800, `open_tab`:807, `show`:825, `links_only_open_previews`:898, `questions_need_a_click`:910
+`begin`:29, `to_front`:51, `questions`:64, `question`:80, `badges`:100, `about`:108, `read_ai`:154, `default`:212, `run`:229, `inspect`:233, `online_preview`:241, `read`:250, `find`:260, `answers`:269, `close_frame`:362, `rest`:368, `open_ext`:375, `package`:384, `keep`:491, `catalog`:497, `installed`:636, `create`:730, `develop`:842, `assistants`:890, `extension`:977, `trouble`:1086, `first`:1095, `this_pc`:1099, `package_id`:1119, `drop`:1126, `start`:1131, `hidden`:1134, `open_tab`:1141, `show`:1159, `links_only_open_previews`:1258, `questions_need_a_click`:1270
+
+## `rust/crates/network/src/hub/preview.rs`
+
+`icon`:12, `kind`:24, `risk`:32, `by`:39, `needs`:44, `title`:71, `count`:99, `change`:120, `changes`:192, `refused`:252, `tile`:266, `conditions_in_words`:297, `every_package_has_a_drawing`:311
 
 ## `rust/crates/network/src/hub/widgets.rs`
 
-`icon`:18, `parts`:37, `screens`:41, `publish`:48, `hidden`:77, `show`:80, `draw`:119, `menu_ids`:167
+`icon`:18, `parts`:37, `screens`:41, `publish`:48, `hidden`:81, `end`:96, `show`:101, `draw`:141, `menu_ids`:190
 
 ## `rust/crates/network/src/kakugan.rs`
 
-`default`:35, `name`:95, `need`:99, `accounts`:123, `session`:144, `open`:188, `save`:205, `keep`:210, `ask`:221, `tell`:249, `dashboard`:253, `load`:269, `go`:288, `change`:305, `sign_in`:313, `watch`:367, `say`:416, `pause`:420, `resume`:439, `enc`:453, `library_game_open`:458, `walk`:459, `running`:476, `stopped`:496, `forget`:500, `alerts`:506, `date`:565, `price`:568, `site`:572, `account`:577, `start`:712, `show`:719, `cookies`:913, `warnings_come_once`:920, `a_pause`:943, `session_and_pause`:948, `games_that_are_open`:1019
+`default`:35, `name`:95, `need`:99, `accounts`:123, `session`:144, `held`:189, `server`:194, `open`:199, `save`:234, `keep`:243, `ask`:254, `tell`:289, `dashboard`:293, `load`:309, `go`:334, `change`:351, `sign_out`:359, `again`:371, `prefs`:378, `pause_in_games`:389, `name`:394, `forget_hits`:397, `stop_sign_in`:400, `sign_in`:406, `watch`:460, `say`:509, `pause`:513, `resume`:532, `enc`:546, `library_game_open`:551, `walk`:552, `running`:569, `stopped`:589, `forget`:593, `alerts`:599, `cookies`:654, `a_file_that_cannot_be_read_is_not_replaced`:662, `warnings_come_once`:685, `a_pause`:708, `serve`:712, `a_service_for_pictures`:749, `session_and_pause`:777, `games_that_are_open`:838
+
+## `rust/crates/network/src/kakugan_page.rs`
+
+`of`:29, `game`:32, `date`:60, `price`:63, `site`:67, `state`:71, `eye`:83, `welcome`:91, `plans`:148, `numbers`:201, `account`:235, `games`:370, `sign_in`:470, `options`:504, `inside`:517, `start`:580, `badge`:594, `background`:607, `set_background`:612, `show`:618
 
 ## `rust/crates/network/src/lib.rs`
 
-`pages`:19, `of`:34, `from`:44, `from`:53, `lock`:59, `notify`:64, `named`:69, `hinted`:74, `qr`:81, `api`:99, `lang`:105, `pages_draw_and_controls_have_names`:116
+`pages`:20, `of`:35, `from`:45, `from`:54, `lock`:60, `notify`:65, `named`:70, `hinted`:75, `menu_item`:82, `qr`:92, `api`:110, `lang`:116, `pace`:122, `pages_draw_and_controls_have_names`:146
 
 ## `rust/crates/network/src/net.rs`
 
-`clean_host`:24, `resolve`:31, `drop`:50, `echo`:58, `probe`:100, `stats`:126, `trace`:154, `largest`:179, `mtu`:195, `parse_ports`:233, `scan`:253, `load`:282, `read`:285, `rate`:340, `speed`:370, `grade`:390, `bloat`:414, `metered`:454, `dns_query`:483, `dns_answers`:494, `dns_time`:498, `dns_compare`:519, `address`:568, `adapters`:578, `wifi`:650, `main_adapter`:698, `undo_file`:729, `elevated`:734, `ps`:737, `told`:742, `undone`:752, `dns_apply`:759, `old_dns`:773, `dns_value`:782, `put`:788, `dns_restore`:808, `dns_now`:836, `show`:878, `state`:909, `saved`:919, `id`:936, `keyword`:945, `exe_ok`:954, `plan`:960, `script`:987, `unconfirmed`:1011, `write`:1019, `ecn`:1037, `ecn_back`:1045, `tweak`:1067, `untweak`:1091, `both`:1111, `system`:1117, `flush_dns`:1124, `with_address`:1129, `machine`:1135, `lease`:1140, `here`:1145, `renew_ip`:1152, `reset_plan`:1184, `typed`:1190, `by_hand`:1195, `reset_stack`:1216, `hosts_and_ports`:1244, `numbers`:1255, `local_echo_and_ports`:1266, `dns_packets`:1279, `st`:1286, `changes_are_planned_and_reversible`:1290, `reset_protects_what_was_typed_by_hand`:1311, `adapters_match_windows`:1320, `internet`:1332, `vm_dns_and_tweaks_go_and_come_back`:1348, `vm_records_of_the_previous_version_and_of_the_optimizer`:1387, `vm_repairs`:1419
+`clean_host`:24, `resolve`:31, `drop`:50, `echo`:58, `probe`:100, `stats`:126, `rank`:146, `health`:172, `quick`:194, `trace`:208, `slowest`:234, `largest`:248, `mtu`:264, `parse_ports`:302, `scan`:323, `service`:344, `load`:359, `read`:362, `rate`:417, `speed`:448, `ran`:475, `add_ran`:478, `save_ran`:483, `grade`:488, `bloat`:512, `metered`:553, `dns_query`:582, `dns_answers`:593, `dns_time`:597, `dns_compare`:618, `dns_in_use`:634, `address`:672, `adapters`:682, `wifi`:754, `main_adapter`:802, `undo_file`:833, `elevated`:838, `ps`:842, `told`:847, `undone`:857, `dns_apply`:864, `old_dns`:878, `dns_value`:887, `put`:893, `dns_restore`:913, `dns_now`:941, `show`:983, `state`:1014, `saved`:1024, `id`:1041, `keyword`:1050, `exe_ok`:1059, `plan`:1065, `script`:1092, `unconfirmed`:1116, `write`:1124, `ecn`:1142, `ecn_back`:1150, `tweak`:1172, `remember`:1190, `more`:1198, `untweak`:1203, `both`:1223, `system`:1229, `flush_dns`:1236, `with_address`:1241, `machine`:1247, `lease`:1252, `here`:1257, `renew_ip`:1264, `reset_plan`:1296, `typed`:1302, `by_hand`:1307, `reset_stack`:1328, `hosts_and_ports`:1356, `numbers`:1367, `the_connection_in_one_word`:1378, `the_hop_that_adds_the_time`:1404, `tests_of_speed_are_kept`:1411, `the_dns_in_use_is_found_in_the_list`:1421, `local_echo_and_ports`:1428, `dns_packets`:1443, `st`:1450, `changes_are_planned_and_reversible`:1454, `reset_protects_what_was_typed_by_hand`:1482, `adapters_match_windows`:1491, `internet`:1503, `vm_dns_and_tweaks_go_and_come_back`:1519, `vm_records_of_the_previous_version_and_of_the_optimizer`:1558, `vm_repairs`:1590
 
 ## `rust/crates/network/src/networktools.rs`
 
-`default`:91, `ms`:133, `stats`:137, `chart`:146, `field`:175, `take`:182, `run`:192, `poll`:198, `read_state`:239, `live`:243, `route`:331, `speed`:398, `dns`:461, `ports`:512, `adapters`:561, `tweaks`:635, `show`:711, `open_tab`:754
+`ms`:52, `mbps`:55, `word`:58, `tint`:61, `internal`:64, `lasts`:68, `split`:79, `field`:99, `heading`:106, `legend`:117, `way`:143, `spot`:196, `watch`:248, `default`:316, `push`:320, `last`:327, `latest`:331, `marks`:336, `verdict`:341, `now`:369, `server`:372, `name`:376, `aim`:380, `measure`:384, `poll`:392, `go_on`:414, `show`:424, `hero`:439, `chart`:498, `servers`:537, `numbers`:581, `default`:670, `take`:714, `run`:724, `poll`:730, `read_state`:800, `open`:805, `trace`:831, `route`:842, `speed`:906, `crowded`:965, `tests`:1026, `compare`:1065, `dns`:1070, `doors`:1138, `look_at_ports`:1203, `adapters`:1221, `tweaks`:1270, `questions`:1373, `when`:1396, `way_of`:1401, `gauge`:1470, `server`:1488, `door`:1536, `short`:1562, `adapter`:1570, `show`:1621, `hidden`:1671, `badge`:1675, `open_tab`:1678
 
 ## `rust/crates/network/src/picture.rs`
 
-`show`:29, `read`:56, `square`:76, `squares`:86
+`show`:37, `paint`:44, `read`:70, `fetch`:83, `cover`:94, `squares`:104
 
 ## `rust/crates/network/src/share.rs`
 
-`default`:43, `direct`:62, `page`:65, `drop`:114, `typing`:121, `hotkey`:127, `protect`:153, `reveal`:156, `good_id`:191, `now`:194, `local`:209, `gone`:212, `get`:217, `answer`:220, `send`:230, `delete`:297, `cancelled`:303, `read`:315, `mime`:326, `sendable`:353, `sent_text`:366, `upscaler`:379, `plan`:384, `percent`:393, `open`:400, `say`:419, `tell`:422, `change`:426, `look`:435, `bind`:443, `take`:475, `picture`:490, `post`:530, `upload`:544, `send`:568, `enhance`:591, `choice`:653, `open`:667, `links`:681, `options`:721, `start`:772, `show`:776, `hotkeys_and_plans`:941, `typing_keys_and_batches`:953, `ready_without_the_page`:972, `electron_files`:987, `upload_to_a_local_server`:1003
+`default`:47, `direct`:66, `page`:69, `alive`:112, `drop`:138, `typing`:145, `hotkey`:151, `protect`:177, `reveal`:180, `good_id`:215, `now`:218, `local`:233, `gone`:236, `get`:241, `answer`:244, `send`:254, `delete`:321, `held`:327, `cancelled`:330, `read`:342, `mime`:353, `stage`:386, `join`:404, `stopped`:414, `sent_text`:418, `upscaler`:431, `plan`:436, `percent`:447, `open`:454, `say`:478, `tell`:481, `change`:486, `write`:492, `set`:503, `look`:516, `bind`:528, `take`:566, `picture`:582, `post`:631, `upload`:648, `send`:672, `enhance`:699, `big`:773, `look`:792, `look_of`:802, `list`:806, `moment`:815, `left`:820, `open`:827, `capture`:842, `send`:897, `choose`:938, `chosen`:941, `sending`:969, `links`:994, `shots`:1042, `options`:1115, `questions`:1172, `start`:1215, `show`:1219, `hidden`:1298, `background`:1301, `set_background`:1309, `badge`:1314, `close`:1319, `hotkeys_and_plans`:1330, `typing_keys_and_batches`:1342, `ready_without_the_page`:1366, `a_file_that_cannot_be_read_is_not_replaced`:1382, `it_is_drawn_again_only_while_something_is_sent`:1399, `what_changes_is_written_and_how_long_a_link_lasts`:1411, `electron_files`:1431, `upload_to_a_local_server`:1447
 
 ## `rust/crates/network/src/shot.rs`
 
-`win`:16, `text`:29, `names`:34, `real_pixels`:57, `displays`:61, `each`:62, `cover`:88, `bytes`:126, `cut`:132, `drop`:142, `grab`:151, `whole`:161, `take`:166, `color`:181, `area`:193, `paint`:214, `proc`:250, `picker`:302, `pick`:311, `factor`:338, `enlarge`:346, `save`:356, `png`:373, `dib`:380, `clipboard`:397, `clipboard_now`:437, `shutter_wav`:442, `shutter`:468, `monitors_and_areas`:480, `real_screen_and_drawing`:499, `files_formats_and_sound`:522
+`win`:15, `real_pixels`:29, `displays`:33, `cover`:41, `bytes`:79, `cut`:85, `drop`:95, `grab`:104, `whole`:114, `drop`:134, `take`:140, `color`:158, `area`:170, `paint`:191, `proc`:227, `picker`:279, `pick`:288, `factor`:315, `enlarge`:323, `save`:333, `png`:354, `dib`:361, `clipboard`:378, `clipboard_now`:418, `shutter_wav`:423, `shutter`:449, `monitors_and_areas`:461, `real_screen_and_drawing`:480, `vm_a_window_stays_out_of_the_picture`:504, `files_formats_and_sound`:528
 
 ## `rust/crates/network/src/sites.rs`
 
-`page`:35, `guest`:45, `show`:54, `hidden`:146, `whose_page_it_is`:160
+`come`:30, `leave`:34, `page`:70, `guest`:80, `tool`:89, `shape`:99, `show`:116, `hidden`:239, `downloads`:255, `a_left_page_closes_its_browser`:296, `whose_page_it_is`:314
 
 ## `rust/crates/network/src/ssh/conn.rs`
 
-`text`:21, `set`:62, `end`:66, `vault`:72, `bare`:180, `closed`:193, `config`:218, `print`:406, `drop`:430, `feed`:444, `note`:463, `ssh`:476, `serial`:546, `send`:596, `send_break`:599, `resize`:602, `status`:611, `live`:614, `open_log`:619, `push`:676, `default`:703, `outgoing`:708, `open`:711, `ports`:731, `fail`:759, `drop`:777, `drop`:804, `start_tunnel`:813, `a_device_that_holds_the_data_ends_nothing`:929, `write`:932, `flush`:938, `lines_that_left_are_counted_also_with_the_history_full`:948
+`text`:21, `set`:62, `end`:66, `vault`:72, `bare`:187, `closed`:200, `config`:225, `print`:432, `drop`:456, `feed`:470, `note`:489, `ssh`:502, `serial`:573, `send`:623, `send_break`:626, `resize`:629, `status`:638, `live`:641, `open_log`:646, `push`:703, `default`:730, `outgoing`:735, `open`:738, `ports`:758, `fail`:786, `drop`:804, `drop`:831, `start_tunnel`:840, `a_device_that_holds_the_data_ends_nothing`:956, `write`:959, `flush`:965, `lines_that_left_are_counted_also_with_the_history_full`:975
 
 ## `rust/crates/network/src/ssh/files.rs`
 
-`local_stamp`:72, `unsent`:78, `drop`:84, `drop`:118, `busy`:152, `watching`:156, `alive`:160, `open`:164, `go`:169, `up`:177, `full`:181, `text_form`:184, `delete_form`:187, `run`:193, `poll`:204, `sort`:274, `transfer`:289, `queue`:317, `external`:334, `show`:355, `pane`:420, `menu`:577, `forms`:622, `show_transfers`:764, `editor`:814, `full`:819, `watch`:824, `chmod_boxes`:878, `password`:900, `unsaved`:916, `read`:951, `title`:955, `dirty`:958, `link`:961, `attach`:965, `hold`:969, `write`:978, `show`:991, `jump_from`:1160
+`local_stamp`:82, `unsent`:88, `drop`:94, `drop`:133, `title`:171, `busy`:174, `watching`:178, `alive`:182, `open`:186, `go`:198, `up`:206, `full`:210, `text_form`:213, `delete_form`:216, `run`:222, `poll`:233, `sort`:312, `transfer`:327, `bring`:348, `start`:357, `queue`:371, `external`:388, `show`:409, `carry`:477, `pane`:507, `offline`:738, `menu`:758, `forms`:805, `listed`:959, `tray_height`:962, `tray`:969, `editor`:1038, `full`:1043, `line`:1048, `transfer_line`:1053, `many`:1098, `file_icon`:1101, `watch`:1114, `chmod_boxes`:1169, `unsaved`:1190, `foot`:1221, `read`:1250, `title`:1254, `dirty`:1257, `link`:1260, `attach`:1264, `hold`:1268, `write`:1277, `show`:1290, `jump_from`:1453
+
+## `rust/crates/network/src/ssh/forms.rs`
+
+`host`:40, `field`:54, `secret`:58, `pick`:62, `port`:72, `two`:77, `title`:86, `chips`:96, `prompts`:108, `forms`:186, `key_file`:703, `password`:712, `quick`:736, `meant`:749, `quick_connect`:775, `enter_never_guesses_between_servers`:787, `files_that_are_keys`:802
+
+## `rust/crates/network/src/ssh/hosts.rs`
+
+`words`:16, `saved`:28, `electron`:126, `new_host`:144, `files_of`:154, `first`:162, `hosts`:220, `menu`:348, `host_card`:366
+
+## `rust/crates/network/src/ssh/look.rs`
+
+`get`:29, `ask`:33, `stop`:61, `drop`:68, `version`:74, `system`:106, `vague`:116, `os_name`:119, `os_icon`:134, `what_a_server_says_it_is`:149, `servers_are_asked_once_and_quietly`:166
 
 ## `rust/crates/network/src/ssh/page.rs`
 
-`default`:104, `next_id`:111, `bring`:117, `at`:133, `load`:161, `ready`:171, `env`:195, `change`:199, `ask`:205, `font`:209, `term_tab`:222, `sessions`:226, `connect`:229, `close`:244, `prompts`:271, `vault`:340, `new_host`:352, `hosts`:356, `host_row`:418, `keys`:462, `snippets`:511, `run_form`:567, `tunnel_list`:572, `known`:629, `type_in`:676, `paste_in`:682, `terminal`:693, `pane`:943, `close_pane`:950, `forms`:960, `poll`:1382, `font_file`:1423, `quick`:1430, `meant`:1443, `start`:1465, `open_tab`:1469, `show`:1479, `scene`:1576, `quick_connect`:1605, `enter_never_guesses_between_servers`:1617
+`default`:138, `next_id`:145, `bring`:151, `read_font`:166, `font_file`:170, `at`:177, `load`:218, `ready`:235, `env`:256, `change`:260, `ask`:267, `open_form`:270, `install`:278, `looks_now`:288, `tab`:300, `term_tab`:305, `files_tab`:308, `tunnels_on`:312, `sessions`:315, `room`:319, `connect`:327, `remove`:342, `close`:346, `pane`:364, `poll`:372, `keep_draft`:435, `strip`:444, `tunnel_env`:487, `tunnel_on`:490, `chip`:506, `start`:547, `hidden`:550, `badge`:556, `background`:567, `set_background`:581, `close`:596, `open_tab`:604, `show`:616, `state`:684, `the_state_of_a_server`:704
+
+## `rust/crates/network/src/ssh/parts.rs`
+
+`keys`:17, `snippets`:86, `run_form`:177, `tunnel_list`:182, `known`:260, `look`:314, `set_look`:375, `chosen`:388, `key_menu`:392, `snip_menu`:396, `tunnel_menu`:399, `short`:406, `length`:415, `run_button`:426, `tunnel_words`:437, `tunnel_path`:458, `words_of_keys_and_sessions`:508
 
 ## `rust/crates/network/src/ssh/sftp.rs`
 
-`fail`:31, `from`:47, `say`:52, `barred`:57, `missing`:61, `join`:65, `parent`:68, `base`:74, `remote_name`:78, `local_name`:82, `writable`:89, `local_list`:112, `deletable`:134, `local_delete`:142, `from`:167, `name`:211, `go_on`:214, `one`:218, `all`:229, `finished`:237, `cancelled`:241, `decode`:265, `encode`:277, `view_name`:723, `names_and_protected_folders`:735, `text_keeps_its_format`:751
+`fail`:31, `from`:47, `say`:52, `barred`:57, `missing`:61, `join`:65, `parent`:68, `base`:74, `remote_name`:78, `local_name`:82, `places`:89, `inside`:106, `writable`:110, `local_list`:115, `deletable`:137, `local_delete`:150, `from`:175, `name`:219, `go_on`:222, `one`:226, `all`:237, `finished`:245, `cancelled`:249, `decode`:273, `encode`:285, `view_name`:731, `names_and_protected_folders`:743, `text_keeps_its_format`:766
 
 ## `rust/crates/network/src/ssh/term.rs`
 
-`audible_bell`:18, `set_window_title`:21, `unhandled_csi`:24, `run`:43, `theme`:80, `rgb`:83, `color`:87, `lines`:133, `row_text`:149, `selected`:159, `search`:179, `key_bytes`:194, `mouse_bytes`:258, `paste_bytes`:267, `runs`:273, `twice`:279, `show`:290, `parser`:613, `history_selection_and_search`:618, `answers_and_log`:636, `keys_mouse_and_paste`:645, `alt_letter_is_typed_once`:662
+`audible_bell`:18, `set_window_title`:21, `unhandled_csi`:24, `run`:43, `theme`:80, `rgb`:83, `color`:87, `font`:106, `sample`:111, `cursor`:149, `theme_tile`:158, `lines`:204, `row_text`:220, `selected`:230, `search`:250, `key_bytes`:265, `mouse_bytes`:329, `paste_bytes`:338, `runs`:344, `twice`:350, `show`:361, `parser`:676, `history_selection_and_search`:681, `answers_and_log`:699, `keys_mouse_and_paste`:708, `alt_letter_is_typed_once`:725
+
+## `rust/crates/network/src/ssh/terminal.rs`
+
+`type_in`:25, `paste_in`:31, `terminal`:42, `close_pane`:355, `pane_bar`:365, `over`:390
 
 ## `rust/crates/network/src/ssh/tests.rs`
 
-`code`:154, `ok`:161, `key`:164, `at`:172, `attrs`:175, `unimplemented`:184, `drop`:284, `host`:317, `person`:321, `ui`:744
+`code`:154, `ok`:161, `key`:164, `at`:172, `attrs`:175, `unimplemented`:184, `drop`:284, `host`:317, `person`:321
 
 ## `rust/crates/network/src/ssh/vault.rs`
 
-`new_id`:49, `now`:54, `seal`:57, `unseal`:60, `open`:77, `change`:93, `host_ok`:105, `unset`:112, `put`:117, `is_empty`:126, `host`:129, `credential`:132, `put_host`:135, `route`:159, `drop_host`:173, `drop_group`:178, `drop_credential`:182, `drop_snippet`:186, `put_credential`:191, `put_snippet`:218, `put_tunnel`:232, `known`:246, `trust`:249, `read_key`:257, `new_key`:272, `fingerprint`:283, `placeholders`:289, `render`:301, `quote`:325, `parse_config`:332, `add_config`:392, `gcm`:437, `safe_storage`:446, `electron_key`:454, `import_electron`:465, `no_nulls`:471, `list`:489, `tmp`:528, `vault_keeps_secrets_and_a_damaged_one_is_not_replaced`:536, `hosts_jumps_and_references`:553, `keys`:570, `snippets_cannot_inject`:583, `ssh_config`:595, `electron_vault_is_imported`:615
+`new_id`:51, `now`:56, `seal`:59, `unseal`:62, `open`:81, `vault`:94, `change`:98, `host_ok`:111, `unset`:118, `put`:123, `is_empty`:132, `host`:135, `credential`:138, `put_host`:141, `route`:165, `remember`:180, `drop_host`:188, `drop_group`:193, `drop_credential`:197, `drop_snippet`:201, `put_credential`:206, `put_snippet`:233, `put_tunnel`:247, `known`:261, `trust`:264, `read_key`:272, `new_key`:287, `fingerprint`:298, `placeholders`:304, `render`:316, `quote`:340, `parse_config`:347, `ssh_config`:399, `putty_session`:409, `putty`:422, `add_config`:444, `gcm`:489, `safe_storage`:498, `electron_key`:506, `import_electron`:517, `no_nulls`:523, `list`:541, `tmp`:580, `vault_keeps_secrets_and_a_damaged_one_is_not_replaced`:588, `hosts_jumps_and_references`:605, `keys`:622, `snippets_cannot_inject`:635, `ssh_config`:647, `sessions_of_putty`:667, `a_password_that_worked_is_remembered`:682, `reading_never_waits_for_a_change`:694, `electron_vault_is_imported`:717
 
 ## `rust/crates/network/src/vault_transfer.rs`
 
@@ -3018,19 +3182,19 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/network/src/web.rs`
 
-`rule`:25, `has_program`:34, `outside`:45, `window`:64, `find`:69, `each`:70, `window_handle`:85, `open`:107, `loading`:191, `failed`:194, `load`:197, `hide`:203, `reload`:208, `place`:216, `place_in`:220, `reason`:257, `programs_of_links`:271, `schemes`:275
-
-## `rust/crates/optimizer/examples/shot_optimizer.rs`
-
-`main`:1
+`rule`:25, `has_program`:34, `outside`:45, `window`:64, `find`:69, `each`:70, `window_handle`:85, `after_rest`:100, `tick`:101, `sweep`:110, `open`:137, `loading`:221, `failed`:224, `load`:227, `hide`:233, `mute`:242, `reload`:247, `place`:255, `place_in`:259, `reason`:299, `resting`:314, `programs_of_links`:332, `schemes`:336
 
 ## `rust/crates/optimizer/export-catalog.mjs`
 
 `load`:11, `texts`:68, `same`:81, `rows`:82, `flags`:86
 
+## `rust/crates/optimizer/src/about.rs`
+
+`id`:28, `name`:42, `line`:56, `icon`:70, `tint`:85, `words`:96, `name`:121, `gain`:124, `of`:129, `kind`:156, `every_tweak_is_in_one_area_with_its_own_words`:319, `only_what_is_good_for_any_pc_goes_in_bulk`:347
+
 ## `rust/crates/optimizer/src/apps.rs`
 
-`programs`:28, `parse_command`:51, `run_and_wait`:85, `uninstall`:119, `safe_name`:138, `safe_folder`:145, `roots`:158, `leftovers`:162, `size`:186, `delete_leftovers`:195, `installed_apps`:218, `remove_apps`:225, `set_priority`:257, `merge_gpu`:281, `gpu_owner`:287, `gpu_list`:292, `gpu_want`:304, `valid_exe`:310, `set_gpu`:315, `clear_gpu`:323, `uninstall_commands`:340, `leftovers_stay_inside_the_program`:353, `graphics_preference_keeps_the_other_switches`:380, `priority_of_our_own_child`:387, `lists_this_pc`:399
+`programs`:32, `packed`:58, `parse_command`:66, `is_theirs`:102, `run_and_wait`:110, `uninstall`:144, `safe_name`:170, `safe_folder`:177, `roots`:190, `leftovers`:194, `size`:218, `delete_leftovers`:227, `installed_apps`:250, `remove_apps`:257, `priority`:289, `set_priority`:295, `merge_gpu`:319, `gpu_owner`:325, `gpu_list`:330, `gpu_want`:342, `valid_exe`:348, `set_gpu`:353, `clear_gpu`:361, `uninstall_commands`:378, `leftovers_stay_inside_the_program`:399, `graphics_preference_keeps_the_other_switches`:426, `priority_of_our_own_child`:433, `lists_this_pc`:446
 
 ## `rust/crates/optimizer/src/catalog.rs`
 
@@ -3038,7 +3202,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/optimizer/src/defender.rs`
 
-`status`:29, `refuses`:52, `prefer`:63, `wait`:68, `set`:75, `restore_image`:104, `never_goes_around_tamper_protection`:132, `reads_the_real_state`:141
+`status`:33, `refuses`:56, `prefer`:67, `wait`:72, `set`:79, `service`:123, `program`:128, `here`:135, `off`:140, `now`:152, `put`:155, `ours`:162, `put`:169, `needed`:181, `record`:192, `restored`:199, `restore`:205, `undo`:235, `restore_image`:249, `never_goes_around_tamper_protection`:257, `reads_the_real_state`:266, `finds_the_program_of_a_service`:271, `all_values_go_or_none`:278, `a_changed_record_reaches_nothing_else`:292, `vm_restore_and_undo`:301
 
 ## `rust/crates/optimizer/src/dns.rs`
 
@@ -3046,7 +3210,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/optimizer/src/engine.rs`
 
-`fmt`:27, `read`:40, `write`:42, `key_exists`:43, `drop_empty_key`:45, `delete_tree`:46, `live`:48, `facts`:49, `elevated`:50, `is_zero`:75, `at`:81, `owned`:84, `same`:138, `wide`:146, `meets`:153, `journal`:195, `save`:199, `import_ultra`:229, `applied`:247, `status`:254, `status_of`:265, `holds`:273, `owners`:278, `records`:283, `apply`:288, `apply_as`:303, `set`:313, `undo`:396, `undo_now`:401, `restore`:459, `reset`:482, `made`:519, `live`:534, `wants_explorer`:541, `engine`:550, `needs_admin`:574, `judge`:581, `make`:660, `put`:668, `read`:676, `write`:683, `key_exists`:705, `drop_empty_key`:708, `delete_tree`:716, `live`:723, `facts`:726, `elevated`:729, `engine`:739, `drop`:744, `prepare`:750, `every_item_applies_and_undoes_exactly`:793, `a_failure_or_a_crash_in_the_middle_goes_back`:827, `a_failure_reports_and_restores_at_once`:848, `read`:852, `write`:853, `key_exists`:858, `drop_empty_key`:859, `delete_tree`:860, `live`:861, `facts`:862, `elevated`:863, `shared_pieces_stay_while_another_item_needs_them`:876, `the_newer_power_plan_takes_over_and_the_original_comes_back`:895, `ultra_goes_on_top_and_gives_back_what_the_optimizer_set`:908, `conflicts_are_undone_first_and_admin_is_needed`:931, `resets_what_was_on_before_darkhub`:953, `a_broken_journal_is_kept_aside`:971, `real_registry_round_trip`:980, `drop`:985
+`fmt`:27, `read`:40, `write`:42, `key_exists`:43, `drop_empty_key`:45, `delete_tree`:46, `live`:48, `facts`:49, `elevated`:50, `is_zero`:75, `at`:81, `owned`:84, `same`:138, `wide`:146, `meets`:153, `journal`:195, `may_write`:200, `save`:210, `import_ultra`:235, `applied`:253, `status`:260, `status_for`:265, `status_of`:275, `near`:280, `holds`:286, `owners`:291, `records`:296, `apply`:301, `apply_as`:316, `set`:326, `take_back`:413, `drop_keys`:432, `undo`:445, `undo_now`:450, `restore`:498, `reset`:521, `made`:559, `live`:574, `wants_explorer`:581, `engine`:590, `needs_admin`:614, `judge`:621, `make`:700, `put`:708, `read`:716, `write`:723, `key_exists`:745, `drop_empty_key`:748, `delete_tree`:756, `live`:763, `facts`:766, `elevated`:769, `engine`:779, `drop`:784, `prepare`:790, `every_item_applies_and_undoes_exactly`:833, `a_failure_or_a_crash_in_the_middle_goes_back`:867, `read`:890, `write`:891, `key_exists`:892, `drop_empty_key`:893, `delete_tree`:894, `live`:895, `facts`:896, `elevated`:897, `a_failure_reports_and_restores_at_once`:901, `the_old_value_is_on_disk_before_anything_changes`:921, `neighbours_share_a_setting`:949, `shared_pieces_stay_while_another_item_needs_them`:961, `the_newer_power_plan_takes_over_and_the_original_comes_back`:980, `a_failure_keeps_what_another_item_had_set`:994, `without_a_record_nothing_changes`:1013, `ultra_goes_on_top_and_gives_back_what_the_optimizer_set`:1028, `conflicts_are_undone_first_and_admin_is_needed`:1051, `resets_what_was_on_before_darkhub`:1073, `a_broken_journal_is_kept_aside`:1091, `real_registry_round_trip`:1107, `drop`:1112
+
+## `rust/crates/optimizer/src/icon.rs`
+
+`get`:24, `keep`:36, `place`:54, `picture`:61, `where_an_icon_is`:104, `reads_the_icon_of_a_program`:117
 
 ## `rust/crates/optimizer/src/import.rs`
 
@@ -3054,19 +3222,19 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/optimizer/src/latency.rs`
 
-`default`:52, `preset`:57, `checked`:62, `chosen`:76, `from_electron`:80, `valid_host`:93, `parse_hotkey`:98, `owner`:133, `sz`:146, `layers`:151, `wants`:159, `apply`:180, `restore`:201, `close_background`:217, `processes`:230, `find_game`:237, `ping`:243, `peak`:257, `lock`:303, `give_back`:308, `guard`:315, `order`:333, `set`:339, `words`:348, `pings`:353, `run`:397, `foreground`:543, `hotkeys_and_hosts`:555, `reads_the_electron_settings`:566, `peaks`:575, `compatibility_flags_are_kept`:582, `everything_comes_back`:589, `a_failed_restore_is_kept`:629, `measures_this_pc`:645
+`default`:53, `preset`:58, `checked`:63, `chosen`:77, `from_electron`:81, `valid_host`:94, `parse_hotkey`:99, `owner`:134, `sz`:147, `layers`:152, `wants`:160, `apply`:181, `restore`:202, `close_background`:218, `processes`:231, `find_game`:238, `ping`:244, `peak`:258, `lock`:304, `give_back`:309, `guard`:316, `order`:344, `set`:350, `words`:359, `pings`:364, `run`:408, `foreground`:561, `hotkeys_and_hosts`:573, `closing_is_the_end`:585, `reads_the_electron_settings`:596, `peaks`:605, `compatibility_flags_are_kept`:612, `everything_comes_back`:619, `a_failed_restore_is_kept`:659, `measures_this_pc`:675
 
 ## `rust/crates/optimizer/src/latency_page.rs`
 
-`tweak`:24, `step_text`:42, `view`:54, `show`:193, `start`:244, `hidden`:250, `drop`:256
+`part`:44, `name`:58, `step`:64, `game`:75, `pressed`:80, `switched`:93, `lever`:99, `setting`:121, `numbers`:126, `draw`:169, `main`:179, `hero`:200, `parts`:246, `game`:266, `beside`:299, `one_by_one`:347, `send`:428, `poll`:443, `config`:467, `show`:473, `start`:497, `hidden`:503, `open_tab`:509, `badge`:513, `background`:521, `set_background`:534, `close`:542, `harness`:569, `click`:589, `the_big_switch_and_what_it_says`:599, `choosing_one_by_one_and_going_back`:627, `a_shortcut_is_what_was_pressed`:649, `the_switch_of_the_background_list`:666, `every_part_has_its_words`:675
 
 ## `rust/crates/optimizer/src/lib.rs`
 
-`pages`:23
+`pages`:27
 
 ## `rust/crates/optimizer/src/maint.rs`
 
-`open`:14, `name`:18, `drop`:26, `critical`:33, `free_ram`:38, `trim_ram`:51, `protected`:77, `clean_dir`:84, `safe_temp`:109, `clean_temp`:116, `flush_dns`:133, `audio`:138, `onedrive_installed`:157, `remove_onedrive`:163, `restore_point`:182, `cleans_only_what_it_may`:204, `a_strange_temp_is_refused`:231
+`open`:14, `path`:17, `name`:24, `drop`:29, `critical`:36, `free_ram`:41, `trim_ram`:54, `protected`:80, `clean_dir`:87, `safe_temp`:112, `clean_temp`:119, `flush_dns`:136, `audio`:141, `onedrive_installed`:160, `remove_onedrive`:166, `restore_point`:185, `cleans_only_what_it_may`:207, `a_strange_temp_is_refused`:234
 
 ## `rust/crates/optimizer/src/oldtcp.rs`
 
@@ -3074,11 +3242,19 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/optimizer/src/optimizer_page.rs`
 
-`default`:47, `get`:53, `default`:130, `fill`:169, `show_val`:173, `badge`:183, `act_button`:188, `names`:194, `result`:203, `start`:219, `request`:241, `poll`:264, `read`:314, `results`:335, `tweaks`:378, `gpu`:559, `network`:638, `priority`:743, `programs`:797, `debloat`:839, `windows`:878, `defender`:975, `rows`:1026, `row`:1034, `show`:1114, `hidden`:1164, `open_tab`:1169, `apply_and_undo_through_the_screen`:1195, `wait`:1214, `values_and_placeholders_read_well`:1247
+`default`:37, `open`:65, `mix`:144, `many`:149, `inner`:154, `goes_back`:166, `to_top`:171, `group`:177, `group_head`:191, `line`:203, `small`:211, `after`:219, `link`:224, `two`:237, `stacked`:268, `icon_size`:271, `words`:275, `card`:281, `result`:323, `changed`:341, `risk`:370, `profile`:381, `nothing`:392, `quick`:398, `not_here`:410, `read`:428, `poll`:453, `finished`:513, `busy`:523, `on_it`:526, `push`:531, `request`:551, `ask`:580, `asking`:584, `wishes`:588, `unfold`:596, `ask_undo`:600, `home`:614, `health`:678, `record`:727, `notices`:763, `header`:784, `area`:791, `found`:870, `rows`:900, `row`:913, `control`:957, `inside`:1002, `reveal`:1030, `plans`:1038, `hags`:1058, `old_tcp`:1082, `changed`:1102, `plan`:1177, `summary`:1293, `dock`:1314, `dialogs`:1411, `owner_look`:1469, `choice_row`:1480, `tick`:1490, `names`:1500, `show`:1510, `hidden`:1559, `open_tab`:1568, `badge`:1585, `close`:1594, `harness`:1609, `wait`:1622, `click`:1634, `apply_and_undo_through_the_screen`:1646, `every_view_draws`:1693, `every_tile_has_room_for_its_words`:1729, `every_line_has_room_for_its_words`:1787, `a_question_tells_of_the_restart_once`:1842, `questions_wait_for_each_other`:1862, `a_round_in_few_words`:1876, `everything_has_a_place`:1905
 
 ## `rust/crates/optimizer/src/search.rs`
 
-`of`:18, `key`:29, `words`:41, `is_in`:57, `finds`:61, `search`:66, `finds_what_people_type`:91, `every_category_has_a_goal`:105
+`is_in`:9, `finds`:13, `search`:18, `says`:38, `finds_what_people_type`:50, `the_name_of_an_area_finds_it_whole`:68
+
+## `rust/crates/optimizer/src/state.rs`
+
+`control`:36, `twin`:55, `buttons`:74, `share`:96, `blank`:100, `text`:103, `count`:114, `is_plan`:132, `in_area`:136, `essentials`:140, `of_profile`:144, `missing`:149, `detail`:165, `apart`:191, `say`:205, `start`:236, `value`:247, `st`:285, `each_state_has_its_control`:291, `each_control_has_its_buttons`:313, `a_tweak_held_under_its_other_id_is_turned_off_on_its_own_line`:320, `the_engine_and_the_controls_agree`:330, `areas_and_profiles_count_what_applies`:362, `what_is_missing_is_known_to_be_off`:390, `settings_in_words`:405, `details_of_a_tweak`:423
+
+## `rust/crates/optimizer/src/tools.rs`
+
+`ids`:35, `name`:46, `line`:57, `icon`:68, `tint`:79, `words`:89, `default`:109, `keep`:115, `get`:124, `wait`:128, `stale`:167, `letter`:176, `face`:181, `letter_at`:192, `app_name`:201, `cell`:209, `meter`:216, `chevron`:224, `repair`:231, `feature`:242, `panel`:254, `tool`:279, `windows_apps`:295, `programs`:349, `processes`:397, `defender`:485, `scripts`:606, `repairs`:627, `dns`:753, `gpus`:865, `every_tool_is_complete`:927, `a_list_that_was_not_read_can_be_read_again`:945, `until`:970, `apps_have_a_name_in_each_language`:983
 
 ## `rust/crates/optimizer/src/vm.rs`
 
@@ -3090,15 +3266,15 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/optimizer/src/win.rs`
 
-`path`:50, `text`:55, `dword`:60, `set_dword`:64, `system32`:68, `tool`:73, `expand`:80, `slow`:97, `guid_text`:103, `parse_guid`:106, `active_plan`:110, `plan_exists`:119, `plans`:122, `plan_name`:133, `plan_personality`:140, `activate_plan`:145, `plan_is`:149, `set_plan`:158, `cores`:181, `drop`:190, `service`:194, `running`:204, `read_service`:209, `write_service`:223, `with_task`:252, `drop`:255, `read_deny`:276, `denied`:294, `write_deny`:297, `bcd_value`:326, `nic_key`:338, `nics`:345, `nic_named`:360, `primary_nic`:367, `dns_servers`:394, `dns_servers6`:404, `tcp_values`:446, `write_dns`:455, `write_qos`:472, `read_slow`:480, `read_piece`:514, `write_piece`:557, `read`:602, `write`:610, `key_exists`:618, `drop_empty_key`:621, `delete_tree`:624, `elevated`:627, `live`:630, `facts`:653, `windows_build`:679, `apply_mouse`:686, `NtSetTimerResolution`:697, `NtQueryTimerResolution`:698, `timer_ms`:702, `timer`:708, `restart_explorer`:720, `parsers`:752, `timer_follows_the_request`:768, `deny_and_back`:777, `reads_this_pc`:791
+`path`:50, `text`:55, `dword`:60, `set_dword`:64, `system32`:68, `tool`:73, `expand`:80, `slow`:97, `guid_text`:103, `parse_guid`:106, `active_plan`:110, `plan_exists`:119, `plans`:122, `plan_name`:133, `plan_text`:140, `plan_personality`:144, `activate_plan`:149, `plan_is`:153, `plan_for`:163, `set_plan`:176, `cores`:194, `drop`:203, `service`:207, `running`:217, `read_service`:222, `write_service`:236, `with_task`:265, `drop`:268, `read_deny`:289, `denied`:307, `write_deny`:310, `bcd_value`:339, `nic_key`:351, `nics`:358, `nic_named`:373, `primary_nic`:380, `dns_servers`:407, `dns_servers6`:417, `tcp_values`:459, `write_dns`:468, `write_qos`:485, `read_slow`:493, `read_piece`:523, `write_piece`:565, `read`:610, `write`:618, `key_exists`:626, `drop_empty_key`:629, `delete_tree`:632, `elevated`:635, `live`:638, `facts`:661, `windows_build`:687, `apply_mouse`:694, `NtSetTimerResolution`:705, `NtQueryTimerResolution`:706, `timer_ms`:710, `timer`:716, `restart_explorer`:729, `parsers`:785, `timer_follows_the_request`:804, `deny_and_back`:813, `reads_this_pc`:827
 
 ## `rust/crates/optimizer/src/wintools.rs`
 
-`features`:20, `states`:26, `set_feature`:41, `open_panel`:58, `run`:107, `in_range`:135, `findings`:147, `diagnose_update`:220, `component_states`:233, `firewall_ranges`:240, `update_findings_have_texts`:247, `reads_components_for_real`:271
+`features`:20, `states`:26, `set_feature`:41, `open_panel`:58, `run`:113, `in_range`:142, `findings`:154, `diagnose_update`:227, `component_states`:240, `firewall_ranges`:247, `update_findings_have_texts`:254, `reads_components_for_real`:279
 
 ## `rust/crates/optimizer/src/work.rs`
 
-`note`:50, `with_old_tcp`:65, `run`:72, `owner_name`:131, `name`:148, `admin`:173, `why`:184, `power_plan_restore_undoes_the_plan`:225, `every_name_is_translated`:239
+`note`:65, `with_old_tcp`:80, `run`:87, `need`:158, `after`:180, `changes`:193, `one`:232, `push`:278, `poll`:288, `progress`:293, `stop`:299, `end`:304, `need`:315, `owner_name`:326, `item`:348, `name`:354, `reason`:384, `why`:391, `power_plan_restore_undoes_the_plan`:436, `the_queue_goes_on_and_can_be_stopped`:451, `every_name_is_translated`:500
 
 ## `rust/crates/optimizer/tests/start.rs`
 
@@ -3108,45 +3284,37 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 `DhOut`:4, `DhHas`:5, `Add`:21, `DhLinked`:142, `Save-Dh`:394, `Set-DhSvcStart`:399, `Set-DhPolicy`:404, `Unlock-DhWu`:411, `Restore-DhWu`:421
 
-## `rust/crates/system/examples/shot_system.rs`
-
-`main`:1
-
-## `rust/crates/system/src/activity.rs`
-
-`add`:15, `list`:23
-
 ## `rust/crates/system/src/clam.rs`
 
 `tool`:11, `db`:16, `installed`:20, `database`:25, `install`:34, `update`:39, `found`:62, `scan`:68, `reads_detections`:91
 
 ## `rust/crates/system/src/darkos.rs`
 
-`version`:19, `copy`:23, `trusted`:30, `env`:36, `line`:58, `call`:76, `on`:128, `strings`:133, `items`:137, `rows`:141, `translate`:173, `diff`:182, `apps`:194, `summary`:209, `label`:233, `module_output`:242, `joins_catalogue_record_and_live_state`:249, `results_are_only_good_when_verified`:259, `the_real_module_answers_read_commands`:264
+`version`:19, `copy`:23, `trusted`:30, `env`:36, `line`:58, `call`:76, `on`:129, `undone`:133, `in_use`:137, `strings`:142, `items`:146, `rows`:150, `translate`:182, `diff`:191, `apps`:203, `summary`:218, `label`:242, `module_output`:251, `joins_catalogue_record_and_live_state`:258, `results_are_only_good_when_verified`:268, `the_real_module_answers_read_commands`:273
 
 ## `rust/crates/system/src/darkos_page.rs`
 
-`read`:51, `profile_name`:150, `change`:159, `edge`:170, `steps`:196, `fetch`:201, `category`:218, `state`:223, `env`:226, `ready`:230, `ask_change`:234, `run`:254, `overview`:283, `media`:331, `usb`:400, `system`:488, `changes`:534, `profiles`:601, `recovery`:642, `snapshots`:677, `failures`:708, `diagnostics`:726, `finished`:752, `question`:804, `stamp`:853, `open_tab`:858, `hidden`:871, `show`:875, `results_in_words`:961, `a_change_that_weakens_security_needs_the_box`:972, `ids_are_checked_before_powershell`:990
+`here`:55, `read`:72, `env`:97, `hear`:100, `look`:118, `rows`:129, `unread`:133, `failures`:136, `profile`:139, `lost`:143, `profile_name`:218, `change`:227, `with_defender`:241, `edge`:260, `steps`:287, `fetch`:292, `category`:309, `area_look`:312, `profile_icon`:326, `status`:330, `ready`:344, `ask_change`:348, `run`:367, `go`:407, `plain`:415, `overview`:453, `areas`:524, `changes`:544, `all`:596, `profiles`:603, `recovery`:649, `waits`:735, `problems`:745, `install`:804, `system`:924, `finished`:982, `question`:1041, `step`:1091, `hit`:1104, `list`:1109, `stamp`:1147, `open_tab`:1152, `hidden`:1166, `badge`:1170, `show`:1174, `listen`:1243, `results_in_words`:1311, `the_undo_of_defender_says_what_defender_says`:1325, `a_change_that_weakens_security_needs_the_box`:1334, `each_answer_fills_its_part_and_the_old_one_stays`:1352, `ids_are_checked_before_powershell`:1375
 
 ## `rust/crates/system/src/dashboard.rs`
 
-`fix`:44, `health`:52, `cell`:78, `chart`:92, `ago`:122, `cleaned_text`:133, `restore_point`:143, `repair`:152, `begin`:159, `finish`:166, `questions`:196, `score_window`:233, `empty_bin`:296, `show`:307, `hidden`:461, `how_long_ago`:474, `says_what_was_left`:481
+`ago`:26, `now`:48, `kernel_level`:60, `past`:66, `busy`:71, `see`:92, `hot`:99, `go`:119, `tile`:126, `free_memory`:150, `restore_point`:163, `repair`:173, `bytes`:188, `left`:192, `visit`:255, `goal`:273, `size`:278, `state`:283, `dials`:330, `junk`:381, `foot`:446, `network`:488, `actions`:498, `drivers`:536, `recent`:589, `questions`:628, `ask_clean`:674, `start`:719, `show`:748, `open_tab`:786, `hidden`:792, `badge`:803, `how_long_ago`:815, `says_what_was_left`:823, `a_state_does_not_come_and_go`:832, `a_long_chart_widens_in_steps`:838, `a_busy_pc_does_not_flicker`:847, `only_heat_that_lasts_asks_for_the_user`:857
 
 ## `rust/crates/system/src/feeds.rs`
 
-`state`:63, `edit`:67, `on`:76, `domain`:81, `never`:89, `range`:95, `range_text`:108, `is_hash`:112, `parse`:117, `published`:141, `file`:147, `cached`:152, `allowed`:156, `fetch`:160, `update`:180, `update_enabled`:206, `enabled_entries`:213, `apply_hosts`:220, `remove_hosts`:237, `firewall`:242, `parse_firewall`:247, `apply_firewall`:252, `remove_firewall`:266, `set_firewall`:270, `load`:284, `find`:290, `lookup`:299, `parse_rules`:343, `rules`:361, `known`:366, `use_hashes`:373, `hashes`:388, `turning_the_lists_on_downloads_them`:410, `v`:416, `reads_every_format_and_drops_what_is_dangerous`:420, `addresses`:429, `only_the_known_servers`:437, `own_rules`:442
+`state`:63, `edit`:67, `on`:76, `domain`:81, `never`:89, `range`:95, `range_text`:108, `is_hash`:112, `parse`:117, `published`:141, `file`:147, `cached`:152, `allowed`:156, `fetch`:160, `update`:180, `update_enabled`:206, `enabled_entries`:213, `apply_hosts`:220, `remove_hosts`:237, `barred`:252, `count_rules`:260, `firewall_works`:273, `firewall`:296, `parse_firewall`:300, `apply_firewall`:305, `remove_firewall`:319, `set_firewall`:323, `load`:341, `find`:347, `threats`:357, `lookup`:362, `parse_rules`:406, `rules`:424, `known`:429, `with_rule`:436, `use_hashes`:456, `hashes`:471, `turning_the_lists_on_downloads_them`:493, `v`:499, `reads_every_format_and_drops_what_is_dangerous`:503, `addresses`:512, `counts_only_our_rules`:520, `reads_the_firewall_of_this_pc`:529, `a_link_is_only_compared_with_lists_of_scams`:535, `rules_are_added_one_by_one`:540, `only_the_known_servers`:550, `own_rules`:555
 
 ## `rust/crates/system/src/hardening.rs`
 
-`first_missing`:56, `snapshots`:73, `wanted`:79, `get`:99, `read`:109, `missing`:113, `unreadable`:118, `set`:128, `put_back`:137, `asr_rules`:179, `asr_mode`:185, `judge`:195, `status`:215, `apply`:220, `restore`:278, `registry_comes_back_exactly`:310, `judges_defender`:341
+`first_missing`:56, `snapshots`:73, `wanted`:79, `get`:99, `read`:109, `missing`:113, `unreadable`:118, `set`:128, `put_back`:137, `last`:184, `of`:187, `on`:192, `essentials`:196, `missing`:200, `asr_rules`:214, `asr_mode`:220, `judge`:230, `status`:253, `apply`:258, `apply_all`:269, `worked`:283, `change`:291, `restore`:342, `registry_comes_back_exactly`:374, `judges_defender`:405, `what_this_pc_cannot_have_does_not_count`:417
 
 ## `rust/crates/system/src/hosts.rs`
 
-`path`:18, `from`:30, `bytes`:33, `read`:41, `backup_dir`:49, `backups`:54, `read_backup`:61, `change`:66, `entries`:114, `has`:121, `tracking`:125, `strip`:130, `append`:143, `community`:159, `community_count`:172, `block_trackers`:178, `diff`:183, `blocks_come_and_go_without_touching_the_rest`:197, `ansi_bytes_survive`:217, `difference_by_line`:224
+`path`:18, `from`:30, `bytes`:33, `read`:41, `backup_dir`:49, `backups`:54, `read_backup`:61, `change`:66, `entries`:118, `has`:125, `tracking`:129, `strip`:134, `append`:147, `community`:163, `community_count`:176, `block_trackers`:182, `diff`:187, `blocks_come_and_go_without_touching_the_rest`:201, `ansi_bytes_survive`:221, `difference_by_line`:228
 
 ## `rust/crates/system/src/lib.rs`
 
-`pages`:45, `literal`:62, `script`:74, `ps`:86, `ps_json`:90, `list`:99, `signatures`:108, `text`:113, `now`:117, `when`:122, `random_hex`:127, `hex`:133, `line`:145, `last_line`:153, `part`:156, `default`:168, `start`:173, `running`:181, `poll`:184, `stop`:187, `last`:192, `part`:195, `log`:199, `progress`:211, `row`:227, `explain`:246, `named`:277, `message`:284, `every_script_is_valid_powershell_and_only_ascii`:294, `values_cannot_leave_their_quotes`:303, `harness`:313, `wait`:329, `every_tab_draws_with_named_controls`:342, `show`:364, `open_tab`:367, `picking_programs_asks_before_installing`:373, `a_scam_link_is_explained`:388, `own_script_runs_only_after_yes`:402
+`pages`:45, `literal`:62, `script`:74, `ps`:86, `ps_json`:90, `list`:99, `signatures`:108, `text`:113, `now`:117, `when`:122, `random_hex`:127, `hex`:133, `line`:145, `last_line`:153, `part`:156, `default`:168, `start`:173, `running`:181, `poll`:184, `stop`:187, `last`:192, `part`:195, `log`:199, `progress`:211, `row`:227, `explain`:246, `named`:278, `message`:285, `every_script_is_valid_powershell_and_only_ascii`:295, `values_cannot_leave_their_quotes`:304, `harness`:314, `wait`:330, `every_tab_draws_with_named_controls`:343, `show`:365, `open_tab`:368, `picking_programs_asks_before_installing`:374, `a_scam_link_is_explained`:393, `own_script_runs_only_after_yes`:407
 
 ## `rust/crates/system/src/links.rs`
 
@@ -3154,11 +3322,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/maintenance.rs`
 
-`default`:37, `standard`:42, `clock`:52, `clean`:57, `next`:69, `mend`:92, `choose`:109, `due`:119, `in_use`:142, `may_start`:158, `state`:186, `load`:190, `work`:209, `run`:231, `name`:262, `summary`:266, `change`:299, `week`:309, `start`:314, `show`:346, `at`:461, `plan`:464, `next_moment`:468, `missed_runs_once_and_failures_wait`:477, `changing_the_plan_or_the_clock_does_not_run_or_block`:494, `late_tasks_wait_but_not_forever`:514, `electron_plans_come_in_clean`:524
+`default`:40, `standard`:45, `clock`:55, `clean`:60, `next`:72, `mend`:95, `choose`:112, `due`:122, `may_start`:138, `state`:169, `ready`:173, `save`:177, `load`:181, `work`:200, `run`:223, `name`:254, `icon`:257, `next`:267, `day`:272, `coming`:284, `read`:290, `ahead`:295, `summary`:311, `mark`:340, `change`:366, `switch_all`:377, `week`:394, `short`:397, `calendar`:402, `schedule`:438, `task`:474, `past`:546, `awake`:555, `start`:586, `background`:619, `set_background`:629, `badge`:635, `show`:642, `at`:694, `plan`:697, `the_schedule_has_names`:702, `next_moment`:710, `missed_runs_once_and_failures_wait`:719, `changing_the_plan_or_the_clock_does_not_run_or_block`:736, `late_tasks_wait_but_not_forever`:756, `the_next_days_and_what_comes_first`:766, `one_switch_for_all_brings_back_what_was_on`:783, `electron_plans_come_in_clean`:796
 
 ## `rust/crates/system/src/media.rs`
 
-`parse`:21, `hash`:35, `latest`:40, `newer`:47, `build`:53, `downloads`:58, `isos`:63, `said`:89, `run`:104, `drives`:115, `write`:123, `release_page`:147, `usb_lines`:155, `listing_drives_works`:162
+`parse`:21, `hash`:35, `latest`:40, `newer`:47, `build`:53, `downloads`:58, `isos`:63, `said`:89, `run`:104, `drives`:115, `write`:123, `release_page`:148, `usb_lines`:156, `listing_drives_works`:163
 
 ## `rust/crates/system/src/memory.rs`
 
@@ -3166,11 +3334,15 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/net.rs`
 
-`table`:14, `connections`:35, `odd_port`:47, `finds_our_own_connection`:56
+`table`:20, `connections`:41, `odd_port`:53, `programs`:59, `adapters`:79, `dns_answers`:124, `ask_dns`:127, `only_a_server_that_answers_counts`:157, `programs_have_names`:177, `finds_our_own_connection`:181
 
 ## `rust/crates/system/src/ours.rs`
 
-`card`:13, `wanted`:37, `plugged`:40, `show`:54, `devices`:86
+`wanted`:20, `plugged`:23, `show`:37, `devices`:69
+
+## `rust/crates/system/src/pieces.rs`
+
+`many`:7, `card`:37, `hero`:93, `inner`:120, `goes_back`:131, `to_top`:135, `group`:141, `face`:155, `tick`:171, `alert`:182, `log`:198
 
 ## `rust/crates/system/src/power.rs`
 
@@ -3178,7 +3350,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/powershell.rs`
 
-`category`:27, `grid`:40, `script_root`:77, `scripts`:82, `walk`:83, `overview`:102, `snippets`:119, `word`:187, `tool_name`:192, `type_code`:198, `load`:203, `put`:210, `hosts_text`:213, `overview`:223, `output`:314, `form`:336, `run`:412, `tools`:422, `table`:472, `picked`:524, `actions`:529, `hosts`:570, `custom`:621, `questions`:678, `current`:743, `check_hosts`:750, `upgrade`:754, `run_file`:767, `terminal`:778, `hidden`:796, `open_tab`:801, `show`:821, `scripts_only_from_inside_the_folder`:870, `snippets_from_the_electron_edition`:884, `a_tool_can_be_opened_by_name`:890, `a_script_not_saved_is_only_replaced_after_asking`:897
+`grid`:17, `script_root`:56, `scripts`:61, `walk`:62, `overview`:81, `snippets`:98, `read`:148, `look`:154, `word`:212, `tool`:217, `tool_name`:220, `about`:224, `tint`:250, `at_once`:254, `in_form`:258, `ready`:262, `type_code`:277, `load`:282, `put`:289, `hosts_text`:292, `go`:301, `home`:313, `scripts`:370, `running`:415, `policy`:429, `output`:449, `fields`:473, `tool`:527, `run`:628, `table`:642, `picked`:688, `actions`:709, `hosts`:761, `editor`:838, `loses`:918, `store`:922, `questions`:933, `check_hosts`:998, `upgrade`:1002, `run_file`:1015, `terminal`:1027, `hidden`:1049, `open_tab`:1054, `badge`:1061, `show`:1066, `listen`:1091, `scripts_only_from_inside_the_folder`:1159, `snippets_from_the_electron_edition`:1173, `a_tool_can_be_opened_by_name`:1179, `every_tool_has_its_card_and_opens_ready_to_run`:1188, `a_kept_script_is_only_lost_after_asking`:1199, `an_installation_is_not_cut_by_another_list`:1210, `a_script_not_saved_is_only_replaced_after_asking`:1233
 
 ## `rust/crates/system/src/procscan.rs`
 
@@ -3186,19 +3358,19 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/pstools.rs`
 
-`defaults`:68, `changes`:71, `needs_admin`:74, `check`:80, `plain_path`:105, `cleaning_refused`:111, `recycle_bin`:130, `explain`:154, `system32`:167, `console`:172, `run`:182, `cell`:260, `columns`:268, `csv`:278, `plain`:293, `custom`:307, `effective`:325, `tool`:332, `live`:335, `checks_what_was_typed`:339, `important_folders_are_never_cleaned`:359, `every_reading_tool_works_on_this_pc`:368, `file_tools_on_a_test_folder`:380, `exports`:420, `own_script_shows_everything_and_can_be_stopped`:426
+`defaults`:67, `changes`:70, `check`:76, `plain_path`:101, `cleaning_refused`:107, `recycle_bin`:126, `explain`:150, `system32`:163, `console`:168, `run`:178, `cell`:256, `columns`:264, `csv`:274, `plain`:289, `custom`:304, `effective`:323, `tool`:330, `live`:333, `checks_what_was_typed`:337, `important_folders_are_never_cleaned`:357, `every_reading_tool_works_on_this_pc`:366, `file_tools_on_a_test_folder`:378, `exports`:418, `own_script_shows_everything_and_can_be_stopped`:424
 
 ## `rust/crates/system/src/quarantine.rs`
 
-`zone`:24, `dir`:30, `valid`:34, `key`:38, `mix`:44, `list`:62, `add`:68, `system_folder`:100, `restore`:106, `delete`:151, `goes_in_scrambled_and_comes_back_equal`:168
+`needs_another_folder`:27, `zone`:33, `old`:40, `dir`:44, `all`:48, `add`:55, `valid`:59, `key`:63, `mix`:69, `list`:87, `add_to`:91, `system_folder`:123, `restore`:129, `delete`:175, `goes_in_scrambled_and_comes_back_equal`:192, `a_record_that_anybody_can_change_does_not_write_into_windows`:225
 
 ## `rust/crates/system/src/realtime.rs`
 
-`default`:35, `default`:53, `rule_name`:66, `clean`:75, `known`:106, `load`:115, `bad`:135, `lock`:171, `worth_checking`:194, `config`:200, `set`:204, `event`:218, `keep`:226, `isolated`:233, `give_back`:240, `check`:245, `trust`:253, `distrust`:266, `start`:271, `optimize`:281, `protect`:345, `threat`:450, `settled`:477, `rules`:508, `with_process`:522, `lower`:532, `restore_priority`:542, `watch`:552, `changes`:599, `recent`:622, `defender`:631, `engine`:654, `only_new_trust_is_undone`:661, `history_is_read_back_and_isolating_changes_it`:668, `import_keeps_choices_but_starts_nothing`:677, `settings_from_anywhere_become_safe`:683, `names_from_windows_records`:696, `a_folder_is_watched_and_a_finished_file_is_seen_once`:704, `priority_goes_down_and_comes_back`:725
+`default`:35, `default`:53, `rule_name`:68, `options`:78, `turn_all`:83, `clean`:93, `guard`:126, `clam_ready`:135, `known`:148, `usual_folders`:157, `load`:161, `lock`:225, `worth_checking`:249, `config`:255, `set`:260, `turn_on`:273, `guard`:288, `look`:296, `turn_all`:303, `event`:309, `keep`:317, `isolated`:324, `give_back`:331, `check`:336, `trust`:344, `distrust`:357, `start`:362, `optimize`:375, `protect`:439, `threat`:559, `settled`:586, `rules`:623, `with_process`:637, `lower`:647, `restore_priority`:657, `watch`:667, `changes`:715, `recent`:738, `defender`:747, `engine`:770, `only_new_trust_is_undone`:777, `history_is_read_back_and_isolating_changes_it`:784, `it_only_guards_with_something_to_compare_and_somewhere_to_look`:793, `files_asked_for_again_are_not_lost`:803, `one_switch_for_both_brings_back_what_was_on`:814, `a_folder_that_is_gone_is_said`:829, `import_keeps_choices_but_starts_nothing`:834, `settings_from_anywhere_become_safe`:840, `names_from_windows_records`:857, `a_folder_is_watched_and_a_finished_file_is_seen_once`:865, `priority_goes_down_and_comes_back`:886
 
 ## `rust/crates/system/src/realtime_page.rs`
 
-`facts`:32, `drop`:58, `put`:63, `event_text`:70, `edit`:77, `protection`:83, `setup_clam`:199, `optimizer`:221, `quarantine`:326, `activity`:391, `start`:419, `open_tab`:423, `show`:432, `every_event_has_words`:492
+`facts`:32, `put`:67, `words`:75, `guard_words`:96, `left_out`:119, `protect`:130, `both`:140, `warning`:177, `protection`:214, `setup_clam`:303, `isolate`:326, `keep`:341, `optimizer`:347, `quarantine`:448, `activity`:491, `restore`:515, `question`:527, `finish`:558, `start`:610, `close`:615, `hidden`:620, `open_tab`:624, `badge`:633, `background`:644, `set_background`:655, `show`:663, `every_event_has_words`:707, `it_is_only_green_when_it_checks`:719
 
 ## `rust/crates/system/src/restore.rs`
 
@@ -3206,19 +3378,43 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/score.rs`
 
-`firewall`:14, `read`:27, `total`:43, `what_was_not_read_does_not_count`:54, `firewall_agrees_with_netsh`:61
+`icon`:29, `words`:39, `com`:69, `products`:78, `firewall`:92, `now`:109, `early`:132, `ok`:136, `names`:147, `others`:153, `why`:158, `keep`:200, `set_firewall`:206, `set_uac`:211, `fix`:216, `undoable`:247, `undo`:258, `points`:280, `sum`:287, `open`:310, `goes_along`:314, `risk`:318, `tell`:322, `tint`:330, `look`:349, `wait`:358, `read`:369, `read_after`:372, `poll`:383, `known`:399, `open`:403, `card`:408, `start`:441, `window`:454, `line`:520, `action`:564, `color`:611, `segments`:621, `explain`:643, `image`:658, `the_points_and_where_they_come_from`:666, `warns_of_real_risks_until_they_are_accepted`:683, `each_item_goes_by_what_windows_says`:699, `says_why`:712, `what_was_kept_survives_an_older_file`:723, `reads_this_pc`:732, `firewall_agrees_with_netsh`:740, `vm_fix_and_undo`:751
 
 ## `rust/crates/system/src/security.rs`
 
-`layers`:52, `uses`:90, `keep`:97, `dns`:106, `addresses`:120, `dns_use`:125, `custom_trackers`:162, `domains`:176, `all_trackers`:188, `blocked`:199, `busy`:255, `go`:258, `overview`:266, `dns_panel`:322, `lists`:356, `hardening`:444, `processes`:521, `links`:575, `network`:620, `tracking`:681, `rules`:726, `open_tab`:779, `show`:792, `names_and_blocking`:866, `filter_dns_covers_ipv6_and_old_records_still_undo`:881, `reads_dns_of_this_pc`:898
+`custom_trackers`:46, `domains`:60, `all_trackers`:72, `blocked`:83, `look_at`:121, `icon`:152, `tint`:160, `name`:168, `view`:176, `color`:208, `no_answer`:217, `sites`:221, `attacks`:251, `files`:268, `windows`:277, `lower`:295, `why`:304, `layer`:326, `words`:335, `missing`:346, `said`:372, `bar_attacks`:378, `turn`:397, `turn_on`:433, `busy`:541, `to`:544, `go`:549, `layers`:566, `finish`:578, `questions`:635, `open_tab`:661, `hidden`:677, `badge`:682, `show`:691, `names_and_blocking`:725, `bare`:739, `filtered`:746, `a_layer_is_only_on_when_all_of_it_works`:751, `hard`:779, `two_of_five_is_not_green`:785, `only_what_is_missing_is_offered`:801, `old_names_of_the_tabs_still_open_something`:815, `reads_this_pc_in_a_moment`:826
+
+## `rust/crates/system/src/security/dns.rs`
+
+`uses`:39, `filter`:44, `keep`:50, `cards`:60, `kept`:76, `addresses`:80, `dns_use`:85, `filter_dns_covers_ipv6_and_old_records_still_undo`:133, `reads_dns_of_this_pc`:153
+
+## `rust/crates/system/src/security/hub.rs`
+
+`cut`:35, `middle_of`:49, `light`:61, `shield`:70, `switch_of`:106, `question`:120, `hub`:151, `summary`:246, `layer`:294, `link_field`:337, `the_shield_is_cut_in_four_pieces`:356, `a_switch_only_undoes_what_darkhub_did`:369
+
+## `rust/crates/system/src/security/look.rs`
+
+`default`:17, `keep`:23, `again`:35, `get`:38, `get_mut`:42, `set`:45, `reading`:48, `lost`:52, `inner`:58, `goes_back`:71, `to_top`:75, `group`:81, `line`:95, `state`:106, `sign`:119, `words`:125, `said`:145, `warn`:167, `way`:184, `chip`:216, `chips`:236, `timeline`:245, `many`:279, `ago`:288, `since`:291, `the_last_answer_stays_while_it_is_read_again`:310, `numbers_and_days_in_words`:335
+
+## `rust/crates/system/src/security/parts.rs`
+
+`hard_words`:11, `hard_icon`:23, `unit`:36, `judged`:45, `reason`:53, `sign`:67, `state_word`:79, `address`:87, `by_program`:92, `refresh`:109, `top`:118, `lists`:145, `update_lists`:204, `sites`:215, `attacks`:301, `files`:330, `windows`:374, `programs`:479, `found_one`:534, `link_box`:566, `links`:584, `network`:635, `trackers`:745, `save_rules`:818, `add_rule`:822, `rules`:840, `json`:938, `a_link_is_only_called_clean_against_a_list`:991, `connections_by_program_with_the_listed_first`:1000, `every_protection_has_its_own_words`:1010
 
 ## `rust/crates/system/src/setup.rs`
 
-`app`:28, `recommended`:33, `nvidia`:45, `amd_gpu`:48, `gpu_links`:54, `cpu_links`:67, `board_links`:72, `sound_links`:94, `ram_type`:116, `parts`:130, `cards`:134, `catalogue_and_presets_agree`:156, `reads_this_pc`:170
+`app`:31, `recommended`:36, `plain`:66, `same`:74, `there`:81, `look`:98, `wanted`:111, `chosen`:116, `toggle`:120, `search`:140, `ram_type`:152, `parts`:166, `cards`:170, `catalogue_and_presets_agree`:192, `finds_what_is_here_by_its_name`:206, `a_ready_made_selection_ticks_what_is_missing`:222, `reads_this_pc`:237
 
 ## `rust/crates/system/src/setup_page.rs`
 
-`result_text`:52, `describe`:68, `category`:74, `links`:80, `apps`:89, `installed`:216, `drivers`:242, `components`:298, `start`:419, `open_tab`:425, `show`:433, `failed_ones_stay_picked_and_the_message_says_which`:461, `every_category_has_a_name_in_both_languages`:472
+`short`:86, `shelf`:89, `result_text`:111, `describe`:127, `name`:132, `ago`:135, `going`:143, `step`:146, `has`:149, `icon`:153, `listen`:160, `take`:182, `ended`:199, `install`:209, `apps`:234, `kits`:269, `shop`:311, `shelves`:337, `program`:387, `categories`:433, `round`:485, `dock_round`:554, `dock_pick`:573, `questions`:599, `everything`:643, `also`:658, `start`:675, `open_tab`:679, `badge`:687, `show`:692, `a_round_goes_program_by_program`:720, `every_category_has_a_place_an_icon_and_a_name`:737
+
+## `rust/crates/system/src/setup_page/components.rs`
+
+`give_back`:45, `icon`:50, `name`:78, `why`:83, `lost`:92, `order`:96, `restore`:102, `listen`:108, `actions`:138, `show`:152, `line`:221, `round`:240, `question`:253, `start`:276, `every_part_has_its_group_its_icon_and_an_order`:303, `a_card_says_the_last_thing_that_happened`:312
+
+## `rust/crates/system/src/setup_page/parts.rs`
+
+`show`:17, `part`:68, `links`:90
 
 ## `rust/crates/system/src/stage.rs`
 
@@ -3226,7 +3422,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/temp.rs`
 
-`protected`:18, `var`:24, `below`:28, `usable`:34, `updating`:39, `update_waiting`:47, `update_dir`:61, `dirs`:69, `walk`:92, `day_ago`:137, `estimate`:141, `clean`:149, `dumps_are_never_cleaned`:159, `refuses_folders_with_the_users_things`:164, `deletes_files_keeps_open_ones_and_never_follows_links`:170
+`stop`:39, `sum`:42, `over`:46, `keep`:52, `lock`:78, `now`:82, `load`:87, `begin`:96, `current`:112, `drop`:117, `protected`:128, `var`:134, `below`:138, `usable`:144, `folders`:149, `hold`:164, `files`:172, `drop`:214, `walk`:224, `day_ago`:246, `count`:251, `finish`:256, `count_behind`:270, `clean`:282, `update_folder`:295, `local_machine`:299, `installing`:304, `update_waiting`:312, `updates`:325, `bin`:334, `empty_bin`:343, `file`:363, `drop`:371, `later`:376, `junction`:379, `dumps_are_never_cleaned`:384, `refuses_folders_with_the_users_things`:390, `deletes_files_keeps_open_ones_and_never_follows_links`:397, `a_folder_being_cleaned_cannot_be_swapped`:423, `the_sum_only_grows_up_to_the_end_and_can_be_stopped`:443, `a_cleaning_takes_the_place_of_a_count`:473, `the_saved_number_comes_back`:486, `how_long_a_count_takes`:495
 
 ## `rust/crates/system/src/vm.rs`
 
@@ -3238,31 +3434,39 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/system/src/winget.rs`
 
-`busy`:15, `exe`:23, `command`:35, `shown`:40, `run`:48, `table`:78, `updates`:100, `list`:105, `update_all`:120, `update`:136, `good`:169, `valid_id`:174, `github`:179, `known`:185, `outcome`:206, `install`:231, `location`:259, `installer_result`:263, `launch`:274, `msi`:284, `install_msi`:291, `asset`:307, `from_github`:314, `parse_show`:327, `public_https`:341, `silent`:347, `company`:358, `signer_matches`:366, `from_publisher`:375, `reads_the_update_list_in_any_language`:407, `hides_progress_and_names_results`:418, `only_known_forms_of_ids`:435, `publisher_and_certificate`:446
-
-## `rust/crates/tools/examples/shot_tools.rs`
-
-`main`:1
+`busy`:15, `exe`:23, `command`:36, `shown`:42, `run`:50, `run_as`:53, `twice`:75, `there`:87, `exported`:96, `table`:112, `updates`:134, `list`:139, `update_all`:154, `update`:170, `good`:204, `valid_id`:209, `github`:214, `known`:220, `outcome`:241, `install`:266, `location`:294, `installer_result`:298, `launch`:309, `msi`:319, `install_msi`:326, `asset`:342, `from_github`:349, `parse_show`:362, `public_https`:376, `silent`:382, `company`:393, `signer_matches`:401, `from_publisher`:410, `reads_the_update_list_in_any_language`:442, `hides_progress_and_names_results`:453, `what_refuses_administrator_is_tried_as_the_person`:470, `reads_what_winget_found`:483, `only_known_forms_of_ids`:489, `publisher_and_certificate`:500
 
 ## `rust/crates/tools/src/autoclicker.rs`
 
-`default`:52, `default`:57, `default`:62, `default`:67, `fix`:72, `hotkeys`:86, `rate`:89, `read`:98, `part`:100, `toggle`:140, `keep_recording`:165, `set_macro`:171, `swap_macro`:179, `store_soon`:183, `store`:187, `default`:234, `drop`:239, `convert_number`:249, `bad_rec`:254, `read_limited`:263, `boot`:275, `save`:319, `hotkey`:328, `learn`:349, `click_tab`:363, `start`:399, `test_area`:407, `rate`:435, `points_tab`:452, `kill_help`:550, `exe_help`:558, `rec_tab`:591, `receive`:641, `start`:665, `hidden`:669, `open_tab`:673, `show`:681, `the_first_time_reads_the_electron_settings`:752, `a_new_macro_keeps_the_one_before`:781, `starts_and_stops`:808
+`default`:59, `default`:64, `default`:69, `default`:74, `fix`:79, `key`:92, `hotkeys`:100, `rate`:103, `read`:112, `part`:114, `toggle`:158, `keep_recording`:185, `set_macro`:191, `swap_macro`:199, `save`:203, `store_soon`:213, `store`:217, `running`:259, `rate`:263, `default`:295, `drop`:300, `convert_number`:307, `bad_rec`:312, `read_limited`:321, `boot`:333, `save`:378, `hotkey`:386, `learn`:412, `status`:428, `testing`:441, `start`:446, `click_tab`:454, `test_area`:505, `transport`:570, `points_tab`:663, `map`:683, `list`:695, `add`:760, `rec_tab`:767, `record`:798, `picture`:821, `receive`:851, `pace`:877, `brief`:881, `button`:884, `open`:887, `lane`:892, `choices`:906, `fields`:915, `over`:917, `start`:960, `hidden`:964, `open_tab`:969, `badge`:976, `background`:979, `set_background`:984, `close`:989, `show`:1003, `doing`:1085, `the_first_time_reads_the_electron_settings`:1104, `a_new_macro_keeps_the_one_before`:1133, `starts_and_stops`:1160
+
+## `rust/crates/tools/src/autoclicker/art.rs`
+
+`outline`:14, `key`:21, `solid`:31, `mouse`:36, `at`:141, `back`:145, `desktop`:150, `tall`:155, `monitors`:159, `bead`:173, `pointer`:179, `map`:185, `recorder`:237, `trace`:275, `strip`:294, `seconds`:318
 
 ## `rust/crates/tools/src/bridge.rs`
 
-`is_ip`:44, `is_loopback`:47, `registrable`:52, `page`:76, `entry_site`:85, `fits`:100, `matching`:116, `same_site`:124, `random_hex`:135, `is_hex`:140, `proof`:143, `hello`:148, `parse`:176, `left`:232, `take`:238, `now`:269, `sha`:272, `same`:276, `lock`:320, `read_frame`:324, `write_frame`:351, `error`:358, `running`:369, `start`:373, `stop`:402, `clients`:417, `revoke`:422, `save`:433, `send`:437, `serve`:446, `handshake`:481, `frame`:495, `allowed`:531, `answer`:544, `reserve`:623, `question`:635, `pair`:655, `save_login`:696, `same_login`:729, `key`:752, `manifest`:755, `value`:758, `status`:761, `previous`:768, `register`:773, `take_over`:797, `unregister`:808, `m`:829, `which_entry_fits_which_page`:833, `frames_from_outside_are_checked`:853, `limits_refill`:867, `connect`:876, `read`:891, `ask`:894, `a_browser_pairs_reads_and_saves`:901, `a_question_is_given_up_when_the_extension_cancels`:953, `registration_keeps_and_restores_what_was_there`:969
+`is_ip`:44, `is_loopback`:47, `registrable`:52, `page`:76, `entry_site`:85, `fits`:100, `matching`:116, `same_site`:124, `random_hex`:135, `is_hex`:140, `proof`:143, `hello`:148, `parse`:176, `left`:232, `take`:238, `now`:269, `sha`:272, `same`:276, `lock`:320, `free`:324, `read_frame`:332, `write_frame`:359, `error`:366, `start`:377, `stop`:406, `look`:422, `revoke`:428, `save`:439, `send`:443, `serve`:452, `handshake`:487, `frame`:501, `allowed`:537, `answer`:550, `reserve`:629, `question`:641, `pair`:661, `save_login`:702, `same_login`:736, `key`:759, `manifest`:762, `value`:765, `status`:768, `previous`:775, `register`:780, `take_over`:804, `unregister`:815, `m`:836, `which_entry_fits_which_page`:840, `frames_from_outside_are_checked`:860, `limits_refill`:874, `connect`:883, `read`:898, `ask`:901, `look`:908, `a_browser_pairs_reads_and_saves`:912, `a_question_is_given_up_when_the_extension_cancels`:964, `registration_keeps_and_restores_what_was_there`:980
 
 ## `rust/crates/tools/src/ciphers.rs`
 
-`text`:21, `decoded`:25, `base32_encode`:30, `base32_decode`:48, `rebase`:66, `base58_encode`:82, `base58_decode`:89, `morse_text`:105, `morse_of`:108, `morse_lost`:112, `rot`:122, `shift`:130, `caesar_all`:133, `html_encode`:137, `html_decode`:149, `unhex`:179, `transform`:188, `gcm`:253, `evp`:260, `rc4`:270, `step`:314, `apply`:330, `random`:342, `cipher`:349, `hashes`:396, `identify`:414, `every_text_mode_goes_and_comes_back`:450, `bad_input_is_an_error`:468, `opens_what_cryptojs_encrypted`:478, `known_hashes`:491, `guesses`:500
+`text`:22, `decoded`:26, `base32_encode`:31, `base32_decode`:49, `rebase`:67, `base58_encode`:83, `base58_decode`:90, `morse_text`:106, `morse_of`:109, `morse_lost`:113, `rot`:123, `shift`:131, `caesar_all`:134, `html_encode`:138, `html_decode`:150, `unhex`:180, `transform`:189, `gcm`:254, `evp`:261, `rc4`:271, `step`:315, `apply`:331, `random`:343, `cipher`:350, `hashes`:397, `identify`:415, `read`:449, `file_hashes`:469, `published`:493, `every_text_mode_goes_and_comes_back`:501, `bad_input_is_an_error`:519, `opens_what_cryptojs_encrypted`:529, `known_hashes`:542, `guesses`:551, `what_can_be_read_comes_first`:560, `files_are_hashed_and_compared`:571
 
 ## `rust/crates/tools/src/cleaner.rs`
 
-`default`:85, `text`:90, `n`:93, `list`:96, `fail`:99, `call`:102, `with_ids`:108, `check_defs`:123, `install_defs`:138, `mirrored`:154, `backup_name`:159, `whole_pc`:164, `read_local`:169, `name`:178, `label`:182, `warning`:188, `harmless`:196, `at`:201, `go`:208, `load`:227, `clean`:232, `vacuum`:252, `reg_scan`:263, `reg_clean`:268, `receive`:281, `files`:344, `target`:472, `browser_tab`:513, `registry`:576, `defs`:651, `defs_args`:684, `sys_exe`:689, `open_tab`:694, `show`:703, `ini`:741, `definitions_are_checked_before_they_are_used`:746, `one_app_paths_key_is_not_two`:764, `only_our_own_backups_can_be_restored`:770, `only_harmless_own_items_start_ticked`:781, `simulates_then_deletes`:801
+`drop`:105, `many`:111, `now`:114, `ago`:117, `system`:128, `died`:131, `icon`:134, `but`:149, `mark`:162, `tick`:170, `note`:176, `default`:204, `show`:210, `show`:270, `figure`:301, `question`:316, `look`:349, `oldest`:360, `stale`:364, `arrived`:368, `listed`:423, `counted`:431, `add_up`:440, `tick`:447, `click`:459, `coming`:471, `counting`:474, `ready`:481, `start_cleaning`:484, `banner`:506, `hero`:549, `card`:574, `heading`:591, `all`:605, `first`:613, `dock`:676, `ask_clean`:726, `details`:764, `open_tab`:817, `hidden`:826, `badge`:830, `show`:837, `page`:912, `settle`:920, `found`:930, `only_harmless_own_items_start_ticked`:936, `the_sum_follows_what_is_ticked`:947, `what_an_update_needs_is_not_ticked`:970, `screen`:982, `wait`:993, `counts_asks_and_then_deletes`:1006
+
+## `rust/crates/tools/src/cleaner/engine.rs`
+
+`default`:32, `list`:39, `backups`:45, `shown`:52, `text`:60, `n`:63, `list`:66, `fail`:69, `english`:73, `said`:98, `answer`:102, `call`:105, `with_ids`:110, `label`:144, `name`:149, `personal`:153, `warning`:157, `harmless`:167, `items`:172, `founds`:202, `count`:213, `update_waits`:236, `look`:256, `programs`:284, `clean`:301, `compact`:330, `mirrored`:353, `dead`:357, `reg_scan`:366, `reg_clean`:371, `backup_name`:386, `contents`:391, `read_backup`:428, `restore`:433, `read`:463, `check_list`:483, `install_list`:497, `download_list`:510, `copy_list`:517, `remove_list`:520, `ini`:530, `places`:533, `reg`:536, `the_list_is_checked_before_it_is_used`:541, `the_engine_speaks_english_too`:565, `one_app_paths_key_is_not_two`:575, `a_backup_writes_only_where_the_page_cleans`:584, `backups_of_older_versions_are_still_there`:601, `vm_a_bin_that_got_more_is_not_emptied`:616, `what_a_look_finds_here`:641
+
+## `rust/crates/tools/src/cleaner/parts.rs`
+
+`date`:13, `group`:17, `parts_arrived`:29, `failed`:89, `look_at_browsers`:95, `browsers`:106, `scan_registry`:192, `registry`:198, `change`:305, `programs`:316, `line`:404, `shredding`:433, `ask_part`:464
 
 ## `rust/crates/tools/src/clicker.rs`
 
-`send`:19, `down`:21, `cursor`:22, `over_us`:24, `scan`:25, `foreground`:26, `button_of`:47, `encode`:69, `tiny_anchor`:80, `decode`:85, `tiny_speed`:115, `exe_speed`:119, `compile`:124, `index`:151, `default`:174, `fix`:179, `glide`:190, `from_points`:214, `length_ms`:241, `key_name`:265, `parse`:272, `name`:286, `stops`:292, `bare`:295, `mods_down`:299, `pressed`:307, `next`:329, `act`:372, `release`:381, `drop`:393, `wait`:399, `click`:411, `play`:434, `panic_key`:473, `tick`:493, `finish`:517, `mode`:538, `stop`:543, `begin`:550, `click`:561, `play`:570, `record`:579, `take_recorded`:595, `drop`:600, `send`:609, `down`:635, `cursor`:639, `over_us`:645, `scan`:653, `foreground`:658, `send`:677, `down`:678, `cursor`:679, `over_us`:680, `scan`:681, `foreground`:682, `acts`:685, `hold`:686, `ev`:688, `until`:689, `rec_files`:698, `points_become_a_loop`:726, `hotkey_names`:740, `a_press_counts_once_and_only_with_the_same_modifiers`:749, `clicks_keep_the_pace_and_wait_over_our_window`:766, `macros_play_stop_and_let_go`:784, `records_what_happens_outside_darkhub`:809
+`send`:19, `down`:21, `cursor`:22, `over_us`:24, `scan`:25, `foreground`:26, `button_of`:47, `encode`:69, `tiny_anchor`:80, `decode`:85, `tiny_speed`:115, `exe_speed`:119, `compile`:124, `index`:151, `default`:174, `fix`:179, `glide`:190, `from_points`:214, `round_ms`:242, `length_ms`:249, `trace`:268, `key_name`:319, `parse`:326, `name`:340, `stops`:346, `bare`:349, `mods_down`:353, `pressed`:361, `next`:383, `act`:426, `release`:435, `drop`:447, `wait`:453, `click`:465, `play`:488, `panic_key`:527, `tick`:547, `finish`:571, `mode`:592, `full`:597, `stop`:601, `begin`:609, `click`:623, `play`:632, `record`:641, `take_recorded`:657, `drop`:662, `send`:671, `down`:697, `cursor`:701, `over_us`:707, `scan`:715, `foreground`:720, `send`:739, `down`:740, `cursor`:741, `over_us`:742, `scan`:743, `foreground`:744, `acts`:747, `hold`:748, `ev`:750, `until`:751, `a_recording_that_ended_alone_is_still_taken`:760, `rec_files`:769, `points_become_a_loop`:797, `a_macro_is_drawn_without_its_keys`:815, `hotkey_names`:826, `a_press_counts_once_and_only_with_the_same_modifiers`:835, `clicks_keep_the_pace_and_wait_over_our_window`:852, `macros_play_stop_and_let_go`:870, `records_what_happens_outside_darkhub`:895
 
 ## `rust/crates/tools/src/convert.rs`
 
@@ -3270,31 +3474,39 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/tools/src/decryption.rs`
 
-`mode_name`:17, `set`:41, `refresh`:48, `hidden`:64, `open_tab`:67, `show`:72
+`mode_name`:25, `drop`:88, `default`:114, `answer`:119, `fresh`:131, `go`:134, `question`:145, `ask`:149, `follow`:155, `hash_file`:171, `copy`:182, `copy_now`:189, `left`:197, `key_line`:288, `right`:305, `result`:355, `samples`:391, `found`:406, `hashes`:484, `size`:561, `nothing`:567, `word`:575, `area`:582, `output`:588, `hidden`:594, `open_tab`:597, `show`:608, `a_pasted_text_opens_by_itself`:669
 
 ## `rust/crates/tools/src/devtools.rs`
 
-`hex`:11, `url_encode`:15, `url_decode`:19, `b64_decode`:36, `jwt`:41, `random`:53, `uuid`:59, `ulid`:71, `ulid_time`:76, `reindent`:82, `lorem`:129, `entropy`:143, `copyable`:150, `default`:168, `get`:173, `default`:236, `area`:247, `field`:252, `find`:258, `diff`:283, `color32`:289, `strip`:295, `mark`:314, `drag`:319, `read_as`:342, `unit`:354, `timestamp`:417, `rule3`:446, `set_color`:465, `keep_color`:472, `write_colors`:481, `color`:488, `encode`:615, `json`:638, `hash`:653, `diff`:661, `regex`:684, `jwt`:717, `cron`:741, `make_ids`:762, `make_password`:784, `make_lorem`:812, `start`:827, `open_tab`:831, `hidden`:834, `show`:838, `round_trips`:875, `json_is_moved_not_rewritten`:883, `ids`:893, `regex_marks_what_it_finds`:901, `text_tools`:912, `every_tool_draws`:923
+`hex`:11, `url_encode`:15, `url_decode`:19, `b64_decode`:36, `jwt`:41, `random`:53, `uuid`:59, `ulid`:71, `ulid_time`:76, `reindent`:82, `lorem`:129, `entropy`:143, `default`:152, `get`:157, `tools`:191, `tool_name`:194, `unit_icon`:201, `guess`:220, `default`:306, `room`:321, `pane`:325, `area`:337, `out`:345, `just`:354, `copy`:365, `value`:374, `field`:392, `bad`:400, `note`:403, `find`:408, `diff`:436, `color32`:442, `strip`:448, `mark`:468, `drag`:473, `read_as`:496, `open`:508, `take`:518, `home`:552, `unit`:601, `bases`:658, `set_time`:675, `timestamp`:679, `rule3`:718, `set_color`:763, `keep_color`:770, `write_colors`:779, `color`:786, `picker`:864, `contrast`:892, `encode`:933, `json`:962, `hash`:980, `diff`:996, `regex`:1035, `jwt`:1081, `cron`:1117, `make_ids`:1155, `ids`:1159, `password`:1190, `lorem`:1235, `card`:1256, `swatch`:1272, `edge`:1286, `start`:1292, `open_tab`:1296, `hidden`:1301, `show`:1305, `round_trips`:1356, `json_is_moved_not_rewritten`:1364, `ids`:1374, `regex_marks_what_it_finds`:1382, `text_tools`:1394, `what_is_pasted_chooses_the_tool`:1404, `every_tool_draws`:1430
 
 ## `rust/crates/tools/src/diskbin.rs`
 
-`plain`:8, `under`:13, `known_folders`:20, `of`:41, `refuses`:52, `protects`:66, `bin_place`:79, `deleted_from`:90, `origin`:94, `verdict`:109, `volume`:114, `refusal`:135, `recycle`:148, `gone`:166, `to_bin`:169, `system_places_are_refused`:195, `places_and_records_of_the_bin`:211, `only_a_bin_that_takes_it`:221
+`plain`:8, `under`:13, `known`:20, `known_folders`:31, `of`:43, `refuses`:54, `protects`:68, `bin_place`:81, `deleted_from`:92, `origin`:96, `verdict`:111, `volume`:116, `refusal`:137, `empty`:150, `recycle`:159, `renamed`:180, `gone`:184, `to_bin`:187, `system_places_are_refused`:213, `places_and_records_of_the_bin`:232, `only_a_bin_that_takes_it`:242
+
+## `rust/crates/tools/src/diskdrives.rs`
+
+`icon`:20, `name`:23, `free`:45, `level`:48, `bar`:52, `room`:67, `tile`:72, `chip`:112, `letter`:151, `ask`:156, `drives`:176, `network`:203, `room`:221, `drives_know_their_disk`:234, `this_pc_answers`:252
 
 ## `rust/crates/tools/src/diskfilter.rs`
 
-`class_of`:18, `extension`:22, `segments`:34, `category`:41, `mask`:114, `parse`:136, `clause`:147, `is_empty`:186, `apply`:191, `shell`:195, `folders`:199, `keep`:202, `file`:214, `categories`:236, `clauses`:249
+`class_of`:20, `extension`:24, `segments`:36, `category`:43, `mask`:121, `parse`:143, `clause`:154, `is_empty`:193, `apply`:199, `folders`:204, `keep`:207, `file`:218, `categories`:241, `clauses`:255
 
 ## `rust/crates/tools/src/diskmap.rs`
 
-`len`:25, `of`:28, `name`:31, `color`:34, `now`:113, `summary`:117, `walk`:118, `lay`:155, `titled`:186, `chain`:190, `csv`:196, `report`:208, `start`:229, `shown`:250, `dir`:253, `go`:257, `step`:264, `up`:271, `pick`:278, `changed`:285, `edit`:297, `receive`:304, `keys`:382, `tag`:410, `bar`:414, `map`:489, `details`:535, `confirm`:605, `side`:635, `open_tab`:705, `show`:711, `sample`:793, `totals_reports_and_layout`:801, `walks_the_map`:827
+`default`:86, `default`:99, `due`:104, `start`:107, `poll`:115, `sum`:142, `walk`:144, `csv`:176, `report`:189, `scan`:336, `short`:352, `tree`:356, `node`:360, `paused`:363, `here`:367, `go`:373, `step`:381, `up`:388, `entered`:395, `pick`:398, `drive`:408, `rest`:412, `tick`:428, `arrive`:535, `act`:559, `status`:636, `show`:662, `tools`:714, `crumbs`:775, `search`:841, `map`:890, `blocks`:943, `names`:1061, `card`:1122, `menu`:1161, `colours`:1185, `side`:1203, `lists`:1323, `legend`:1391, `keys`:1446, `beside`:1510, `confirm`:1522, `drop`:1563, `secs`:1570, `when`:1573, `kept`:1578, `free`:1583, `fitting`:1587, `refused`:1599, `weightless`:1612, `same`:1624, `name_of`:1628, `cut`:1631, `lock`:1634, `kind_name`:1638, `word`:1646, `count`:1656, `smaller`:1660, `about`:1664, `share`:1671, `item`:1677, `actions`:1691, `chip`:1710, `strip_width`:1713, `strip`:1717, `places`:1739, `start`:1753, `learn`:1821, `save`:1843, `read`:1852, `message`:1897, `visible`:1926, `open_tab`:1934, `show`:1942, `hidden`:2005, `badge`:2009, `close`:2012, `totals_and_reports`:2027, `places_and_words`:2047, `open`:2073, `map`:2088, `wait`:2091, `settle`:2102, `click`:2108, `names`:2125, `walks_the_map`:2131, `the_lists_can_be_open_while_the_map_grows`:2206, `the_path_ends_before_the_buttons`:2227, `a_new_plan_does_not_shake_a_squeezed_map`:2252, `a_folder_without_size_says_why_and_a_freed_map_comes_back`:2275, `what_is_moved_stays_as_space_of_the_bin`:2307, `how_long_a_frame_takes`:2337, `a_place_that_is_not_there_says_so`:2361
+
+## `rust/crates/tools/src/diskplan.rs`
+
+`key`:13, `key_of`:17, `key`:35, `item`:38, `names`:118, `above`:129, `find`:132, `node`:136, `beside`:142, `hit`:156, `plan`:163, `fill`:194, `sort`:246, `titled`:277, `inside`:280, `rows`:288, `carried`:325, `fit`:332, `at`:407, `alpha`:411, `small`:415, `kind`:443, `of`:460, `mesh`:485, `block`:501, `unread`:533, `hatch`:538, `want`:563, `check`:568, `fair`:591, `sample`:601, `everything_has_its_place`:612, `a_folder_that_grows_meanwhile_stays_in_its_block`:638, `small_ones_have_the_colour_of_most_of_them`:653, `a_folder_inside_and_places_without_room`:661, `too_many_blocks_are_put_together`:680, `brothers_keep_their_order_until_one_is_three_times_larger`:692, `travel`:711, `a_map_that_grows_is_calm`:725, `how_calm_a_real_reading_is`:767, `blocks_glide_from_where_they_are`:801, `arrow_keys_go_to_the_next_block_and_a_map_can_be_squeezed`:862, `how_long_a_large_map_takes`:877, `go`:880
 
 ## `rust/crates/tools/src/diskscan.rs`
 
-`node`:37, `scan`:44, `fill`:51, `add_up`:85, `at`:91, `at_mut`:94, `tags`:98, `forget`:109, `each`:117, `real`:125, `squarify`:130, `sizes_add_up_and_follow_changes`:176, `treemap_fills_the_area_without_overlap`:207
+`is`:63, `dir`:66, `denied`:70, `cloud`:74, `twin`:78, `size`:82, `category`:85, `class`:88, `files`:92, `dirs`:95, `done`:99, `list`:103, `here`:107, `find`:111, `follow`:119, `at`:122, `each`:126, `bare`:133, `forget`:147, `pass_on`:169, `real`:185, `control`:192, `open`:201, `records`:216, `listing`:233, `packed`:252, `again`:267, `of`:283, `spins`:301, `exact`:305, `start`:344, `queue`:365, `reading`:369, `pause`:373, `go`:379, `crew`:394, `leave`:411, `work`:422, `read`:451, `kind`:534, `wait`:545, `read`:552, `file`:558, `folder`:561, `a_node_is_small`:566, `sizes_add_up_and_follow_what_leaves`:570, `links_are_counted_once`:598, `what_is_in_the_cloud_stays_there`:631, `files_that_windows_packs_count_what_they_take`:653, `a_pause_keeps_what_is_to_come`:668, `a_whole_drive_says_how_much_it_has`:697, `a_place_that_cannot_be_read_says_why`:707, `names_that_other_programs_cannot_open`:729, `record`:741, `records_of_windows`:762, `what_fills_the_map_comes_first`:778, `records_already_counted`:807
 
 ## `rust/crates/tools/src/lib.rs`
 
-`pages`:18, `leave_browsers`:30, `named`:38
+`pages`:20, `leave_browsers`:32, `named`:40
 
 ## `rust/crates/tools/src/overlay.rs`
 
@@ -3302,15 +3514,15 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/tools/src/passwords.rs`
 
-`default`:26, `seen`:53, `old_news`:58, `adopt`:64, `bring`:78, `lock_vault`:88, `lock_now`:102, `default`:167, `drop`:173, `why`:181, `field`:191, `strength`:210, `at`:228, `registry`:237, `init`:241, `vault_job`:262, `unlock`:268, `receive`:283, `forget`:346, `new_master`:354, `pick_import`:368, `copies`:375, `copy_list`:380, `send`:409, `begin_trip`:418, `from_another`:425, `old_vault`:454, `no_vault`:477, `locked`:501, `entry_form`:533, `copied`:610, `list`:618, `options`:709, `change_master`:779, `look`:788, `register`:793, `browser_section`:811, `questions`:867, `start`:912, `hidden`:939, `show`:944, `copy_secret`:1015, `clear_clipboard`:1028, `ask`:1036, `question_text`:1042, `clipboard_number`:1072, `set_clipboard`:1078, `session_locked`:1120, `suspending`:1134, `on_suspend`:1143, `close`:1150, `message_box`:1156, `wait`:1187, `write`:1198, `create_unlock_add_and_lock`:1207, `the_electron_vault_is_adopted_and_followed`:1261, `the_question_shows_what_is_being_allowed`:1284
+`default`:28, `seen`:65, `old_news`:70, `adopt`:76, `bring`:90, `opened`:100, `lock_vault`:115, `lock_now`:135, `of`:165, `name_of`:186, `letter_of`:190, `mark`:197, `default`:315, `drop`:321, `why`:329, `day`:341, `how`:352, `field`:365, `line`:372, `entered`:392, `dial`:397, `steps`:427, `part`:453, `cut`:469, `soon`:476, `room`:484, `at`:489, `registry`:510, `init`:514, `vault_job`:535, `is`:541, `say`:544, `unlock`:548, `receive`:566, `forget`:633, `new_master`:641, `ask_file`:711, `ask_copies`:715, `send`:720, `fetch`:727, `begin_trip`:735, `travelling`:740, `old_vault`:765, `first_use`:796, `other_ways`:820, `closed`:838, `new_words`:931, `open`:967, `write`:986, `list`:998, `entry`:1075, `entry_form`:1183, `copy_button`:1304, `copied`:1309, `copy_left`:1317, `care`:1335, `look`:1384, `register`:1389, `browser`:1407, `safety`:1489, `windows`:1589, `questions`:1680, `entry_row`:1717, `start`:1739, `hidden`:1766, `close`:1772, `badge`:1777, `show`:1781, `copy_secret`:1890, `clear_clipboard`:1903, `ask`:1911, `question_text`:1917, `clipboard_number`:1947, `set_clipboard`:1953, `session_locked`:1995, `suspending`:2009, `on_suspend`:2018, `close`:2025, `message_box`:2031, `wait`:2062, `write`:2073, `create_unlock_add_and_lock`:2082, `the_list_says_what_is_known_of_each_entry`:2162, `the_electron_vault_is_adopted_and_followed`:2178, `the_question_shows_what_is_being_allowed`:2201
 
 ## `rust/crates/tools/src/vault.rs`
 
-`from`:32, `read`:52, `serialize`:62, `serialize`:98, `now`:138, `random`:142, `below`:149, `seal`:159, `unseal`:166, `kdf`:179, `derive`:188, `wrap`:195, `unwrap`:202, `from_words`:208, `wrap_words`:217, `new_words`:223, `seal_data`:234, `read_file`:242, `check`:250, `write_file`:261, `work`:274, `open_file`:284, `create`:327, `enter`:341, `lock`:352, `unlocked`:355, `via_recovery`:358, `entries`:361, `get`:364, `change`:369, `add`:383, `update`:388, `set_password`:400, `edit`:404, `remove`:413, `keep_draft`:418, `draft`:431, `change_master`:437, `renew_words`:445, `rotate`:453, `merge`:507, `backups`:536, `backup`:544, `strength`:557, `generate`:566, `totp`:583, `drop`:640, `fixture`:644, `words`:649, `open`:653, `master`:657, `opens_and_keeps_what_the_electron_edition_wrote`:662, `old_protection_is_upgraded_with_a_backup`:679, `merging_adds_what_is_missing_and_removes_nothing`:699, `life_of_a_vault`:717, `copies_of_another_vault_stay_and_new_words_change_the_key`:744, `a_draft_survives_the_lock_encrypted`:774, `a_file_cannot_ask_for_absurd_work`:789, `codes_of_rfc_6238`:796, `generated_passwords`:805
+`from`:38, `read`:58, `when`:65, `serialize`:72, `serialize`:110, `now`:152, `random`:156, `below`:163, `seal`:173, `unseal`:180, `kdf`:193, `derive`:202, `wrap`:209, `unwrap`:216, `from_words`:222, `wrap_words`:231, `new_words`:237, `odd_word`:249, `seal_data`:258, `read_file`:266, `check`:274, `write_file`:285, `read_data`:290, `follow`:305, `work`:317, `open_file`:327, `create`:364, `enter`:378, `lock`:393, `unlocked`:397, `via_recovery`:400, `entries`:403, `get`:406, `change`:411, `add`:426, `update`:431, `set_password`:443, `edit`:447, `remove`:459, `keep_draft`:464, `draft`:477, `change_master`:483, `renew_words`:491, `rotate`:499, `merge`:556, `backups`:584, `backup`:592, `strength`:605, `repeated`:612, `generate`:625, `totp`:642, `drop`:699, `fixture`:703, `words`:708, `open`:712, `master`:716, `opens_and_keeps_what_the_electron_edition_wrote`:721, `old_protection_is_upgraded_with_a_backup`:738, `merging_adds_what_is_missing_and_removes_nothing`:758, `life_of_a_vault`:776, `copies_of_another_vault_stay_and_new_words_change_the_key`:804, `two_copies_do_not_lose_what_the_other_saved`:835, `a_failed_write_changes_nothing`:862, `a_draft_survives_the_lock_encrypted`:878, `a_file_cannot_ask_for_absurd_work`:893, `codes_of_rfc_6238`:901, `repeated_passwords_are_grouped`:910, `generated_passwords`:922
 
 ## `rust/export-assets.mjs`
 
-`adapt`:10
+`adapt`:8
 
 ## `rust/package.ps1`
 
@@ -3338,7 +3550,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/patches/eframe/src/native/epi_integration.rs`
 
-`viewport_builder`:16, `apply_window_settings`:89, `largest_monitor_point_size`:100, `create_storage`:127, `create_storage_with_file`:136, `font_for`:159, `should_close`:301, `on_window_event`:305, `pre_update`:327, `update`:338, `update_logic_only`:390, `prepare_raw_input`:419, `handle_close_request`:434, `report_frame_time`:443, `post_rendering`:447, `maybe_autosave`:464, `save`:476, `load_default_egui_icon`:512, `load_window_settings`:524, `load_egui_memory`:534
+`viewport_builder`:16, `apply_window_settings`:89, `largest_monitor_point_size`:100, `create_storage`:127, `create_storage_with_file`:136, `font_for`:159, `is_first_frame`:301, `should_close`:306, `on_window_event`:310, `pre_update`:332, `update`:343, `update_logic_only`:395, `prepare_raw_input`:424, `handle_close_request`:439, `report_frame_time`:448, `post_rendering`:452, `maybe_autosave`:469, `save`:481, `load_default_egui_icon`:517, `load_window_settings`:529, `load_egui_memory`:539
 
 ## `rust/patches/eframe/src/native/event_loop_context.rs`
 
@@ -3350,7 +3562,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/patches/eframe/src/native/glow_integration.rs`
 
-`drop`:89, `on_mouse_motion`:165, `process_commands`:172, `drop`:192, `create_window_for_viewport`:200, `create_glutin_windowed_context`:262, `init_run_state`:312, `egui_ctx`:476, `window`:480, `window_id_from_viewport_id`:491, `save`:501, `save_and_destroy`:515, `run_ui_and_paint`:529, `resumed`:542, `suspended`:560, `device_event`:567, `window_event`:599, `on_accesskit_event`:613, `run_ui_and_paint`:635, `on_window_event`:999, `change_gl_context`:1154, `initialize_all_windows`:1388, `initialize_window`:1402, `on_suspend`:1506, `viewport`:1522, `window_opt`:1528, `window`:1532, `resize`:1537, `get_proc_address`:1561, `remove_viewports_not_in`:1565, `handle_viewport_output`:1585, `initialize_or_update_viewport`:1639, `is_viewport_or_descendant_visible`:1721, `render_immediate_viewport`:1740, `context_attributes_to_try`:1902, `create_first_context`:1921, `save_screenshot_and_exit`:1943, `context_attributes_end_with_compatibility_profile`:1974, `create_first_context_stops_at_first_success`:1987, `create_first_context_tries_every_fallback_and_returns_last_error`:2002
+`drop`:89, `on_mouse_motion`:165, `process_commands`:172, `drop`:192, `create_window_for_viewport`:200, `create_glutin_windowed_context`:262, `init_run_state`:312, `egui_ctx`:476, `window`:480, `window_id_from_viewport_id`:491, `save`:501, `save_and_destroy`:515, `run_ui_and_paint`:529, `resumed`:542, `suspended`:560, `device_event`:567, `window_event`:599, `on_accesskit_event`:613, `run_ui_and_paint`:635, `on_window_event`:1003, `change_gl_context`:1158, `initialize_all_windows`:1392, `initialize_window`:1406, `on_suspend`:1510, `viewport`:1526, `window_opt`:1532, `window`:1536, `resize`:1541, `get_proc_address`:1565, `remove_viewports_not_in`:1569, `handle_viewport_output`:1589, `initialize_or_update_viewport`:1643, `is_viewport_or_descendant_visible`:1725, `render_immediate_viewport`:1744, `context_attributes_to_try`:1906, `create_first_context`:1925, `save_screenshot_and_exit`:1947, `context_attributes_end_with_compatibility_profile`:1978, `create_first_context_stops_at_first_success`:1991, `create_first_context_tries_every_fallback_and_returns_last_error`:2006
 
 ## `rust/patches/eframe/src/native/macos.rs`
 

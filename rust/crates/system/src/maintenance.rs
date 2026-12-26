@@ -1,14 +1,17 @@
 //! Scheduled maintenance: tasks that run by themselves while DarkHub is open.
-use crate::{activity, clam, feeds, temp, winget};
+use crate::security::look::{self, Known};
+use crate::{clam, feeds, temp, winget};
 use chrono::{Datelike, Duration as Days, Local, NaiveTime, TimeZone, Timelike};
 use dh_core::i18n::I18n;
-use dh_core::theme::P;
-use dh_core::{Cx, settings, ui};
-use eframe::egui::{self, RichText, Ui};
+use dh_core::sys::{Use, in_use};
+use dh_core::theme::{self, P};
+use dh_core::{Background, Cx, activity, nav, settings, sys, ui};
+use eframe::egui::{self, FontId, RichText, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const IDS: [&str; 4] = ["cleanTemp", "securityLists", "clamav", "wingetUpdates"];
 
@@ -130,29 +133,6 @@ impl Plan {
 
 const MIN: i64 = 60_000;
 
-/// How the PC is being used.
-#[derive(Clone, Copy, Debug)]
-struct Use {
-    full_screen: bool,
-    battery: bool,
-    /// Without keyboard or mouse (ms).
-    idle: i64,
-}
-
-fn in_use() -> Use {
-    use windows::Win32::System::{Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS}, SystemInformation::GetTickCount};
-    use windows::Win32::UI::{Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO}, Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState}};
-    unsafe {
-        let mut p = SYSTEM_POWER_STATUS::default();
-        let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-        Use {
-            full_screen: SHQueryUserNotificationState().is_ok_and(|s| [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&s)),
-            battery: GetSystemPowerStatus(&mut p).is_ok() && p.ACLineStatus == 0,
-            idle: if GetLastInputInfo(&mut l).as_bool() { i64::from(GetTickCount().wrapping_sub(l.dwTime)) } else { 0 },
-        }
-    }
-}
-
 /// May a due task start? On time, only a full-screen app holds it. Late, it waits for the PC to be free, but not forever:
 /// 4 hours with DarkHub open, or 30 minutes once it is 3 days late (a PC that is only on while in use).
 fn may_start(u: Use, late: i64, waited: i64) -> bool {
@@ -176,15 +156,26 @@ struct Entry {
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 struct State {
-    tasks: std::collections::BTreeMap<String, Plan>,
+    tasks: BTreeMap<String, Plan>,
     history: Vec<Entry>,
+    /// What was on when all of it was switched off together.
+    paused: Vec<String>,
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(load()));
+static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static RUNNING: Mutex<Option<&'static str>> = Mutex::new(None);
 
+/// The first time it reads the disk: a page asks `ready`.
 fn state() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|p| p.into_inner())
+    STATE.get_or_init(|| Mutex::new(load())).lock().unwrap_or_else(|p| p.into_inner())
+}
+/// `None` until somebody read the disk.
+fn ready() -> Option<MutexGuard<'static, State>> {
+    STATE.get().map(|s| s.lock().unwrap_or_else(|p| p.into_inner()))
+}
+/// Behind the page, with the lock already free.
+fn save(s: &State) {
+    settings::save_later("maintenance", s);
 }
 
 fn load() -> State {
@@ -203,13 +194,14 @@ fn load() -> State {
 /// The Electron edition's plans; its history has another format and stays there.
 fn import(b: &[u8]) -> State {
     let v: Value = serde_json::from_slice(b).unwrap_or_default();
-    State { tasks: IDS.iter().filter_map(|id| Some((id.to_string(), serde_json::from_value(v["tasks"][*id].clone()).ok()?))).collect(), history: vec![] }
+    State { tasks: IDS.iter().filter_map(|id| Some((id.to_string(), serde_json::from_value(v["tasks"][*id].clone()).ok()?))).collect(), ..Default::default() }
 }
 
 pub fn work(id: &str, p: &Plan) -> Result<([u64; 2], String), String> {
     match id {
         "cleanTemp" => {
-            let f = temp::clean();
+            let f = temp::clean(temp::updates().is_some()).ok_or("busy")?;
+            temp::count(2); // what is left, for the dashboard
             Ok(([f.files, f.bytes], String::new()))
         }
         "securityLists" => {
@@ -253,7 +245,7 @@ fn run(id: &'static str, manual: bool) -> bool {
     let (n, note) = r.unwrap_or_default();
     s.history.insert(0, Entry { id: id.into(), at, ok, manual, error, n, note });
     s.history.truncate(200);
-    let _ = settings::save("maintenance", &*s); // tried again with the next run
+    save(&s);
     drop(s);
     *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     ok
@@ -262,11 +254,67 @@ fn run(id: &'static str, manual: bool) -> bool {
 fn name(t: &I18n, id: &str) -> String {
     t.t(&format!("maint.task.{}", if id == "wingetUpdates" { "winget" } else { id })).into()
 }
+fn icon(id: &str) -> &'static str {
+    match id {
+        "cleanTemp" => "Eraser",
+        "securityLists" => "ShieldAlert",
+        "clamav" => "ShieldCheck",
+        _ => "Package",
+    }
+}
+
+/// The next task of all, and when.
+fn next(s: &State, now: i64) -> Option<(&'static str, i64)> {
+    IDS.iter().filter_map(|id| Some((*id, s.tasks.get(*id)?.due(now)?))).min_by_key(|x| x.1)
+}
+
+/// "hoje às 03:00", "domingo às 03:00", "15/01 às 03:00".
+fn day(t: &I18n, at: i64, now: i64) -> String {
+    let [Some(a), Some(n)] = [at, now].map(|x| Local.timestamp_millis_opt(x).single()) else { return "--".into() };
+    let d = match (a.date_naive() - n.date_naive()).num_days() {
+        0 => t.tx("hoje", "today").into(),
+        1 => t.tx("amanhã", "tomorrow").into(),
+        2..7 => week(t)[a.weekday().num_days_from_sunday() as usize].to_string(),
+        _ => a.format(t.tx("%d/%m", "%b %d")).to_string(),
+    };
+    format!("{d} {} {}", t.t("maint.at"), a.format("%H:%M"))
+}
+
+/// What comes next in a few words, for the dashboard. `None` in front: not read yet; inside: nothing is scheduled.
+pub fn coming(t: &I18n) -> Option<Option<String>> {
+    let (s, now) = (ready()?, crate::now());
+    Some(next(&s, now).map(|(_, at)| if at > now { day(t, at, now) } else { t.tx("quando o PC estiver livre", "when the PC is free").into() }))
+}
+
+/// Reads the plans: not from `show`.
+pub fn read() {
+    drop(state());
+}
+
+/// What runs on each of the next seven days, by the hour.
+fn ahead(tasks: &BTreeMap<String, Plan>, now: i64) -> [Vec<(i64, &'static str)>; 7] {
+    let mut days: [Vec<(i64, &'static str)>; 7] = Default::default();
+    let date = |at: i64| Local.timestamp_millis_opt(at).single().map(|d| d.date_naive());
+    let Some(today) = date(now) else { return days };
+    for id in IDS {
+        let Some(p) = tasks.get(id) else { continue };
+        let mut at = p.due(now).map(|d| d.max(now)); // late: as soon as the PC is free
+        while let Some((n, d)) = at.and_then(|a| Some((a, usize::try_from((date(a)? - today).num_days()).ok().filter(|d| *d < 7)?))) {
+            days[d].push((n, id));
+            at = Some(p.next(n));
+        }
+    }
+    days.iter_mut().for_each(|d| d.sort());
+    days
+}
 
 fn summary(t: &I18n, e: &Entry) -> String {
     if !e.ok {
         if let Some(n) = e.error.strip_prefix("none-updated:") {
             return t.tx("Nenhuma das {n} atualizações foi instalada. Em PowerShell e ferramentas, atualize uma por vez para ver o motivo.", "None of the {n} updates was installed. In PowerShell and tools, update one at a time to see why.").replace("{n}", n);
+        }
+        if e.error == "busy" {
+            return t.tx("Outra limpeza estava rodando.", "Another cleaning was running.").into();
         }
         return crate::explain(t, &e.error);
     }
@@ -288,12 +336,31 @@ fn summary(t: &I18n, e: &Entry) -> String {
     }
 }
 
+/// The mark of a run: only what did all of its work is green.
+fn mark(e: &Entry) -> (&'static str, egui::Color32) {
+    let part = match e.id.as_str() {
+        "securityLists" => e.n[1] > 0,
+        "wingetUpdates" => e.note == "installed" && e.n[1] < e.n[0],
+        _ => false,
+    };
+    match (e.ok, part) {
+        (false, _) => ("XCircle", P.bad),
+        (_, true) => ("AlertTriangle", P.warn),
+        _ => ("Check", P.ok),
+    }
+}
+
 #[derive(Default)]
 pub struct Page {
     /// Asking before installing updates by itself.
     ask: bool,
     /// A plan still being dragged or typed: saved when the user lets go.
     edit: Option<(&'static str, Plan)>,
+    reading: bool,
+    /// Does DarkHub start with Windows? `None` inside: could not be read.
+    auto: Known<Option<bool>>,
+    set_auto: ui::Job<Result<(), String>>,
+    msg: crate::Msg,
 }
 
 fn change(id: &str, f: impl FnOnce(&mut Plan)) {
@@ -303,17 +370,223 @@ fn change(id: &str, f: impl FnOnce(&mut Plan)) {
         f(&mut n);
         p.choose(&n.clean(id), crate::now());
     }
-    let _ = settings::save("maintenance", &*s);
+    save(&s);
+}
+
+/// All of it off, or on again as it was; without a "before", the cleaning.
+fn switch_all(s: &mut State, on: bool, now: i64) {
+    let ids: Vec<String> = if on {
+        Some(std::mem::take(&mut s.paused)).filter(|l| !l.is_empty()).unwrap_or_else(|| vec![IDS[0].into()])
+    } else {
+        s.tasks.iter().filter(|x| x.1.enabled).map(|x| x.0.clone()).collect()
+    };
+    for id in &ids {
+        if let Some(p) = s.tasks.get_mut(id) {
+            let n = Plan { enabled: on, ..p.clone() };
+            p.choose(&n, now);
+        }
+    }
+    if !on {
+        s.paused = ids;
+    }
 }
 
 fn week(t: &I18n) -> [&str; 7] {
     [t.tx("domingo", "Sunday"), t.tx("segunda", "Monday"), t.tx("terça", "Tuesday"), t.tx("quarta", "Wednesday"), t.tx("quinta", "Thursday"), t.tx("sexta", "Friday"), t.tx("sábado", "Saturday")]
+}
+fn short(day: &str) -> String {
+    day.chars().take(3).collect()
+}
+
+/// The next seven days as seven cards, with the mark of each task on its day.
+fn calendar(ui: &mut Ui, t: &I18n, tasks: &BTreeMap<String, Plan>, now: i64) {
+    let (days, tint) = (ahead(tasks, now), ui::here(ui.ctx()).tint);
+    let today = Local.timestamp_millis_opt(now).single().unwrap_or_default().date_naive();
+    ui::spans(ui, 104.0, 7, &[(1, 86.0); 7], |ui, n| {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 86.0), Sense::hover());
+        let (date, l) = (today + Days::days(n as i64), &days[n]);
+        let name = match n {
+            0 => t.tx("hoje", "today").into(),
+            1 => t.tx("amanhã", "tomorrow").into(),
+            _ => format!("{} {}", short(week(t)[date.weekday().num_days_from_sunday() as usize]), date.day()),
+        };
+        let what: Vec<String> = l.iter().map(|(at, id)| format!("{} {}", Local.timestamp_millis_opt(*at).single().map_or(String::new(), |d| d.format("%H:%M").to_string()), self::name(t, id))).collect();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {}", what.join(", "))));
+        ui.painter().add(ui::plate(r, if l.is_empty() { P.card.gamma_multiply(0.5) } else { P.card }, if n == 0 { P.line_strong } else { P.line }));
+        let day = ui::text_in(ui, &name, if n == 0 { theme::semibold(12.0) } else { FontId::proportional(12.0) }, if l.is_empty() { P.muted } else { P.strong }, r.width() - 24.0, 1);
+        ui.painter().galley(r.min + vec2(12.0, 10.0), day, P.text);
+        if n == 0 && days.iter().all(Vec::is_empty) {
+            let none = ui::text_in(ui, t.tx("Nada marcado. Ligue uma tarefa abaixo", "Nothing planned. Switch a task on below"), FontId::proportional(11.5), P.muted, r.width() - 24.0, 3);
+            ui.painter().galley(r.min + vec2(12.0, 30.0), none, P.muted);
+        }
+        let step = 38.0f32.min((r.width() - 20.0) / l.len().max(1) as f32);
+        for (i, (at, id)) in l.iter().enumerate() {
+            let c = pos2(r.left() + 25.0 + step * i as f32, r.top() + 45.0);
+            ui::glyph_at(ui, icon(id), tint, egui::Rect::from_center_size(c, vec2(27.0, 27.0)), 0.0);
+            if step > 30.0 && let Some(d) = Local.timestamp_millis_opt(*at).single() {
+                ui.painter().text(pos2(c.x, r.bottom() - 15.0), egui::Align2::CENTER_CENTER, d.format("%H:%M"), theme::mono(10.0), P.muted);
+            }
+        }
+        if !what.is_empty() {
+            resp.on_hover_text(what.join("\n"));
+        }
+    });
+}
+
+impl Page {
+    /// When it runs: how often, on which day, at what time.
+    fn schedule(ui: &mut Ui, t: &I18n, n: &mut Plan) {
+        let named = |r: egui::Response, name: &str| r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 6.0);
+            ui.add_space(42.0);
+            for (f, k) in [("daily", "maint.daily"), ("weekly", "maint.weekly"), ("monthly", "maint.monthly")] {
+                ui::choice(ui, &mut n.freq, f.to_string(), t.t(k));
+            }
+            ui.add_space(8.0);
+            if n.freq == "weekly" {
+                for (i, d) in week(t).iter().enumerate() {
+                    let r = ui::choice(ui, &mut n.weekday, i as u32, short(d));
+                    named(r, d);
+                }
+                ui.add_space(8.0);
+            } else if n.freq == "monthly" {
+                ui.label(RichText::new(t.t("maint.day")).color(P.muted));
+                named(ui.add(egui::DragValue::new(&mut n.day).range(1..=28)), t.t("maint.day"));
+                ui.add_space(8.0);
+            }
+            if ui.available_size_before_wrap().x < 112.0 {
+                // the hour and the minutes stay together
+                ui.end_row();
+                ui.set_row_height(26.0);
+                ui.add_space(42.0);
+            }
+            ui.label(RichText::new(t.t("maint.at")).color(P.muted));
+            let time = clock(&n.time).unwrap_or(NaiveTime::MIN);
+            let (mut h, mut m) = (time.hour(), time.minute());
+            named(ui.add(egui::DragValue::new(&mut h).range(0..=23).custom_formatter(|v, _| format!("{v:02}"))), t.tx("Hora", "Hour"));
+            ui.label(":");
+            named(ui.add(egui::DragValue::new(&mut m).range(0..=59).custom_formatter(|v, _| format!("{v:02}"))), t.tx("Minuto", "Minute"));
+            n.time = format!("{h:02}:{m:02}");
+        });
+    }
+
+    fn task(&mut self, ui: &mut Ui, t: &I18n, id: &'static str, p: &Plan, running: Option<&'static str>, last: Option<&Entry>) {
+        let now = crate::now();
+        let mut n = self.edit.take_if(|e| e.0 == id).map_or_else(|| p.clone(), |e| e.1);
+        let line = match (running == Some(id), p.due(now)) {
+            (true, _) => match temp::now().run.filter(|r| id == "cleanTemp" && r.cleaning) {
+                Some(r) => format!("{} {}", t.bytes(r.sum().bytes as f64), t.tx("liberados até agora", "freed so far")),
+                None => t.tx("Rodando agora", "Running now").into(),
+            },
+            (_, Some(d)) if d > now => t.t("maint.next").replace("{d}", &day(t, d, now)),
+            (_, Some(_)) => t.tx("Atrasada: roda quando o PC estiver livre", "Late: runs when the PC is free").into(),
+            _ if last.is_none() && p.last_run_at.is_none() => format!("{}. {}", t.tx("Desligada", "Off"), t.t("maint.never")),
+            _ => t.tx("Desligada", "Off").into(),
+        };
+        ui.push_id(id, |ui| ui::card(ui, |ui| {
+            let name = name(t, id);
+            let about = format!("maint.desc.{}", if id == "wingetUpdates" { "winget" } else { id });
+            ui::setting(ui, icon(id), &name, &line, |ui| {
+                ui::switch(ui, &mut n.enabled, &name);
+                ui.add_space(6.0);
+                if running == Some(id) {
+                    ui::spinner(ui);
+                } else {
+                    let r = ui::act(ui, "Play", t.t("maint.runNow"), running.is_none()).on_disabled_hover_text(t.tx("Espere: outra tarefa está rodando", "Wait: another task is running"));
+                    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(format!("{}: {name}", t.t("maint.runNow"))));
+                    if r.clicked() {
+                        let (ctx, done) = (ui.ctx().clone(), name.clone());
+                        std::thread::spawn(move || {
+                            if run(id, true) {
+                                activity::add("maintenance", &done, "");
+                            }
+                            ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        });
+                    }
+                }
+                ui::tip(ui, t.t(&about));
+            });
+            let done = match (last, p.last_run_at) {
+                (Some(e), _) if e.ok => Some((mark(e).0, mark(e).1, format!("{}: {}", look::ago(t, e.at), summary(t, e)))),
+                (Some(e), _) => Some((mark(e).0, mark(e).1, format!("{} {}: {}", t.tx("Falhou", "Failed"), look::ago(t, e.at), summary(t, e)))),
+                (None, Some(d)) => Some(("Check", P.ok, look::ago(t, d))),
+                _ => None,
+            };
+            if let Some((sign, color, said)) = done {
+                ui.horizontal(|ui| {
+                    ui.add_space(42.0);
+                    ui::icon(ui, sign, 13.0, color);
+                    ui.add(egui::Label::new(RichText::new(&said).size(12.0).color(P.soft)).truncate());
+                });
+            }
+            if p.enabled {
+                ui.add_space(2.0);
+                Self::schedule(ui, t, &mut n);
+                if id == "wingetUpdates" {
+                    ui.horizontal(|ui| {
+                        ui.add_space(42.0);
+                        let mut on = n.options.install;
+                        if ui::check(ui, &mut on, t.t("maint.install")).on_hover_text(t.t("maint.installHelp")).changed() {
+                            if on { self.ask = true } else { n.options.install = false }
+                        }
+                    });
+                }
+            }
+        }));
+        if n != *p {
+            if ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input() {
+                self.edit = Some((id, n));
+            } else {
+                change(id, |p| *p = n);
+            }
+        }
+    }
+
+    fn past(ui: &mut Ui, t: &I18n, history: &[Entry]) {
+        look::timeline(ui, t, history, |e| e.at, |e| (if e.ok { icon(&e.id) } else { "XCircle" }, mark(e).1, name(t, &e.id), summary(t, e)), |ui, e| {
+            if e.manual {
+                ui::badge(ui, t.t("maint.manual"), P.muted);
+            }
+        });
+    }
+
+    /// Nothing runs with DarkHub closed: it says so, with the way out.
+    fn awake(&mut self, ui: &mut Ui, t: &I18n) {
+        self.auto.keep(ui.ctx(), |out| {
+            out.send(sys::AUTOSTART.get().and_then(|a| a.0()));
+        });
+        if let Some(r) = self.set_auto.poll() {
+            self.auto.again();
+            if let Err(e) = r.unwrap_or_else(|()| Err(String::new())) {
+                self.msg = Some((false, format!("{} {}", t.tx("O DarkHub não foi posto para abrir com o Windows.", "DarkHub was not set to start with Windows."), crate::explain(t, &e))));
+            }
+        }
+        if self.auto.get() != Some(&Some(false)) {
+            let more = if self.auto.get() == Some(&Some(true)) { t.tx(" Ele já abre com o Windows.", " It already starts with Windows.") } else { "" };
+            ui::help(ui, &format!("{}{more}", t.tx("As tarefas rodam com o DarkHub aberto, inclusive minimizado perto do relógio.", "Tasks run while DarkHub is open, including minimized near the clock.")));
+            return;
+        }
+        let busy = self.set_auto.running();
+        look::group(ui, |ui| look::line(ui, "Power", P.warn, t.tx("As tarefas só rodam com o DarkHub aberto", "Tasks only run while DarkHub is open"), t.tx("Ele não abre com o Windows: uma tarefa perdida espera até você abrir", "It does not start with Windows: a missed task waits until you open it"), |ui| {
+            if busy {
+                ui::spinner(ui);
+                return;
+            }
+            let mut on = false;
+            if ui::switch(ui, &mut on, t.tx("Abrir com o Windows", "Start with Windows")).changed() {
+                self.set_auto.start(ui.ctx(), || sys::AUTOSTART.get().map_or(Ok(()), |a| a.1(true)));
+            }
+            ui.label(RichText::new(t.tx("Abrir com o Windows", "Start with Windows")).size(12.5).color(P.soft));
+        }));
+    }
 }
 
 impl dh_core::Page for Page {
     fn start(&mut self, ctx: &egui::Context) {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            read();
             std::thread::sleep(std::time::Duration::from_secs(120));
             // since when each due task is waiting for the PC to be free
             let mut waiting = std::collections::HashMap::new();
@@ -323,7 +596,7 @@ impl dh_core::Page for Page {
                     let due = {
                         let mut s = state();
                         if s.tasks.get_mut(id).is_some_and(|p| p.mend(now)) {
-                            let _ = settings::save("maintenance", &*s); // mended again at the next start
+                            save(&s);
                         }
                         s.tasks.get(id).and_then(|p| p.due(now)).filter(|d| *d <= now)
                     };
@@ -335,7 +608,7 @@ impl dh_core::Page for Page {
                     if may_start(in_use(), now - due, since.elapsed().as_millis() as i64) {
                         waiting.remove(id);
                         run(id, false);
-                        ctx.request_repaint();
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_secs(60));
@@ -343,12 +616,43 @@ impl dh_core::Page for Page {
         });
     }
 
+    fn background(&self, t: &I18n) -> Option<Background> {
+        let (s, now) = (ready()?, crate::now());
+        let line = match next(&s, now) {
+            Some((id, at)) if at > now => format!("{}, {}", name(t, id), day(t, at, now)),
+            Some((id, _)) => format!("{}, {}", name(t, id), t.tx("quando o PC estiver livre", "when the PC is free")),
+            None => t.tx("Limpeza, listas de segurança e programas em dia, na hora que você escolher", "Cleaning, security lists and programs up to date, at the time you choose").into(),
+        };
+        Some(Background { on: s.tasks.values().any(|p| p.enabled), line })
+    }
+
+    fn set_background(&mut self, on: bool, _: &egui::Context) {
+        let mut s = state();
+        switch_all(&mut s, on, crate::now());
+        save(&s);
+    }
+
+    fn badge(&self, t: &I18n) -> Option<(String, egui::Color32)> {
+        if RUNNING.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            return Some((t.tx("Rodando agora", "Running now").into(), P.ok));
+        }
+        Some((coming(t)??, P.muted))
+    }
+
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::title(ui, t.t("nav.maintenance"), t.t("maint.subtitle"));
-        let (plans, history) = {
-            let s = state();
-            (s.tasks.clone(), s.history.iter().take(20).cloned().collect::<Vec<_>>())
+        ui::head(ui, t, |ui| drop(ui::tip(ui, &format!("{}\n\n{}", t.t("maint.subtitle"), t.t("maint.tray")))));
+        look::said(ui, t, &mut self.msg);
+        let Some((tasks, history, last)) = ready().map(|s| (s.tasks.clone(), s.history.iter().take(20).cloned().collect::<Vec<_>>(), IDS.map(|id| s.history.iter().find(|e| e.id == id).cloned()))) else {
+            if !std::mem::replace(&mut self.reading, true) {
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    read();
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                });
+            }
+            ui::waiting(ui, t, None, 5, 74.0);
+            return;
         };
         let running = *RUNNING.lock().unwrap_or_else(|p| p.into_inner());
         if self.ask {
@@ -360,97 +664,26 @@ impl dh_core::Page for Page {
                 }
             }
         }
-        for id in IDS {
-            let p = &plans[id];
-            let mut n = self.edit.take_if(|e| e.0 == id).map_or_else(|| p.clone(), |e| e.1);
-            ui::card(ui, |ui| {
-                let last = p.last_run_at.map_or(t.t("maint.never").into(), |d| t.t("maint.last").replace("{d}", &crate::when(d)));
-                let next = p.due(crate::now()).map(|d| if d > crate::now() { t.t("maint.next").replace("{d}", &crate::when(d)) } else { t.tx("Atrasada: roda quando o PC estiver livre", "Late: runs when the PC is free").into() }).unwrap_or_default();
-                let sub = [last, next].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                crate::row(ui, &name(t, id), &sub, |ui| {
-                    dh_core::ui::check(ui, &mut n.enabled, if p.enabled { t.tx("Ligada", "On") } else { t.tx("Desligada", "Off") });
-                    if running == Some(id) {
-                        dh_core::ui::spinner(ui);
-                    } else if ui::button(ui, t.t("maint.runNow"), running.is_none()).clicked() {
-                        let ctx = ui.ctx().clone();
-                        let done = name(t, id);
-                        std::thread::spawn(move || {
-                            if run(id, true) {
-                                activity::add(&done, "");
-                            }
-                            ctx.request_repaint();
-                        });
-                    }
-                });
-                ui::help(ui, t.t(&format!("maint.desc.{}", if id == "wingetUpdates" { "winget" } else { id })));
-                if p.enabled {
-                    ui.horizontal(|ui| {
-                        let label = |f: &str| t.t(match f { "daily" => "maint.daily", "monthly" => "maint.monthly", _ => "maint.weekly" }).to_string();
-                        let combo = dh_core::ui::combo((id, "f")).selected_text(label(&n.freq)).show_ui(ui, |ui| {
-                            for f in ["daily", "weekly", "monthly"] {
-                                dh_core::ui::choice(ui, &mut n.freq, f.to_string(), label(f));
-                            }
-                        });
-crate::named(&combo.response, t.tx("Frequência", "Frequency"));
-                        if n.freq == "weekly" {
-                            let combo = dh_core::ui::combo((id, "w")).selected_text(week(t)[n.weekday as usize]).show_ui(ui, |ui| {
-                                for (i, d) in week(t).iter().enumerate() {
-                                    dh_core::ui::choice(ui, &mut n.weekday, i as u32, *d);
-                                }
-                            });
-crate::named(&combo.response, t.tx("Dia da semana", "Day of the week"));
-                        } else if n.freq == "monthly" {
-                            ui.label(t.t("maint.day"));
-                            ui.add(egui::DragValue::new(&mut n.day).range(1..=28));
-                        }
-                        ui.label(t.t("maint.at"));
-                        let time = clock(&n.time).unwrap_or(NaiveTime::MIN);
-                        let (mut h, mut m) = (time.hour(), time.minute());
-                        ui.add(egui::DragValue::new(&mut h).range(0..=23).custom_formatter(|v, _| format!("{v:02}")));
-                        ui.label(":");
-                        ui.add(egui::DragValue::new(&mut m).range(0..=59).custom_formatter(|v, _| format!("{v:02}")));
-                        n.time = format!("{h:02}:{m:02}");
-                    });
-                }
-                if id == "wingetUpdates" {
-                    let mut on = n.options.install;
-                    if dh_core::ui::check(ui, &mut on, t.t("maint.install")).on_hover_text(t.t("maint.installHelp")).changed() {
-                        if on { self.ask = true } else { n.options.install = false }
-                    }
-                }
-            });
-            if n != *p {
-                if ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input() {
-                    self.edit = Some((id, n));
-                } else {
-                    change(id, |p| *p = n);
-                }
-            }
+        calendar(ui, t, &tasks, crate::now());
+        ui.add_space(4.0);
+        self.awake(ui, t);
+        ui.add_space(4.0);
+        for (id, last) in IDS.into_iter().zip(&last) {
+            self.task(ui, t, id, &tasks[id], running, last.as_ref());
         }
         ui::card(ui, |ui| {
-            crate::row(ui, t.t("maint.task.saves"), t.tx("Os backups dos seus jogos são configurados na tela de saves.", "Backups of your games are set up on the saves screen."), |ui| {
-                if ui::button(ui, t.tx("Abrir", "Open"), true).clicked() {
-                    *cx.go = Some("savebackup");
+            ui::setting(ui, "Archive", t.t("maint.task.saves"), t.tx("Fica na página dos saves, jogo por jogo", "It is on the page of the saves, game by game"), |ui| {
+                if ui::more(ui, t.tx("Abrir", "Open")).clicked() {
+                    nav::go_to(cx, "savebackup", "");
                 }
             });
         });
-        ui::help(ui, t.t("maint.tray"));
         ui.add_space(10.0);
-        ui::section(ui, t.t("maint.history"));
-        if history.is_empty() {
-            ui::help(ui, t.tx("Nenhuma tarefa rodou ainda.", "No task has run yet."));
-        }
-        for e in history {
-            ui.horizontal(|ui| {
-                ui::icon(ui, if e.ok { "CheckCircle2" } else { "XCircle" }, 14.0, if e.ok { P.ok } else { P.bad });
-                crate::row(ui, &name(t, &e.id), &summary(t, &e), |ui| {
-                    let m = if e.manual { format!(" · {}", t.t("maint.manual")) } else { String::new() };
-                    ui.label(RichText::new(format!("{}{m}", crate::when(e.at))).size(12.0).color(P.muted));
-                });
-            });
+        if !history.is_empty() {
+            Self::past(ui, t, &history);
         }
         if running.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 }
@@ -463,6 +696,15 @@ mod tests {
     }
     fn plan(freq: &str, time: &str) -> Plan {
         Plan { enabled: true, freq: freq.into(), time: time.into(), weekday: 0, day: 15, ..Default::default() }
+    }
+    /// The harness refuses controls that a screen reader could not name; a plan that is off shows none of these.
+    #[test]
+    fn the_schedule_has_names() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        for (freq, name) in [("daily", "Hora"), ("weekly", "terça"), ("monthly", "dia")] {
+            let h = Harness::new_ui_state(|ui, n: &mut Plan| Page::schedule(ui, &I18n::new(dh_core::i18n::Lang::Pt), n), plan(freq, "03:00"));
+            assert!(h.query_all_by_label(name).count() > 0 && h.query_all_by_label("Minuto").count() == 1 && h.state().time == "03:00", "{freq}");
+        }
     }
     #[test]
     fn next_moment() {
@@ -519,6 +761,36 @@ mod tests {
             assert!(!may_start(busy, 60 * MIN, 60 * MIN) && may_start(busy, 60 * MIN, 240 * MIN) && may_start(busy, 4320 * MIN, 30 * MIN));
         }
         println!("{:?}", in_use());
+    }
+    #[test]
+    fn the_next_days_and_what_comes_first() {
+        // a Wednesday
+        let now = at(2026, 6, 10, 12, 0);
+        let on = |p: Plan| Plan { enabled_at: Some(now), ..p };
+        let s = State { tasks: [("cleanTemp".into(), on(plan("weekly", "03:00"))), ("clamav".into(), on(plan("daily", "04:30"))), ("wingetUpdates".into(), Plan::default())].into(), ..Default::default() };
+        let l = ahead(&s.tasks, now);
+        assert_eq!(l.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 1, 1, 2, 1, 1]);
+        assert_eq!(l[4], [(at(2026, 6, 14, 3, 0), "cleanTemp"), (at(2026, 6, 14, 4, 30), "clamav")]);
+        assert_eq!(next(&s, now), Some(("clamav", at(2026, 6, 11, 4, 30))));
+        // missed while the PC was off: today, and only once
+        let late = ahead(&s.tasks, at(2026, 6, 16, 9, 0));
+        assert_eq!((late[0].len(), late[1].len()), (2, 1));
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        assert_eq!([0, 1, 4, 9].map(|d| day(&t, at(2026, 6, 10 + d, 3, 0), now)), ["hoje às 03:00", "amanhã às 03:00", "domingo às 03:00", "19/06 às 03:00"]);
+        assert_eq!(day(&I18n::new(dh_core::i18n::Lang::En), at(2026, 6, 19, 3, 0), now), "Jun 19 at 03:00");
+    }
+    #[test]
+    fn one_switch_for_all_brings_back_what_was_on() {
+        let on = |s: &State| s.tasks.iter().filter(|x| x.1.enabled).map(|x| x.0.clone()).collect::<Vec<_>>();
+        let mut s = State { tasks: IDS.map(|id| (id.to_string(), standard(id))).into(), ..Default::default() };
+        switch_all(&mut s, true, 5);
+        assert_eq!(on(&s), ["cleanTemp"], "nothing was on before: the cleaning");
+        s.tasks.get_mut("clamav").unwrap().enabled = true;
+        switch_all(&mut s, false, 6);
+        assert!(on(&s).is_empty() && next(&s, 6).is_none());
+        switch_all(&mut s, true, 7);
+        assert_eq!(on(&s), ["clamav", "cleanTemp"]);
+        assert_eq!(s.tasks["clamav"].enabled_at, Some(7), "counts from now: nothing runs at once");
     }
     #[test]
     fn electron_plans_come_in_clean() {

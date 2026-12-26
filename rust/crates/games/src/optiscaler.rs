@@ -1,7 +1,8 @@
 //! OptiScaler in game folders. Same file names and records as the Electron edition, so either can undo the other's work.
 //! Every replaced file is copied and checked first; a failed install is rolled back.
 use crate::fsx::{self, Fail, Res, fail};
-use dh_core::{settings, web};
+use crate::upscale::{self, Get, Want, name_of};
+use dh_core::{settings, sys, web};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,10 +12,7 @@ use std::sync::atomic::AtomicBool;
 
 pub const LOADERS: [&str; 8] = ["dxgi.dll", "winmm.dll", "version.dll", "dbghelp.dll", "d3d12.dll", "wininet.dll", "winhttp.dll", "OptiScaler.asi"];
 const RELEASE: &str = "https://api.github.com/repos/optiscaler/OptiScaler/releases/latest";
-const FSR4_RELEASE: &str = "https://api.github.com/repos/the3rdparty1917/fsr4xyz/releases/tags/4.1.1b";
-const FSR4_PACKAGE: &str = "FSR_4.1.1b_INT8_with_RDNA2_fix.7z";
-const FSR4_DLL: &str = "amd_fidelityfx_upscaler_dx12.dll";
-const RECORD: &str = "DarkHubOptiScaler.json";
+pub const RECORD: &str = "DarkHubOptiScaler.json";
 const BACKUPS: &str = "OptiScaler_Backups";
 /// One change of game files at a time.
 static BUSY: Mutex<()> = Mutex::new(());
@@ -32,10 +30,20 @@ impl Default for Choice {
         Self { loader: "auto".into(), upscaler: "auto".into(), input: "auto".into(), frame_gen: "off".into(), agility: false }
     }
 }
-
+/// FSR 4 had a choice for each generation of Radeon until OptiScaler learned to tell them apart.
+fn modern(upscaler: &str) -> String {
+    if upscaler.starts_with("fsr4") { "fsr4".into() } else { upscaler.into() }
+}
 impl From<&crate::library::Opti> for Choice {
     fn from(o: &crate::library::Opti) -> Self {
-        Self { loader: o.loader.clone(), upscaler: o.upscaler.clone(), input: o.input_api.clone(), frame_gen: o.frame_gen.clone(), agility: o.include_agility_sdk }
+        Self { loader: o.loader.clone(), upscaler: modern(&o.upscaler), input: o.input_api.clone(), frame_gen: o.frame_gen.clone(), agility: o.include_agility_sdk }
+    }
+}
+impl From<&Installed> for Choice {
+    /// To install the same again. What was found by itself is looked for again.
+    fn from(i: &Installed) -> Self {
+        let or = |s: &str, d: &str| if s.is_empty() { d.to_string() } else { s.to_string() };
+        Self { loader: or(&i.loader, "auto"), upscaler: modern(&or(&i.upscaler, "auto")), input: or(&i.input_choice, "auto"), frame_gen: or(&i.frame_gen, "off"), agility: i.include_agility_sdk }
     }
 }
 impl Choice {
@@ -83,10 +91,12 @@ pub fn gpu(name: &str) -> Gpu {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What the game itself brings, from the names of its files.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Detected {
-    pub files: Vec<(&'static str, PathBuf)>,
     pub dlss: bool,
+    /// NVIDIA's file itself, which OptiScaler needs for DLSS.
+    pub ngx: bool,
     pub dlss_fg: bool,
     pub fsr: bool,
     pub fsr_fg: bool,
@@ -94,50 +104,88 @@ pub struct Detected {
     pub vulkan: bool,
     pub d3d12: bool,
 }
-pub fn detect(files: &[PathBuf]) -> Detected {
-    let mut d = Detected::default();
-    for f in files {
-        let n = f.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let kind = match n.as_str() {
-            "nvngx_dlss.dll" => "DLSS",
-            "nvngx_dlssg.dll" | "sl.dlss_g.dll" => "DLSS Frame Generation",
-            "sl.dlss.dll" | "sl.interposer.dll" => "Streamline",
-            "libxess.dll" | "libxess_dx11.dll" | "libxess_fg.dll" => "XeSS",
-            "vulkan-1.dll" => { d.vulkan = true; continue }
-            "d3d12.dll" | "d3d12core.dll" => { d.d3d12 = true; continue }
-            _ if n.ends_with(".dll") && (n.contains("fsr2") || n.contains("fsr3") || n.starts_with("amd_fidelityfx_")) => "FSR",
-            _ => continue,
-        };
-        d.dlss |= matches!(kind, "DLSS" | "DLSS Frame Generation" | "Streamline");
-        d.dlss_fg |= kind == "DLSS Frame Generation";
-        d.xess |= kind == "XeSS";
-        d.fsr |= kind == "FSR";
-        d.fsr_fg |= n.contains("framegeneration") || n.contains("frameinterpolation");
-        d.files.push((kind, f.clone()));
+impl Detected {
+    /// Learns from the lower-case name of a file. False: it says nothing.
+    fn see(&mut self, n: &str) -> bool {
+        match n {
+            "nvngx_dlss.dll" => (self.dlss, self.ngx) = (true, true),
+            "nvngx_dlssg.dll" | "sl.dlss_g.dll" => (self.dlss, self.dlss_fg) = (true, true),
+            "sl.dlss.dll" | "sl.interposer.dll" => self.dlss = true,
+            "libxess.dll" | "libxess_dx11.dll" | "libxess_fg.dll" => self.xess = true,
+            "vulkan-1.dll" => self.vulkan = true,
+            "d3d12.dll" | "d3d12core.dll" => self.d3d12 = true,
+            _ if n.ends_with(".dll") && (n.contains("fsr2") || n.contains("fsr3") || n.starts_with("amd_fidelityfx_")) => {
+                self.fsr = true;
+                self.fsr_fg |= n.contains("framegeneration") || n.contains("frameinterpolation");
+            }
+            _ => return false,
+        }
+        true
     }
-    d
 }
 
+/// What is in the game's folder (`read`), and what a choice means there (`choose`).
 #[derive(Clone, Debug, Default)]
 pub struct Analysis {
-    pub exe: PathBuf,
     pub target: PathBuf,
     pub found: Detected,
     /// Loader DLLs present in the folder; true when it is OptiScaler.
     pub loaders: Vec<(String, bool)>,
+    pub installed: Option<Record>,
+    pub anticheat: Option<String>,
+    /// An install that stopped midway left files here.
+    pub broken: bool,
+    /// The game ships the Agility SDK.
+    own_agility: bool,
+    /// File of the Visual C++ runtime that this Windows does not have.
+    runtime: Option<&'static str>,
     pub loader: String,
     pub input: String,
     pub fg_input: String,
     pub agility: bool,
-    pub installed: Option<Record>,
     pub notes: Vec<Fail>,
-    pub anticheat: Option<String>,
-    /// An install that stopped midway left files here.
-    pub broken: bool,
 }
 impl Analysis {
     pub fn active(&self) -> bool {
         self.loaders.iter().any(|l| l.1)
+    }
+    /// Something of OptiScaler is in the folder.
+    pub fn there(&self) -> bool {
+        self.active() || self.installed.is_some() || self.broken
+    }
+    /// Reads nothing: a choice can change on every click.
+    pub fn choose(&mut self, c: &Choice, gpu: Gpu) {
+        let (f, was) = (self.found, self.installed.as_ref().map(|r| r.optiscaler.clone()).unwrap_or_default());
+        self.loader = LOADERS.iter().find(|l| l.eq_ignore_ascii_case(&c.loader)).map_or_else(|| pick_loader(self), |l| l.to_string());
+        let has = [("dlss", f.dlss), ("fsr", f.fsr), ("xess", f.xess)];
+        // files of an OptiScaler that DarkHub did not install have the names of a game's
+        let guess = if self.active() && self.installed.is_none() && !f.dlss { "auto" } else { has.iter().find(|h| h.1 && h.0 == was.input_api).or(has.iter().find(|h| h.1)).map_or("auto", |h| h.0) };
+        self.input = if c.input == "auto" { guess.into() } else { c.input.clone() };
+        self.fg_input = if f.dlss_fg { "dlssg" } else if f.fsr_fg { "fsrfg" } else { "upscaler" }.into();
+        self.agility = c.agility && !self.own_agility;
+        let mut n = vec![];
+        if c.agility && self.own_agility {
+            n.push(fail("O jogo já traz o Agility SDK: o do OptiScaler fica de fora para não haver conflito (erro 0xc0000142).", "The game already ships the Agility SDK: OptiScaler's is left out to avoid a conflict (error 0xc0000142)."));
+        }
+        if !(f.dlss || f.fsr || f.xess) {
+            n.push(fail("Nenhum arquivo de DLSS, FSR ou XeSS neste jogo. Se ele tem essas opções, a pasta pode estar errada.", "No DLSS, FSR or XeSS file in this game. If it has those options, the folder may be wrong."));
+        }
+        match c.upscaler.as_str() {
+            "fsr4" if !matches!(gpu, Gpu::Rdna(_)) => n.push(fail("O FSR 4 é para placas Radeon RX 6000 ou mais novas: pode não funcionar aqui.", "FSR 4 is for Radeon RX 6000 cards or newer: it may not work here.")),
+            "dlss" if gpu != Gpu::Nvidia => n.push(fail("DLSS precisa de placa NVIDIA RTX.", "DLSS needs an NVIDIA RTX card.")),
+            _ => {}
+        }
+        if self.loaders.iter().any(|l| l.0 == self.loader && !l.1) {
+            n.push(fail("Já existe um arquivo com este nome, de outro programa. Ele será guardado antes de ser trocado:", "A file with this name, from another program, already exists. It will be kept before being replaced:").with(&self.loader));
+        }
+        // a new Windows does not have it, and the game would close with "DLL not found" before drawing anything
+        if let Some(d) = self.runtime {
+            n.push(fail("O OptiScaler precisa do Microsoft Visual C++ 2015-2022 (x64), e este Windows não o tem: o jogo não vai abrir até ele ser instalado. Falta:", "OptiScaler needs Microsoft Visual C++ 2015-2022 (x64), and this Windows does not have it: the game will not open until it is installed. Missing:").with(d));
+        }
+        if c.frame_gen != "off" && self.fg_input == "upscaler" {
+            n.push(fail("O jogo não tem geração de quadros própria: a interface pode piscar em alguns jogos.", "The game has no frame generation of its own: the on-screen interface may flicker in some games."));
+        }
+        self.notes = n;
     }
 }
 
@@ -178,36 +226,35 @@ pub struct Installed {
     pub source_version: Option<String>,
     pub loader: String,
     pub upscaler: String,
+    /// The input in use, and the one asked for ("auto", or empty in old records: it was found by itself).
     pub input_api: String,
+    pub input_choice: String,
     pub include_agility_sdk: bool,
     pub frame_gen: String,
     pub fg_input: String,
 }
 
-fn read_record(f: &Path) -> Option<Record> {
-    serde_json::from_slice(&std::fs::read(f).ok()?).ok()
-}
-
-/// Files up to `depth` folders down, without following links.
-pub fn walk(root: &Path, depth: usize, max: usize) -> Vec<PathBuf> {
-    const SKIP: [&str; 14] = [".git", "node_modules", "content", "movies", "sound", "audio", "localization", "datas", "levels", "videos", "optiscaler_backups", "dlss5_backups", "shadercache", "logs"];
-    let (mut v, mut todo) = (vec![], vec![(root.to_path_buf(), 0)]);
-    while let Some((d, n)) = todo.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_file() {
-                if v.len() >= max {
-                    return v;
-                }
-                v.push(e.path());
-            } else if m.is_dir() && n < depth && !fsx::is_link(&m) && !SKIP.contains(&e.file_name().to_string_lossy().to_lowercase().as_str()) {
-                todo.push((e.path(), n + 1));
+fn read_record(f: &Path, target: &Path) -> Option<Record> {
+    let mut r: Record = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
+    // the game was moved, or its disk has another letter: the files are where the record is now
+    let root = Path::new(&r.backup_dir).parent().filter(|b| b.file_name().is_some_and(|n| n.eq_ignore_ascii_case(BACKUPS))).and_then(Path::parent).map(PathBuf::from);
+    if let Some(old) = root.filter(|old| fsx::key(old) != fsx::key(target)) {
+        let there = |p: &mut String| {
+            if fsx::inside(Path::new(p.as_str()), &old) {
+                *p = target.join(Path::new(p.as_str()).components().skip(old.components().count()).collect::<PathBuf>()).display().to_string();
             }
-        }
+        };
+        there(&mut r.backup_dir);
+        r.backed_up.iter_mut().for_each(|k| [&mut k.path, &mut k.backup_path].into_iter().for_each(there));
+        r.copied.iter_mut().for_each(|c| there(&mut c.path));
     }
-    v
+    Some(r)
 }
 
+/// The names OptiScaler can have in a game.
+fn is_loader(f: &Path) -> bool {
+    LOADERS.iter().chain(&["OptiScaler.dll"]).any(|l| f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(l)))
+}
 /// OptiScaler names itself inside its file, whatever the file is called.
 pub fn is_opti(f: &Path) -> bool {
     use std::io::Read;
@@ -221,131 +268,154 @@ pub fn is_opti(f: &Path) -> bool {
     has(b"OptiScaler") || has(&w)
 }
 
-fn release_dir() -> PathBuf {
-    let ours = settings::data_dir().join(r"OptiScaler\Official");
-    if ours.join("OptiScaler.dll").is_file() {
-        return ours;
-    }
-    // the copy the Electron edition downloaded serves too; it is only read
-    Some(settings::electron_dir().join(r"OptiScaler\Official")).filter(|d| d.join("OptiScaler.dll").is_file()).unwrap_or(ours)
+// ------------------------------------------------------------------ packages
+/// Version of an unpacked release.
+fn tag_of(dir: &Path) -> Option<String> {
+    let tag = std::fs::read_to_string(dir.join("version.txt")).ok()?.trim().to_string();
+    (!tag.is_empty() && dir.join("OptiScaler.dll").is_file()).then_some(tag)
 }
-pub fn version() -> Option<String> {
-    let d = release_dir();
-    std::fs::read_to_string(d.join("version.txt")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && d.join("OptiScaler.dll").is_file())
+/// The releases on this PC: the newest and the one before it. Only administrators can write there: games load these files.
+pub fn packs() -> [Option<String>; 2] {
+    let d = upscale::admin_dir("OptiScaler");
+    ["Official", "Previous"].map(|n| tag_of(&d.as_ref()?.join(n)))
+}
+/// Folder of the release with this version; None: of the newest one here.
+pub fn pack(version: Option<&str>) -> Option<PathBuf> {
+    let d = upscale::admin_dir("OptiScaler")?;
+    ["Official", "Previous"].map(|n| d.join(n)).into_iter().find(|d| tag_of(d).is_some_and(|t| version.is_none_or(|v| v == t)))
 }
 pub fn latest() -> Res<fsx::Asset> {
     fsx::release(RELEASE, |n| n.to_lowercase().ends_with(".7z") || n.to_lowercase().ends_with(".zip"))
 }
-
-fn download(a: &fsx::Asset, max: u64) -> Res<PathBuf> {
-    let mut salt = [0u8; 8];
-    getrandom::fill(&mut salt).map_err(|e| e.to_string())?;
-    let dir = std::env::temp_dir().join(format!("dh-opti-{:016x}", u64::from_le_bytes(salt)));
-    let f = dir.join(if a.name.to_lowercase().ends_with(".7z") { "p.7z" } else { "p.zip" });
-    let r = web::download(&a.url, &f, Some(&a.sha256), max, &AtomicBool::new(false), |_, _| {}).map_err(|e| fail("O download falhou:", "The download failed:").with(e)).and_then(|()| fsx::unpack(&f, &dir.join("x")));
-    if let Err(e) = r {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
+/// Whether DarkHub knows how to use a release, from the INI it was published with. None: it cannot be told before the download.
+pub fn knows(tag: &str) -> Res<Option<bool>> {
+    if !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return Ok(None);
     }
-    Ok(dir)
+    match web::get_text(&format!("https://raw.githubusercontent.com/optiscaler/OptiScaler/{tag}/OptiScaler.ini")) {
+        Ok(ini) => Ok(Some(lacks(&ini).is_none())),
+        Err(e) if e.contains("404") => Ok(None),
+        Err(e) => Err(fail("O GitHub não respondeu:", "GitHub did not answer:").with(e)),
+    }
 }
 
-/// Downloads the official release, checked against GitHub's SHA-256.
-pub fn update() -> Res<String> {
+/// Downloads the newest official release, checked against GitHub's SHA-256. The one that was here becomes the previous one.
+pub fn download(cancel: &AtomicBool, mut say: impl FnMut(u64, u64)) -> Res<PathBuf> {
     let a = latest()?;
-    let tmp = download(&a, 300 << 20)?;
-    let r = (|| {
-        let dll = walk(&tmp.join("x"), 2, 5000).into_iter().find(|f| f.file_name().is_some_and(|n| n.eq_ignore_ascii_case("OptiScaler.dll"))).ok_or_else(|| fail("O pacote não tem o OptiScaler.dll.", "The package has no OptiScaler.dll."))?;
-        let dest = settings::data_dir().join(r"OptiScaler\Official");
-        let new = dest.with_extension("new");
-        let _ = std::fs::remove_dir_all(&new);
-        fsx::copy_tree(dll.parent().expect("a file has a folder"), &new)?;
-        std::fs::write(new.join("version.txt"), &a.tag)?;
-        if dest.exists() {
-            std::fs::remove_dir_all(&dest)?;
-        }
-        std::fs::rename(new, dest)?;
-        Ok(a.tag.clone())
-    })();
-    let _ = std::fs::remove_dir_all(tmp);
+    let home = sys::admin_dir("OptiScaler")?;
+    let work = home.join("work");
+    let _ = std::fs::remove_dir_all(&work);
+    let f = work.join(if a.name.to_lowercase().ends_with(".7z") { "p.7z" } else { "p.zip" });
+    let r = web::download(&a.url, &f, Some(&a.sha256), 300 << 20, cancel, |n, all| say(n, all.unwrap_or(0))).map_err(|e| fail("O download falhou:", "The download failed:").with(e)).and_then(|()| {
+        fsx::unpack(&f, &work.join("x"))?;
+        let dll = upscale::find(&work.join("x"), |n| n == "optiscaler.dll").into_iter().next().ok_or_else(|| fail("O pacote não tem o OptiScaler.dll.", "The package has no OptiScaler.dll."))?;
+        shelve(&home, dll.parent().expect("a file has a folder"), &a.tag)
+    });
+    let _ = std::fs::remove_dir_all(work);
+    // the copy of the versions before this one, where any program could write
+    let _ = std::fs::remove_dir_all(settings::data_dir().join("OptiScaler"));
     r
 }
-
-fn fsr4_dll() -> Res<PathBuf> {
-    let f = settings::data_dir().join(r"OptiScaler\FSR4_RDNA2").join(FSR4_DLL);
-    if f.is_file() {
-        return Ok(f);
+/// Puts an unpacked release in its place, when DarkHub knows how to use it.
+fn shelve(home: &Path, new: &Path, tag: &str) -> Res<PathBuf> {
+    if let Some(what) = lacks(&std::fs::read_to_string(new.join("OptiScaler.ini"))?) {
+        upscale::change(|s| s.known.beyond = tag.into());
+        return Err(fail("Esta versão do OptiScaler mudou demais para este DarkHub, e a que você tem ficou. Falta nela:", "This version of OptiScaler changed too much for this DarkHub, and the one you have stayed. It lacks:").with(what));
     }
-    let a = fsx::release(FSR4_RELEASE, |n| n == FSR4_PACKAGE)?;
-    let tmp = download(&a, 200 << 20)?;
-    let r = (|| {
-        let dll = walk(&tmp.join("x"), 4, 5000).into_iter().find(|f| f.file_name().is_some_and(|n| n.eq_ignore_ascii_case(FSR4_DLL))).ok_or_else(|| fail("O pacote do FSR 4 não tem a DLL esperada.", "The FSR 4 package does not have the expected DLL."))?;
-        std::fs::create_dir_all(f.parent().expect("a file has a folder"))?;
-        std::fs::copy(dll, &f)?;
-        Ok(f.clone())
-    })();
-    let _ = std::fs::remove_dir_all(tmp);
-    r
+    std::fs::write(new.join("version.txt"), tag)?;
+    let (now, before) = (home.join("Official"), home.join("Previous"));
+    if tag_of(&now).is_some_and(|t| t != tag) {
+        remove(&before)?;
+        std::fs::rename(&now, &before)?;
+    }
+    remove(&now)?;
+    std::fs::rename(new, &now)?;
+    Ok(now)
 }
 
-/// What is in the game's folder and what would be used there. Only reads.
-pub fn analyze(exe: &Path, dir: Option<&Path>, c: &Choice, gpu: Gpu) -> Res<Analysis> {
+// -------------------------------------------------------------------- reading
+/// Unreal games start from a small program at the top; the DLL belongs next to the real one. Gives the program and that folder.
+pub fn real(exe: &Path) -> (PathBuf, PathBuf) {
+    let dir = exe.parent().map(PathBuf::from).unwrap_or_default();
+    if dir.join("Engine").is_dir() {
+        let ship = upscale::find(&dir, |n| n.ends_with("-win64-shipping.exe") || n.ends_with("-wingdk-shipping.exe")).into_iter().find(|f| !fsx::inside(f, &dir.join("Engine")));
+        if let Some(f) = ship {
+            let d = f.parent().map(PathBuf::from).unwrap_or_default();
+            return (f, d);
+        }
+    }
+    (exe.into(), dir)
+}
+/// The top folder of the game that a program is in: Unreal keeps DLSS under Engine\Plugins, far from Game\Binaries\Win64.
+pub fn root_of(dir: &Path) -> PathBuf {
+    let up = dir.parent().filter(|b| b.file_name().is_some_and(|n| n.eq_ignore_ascii_case("binaries"))).and_then(|b| b.parent()?.parent());
+    up.filter(|r| r.join("Engine").is_dir()).unwrap_or(dir).to_path_buf()
+}
+pub fn loaders(target: &Path) -> Vec<(String, bool)> {
+    LOADERS.iter().map(|l| (l.to_string(), target.join(l))).filter(|l| l.1.is_file()).map(|l| (l.0, is_opti(&l.1))).collect()
+}
+
+/// What DarkHub did in a folder, from its records.
+pub struct Past {
+    pub record: Option<Record>,
+    /// Installs that count, oldest first.
+    installs: Vec<Record>,
+    /// Files of the game that were replaced, and where their copies are.
+    pub originals: BTreeMap<String, Kept>,
+    ours: BTreeMap<String, Added>,
+}
+impl Past {
+    pub fn broken(&self) -> bool {
+        self.installs.iter().any(|r| r.partial)
+    }
+    /// We put this file there: it says nothing about the game.
+    pub fn placed(&self, f: &Path) -> bool {
+        self.ours.contains_key(&fsx::key(f)) || self.ours.values().any(|o| fsx::inside(f, Path::new(&o.path)))
+    }
+}
+pub fn past(target: &Path) -> Past {
+    let record = read_record(&target.join(RECORD), target);
+    let mut installs: Vec<Record> = backups(target).iter().rev().filter_map(|b| b.live().cloned()).collect();
+    // the folder of copies may have been deleted by hand: the record still says what was the game's
+    installs.extend(record.iter().filter(|c| !installs.iter().any(|r| fsx::key(&r.backup_dir) == fsx::key(&c.backup_dir))).cloned().collect::<Vec<_>>());
+    let (originals, ours) = originals(&installs, target);
+    Past { record, installs, originals, ours }
+}
+
+/// Reads the game's folder. `dir`: where OptiScaler goes; None: beside the program.
+pub fn read(exe: &Path, dir: Option<&Path>) -> Res<Analysis> {
     if !exe.is_file() {
         return Err(fail("O executável não existe:", "The program does not exist:").with(exe.display()));
     }
-    let mut a = Analysis { exe: exe.into(), target: dir.map_or_else(|| exe.parent().map(PathBuf::from).unwrap_or_default(), PathBuf::from), ..Default::default() };
-    // Unreal games start from a small program at the top; the DLL belongs next to the real one
-    if dir.is_none() && a.target.join("Engine").is_dir() {
-        let real = walk(&a.target, 5, 6000).into_iter().find(|f| {
-            let n = f.to_string_lossy().to_lowercase();
-            (n.ends_with("-win64-shipping.exe") || n.ends_with("-wingdk-shipping.exe")) && !fsx::inside(f, &a.target.join("Engine"))
-        });
-        if let Some(r) = real {
-            a.target = r.parent().map(PathBuf::from).unwrap_or_default();
-            a.exe = r;
-            a.notes.push(fail("Jogo Unreal: usando a pasta do executável principal.", "Unreal game: using the folder of the main program."));
-        }
-    }
-    if !fsx::is_x64(&a.exe) {
+    let (exe, target) = dir.map_or_else(|| real(exe), |d| (exe.into(), d.into()));
+    if !fsx::maybe_x64(&exe) {
         return Err(fail("O OptiScaler só funciona em jogos de 64 bits.", "OptiScaler only works in 64-bit games."));
     }
-    a.found = detect(&walk(&a.target, 4, 6000));
-    a.loaders = LOADERS.iter().filter(|l| a.target.join(l).is_file()).map(|l| (l.to_string(), is_opti(&a.target.join(l)))).collect();
-    a.installed = read_record(&a.target.join(RECORD));
-    a.anticheat = fsx::anticheat_near(&a.target);
-    a.broken = backups(&a.target).iter().any(|b| b.live().is_some_and(|r| r.partial));
-    let was = a.installed.as_ref().map(|r| r.optiscaler.clone()).unwrap_or_default();
-    a.loader = if c.loader == "auto" { pick_loader(&a) } else { LOADERS.iter().find(|l| l.eq_ignore_ascii_case(&c.loader)).map_or_else(|| pick_loader(&a), |l| l.to_string()) };
-    // once installed, OptiScaler's own FSR and XeSS files look like the game's: what was found before counts
-    let guess = if a.found.dlss { "dlss" } else if a.found.fsr { "fsr" } else if a.found.xess { "xess" } else { "auto" };
-    a.input = if c.input != "auto" { c.input.clone() } else if ["dlss", "fsr", "xess"].contains(&was.input_api.as_str()) { was.input_api } else { guess.into() };
-    a.fg_input = if a.found.dlss_fg { "dlssg".into() } else if ["dlssg", "fsrfg", "upscaler"].contains(&was.fg_input.as_str()) { was.fg_input } else if a.found.fsr_fg { "fsrfg".into() } else { "upscaler".into() };
-    let own_agility = a.target.join("D3D12").is_dir() || a.target.join("D3D12Core.dll").is_file();
-    a.agility = c.agility && !own_agility;
-    let mut note = |pt, en| a.notes.push(fail(pt, en));
-    if c.agility && own_agility {
-        note("O jogo já traz o Agility SDK: o do OptiScaler fica de fora para não haver conflito (erro 0xc0000142).", "The game already ships the Agility SDK: OptiScaler's is left out to avoid a conflict (error 0xc0000142).");
+    // OptiScaler's own FSR and XeSS files have the names of a game's: only what was there without it counts
+    let (past, mut found) = (past(&target), Detected::default());
+    for f in upscale::find(&root_of(&target), |n| Detected::default().see(n)).iter().filter(|f| !past.placed(f)) {
+        found.see(&name_of(f));
     }
-    if !(a.found.dlss || a.found.fsr || a.found.xess) {
-        note("Nenhum arquivo de DLSS, FSR ou XeSS nesta pasta. Se o jogo tem essas opções, a pasta pode estar errada.", "No DLSS, FSR or XeSS file in this folder. If the game has those options, the folder may be wrong.");
+    for k in past.originals.values() {
+        found.see(&name_of(Path::new(&k.path)));
     }
-    match (c.upscaler.as_str(), gpu) {
-        ("fsr4_rdna2", Gpu::Rdna(2)) | ("fsr4_rdna3", Gpu::Rdna(3)) | ("fsr4", Gpu::Rdna(4)) => {}
-        (u, _) if u.starts_with("fsr4") => note("Este modo do FSR 4 é para outra geração de placa Radeon: pode não funcionar aqui.", "This FSR 4 mode is for another Radeon generation: it may not work here."),
-        ("dlss", g) if g != Gpu::Nvidia => note("DLSS precisa de placa NVIDIA RTX.", "DLSS needs an NVIDIA RTX card."),
-        _ => {}
-    }
-    if a.loaders.iter().any(|l| l.0 == a.loader && !l.1) {
-        a.notes.push(fail("Já existe um arquivo com este nome, de outro programa. Ele será guardado antes de ser trocado:", "A file with this name, from another program, already exists. It will be kept before being replaced:").with(&a.loader));
-    }
-    // a new Windows does not have it, and the game would close with "DLL not found" before drawing anything
     let system = std::env::var_os("SystemRoot").map(|r| Path::new(&r).join("System32")).unwrap_or_default();
-    if let Some(d) = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"].iter().find(|d| !system.join(d).is_file() && !a.target.join(d).is_file()) {
-        a.notes.push(fail("O OptiScaler precisa do Microsoft Visual C++ 2015-2022 (x64), e este Windows não o tem: o jogo não vai abrir até ele ser instalado. Falta:", "OptiScaler needs Microsoft Visual C++ 2015-2022 (x64), and this Windows does not have it: the game will not open until it is installed. Missing:").with(d));
-    }
-    if c.frame_gen != "off" && a.fg_input == "upscaler" {
-        a.notes.push(fail("O jogo não tem geração de quadros própria: a imagem da interface pode piscar em alguns jogos.", "The game has no frame generation of its own: the on-screen interface may flicker in some games."));
-    }
+    Ok(Analysis {
+        found,
+        loaders: loaders(&target),
+        anticheat: fsx::anticheat_near(&target),
+        broken: past.broken(),
+        installed: past.record,
+        own_agility: target.join("D3D12").is_dir() || target.join("D3D12Core.dll").is_file(),
+        runtime: ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"].into_iter().find(|d| !system.join(d).is_file() && !target.join(d).is_file()),
+        target,
+        ..Default::default()
+    })
+}
+/// What is in the game's folder and what would be used there. Only reads.
+pub fn analyze(exe: &Path, dir: Option<&Path>, c: &Choice, gpu: Gpu) -> Res<Analysis> {
+    let mut a = read(exe, dir)?;
+    a.choose(c, gpu);
     Ok(a)
 }
 
@@ -364,7 +434,11 @@ fn pick_loader(a: &Analysis) -> String {
     order.iter().find(|l| !a.loaders.iter().any(|x| x.0 == **l)).unwrap_or(&"dxgi.dll").to_string()
 }
 
-/// Lines to change in OptiScaler.ini (keys of OptiScaler 0.9).
+// ------------------------------------------------------------------- settings
+/// Keys that only some releases have; without them there is nothing to write.
+const OPTIONAL: [&str; 2] = ["Fsr4Update", "Fsr4ForceEnableInt8"];
+
+/// Lines to change in OptiScaler.ini (keys and values of OptiScaler 0.9; `term` puts the values in the words of others).
 pub fn ini_patch(c: &Choice, input: &str, fg_input: &str, agility: bool, gpu: Gpu) -> Vec<(&'static str, &'static str, String)> {
     let mut v: Vec<(&'static str, &'static str, String)> = vec![];
     let mut put = |s: &'static str, list: &[(&'static str, &str)]| v.extend(list.iter().map(|(k, x)| (s, *k, x.to_string())));
@@ -374,7 +448,6 @@ pub fn ini_patch(c: &Choice, input: &str, fg_input: &str, agility: bool, gpu: Gp
     } else {
         put("FrameGen", &[("Enabled", "true"), ("FGInput", fg_input), ("FGOutput", &c.frame_gen)]);
     }
-    let sdk = if agility { "true" } else { "false" };
     match c.upscaler.as_str() {
         "fsr22" => {
             put("Upscalers", &ups("fsr22", "fsr22", "fsr22"));
@@ -386,8 +459,9 @@ pub fn ini_patch(c: &Choice, input: &str, fg_input: &str, agility: bool, gpu: Gp
         }
         "fsr4" | "fsr4_rdna3" | "fsr4_rdna2" => {
             put("Upscalers", &ups("fsr31_12", "fsr31", "fsr31_12"));
-            put("FSR", &[("UpscalerIndex", "0"), ("Fsr4Update", "true"), ("FsrAgilitySDKUpgrade", sdk)]);
+            put("FSR", &[("UpscalerIndex", "0"), ("Fsr4Update", "true"), ("FsrAgilitySDKUpgrade", if agility { "true" } else { "false" })]);
             if c.upscaler == "fsr4_rdna2" {
+                // no longer a choice: only to take back what it wrote
                 put("FSR", &[("Fsr4ForceEnableInt8", "true"), ("Fsr4DoNotLoadAmdxc64", "false"), ("FsrNonLinearColorSpace", "true")]);
             }
         }
@@ -411,6 +485,70 @@ pub fn ini_patch(c: &Choice, input: &str, fg_input: &str, agility: bool, gpu: Gp
         _ => {}
     }
     v
+}
+
+/// Names of the same upscaler in other releases.
+fn aka(value: &str) -> &'static [&'static str] {
+    match value {
+        "fsr31" => &["fsr31", "ffx"],
+        "fsr31_12" => &["fsr31_12", "ffx_12"],
+        "ffx" => &["ffx", "fsr31"],
+        "ffx_12" => &["ffx_12", "fsr31_12"],
+        _ => &[],
+    }
+}
+/// The words in the comment above a key: the values it takes.
+fn offers<'a>(ini: &'a str, section: &str, key: &str) -> Vec<&'a str> {
+    let (mut here, mut said) = (false, vec![]);
+    for l in ini.lines().map(str::trim) {
+        if let Some(c) = l.strip_prefix(';') {
+            said.extend(c.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()));
+            continue;
+        }
+        if let Some(h) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            here = h.eq_ignore_ascii_case(section);
+        } else if here && l.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key)) {
+            return said;
+        }
+        said.clear();
+    }
+    said
+}
+/// How this release says it. None: it does not have the key any more, and does without it.
+fn term(fresh: &str, section: &str, key: &str, value: &str) -> Option<String> {
+    if OPTIONAL.contains(&key) && get_ini(fresh, section, key).is_none() {
+        return None;
+    }
+    let known = offers(fresh, section, key);
+    Some(aka(value).iter().find(|n| known.contains(n)).unwrap_or(&value).to_string())
+}
+/// The first thing that DarkHub writes and this INI does not know. None: DarkHub can use this release.
+fn lacks(ini: &str) -> Option<String> {
+    let mut all = BTreeSet::new();
+    for upscaler in ["fsr22", "fsr31", "fsr4", "xess", "dlss"] {
+        for (input, frame_gen, gpu) in [("dlss", "off", Gpu::Intel), ("fsr", "fsrfg", Gpu::Amd), ("xess", "xefg", Gpu::Amd)] {
+            for fg_input in ["dlssg", "fsrfg", "upscaler"] {
+                all.extend(ini_patch(&Choice { upscaler: upscaler.into(), frame_gen: frame_gen.into(), ..Default::default() }, input, fg_input, false, gpu));
+            }
+        }
+    }
+    all.into_iter().find_map(|(s, k, v)| {
+        if get_ini(ini, s, k).is_none() {
+            return (!OPTIONAL.contains(&k)).then(|| format!("[{s}] {k}"));
+        }
+        let listed = (k.ends_with("Upscaler") || k.starts_with("FG")).then(|| offers(ini, s, k));
+        listed.filter(|l| !l.contains(&v.as_str()) && !aka(&v).iter().any(|n| l.contains(n))).map(|_| format!("{k}={v}"))
+    })
+}
+/// Every value of an INI: section, key, value.
+fn values(text: &str) -> Vec<(String, String, String)> {
+    let mut section = String::new();
+    text.lines().map(str::trim).filter(|l| !l.starts_with(';')).filter_map(|l| {
+        if let Some(h) = l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = h.into();
+        }
+        l.split_once('=').map(|(k, v)| (section.clone(), k.trim().to_string(), v.trim().to_string()))
+    }).collect()
 }
 
 /// Sets one value, keeping comments, order and line endings.
@@ -481,47 +619,65 @@ fn check_target(t: &Path) -> Res<()> {
     fsx::close_game(t)
 }
 
-/// Same release and choices already in the folder: nothing to do.
+/// The same choices are already in the folder, and it is whole. With a `version`, that one too.
 pub fn same(a: &Analysis, c: &Choice, version: Option<&str>) -> bool {
     let Some(o) = a.installed.as_ref().map(|r| &r.optiscaler) else { return false };
-    version.is_some() && o.source_version.as_deref() == version && o.loader == a.loader && o.upscaler == c.upscaler && o.input_api == a.input && o.include_agility_sdk == a.agility && o.frame_gen == c.frame_gen && (c.frame_gen == "off" || o.fg_input == a.fg_input) && a.active() && a.target.join("OptiScaler.ini").is_file()
+    let is = Choice::from(o);
+    version.is_none_or(|v| o.source_version.as_deref() == Some(v)) && (c.loader == "auto" || c.loader.eq_ignore_ascii_case(&o.loader)) && (c.input == is.input || c.input == o.input_api) && (&c.upscaler, &c.frame_gen, a.agility) == (&is.upscaler, &is.frame_gen, is.agility) && a.active() && a.target.join("OptiScaler.ini").is_file()
 }
 
-/// Installs, or does nothing when the same is already there and `only_if_needed`. True when files were changed.
-pub fn apply(exe: &Path, dir: Option<&Path>, c: &Choice, gpu: Gpu, only_if_needed: bool) -> Res<(bool, Analysis)> {
+/// Installs, or does nothing when the same is already there and `only_if_needed`. True when files were changed. A game with
+/// anti-cheat only when `force`.
+pub fn apply(exe: &Path, dir: Option<&Path>, c: &Choice, gpu: Gpu, only_if_needed: bool, force: bool) -> Res<(bool, Analysis)> {
+    let mut version = None;
+    if only_if_needed {
+        let a = analyze(exe, dir, c, gpu)?;
+        // whatever its version: a newer one comes from the Upscale page, and going back to the one before must last
+        if same(&a, c, None) {
+            return Ok((false, a));
+        }
+        // an update of the game took it out
+        version = a.installed.and_then(|r| r.optiscaler.source_version).filter(|v| pack(Some(v)).is_some());
+    }
+    let get = |w: &Want| upscale::supply(w, &AtomicBool::new(false), &|_, _| {});
+    put(exe, dir, c, gpu, force, version.as_deref(), &get).map(|a| (true, a))
+}
+/// The same with one version, and files that come from `get`.
+pub fn put(exe: &Path, dir: Option<&Path>, c: &Choice, gpu: Gpu, force: bool, version: Option<&str>, get: Get) -> Res<Analysis> {
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let a = analyze(exe, dir, c, gpu)?;
+    if let (Some(ac), false) = (&a.anticheat, force) {
+        return Err(fail("Este jogo tem anti-cheat, que pode tratar arquivos trocados como trapaça:", "This game has an anti-cheat, which may treat replaced files as cheating:").with(ac));
+    }
     if a.target.join(crate::dlss::OLD_RECORD).exists() {
-        return Err(fail("Este jogo tem uma instalação antiga do DLSS 5 do DarkHub. Remova-a na tela DLSS Manager antes.", "This game has an old DarkHub DLSS 5 install. Remove it on the DLSS Manager screen first."));
+        return Err(fail("Este jogo tem uma instalação antiga do DLSS 5 do DarkHub. Remova-a antes, na página Upscale.", "This game has an old DarkHub DLSS 5 install. Remove it first, on the Upscale page."));
     }
-    if version().is_none() {
-        update()?;
-    }
-    if only_if_needed && same(&a, c, version().as_deref()) {
-        return Ok((false, a));
-    }
-    let extra = if c.upscaler == "fsr4_rdna2" { Some(fsr4_dll()?) } else { None };
     check_target(&a.target)?;
-    install(&a, c, gpu, &release_dir(), extra.as_deref())?;
-    Ok((true, a))
+    let source = get(&Want::Opti(version.map(String::from)))?;
+    let extra = if c.upscaler == "dlss" && !a.found.ngx { Some(get(&Want::Dlss("nvngx_dlss.dll".into()))?) } else { None };
+    check_target(&a.target)?; // a download takes its time
+    install(&a, c, gpu, &source, extra.as_deref())?;
+    Ok(a)
 }
 
+/// `extra`: NVIDIA's file, for a game that has none.
 fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Path>) -> Res<()> {
     let t = &a.target;
-    let ver = std::fs::read_to_string(source.join("version.txt")).ok().map(|s| s.trim().to_string());
     // a clean folder: what older copies call the original is from before some update
     if !t.join(RECORD).exists() && !a.active() && !a.broken {
         retire(t)?;
     }
+    let ours = past(t).ours;
     let backup = new_backup(t, "")?;
     let mine = t.join("OptiScaler.ini");
-    let settings = if a.active() { std::fs::read_to_string(&mine).ok() } else { None };
+    // also when an update of the game took the loader out
+    let settings = if a.active() || a.installed.is_some() { std::fs::read_to_string(&mine).ok() } else { None };
     let before = a.installed.as_ref().map(|r| r.optiscaler.clone());
     let mut r = Record {
         created_at: chrono::Utc::now().to_rfc3339().into(),
         backup_dir: backup.display().to_string(),
         partial: true,
-        optiscaler: Installed { source_version: ver, loader: a.loader.clone(), upscaler: c.upscaler.clone(), input_api: a.input.clone(), include_agility_sdk: a.agility, frame_gen: c.frame_gen.clone(), fg_input: a.fg_input.clone() },
+        optiscaler: Installed { source_version: tag_of(source), loader: a.loader.clone(), upscaler: c.upscaler.clone(), input_api: a.input.clone(), input_choice: c.input.clone(), include_agility_sdk: a.agility, frame_gen: c.frame_gen.clone(), fg_input: a.fg_input.clone() },
         ..Default::default()
     };
     let done = (|| -> Res<()> {
@@ -554,30 +710,26 @@ fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Pat
             }
         }
         put(&source.join("OptiScaler.dll"), &a.loader)?;
-        for (d, on) in [("Licenses", true), ("D3D12_Optiscaler", a.agility)] {
+        // the releases after 0.9 keep what is not loaded by the game in a folder of their own
+        for (d, on) in [("Licenses", true), ("OptiScaler", true), ("D3D12_Optiscaler", a.agility)] {
             if on && source.join(d).is_dir() {
                 put(&source.join(d), d)?;
             }
         }
         if let Some(x) = extra {
-            put(x, FSR4_DLL)?;
+            put(x, "nvngx_dlss.dll")?;
         }
-        let ini = t.join("OptiScaler.ini");
-        let fresh = std::fs::read_to_string(&ini)?;
-        let base = match (settings, before) {
-            // what the user changed with the Insert key stays; what our last choice wrote goes back to the default first
-            (Some(own), Some(o)) => {
-                let old = Choice { loader: o.loader, upscaler: o.upscaler, input: o.input_api.clone(), frame_gen: o.frame_gen, agility: o.include_agility_sdk };
-                ini_patch(&old, &o.input_api, &o.fg_input, old.agility, gpu).iter().filter(|(s, k, v)| get_ini(&own, s, k).as_ref() == Some(v)).fold(own.clone(), |t, (s, k, _)| set_ini(&t, s, k, &get_ini(&fresh, s, k).unwrap_or("auto".into())))
-            }
-            _ => fresh,
-        };
-        let text = ini_patch(c, &a.input, &a.fg_input, a.agility, gpu).iter().fold(base, |s, (sec, k, v)| set_ini(&s, sec, k, v));
-        std::fs::write(&ini, text)?;
+        let fresh = std::fs::read_to_string(&mine)?;
+        // what the person changed with the Insert key comes along, but not what our last choice wrote
+        let last = before.map(|o| ini_patch(&Choice { upscaler: o.upscaler, frame_gen: o.frame_gen, ..Default::default() }, &o.input_api, &o.fg_input, o.include_agility_sdk, gpu)).unwrap_or_default();
+        let ours = |s: &str, k: &str, v: &str| last.iter().any(|l| l.0.eq_ignore_ascii_case(s) && l.1.eq_ignore_ascii_case(k) && (l.2 == v || aka(&l.2).contains(&v)));
+        let own = settings.iter().flat_map(|s| values(s)).filter(|(s, k, v)| !v.eq_ignore_ascii_case("auto") && !ours(s, k, v)).filter_map(|(s, k, v)| Some((term(&fresh, &s, &k, &v)?, s, k)));
+        let base = own.fold(fresh.clone(), |t, (v, s, k)| set_ini(&t, &s, &k, &v));
+        let text = ini_patch(c, &a.input, &a.fg_input, a.agility, gpu).iter().filter_map(|(s, k, v)| Some((s, k, term(&fresh, s, k, v)?))).fold(base, |t, (s, k, v)| set_ini(&t, s, k, &v));
+        std::fs::write(&mine, text)?;
         r.partial = false;
-        let j = serde_json::to_vec_pretty(&r).map_err(|e| e.to_string())?;
-        std::fs::write(backup.join("manifest.json"), &j)?;
-        std::fs::write(t.join(RECORD), j)?;
+        note(&backup, &r)?;
+        std::fs::write(t.join(RECORD), std::fs::read(backup.join("manifest.json"))?)?;
         Ok(())
     })();
     if let Err(mut e) = done {
@@ -591,6 +743,13 @@ fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Pat
             e.detail += &format!(" [{}]", left.join(", "));
         }
         return Err(e);
+    }
+    // our own files of the last time need no copy: 60 MB for each update of each game. When in doubt it stays.
+    // shortcut: folders are not compared, ask for their hashes when a release keeps big files in one
+    let all = r.backed_up.len();
+    r.backed_up.retain(|k| k.sha256.is_empty() || ours.get(&fsx::key(&k.path)).is_none_or(|o| o.sha256 != k.sha256) || std::fs::remove_file(&k.backup_path).is_err());
+    if r.backed_up.len() < all && note(&backup, &r).is_ok() {
+        let _ = std::fs::copy(backup.join("manifest.json"), t.join(RECORD));
     }
     Ok(())
 }
@@ -645,6 +804,10 @@ impl Backup {
     pub fn live(&self) -> Option<&Record> {
         self.record.as_ref().filter(|r| !r.is_manual && !r.retired)
     }
+    /// Left by an install that is out. `there`: something of OptiScaler is in the folder, and may need the others.
+    pub fn spare(&self, there: bool) -> bool {
+        !self.manual && (!there || self.record.as_ref().is_some_and(|r| r.retired))
+    }
 }
 /// The game is on its own files again: the copies made so far stay on the disk, but no longer count as the original.
 fn retire(target: &Path) -> Res<()> {
@@ -658,7 +821,7 @@ fn retire(target: &Path) -> Res<()> {
 /// Newest first.
 pub fn backups(target: &Path) -> Vec<Backup> {
     let mut v: Vec<Backup> = std::fs::read_dir(target.join(BACKUPS)).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| {
-        let record = read_record(&e.path().join("manifest.json")).or_else(|| read_record(&e.path().join("manifest.failed.json")));
+        let record = read_record(&e.path().join("manifest.json"), target).or_else(|| read_record(&e.path().join("manifest.failed.json"), target));
         Backup { id: e.file_name().to_string_lossy().into(), dir: e.path(), manual: record.as_ref().is_some_and(|r| r.is_manual), files: record.as_ref().map_or(0, |r| r.backed_up.len()), record }
     }).collect();
     v.sort_by_key(|b| std::cmp::Reverse(b.id.trim_start_matches("manual_").to_string()));
@@ -670,13 +833,6 @@ fn usable(k: &Kept, target: &Path) -> bool {
     fsx::inside(Path::new(&k.path), target) && fsx::inside(Path::new(&k.backup_path), &target.join(BACKUPS)) && Path::new(&k.backup_path).exists()
 }
 
-pub struct Restored {
-    pub back: usize,
-    pub removed: usize,
-    /// Files of the game that were replaced and have no copy any more.
-    pub lost: Vec<String>,
-}
-
 /// The game's own files as they were before the first install, or as its last update left them.
 /// Also what we put in the folder: path and hash.
 fn originals(records: &[Record], target: &Path) -> (BTreeMap<String, Kept>, BTreeMap<String, Added>) {
@@ -686,7 +842,7 @@ fn originals(records: &[Record], target: &Path) -> (BTreeMap<String, Kept>, BTre
             let id = fsx::key(&k.path);
             // without a hash there is no telling a game update from our own file: the first copy counts
             let game = ours.get(&id).is_none_or(|a| !a.sha256.is_empty() && !k.sha256.is_empty() && a.sha256 != k.sha256);
-            if game && !is_opti(Path::new(&k.backup_path)) {
+            if game && !(is_loader(Path::new(&k.path)) && is_opti(Path::new(&k.backup_path))) {
                 orig.insert(id, k.clone());
             }
         }
@@ -698,7 +854,8 @@ fn originals(records: &[Record], target: &Path) -> (BTreeMap<String, Kept>, BTre
 }
 
 /// Puts the game's own files back and takes OptiScaler out. With the id of a manual copy, its files go on top.
-pub fn restore(target: &Path, id: Option<&str>) -> Res<Restored> {
+/// Answers with the files of the game that were replaced and have no copy any more.
+pub fn restore(target: &Path, id: Option<&str>) -> Res<Vec<String>> {
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     check_target(target)?;
     let all = backups(target);
@@ -707,7 +864,7 @@ pub fn restore(target: &Path, id: Option<&str>) -> Res<Restored> {
         None => None,
     };
     let mut records: Vec<Record> = all.iter().rev().filter_map(|b| b.live().cloned()).collect();
-    if let Some(c) = read_record(&target.join(RECORD)) {
+    if let Some(c) = read_record(&target.join(RECORD), target) {
         // the folder of copies may have been deleted by hand: the record still says what was the game's
         if !records.iter().any(|r| fsx::key(&r.backup_dir) == fsx::key(&c.backup_dir)) {
             records.push(c);
@@ -715,7 +872,6 @@ pub fn restore(target: &Path, id: Option<&str>) -> Res<Restored> {
     } else if manual.is_none() && !records.iter().any(|r| r.partial) && !LOADERS.iter().any(|l| is_opti(&target.join(l))) {
         return Err(fail("Não há nada do OptiScaler nesta pasta.", "There is nothing from OptiScaler in this folder."));
     }
-    let is_loader = |p: &Path| LOADERS.iter().any(|l| fsx::key(target.join(l)) == fsx::key(p));
     // decide everything first
     let (mut orig, ours) = originals(&records, target);
     // a file that is no longer the one we put there came with an update of the game: it is the original now
@@ -738,40 +894,36 @@ pub fn restore(target: &Path, id: Option<&str>) -> Res<Restored> {
     // replaced below, or without a copy: ours works, nothing at all may not
     let stay: BTreeSet<String> = back.iter().chain(gone.iter().filter(|k| !is_opti(Path::new(&k.path)))).map(|k| fsx::key(&k.path)).collect();
     let mut failed: Vec<String> = vec![];
-    let mut removed = 0;
     for p in out.iter().filter(|p| p.exists() && !stay.contains(&fsx::key(p))) {
         // a loader name installed by us may by now hold a file from another program
         if is_loader(p) && !is_opti(p) {
             continue;
         }
-        match remove(p) {
-            Ok(()) => removed += 1,
-            Err(_) => failed.push(p.display().to_string()),
+        if remove(p).is_err() {
+            failed.push(p.display().to_string());
         }
     }
-    let mut n = 0;
-    for k in &back {
-        match put_back(k) {
-            Ok(()) => n += 1,
-            Err(_) => failed.push(k.path.clone()),
-        }
-    }
+    failed.extend(back.iter().filter(|k| put_back(k).is_err()).map(|k| k.path.clone()));
     if !failed.is_empty() {
         // the record stays, so trying again still knows what was installed
         return Err(fail("Restauração parcial. Feche o jogo e tente de novo. Não foi possível alterar:", "Partial restore. Close the game and try again. Could not change:").with(failed.join(", ")));
     }
     retire(target)?;
     remove(&target.join(RECORD))?;
-    Ok(Restored { back: n, removed, lost: gone.iter().filter_map(|k| Some(Path::new(&k.path).file_name()?.to_string_lossy().into_owned())).collect() })
+    Ok(gone.iter().filter_map(|k| Some(Path::new(&k.path).file_name()?.to_string_lossy().into_owned())).collect())
 }
 
+/// Files in a game's folder that OptiScaler could replace: what a copy by hand keeps.
+pub fn loose(target: &Path) -> Vec<&'static str> {
+    LOADERS.into_iter().chain(["OptiScaler.ini", "nvngx.dll", "nvapi64.dll"]).filter(|n| target.join(n).is_file()).collect()
+}
 /// Copy of the loader files as they are now.
 pub fn snapshot(target: &Path) -> Res<usize> {
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     if !target.is_dir() {
         return Err(fail("Pasta do jogo inválida:", "Invalid game folder:").with(target.display()));
     }
-    let names: Vec<&str> = LOADERS.into_iter().chain(["OptiScaler.ini", "nvngx.dll", "nvapi64.dll"]).filter(|n| target.join(n).is_file()).collect();
+    let names = loose(target);
     if names.is_empty() {
         return Err(fail("Não há arquivos que o OptiScaler troque nesta pasta: nada para guardar.", "There are no files OptiScaler replaces in this folder: nothing to keep."));
     }
@@ -788,7 +940,9 @@ pub fn delete_backup(target: &Path, id: &str) -> Res<()> {
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let all = backups(target);
     let b = all.iter().find(|b| b.id == id).ok_or_else(|| fail("Esta cópia de segurança não existe mais.", "This backup no longer exists."))?;
-    if b.live().is_some_and(|r| r.partial || target.join(RECORD).exists()) {
+    let p = past(target);
+    let there = p.record.is_some() || p.broken() || loaders(target).iter().any(|l| l.1);
+    if !b.manual && !b.spare(there) {
         return Err(fail("Esta cópia guarda os arquivos originais do jogo. Restaure o jogo antes de apagá-la.", "This backup holds the game's original files. Restore the game before deleting it."));
     }
     Ok(std::fs::remove_dir_all(&b.dir)?)
@@ -844,7 +998,7 @@ mod tests {
         assert!(!game.join("dxgi.dll").exists() && is_opti(&game.join("version.dll")));
         let b = backups(&game);
         assert_eq!(b.len(), 2);
-        assert!(delete_backup(&game, &b[1].id).is_err()); // holds the originals
+        assert!(delete_backup(&game, &b[1].id).is_err() && !b.iter().any(|b| b.spare(true))); // hold the originals
         // the file nobody replaced on the first install, but the second one does, is the game's too
         std::fs::write(src.join("extra.dll"), b"ours").unwrap();
         std::fs::write(game.join("extra.dll"), b"game").unwrap();
@@ -856,11 +1010,14 @@ mod tests {
         let ini = std::fs::read_to_string(game.join("OptiScaler.ini")).unwrap();
         assert!(ini.contains("Scale=2") && ini.contains("Dx12Upscaler=auto"), "{ini}");
         let r = restore(&game, None).unwrap();
-        assert!(r.lost.is_empty());
+        assert!(r.is_empty());
         assert_eq!(std::fs::read(game.join("extra.dll")).unwrap(), b"game");
         std::fs::remove_file(game.join("extra.dll")).unwrap();
         assert_eq!(listing(&game), before);
         assert!(!game.join("Licenses").exists() && restore(&game, None).is_err());
+        // what the installs kept is no longer needed, and can go
+        let b = backups(&game);
+        assert!(b.len() == 3 && b.iter().all(|b| b.spare(true)) && delete_backup(&game, &b[0].id).is_ok() && backups(&game).len() == 2);
         // the game was updated after that: the second time around, the original is the updated file
         std::fs::write(game.join("libxess.dll"), b"xess of the update").unwrap();
         let before = listing(&game);
@@ -873,12 +1030,20 @@ mod tests {
         std::fs::write(game.join("libxess.dll"), b"newer still").unwrap();
         restore(&game, None).unwrap();
         assert_eq!(std::fs::read(game.join("libxess.dll")).unwrap(), b"newer still");
+        // the game went to another folder with OptiScaler in it: its own files come back there too
+        install(&a, &c3, Gpu::Nvidia, &src, None).unwrap();
+        assert!(std::fs::read(game.join("libxess.dll")).unwrap() != b"newer still");
+        let away = d.join("Moved");
+        std::fs::rename(&game, &away).unwrap();
+        assert!(restore(&away, None).unwrap().is_empty() && !is_opti(&away.join("version.dll")));
+        assert_eq!(std::fs::read(away.join("libxess.dll")).unwrap(), b"newer still");
+        std::fs::rename(&away, &game).unwrap();
         // the copies were deleted by hand: the game keeps a file to load, and the user is told
         let a = analyze(&exe, None, &c3, Gpu::Nvidia).unwrap();
         install(&a, &c3, Gpu::Nvidia, &src, None).unwrap();
         std::fs::remove_dir_all(game.join(BACKUPS)).unwrap();
         let r = restore(&game, None).unwrap();
-        assert!(game.join("libxess.dll").exists() && r.lost == ["libxess.dll"], "{:?}", r.lost);
+        assert!(game.join("libxess.dll").exists() && r == ["libxess.dll"], "{r:?}");
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -900,6 +1065,100 @@ mod tests {
         std::fs::write(b.dir.join("dxgi.dll"), b"tampered").unwrap();
         let e = restore(&game, Some(&b.id)).err().unwrap();
         assert!(e.en.contains("changed") && is_opti(&game.join("dxgi.dll")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The INI of a release, `new` for the ones after 0.9: other names for FSR and no switch for FSR 4.
+    fn ini(new: bool) -> String {
+        let of = |old: &str, now: &str| if new { now.to_string() } else { old.to_string() };
+        let ups = [("Dx11", of("fsr22, fsr31, xess, xess_12, fsr31_12, dlss", "fsr22, fsr31, xess, xess_12, ffx_12, dlss")), ("Dx12", of("xess, fsr22, fsr31 (also for FSR4), dlss", "xess, fsr22, ffx, dlss")), ("Vulkan", of("fsr22, fsr31, xess, fsr31_12, dlss", "fsr22, ffx, xess, ffx_12, dlss"))];
+        let ups: String = ups.iter().map(|(k, v)| format!("; one of\r\n; {v}. Default (auto) is xess\r\n{k}Upscaler=auto\r\n\r\n")).collect();
+        let inputs = ["EnableDlssInputs", "EnableXeSSInputs", "EnableFsr2Inputs", "UseFsr2Inputs", "EnableFsr3Inputs", "UseFsr3Inputs", "EnableFfxInputs", "UseFfxInputs"].map(|k| format!("{k}=auto\r\n")).concat();
+        format!("[Upscalers]\r\n{ups}[FrameGen]\r\nEnabled=auto\r\n; dlssg, fsrfg, upscaler\r\nFGInput=auto\r\n; nofg, fsrfg, xefg\r\nFGOutput=auto\r\n\r\n[FSR]\r\nUpscalerIndex=auto\r\nFsrAgilitySDKUpgrade=auto\r\n{}\r\n[Inputs]\r\n{inputs}\r\n[Spoofing]\r\nDxgi=auto\r\n\r\n[Menu]\r\nScale=auto\r\n", of("Fsr4Update=auto\r\n", ""))
+    }
+    #[test]
+    fn both_generations_of_the_ini_are_understood() {
+        assert_eq!((lacks(&ini(false)), lacks(&ini(true))), (None, None));
+        let say = |new, k: &str, v: &str| term(&ini(new), "Upscalers", k, v);
+        assert_eq!((say(false, "Dx12Upscaler", "fsr31").as_deref(), say(true, "Dx12Upscaler", "fsr31").as_deref()), (Some("fsr31"), Some("ffx")));
+        assert_eq!((say(true, "Dx11Upscaler", "fsr31").as_deref(), say(true, "Dx11Upscaler", "fsr31_12").as_deref(), say(false, "Dx12Upscaler", "ffx").as_deref()), (Some("fsr31"), Some("ffx_12"), Some("fsr31")));
+        assert_eq!((term(&ini(true), "FSR", "Fsr4Update", "true"), term(&ini(false), "FSR", "Fsr4Update", "true").as_deref()), (None, Some("true")));
+        // one that says things in another way is not used
+        assert_eq!(lacks(&ini(true).replace("Dxgi=", "Gpu=")).as_deref(), Some("[Spoofing] Dxgi"));
+        assert!(lacks(&ini(true).replace("ffx,", "amd,")).is_some_and(|l| l.starts_with("Dx12Upscaler=") || l.starts_with("VulkanUpscaler=")));
+    }
+
+    #[test]
+    fn a_newer_layout_goes_in_with_what_the_person_changed_and_comes_out() {
+        let (d, src, game) = setup("opti-new");
+        let exe = game.join("game.exe");
+        std::fs::write(src.join("OptiScaler.ini"), ini(false)).unwrap();
+        let before = listing(&game);
+        let c = Choice { loader: "winmm.dll".into(), upscaler: "fsr4".into(), ..Default::default() };
+        put(&exe, None, &c, Gpu::Rdna(4), false, None, &|_| Ok(src.clone())).unwrap();
+        let mine = |k: (&str, &str)| get_ini(&std::fs::read_to_string(game.join("OptiScaler.ini")).unwrap(), k.0, k.1).unwrap();
+        assert_eq!((mine(("Upscalers", "Dx12Upscaler")), mine(("FSR", "Fsr4Update"))), ("fsr31".into(), "true".into()));
+        // with the Insert key: another size of the menu, and another upscaler for DX11
+        let t = std::fs::read_to_string(game.join("OptiScaler.ini")).unwrap();
+        std::fs::write(game.join("OptiScaler.ini"), set_ini(&set_ini(&t, "Menu", "Scale", "1.5"), "Inputs", "EnableXeSSInputs", "false")).unwrap();
+        // the release after it: a folder of its own, and FSR 4 under another name
+        let new = d.join("new");
+        fsx::copy_tree(&src, &new).unwrap();
+        std::fs::create_dir_all(new.join(r"OptiScaler\D3D12_Optiscaler")).unwrap();
+        std::fs::write(new.join(r"OptiScaler\D3D12_Optiscaler\D3D12Core.dll"), b"sdk").unwrap();
+        std::fs::write(new.join("OptiScaler.ini"), ini(true)).unwrap();
+        std::fs::write(new.join("version.txt"), "v2").unwrap();
+        let was = read(&exe, None).unwrap().installed.unwrap();
+        put(&exe, None, &Choice::from(&was.optiscaler), Gpu::Rdna(4), false, None, &|_| Ok(new.clone())).unwrap();
+        assert_eq!((mine(("Upscalers", "Dx12Upscaler")), mine(("Upscalers", "Dx11Upscaler"))), ("ffx".into(), "ffx_12".into()));
+        assert_eq!((mine(("Menu", "Scale")), mine(("Inputs", "EnableXeSSInputs"))), ("1.5".into(), "auto".into())); // the last one is of the choice
+        assert!(!std::fs::read_to_string(game.join("OptiScaler.ini")).unwrap().contains("Fsr4Update"));
+        assert!(game.join(r"OptiScaler\D3D12_Optiscaler\D3D12Core.dll").is_file());
+        // the second install kept the person's settings, and no copy of files that were ours
+        let kept: Vec<String> = backups(&game)[0].record.iter().flat_map(|r| &r.backed_up).map(|k| name_of(Path::new(&k.path))).collect();
+        assert_eq!(kept, ["optiscaler.ini", "licenses"]);
+        restore(&game, None).unwrap();
+        assert_eq!(listing(&game), before);
+        assert!(!game.join("OptiScaler").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_game_with_anti_cheat_is_asked_about_first() {
+        let (d, src, game) = setup("opti-ac");
+        std::fs::create_dir(game.join("EasyAntiCheat")).unwrap();
+        let before = listing(&game);
+        let go = |force| put(&game.join("game.exe"), None, &Choice::default(), Gpu::Nvidia, force, None, &|_| Ok(src.clone()));
+        assert_eq!(go(false).unwrap_err().detail, "EasyAntiCheat");
+        assert_eq!(listing(&game), before);
+        assert!(go(true).unwrap().found.dlss && is_opti(&game.join("winmm.dll")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_shelf_keeps_one_release_before() {
+        let _one = upscale::alone(Default::default());
+        let d = temp("shelf");
+        let made = |tag: &str, text: &str| {
+            let p = d.join("work").join(tag);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("OptiScaler.dll"), tag).unwrap();
+            std::fs::write(p.join("OptiScaler.ini"), text).unwrap();
+            p
+        };
+        let there = || ["Official", "Previous"].map(|n| tag_of(&d.join(n)));
+        let both = |a: &str, b: Option<&str>| [Some(a.to_string()), b.map(String::from)];
+        shelve(&d, &made("v1", &ini(false)), "v1").unwrap();
+        assert_eq!(there(), both("v1", None));
+        shelve(&d, &made("v2", &ini(true)), "v2").unwrap();
+        assert_eq!(there(), both("v2", Some("v1")));
+        shelve(&d, &made("v2", &ini(true)), "v2").unwrap(); // the same again
+        assert_eq!(there(), both("v2", Some("v1")));
+        // one that DarkHub does not understand stays out, and is not offered again
+        assert!(shelve(&d, &made("v3", "[Upscalers]\r\nDx12=auto\r\n"), "v3").is_err());
+        assert_eq!((there(), upscale::load().known.beyond.as_str()), (both("v2", Some("v1")), "v3"));
+        shelve(&d, &made("v4", &ini(true)), "v4").unwrap();
+        assert_eq!(there(), both("v4", Some("v2")));
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -952,21 +1211,21 @@ mod tests {
         std::fs::write(game.join("dxgi.dll"), b"reshade").unwrap();
         std::fs::write(game.join("libxess.dll"), b"old xess").unwrap();
         let before = listing(&game);
-        println!("release {:?}", update().map_err(|e| format!("{e:?}")).unwrap());
+        println!("release {:?}", download(&AtomicBool::new(false), |_, _| {}).map_err(|e| format!("{e:?}")).unwrap());
         for c in [Choice { loader: "dxgi.dll".into(), agility: true, ..Default::default() }, Choice { frame_gen: "fsrfg".into(), ..Default::default() }] {
-            let (did, a) = apply(&exe, None, &c, Gpu::Nvidia, false).map_err(|e| format!("{e:?}")).unwrap();
+            let (did, a) = apply(&exe, None, &c, Gpu::Nvidia, false, false).map_err(|e| format!("{e:?}")).unwrap();
             let a2 = analyze(&exe, None, &c, Gpu::Nvidia).unwrap();
             println!("{did} {} files={} notes={:?}", a.loader, listing(&game).len(), a2.notes);
-            assert!(did && a2.active() && same(&a2, &c, version().as_deref()) && !apply(&exe, None, &c, Gpu::Nvidia, true).unwrap().0);
+            assert!(did && a2.active() && same(&a2, &c, packs()[0].as_deref()) && !apply(&exe, None, &c, Gpu::Nvidia, true, false).unwrap().0);
         }
         // the game opens with it: Windows accepts the loader
         let mut p = std::process::Command::new(&exe).arg("4").current_dir(&game).spawn().unwrap();
         println!("game with OptiScaler ended: {:?}", p.wait().unwrap());
         // the same with the Visual C++ runtime beside it
         let vc = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
-        vc.iter().for_each(|d| _ = std::fs::copy(Path::new(r"C:\Program Files\DarkHub Native\resources\libreoffice\program").join(d), game.join(d)).unwrap());
+        vc.iter().for_each(|d| _ = std::fs::copy(dh_core::sys::bundled("libreoffice/program").unwrap().join(d), game.join(d)).unwrap());
         // without a graphics card OptiScaler itself does not go on, but it must be loaded
-        let mut p = std::process::Command::new(&exe).arg("4").current_dir(&game).spawn().unwrap();
+        let mut p = std::process::Command::new(&exe).arg("90").current_dir(&game).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_secs(4));
         let m = dh_core::proc::ps(&format!("(Get-Process -Id {}).Modules.FileName", p.id()), std::time::Duration::from_secs(60)).unwrap();
         assert!(m.contains(&game.join("dxgi.dll").display().to_string()), "{m}");
@@ -979,7 +1238,7 @@ mod tests {
         println!("while running: {:?}", restore(&game, None).err());
         println!("{:?}", p.wait().unwrap());
         std::fs::remove_file(other).unwrap();
-        println!("restored {:?}", restore(&game, None).map_err(|e| format!("{e:?}")).unwrap().back);
+        assert!(restore(&game, None).map_err(|e| format!("{e:?}")).unwrap().is_empty());
         assert_eq!(listing(&game), before);
         let left: Vec<_> = std::fs::read_dir(&game).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name()).collect();
         println!("folders left {left:?}");

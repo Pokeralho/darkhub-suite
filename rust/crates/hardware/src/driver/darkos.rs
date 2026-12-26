@@ -49,9 +49,8 @@ pub fn revert_camera() -> Result<(), String> {
 
 /// An item that is not applied counts as done.
 fn revert(cli: &Path, more: &[&str]) -> Result<(), String> {
-    let mut c = proc::hidden(super::system32(r"WindowsPowerShell\v1.0\powershell.exe"));
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(cli);
-    c.args(["-Command", "Invoke-DarkOSChange", "-ArgsJson"]).arg(json!({ "Id": CAMERA, "Action": "Revert", "Source": "darkhub" }).to_string()).args(more);
+    let mut c = proc::powershell();
+    c.arg("-File").arg(cli).args(["-Command", "Invoke-DarkOSChange", "-ArgsJson"]).arg(json!({ "Id": CAMERA, "Action": "Revert", "Source": "darkhub" }).to_string()).args(more);
     let mut lines = vec![];
     // the module waits up to 10 minutes for another change to finish
     let r = proc::run(c, None, Duration::from_secs(720), &AtomicBool::new(false), |l| lines.push(l)).map_err(|e| e.to_string())?;
@@ -117,6 +116,6 @@ mod tests {
         let after = look();
         ask(r"Remove-Item ($env:ProgramData+'\DarkOS') -Recurse -Force");
         println!("before {before} applied {applied} after {after} {r:?}");
-        assert_eq!((applied.as_str(), after, r), ("4,4,3,2", before, Ok(())));
+        assert_eq!((applied.as_str(), after, r.map(drop)), ("4,4,3,2", before, Ok(())));
     }
 }

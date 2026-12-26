@@ -103,8 +103,8 @@ fn said(l: &str) -> Option<Said> {
 
 fn run(args: &[&str], minutes: u64, mut each: impl FnMut(Said)) -> Result<(), String> {
     let script = sys::bundled("electron/services/darkos/usb-media.ps1").ok_or("usb-media.ps1")?;
-    let mut c = proc::hidden(PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).args(args);
+    let mut c = proc::powershell();
+    c.arg("-File").arg(script).args(args);
     match proc::run(c, None, Duration::from_secs(minutes * 60), &AtomicBool::new(false), |l| said(&l).into_iter().for_each(&mut each)) {
         Ok(_) => Ok(()),
         Err(proc::Stop::Silent(e) | proc::Stop::NotStarted(e)) => Err(e),
@@ -124,6 +124,7 @@ pub fn write(d: &Drive, iso: &Path, mut step: impl FnMut(&str, Option<f32>)) -> 
     if !sys::elevated() {
         return Err("admin".into());
     }
+    let _busy = dh_core::proc::Busy::new("a gravação do pendrive do DarkOS", "the writing of the DarkOS USB drive");
     let (mut done, mut err) = (None, None);
     let iso = iso.to_str().ok_or("iso-missing")?;
     run(&["-Action", "write", "-DiskNumber", &d.number.to_string(), "-ExpectedSize", &d.size.to_string(), "-IsoPath", iso], 60, |s| match s {

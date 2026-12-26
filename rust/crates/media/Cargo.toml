@@ -29,6 +29,7 @@ moxcms = "0.8"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 resvg = "0.50"
 serde_yaml_ng = "0.10"
+tar = { version = "0.4", default-features = false }
 webview2-com = "0.39"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 zune-jpegxl = "0.5"

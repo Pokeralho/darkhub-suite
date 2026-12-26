@@ -1,11 +1,11 @@
 //! Downloads in pieces over several connections: queue, resume, speed limits, hours and SHA-256.
 use crate::{Say, lock, say};
-use dh_core::theme::{self, P};
+use dh_core::theme::{self, P, part};
 use dh_core::ui::{self, Job};
 use dh_core::{Cx, i18n::I18n, settings, sys, web};
-use eframe::egui::{self, DragValue, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Color32, DragValue, RichText, Sense, TextEdit, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MB: u64 = 1 << 20;
+/// While something comes in, the page shows how far it is this often.
+const MOVES: Duration = Duration::from_millis(250);
+/// How often the progress is written. What came in after that is asked again when the PC goes down.
+const SAVES: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -121,6 +125,12 @@ struct State {
     tasks: HashMap<u64, Task>,
     dirty: bool,
     inside: bool,
+    /// Bytes per second of everything together, about once a second since the queue began to move.
+    rates: Vec<f32>,
+    measured: Option<Instant>,
+    /// Downloads with something in the disk's cache that the list on disk is about to count on.
+    wrote: HashSet<u64>,
+    saved: Option<Instant>,
     save_error: Option<Say>,
 }
 
@@ -146,6 +156,8 @@ struct Engine {
     file: PathBuf,
     all: Throttle,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// The list is there and another program keeps it: nothing is written over it.
+    unread: bool,
 }
 
 enum Stop {
@@ -186,9 +198,15 @@ pub(crate) fn net(e: ureq::Error) -> Say {
         ureq::Error::HostNotFound => say!("Endereço não encontrado.", "Address not found."),
         // Windows' own name errors: no such name, or no DNS server answering
         ureq::Error::Io(e) if matches!(e.raw_os_error(), Some(11001..=11004)) => say!("Endereço não encontrado. Confira o link e a sua internet.", "Address not found. Check the link and your internet."),
-        ureq::Error::Io(e) => say!("A conexão falhou: {}", "The connection failed: {}", e),
+        ureq::Error::Io(e) if e.raw_os_error() == Some(10061) => say!("O servidor recusou a conexão.", "The server refused the connection."),
+        ureq::Error::Io(e) => broke(&e),
         e => e.to_string().into(),
     }
+}
+/// In the words of Windows, without the number that Rust adds to them.
+fn broke(e: &std::io::Error) -> Say {
+    let s = e.to_string();
+    say!("A conexão falhou: {}", "The connection failed: {}", s.split(" (os error").next().unwrap_or_default())
 }
 fn lost(e: ureq::Error) -> Stop {
     use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
@@ -251,14 +269,19 @@ fn probe(url: &str, referer: &str) -> Result<Probe, Stop> {
 
 impl Engine {
     fn open(file: PathBuf, electron: &Path, wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        let raw = std::fs::read(&file);
-        let mut d = match &raw {
-            Ok(b) => serde_json::from_slice::<Saved>(b).unwrap_or_else(|_| {
-                let _ = std::fs::rename(&file, file.with_extension("damaged.json")); // kept, for the owner to look at
+        let mut unread = false;
+        let mut d = match settings::read(&file) {
+            Ok(Some(b)) => serde_json::from_slice::<Saved>(&b).unwrap_or_else(|_| {
+                unread = std::fs::rename(&file, file.with_extension("damaged.json")).is_err(); // kept, for the owner to look at
                 Saved { imported: true, ..Default::default() }
             }),
-            Err(_) => Saved::default(),
+            Ok(None) => Saved::default(),
+            Err(_) => {
+                unread = true;
+                Saved { imported: true, ..Default::default() }
+            }
         };
+        let save_error = unread.then(|| say!("Outro programa está usando a lista de downloads, e ela não pôde ser lida. Para não apagar nada, o que mudar agora não fica salvo. Abra o DarkHub de novo.", "Another program is using the list of downloads, and it could not be read. So that nothing is erased, what changes now is not saved. Open DarkHub again."));
         if !d.imported {
             import(&mut d, electron);
             d.imported = true;
@@ -269,7 +292,7 @@ impl Engine {
                 (i.status, i.by_schedule) = (St::Queued, false);
             }
         }
-        let e = Arc::new(Self { s: Mutex::new(State { d, inside: true, ..Default::default() }), bell: Condvar::new(), file, all: Throttle::default(), wake: Box::new(wake) });
+        let e = Arc::new(Self { s: Mutex::new(State { d, inside: true, save_error, ..Default::default() }), bell: Condvar::new(), file, unread, all: Throttle::default(), wake: Box::new(wake) });
         let me = Arc::downgrade(&e);
         std::thread::spawn(move || while me.upgrade().is_some_and(|e| e.turn()) {});
         e
@@ -300,6 +323,7 @@ impl Engine {
             let last = (Instant::now(), i.done());
             let _busy = dh_core::proc::Busy::new("downloads em andamento (voltam para a fila ao abrir o app)", "running downloads (back in the queue when the app opens)");
             s.tasks.insert(id, Task { stop: stop.clone(), last, _busy });
+            s.wrote.insert(id);
             let me = self.clone();
             std::thread::spawn(move || {
                 let r = me.run(id, &stop);
@@ -334,13 +358,31 @@ impl Engine {
             }
         }
         let busy = !s.tasks.is_empty();
-        if s.dirty || busy {
+        if !busy {
+            s.rates.clear();
+        } else if s.measured.is_none_or(|m| m.elapsed() > Duration::from_millis(900)) {
+            s.measured = Some(Instant::now());
+            let all: f64 = s.d.items.iter().filter(|i| i.status == St::Downloading).map(|i| i.speed).sum();
+            if s.rates.len() == 120 {
+                s.rates.remove(0);
+            }
+            s.rates.push(all as f32);
+        }
+        if !self.unread && (s.dirty || busy && s.saved.is_none_or(|t| t.elapsed() > SAVES)) {
             s.dirty = false;
             let json = serde_json::to_vec(&s.d).expect("plain data");
+            let State { d, tasks, wrote, .. } = &mut *s;
+            let parts: Vec<PathBuf> = d.items.iter().filter(|i| wrote.contains(&i.id) && i.status != St::Completed && i.done() > 0).filter_map(Item::part).collect();
+            wrote.retain(|i| tasks.contains_key(i));
             // the screen and the downloads do not wait for the disk
             drop(s);
+            // the bytes first: a list that says they are there, after a power cut, would leave a hole in the file
+            for p in parts {
+                _ = std::fs::OpenOptions::new().write(true).open(p).and_then(|f| f.sync_data()); // gone: cancelled or finished meanwhile
+            }
             let r = settings::write_atomic(&self.file, &json);
             s = lock(&self.s);
+            s.saved = Some(Instant::now());
             s.save_error = r.err().map(|e| say!("A lista não pôde ser salva: {}", "The list could not be saved: {}", e));
             if s.dirty {
                 return true; // changed meanwhile, and its bell has already rung
@@ -377,8 +419,7 @@ impl Engine {
             return Err(say!("O Referer precisa começar com http:// ou https://.", "The Referer must start with http:// or https://."));
         }
         let locked = !new.name.trim().is_empty();
-        let last = url.path_segments().and_then(|mut p| p.next_back()).unwrap_or_default();
-        let name = clean_name(if locked { &new.name } else { last });
+        let name = if locked { clean_name(&new.name) } else { name_in(&url) };
         self.edit(|s| {
             let id = s.d.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
             let connections = if new.connections > 0 { new.connections.min(s.d.settings.max_connections) } else { s.d.settings.default_connections };
@@ -410,8 +451,16 @@ impl Engine {
             let Some(at) = s.d.items.iter().position(|i| i.id == id) else { return };
             let i = &mut s.d.items[at];
             if i.status != St::Completed {
+                // the window waits for this lock, and a large file takes a moment to go; an antivirus may hold it
                 if let Some(p) = i.part() {
-                    let _ = std::fs::remove_file(p); // may not exist yet
+                    std::thread::spawn(move || {
+                        for _ in 0..10 {
+                            match std::fs::remove_file(&p) {
+                                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(300)),
+                                _ => break, // it may not exist yet
+                            }
+                        }
+                    });
                 }
                 (i.status, i.file, i.got) = (St::Canceled, None, 0);
                 i.pieces.clear();
@@ -484,12 +533,13 @@ impl Engine {
                 self.reserve(id, stop, &dir, &name)?
             }
         };
+        let part = file.with_added_extension("dhpart");
+        // one that goes on already took its place on the disk
         if let Some(free) = free_space(file.parent().expect("has a folder"))
-            && free < p.size.saturating_sub(if fresh { 0 } else { it.done() })
+            && free < p.size.saturating_sub(part.metadata().map_or(0, |m| m.len()))
         {
             return Err(say!("Espaço em disco insuficiente.", "Not enough disk space.").into());
         }
-        let part = file.with_added_extension("dhpart");
         let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&part)?;
         let pieces = self.with(id, stop, |i| {
             if fresh {
@@ -607,26 +657,42 @@ impl Engine {
         if end.exists() {
             end = self.reserve(id, stop, file.parent().expect("has a folder"), &file.file_name().expect("has a name").to_string_lossy())?;
         }
+        // paused during the check of the file: it goes on from here, with nothing to download again
+        self.with(id, stop, |_| ())?;
         std::fs::rename(&part, &end)?;
-        self.with(id, stop, |i| {
+        // from now on the file is there, whatever was pressed in this instant
+        let mut s = lock(&self.s);
+        if s.tasks.get(&id).is_none_or(|t| std::ptr::eq(&*t.stop, stop))
+            && let Some(i) = s.d.items.iter_mut().find(|i| i.id == id)
+        {
             i.name = end.file_name().expect("has a name").to_string_lossy().into();
-            (i.file, i.size, i.got) = (Some(end), size, size);
+            (i.file, i.size, i.got, i.status) = (Some(end), size, size, St::Completed);
             i.pieces.clear();
-        })
+            s.dirty = true;
+        }
+        drop(s);
+        self.bell.notify_all();
+        Ok(())
     }
 
     /// Picks a name that nobody uses, on disk or in the list, and keeps it for this item.
     fn reserve(&self, id: u64, stop: &AtomicBool, dir: &Path, name: &str) -> Result<PathBuf, Stop> {
-        let mut s = lock(&self.s);
-        if stop.load(Relaxed) {
-            return Err(Stop::Asked);
+        loop {
+            let taken: Vec<PathBuf> = lock(&self.s).d.items.iter().filter(|i| i.id != id).filter_map(|i| i.file.clone()).collect();
+            // without the lock: the window waits for it, and the folder may be on a slow disk
+            let f = unique(dir, name, |p| p.exists() || p.with_added_extension("dhpart").exists() || taken.iter().any(|t| t == p));
+            let mut s = lock(&self.s);
+            if stop.load(Relaxed) {
+                return Err(Stop::Asked);
+            }
+            if s.d.items.iter().any(|i| i.id != id && i.file.as_ref() == Some(&f)) {
+                continue; // another one took it meanwhile
+            }
+            let i = s.d.items.iter_mut().find(|i| i.id == id).ok_or(Stop::Asked)?;
+            i.name = f.file_name().expect("has a name").to_string_lossy().into();
+            i.file = Some(f.clone());
+            return Ok(f);
         }
-        let taken: Vec<PathBuf> = s.d.items.iter().filter(|i| i.id != id).filter_map(|i| i.file.clone()).collect();
-        let f = unique(dir, name, |p| p.exists() || p.with_added_extension("dhpart").exists() || taken.iter().any(|t| t == p));
-        let i = s.d.items.iter_mut().find(|i| i.id == id).ok_or(Stop::Asked)?;
-        i.name = f.file_name().expect("has a name").to_string_lossy().into();
-        i.file = Some(f.clone());
-        Ok(f)
     }
 
     fn piece(&self, p: &Probe, referer: &str, (from, to): (u64, u64), sink: &mut dyn FnMut(&[u8]) -> Result<(), Stop>) -> Result<(), Stop> {
@@ -651,7 +717,7 @@ impl Engine {
                 Ok(0) => return Ok(()),
                 Ok(n) => sink(&b[..n])?,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(Stop::Offline(say!("A conexão falhou: {}", "The connection failed: {}", e))),
+                Err(e) => return Err(Stop::Offline(broke(&e))),
             }
         }
     }
@@ -797,6 +863,46 @@ fn free_space(dir: &Path) -> Option<u64> {
     unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&d, Some(&mut n), None, None) }.ok().map(|_| n)
 }
 
+/// Icon and colour of a kind of file.
+fn kind(name: &str) -> (&'static str, Color32) {
+    match category(name) {
+        "Video" => ("Film", P.violet),
+        "Music" => ("Music", P.rose),
+        "Compressed" => ("FileArchive", P.peach),
+        "Documents" => ("FileText", P.sky),
+        "Programs" => ("AppWindow", P.lime),
+        "Images" => ("FileImage", P.teal),
+        _ => ("File", P.soft),
+    }
+}
+/// The name that the link itself gives.
+fn name_in(u: &url::Url) -> String {
+    clean_name(u.path_segments().and_then(|mut p| p.next_back()).unwrap_or_default())
+}
+/// The links in a pasted text, without the quotes and brackets around them, each one once.
+fn links(text: &str) -> Vec<String> {
+    let mut l: Vec<String> = vec![];
+    for w in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>')) {
+        let Some(at) = ["http://", "https://"].iter().filter_map(|p| w.find(p)).min() else { continue };
+        let w = w[at..].trim_end_matches([',', ';', '\'', '*', '.']);
+        // a bracket that closes one of before the link is not part of it
+        let w = if w.contains('(') { w } else { w.trim_end_matches(')') };
+        let w = if w.contains('[') { w } else { w.trim_end_matches(']') };
+        if check_url(w).is_ok() && !l.iter().any(|x| x == w) {
+            l.push(w.into());
+        }
+    }
+    l
+}
+/// How long it takes, in a few words.
+fn lasts(secs: f64) -> String {
+    match secs as u64 {
+        n @ ..60 => format!("{n} s"),
+        n @ 60..3600 => format!("{} min", n / 60),
+        n => format!("{} h {} min", n / 3600, n % 3600 / 60),
+    }
+}
+
 #[derive(Default)]
 pub struct Downloads {
     e: Option<Arc<Engine>>,
@@ -804,23 +910,35 @@ pub struct Downloads {
     urls: String,
     new: Item,
     set: Option<Settings>,
-    msg: Option<Result<String, String>>,
+    msg: Option<Say>,
+    /// When the button to paste was pressed: Windows says nothing for a clipboard without text.
+    paste: Option<Instant>,
+    dir: ui::Ask<PathBuf>,
+    /// Free space of the folder of downloads.
+    room: Job<Option<u64>>,
+    free: Option<(PathBuf, Option<u64>)>,
     /// Waiting for a yes to delete what was half downloaded; `true` also takes it off the list.
     ask: Option<(u64, bool)>,
+}
+
+/// What was clicked on a line.
+enum Do {
+    Pause,
+    Resume,
+    Cancel { forget: bool },
 }
 
 impl Downloads {
     fn open(&mut self, ctx: &egui::Context) {
         let c = ctx.clone();
-        self.load.start(ctx, move || Engine::open(settings::data_dir().join("downloads.json"), &settings::electron_dir(), move || c.request_repaint()));
+        self.load.start(ctx, move || Engine::open(settings::data_dir().join("downloads.json"), &settings::electron_dir(), move || c.request_repaint_of(egui::ViewportId::ROOT)));
     }
 
-    fn add(&mut self, t: &I18n) {
+    fn add(&mut self) {
         let e = self.e.clone().expect("loaded");
         let urls: Vec<String> = self.urls.split_whitespace().map(Into::into).collect();
         let one = urls.len() == 1;
         let mut bad = vec![];
-        let n = urls.len();
         for u in urls {
             let mut i = Item { url: u.clone(), ..self.new.clone() };
             if !one {
@@ -831,156 +949,409 @@ impl Downloads {
                 bad.push((u, m));
             }
         }
-        let ok = n - bad.len();
-        if ok > 0 {
+        if bad.is_empty() {
             self.new.name.clear();
             self.new.sha256.clear();
         }
         // the ones refused stay in the box to be corrected
         self.urls = bad.iter().map(|b| b.0.as_str()).collect::<Vec<_>>().join("\n");
-        self.msg = Some(match bad.first() {
-            Some((u, m)) => Err(format!("{}: {u}", m.of(t))),
-            None => Ok(t.t("downloads.added").replace("{n}", &ok.to_string())),
-        });
+        self.msg = bad.into_iter().next().map(|(u, m)| Say::new(format!("{} {u}", m.pt), format!("{} {u}", m.en)));
     }
 
-    fn settings(&mut self, ui: &mut Ui, t: &I18n) {
-        let e = self.e.clone().expect("loaded");
-        let Some(set) = &mut self.set else { return };
-        let before = set.clone();
+    /// A link pasted anywhere on the page goes to the field.
+    fn pasted(&mut self, ui: &Ui) {
+        if self.paste.is_some_and(|p| p.elapsed() > Duration::from_millis(400)) {
+            self.paste = None;
+            self.msg = Some(say!("Não há nenhum link copiado.", "There is no link copied."));
+        }
+        if ui.ctx().text_edit_focused() || self.ask.is_some() {
+            return;
+        }
+        let Some(text) = ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(s) = e { Some(s.clone()) } else { None })) else { return };
+        let l = links(&text);
+        if l.is_empty() {
+            self.paste = self.paste.map(|_| Instant::now() - Duration::from_secs(1)); // said on the next frame, when it was asked for
+            ui.ctx().request_repaint();
+            return;
+        }
+        (self.paste, self.msg) = (None, None);
+        let mut all: Vec<String> = self.urls.split_whitespace().map(Into::into).collect();
+        l.into_iter().for_each(|u| if !all.contains(&u) { all.push(u) });
+        self.urls = all.join("\n");
+    }
+
+    /// The field of links, what was recognised in it, and the one main button.
+    fn field(&mut self, ui: &mut Ui, t: &I18n, e: &Engine, items: &[Item]) {
+        let empty = self.urls.trim().is_empty();
+        let mut go = false;
         ui::card(ui, |ui| {
-            ui::section(ui, t.t("downloads.settings"));
-            ui.horizontal(|ui| {
-                ui.label(t.t("downloads.saveTo"));
-                ui.label(RichText::new(set.download_dir.display().to_string()).font(theme::mono(12.0)).color(P.text));
-                if ui::button(ui, t.t("downloads.choose"), true).clicked()
-                    && let Some(d) = rfd::FileDialog::new().pick_folder()
-                {
-                    set.download_dir = d;
-                }
-            });
-            let row = |ui: &mut Ui, k: &str, w: DragValue| {
-                ui.horizontal(|ui| {
-                    let r = ui.add(w);
-                    let l = ui.label(t.t(k));
-                    r.labelled_by(l.id);
+            if items.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(16.0);
+                    ui::glyph(ui, "Download", ui::here(ui.ctx()).tint, 76.0);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(t.tx("Cole um link e baixe", "Paste a link and download")).font(theme::display(20.0)).color(P.strong));
+                    ui.label(RichText::new(t.tx("O arquivo vem em várias partes ao mesmo tempo, e continua de onde parou.", "The file comes in several parts at once, and goes on from where it stopped.")).color(P.muted));
+                    ui.add_space(14.0);
                 });
-            };
-            row(ui, "downloads.maxConcurrent", DragValue::new(&mut set.max_concurrent).range(1..=10));
-            let auto = t.t("downloads.auto").to_string();
-            row(ui, "downloads.defaultConnections", DragValue::new(&mut set.default_connections).range(0..=set.max_connections).custom_formatter(move |v, _| if v == 0.0 { auto.clone() } else { v.to_string() }));
-            row(ui, "downloads.maxConnections", DragValue::new(&mut set.max_connections).range(1..=64));
-            row(ui, "downloads.globalLimit", DragValue::new(&mut set.limit_kb).range(0..=10_000_000));
-            row(ui, "downloads.retries", DragValue::new(&mut set.retries).range(0..=20));
-            dh_core::ui::check(ui, &mut set.organize_by_category, t.t("downloads.organize"));
-            ui.horizontal(|ui| {
-                dh_core::ui::check(ui, &mut set.schedule.enabled, t.t("downloads.schedule"));
-                for h in [&mut set.schedule.start, &mut set.schedule.stop] {
-                    let color = if minutes(h).is_some() { P.text } else { P.bad };
-                    ui.add(TextEdit::singleline(h).desired_width(50.0).text_color(color));
-                }
-                if set.schedule.enabled && (minutes(&set.schedule.start).is_none() || minutes(&set.schedule.stop).is_none()) {
-                    ui.label(RichText::new(t.tx("Use horas como 01:00 e 07:00.", "Use hours like 01:00 and 07:00.")).color(P.bad));
-                }
+            }
+            ui.horizontal_top(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    ui.spacing_mut().button_padding.y = 10.0;
+                    if empty {
+                        if ui::go(ui, "Clipboard", t.tx("Colar link", "Paste link"), true).clicked() {
+                            (self.paste, self.msg) = (Some(Instant::now()), None);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                            ui.ctx().request_repaint_after(Duration::from_millis(450));
+                        }
+                    } else {
+                        go = ui::go(ui, "Download", t.t("downloads.start"), true).clicked();
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let rows = self.urls.lines().count().clamp(1, 6);
+                        let enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+                        let r = egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                            ui.add(TextEdit::multiline(&mut self.urls).font(theme::mono(13.0)).hint_text(t.tx("https://  ou vários, um por linha", "https://  or several, one per line")).desired_rows(rows).desired_width(f32::INFINITY).margin(egui::Margin { left: 38, right: 10, top: 10, bottom: 10 }).return_key(enter))
+                        }).inner;
+                        crate::named(&r, t.t("downloads.addLabel"));
+                        ui::icon_at(ui, "Link", pos2(r.rect.left() + 20.0, r.rect.top() + 18.0), 15.0, if r.has_focus() { P.corona } else { P.muted });
+                        go |= !empty && r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                        if r.changed() {
+                            self.msg = None;
+                        }
+                    });
+                });
             });
+            if let Some(m) = &self.msg {
+                ui.label(RichText::new(m.of(t)).color(P.bad));
+            }
+            if empty {
+                if items.is_empty() {
+                    ui.add_space(8.0);
+                }
+                return;
+            }
+            self.seen(ui, t, items);
+            self.more(ui, t, e);
         });
-        if *set != before {
-            let s = set.clone();
-            e.edit(|x| x.d.settings = s);
+        if go {
+            self.add();
         }
     }
 
-    /// The item to cancel (`true`: and take off the list), when asked.
-    fn item(&self, ui: &mut Ui, t: &I18n, e: &Engine, i: &Item) -> Option<(u64, bool)> {
-        let mut drop_it = None;
-        ui::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                let w = ui.available_width() - 330.0;
-                ui.allocate_ui(vec2(w, 34.0), |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(w);
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add(egui::Label::new(RichText::new(&i.name).color(P.strong)).truncate());
-                        ui.add(egui::Label::new(RichText::new(&i.url).font(theme::mono(11.0)).color(P.muted)).truncate()).on_hover_text(&i.url);
-                    })
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui::button(ui, t.tx("Tirar da lista", "Remove from list"), true).on_hover_text(t.tx("Um arquivo concluído continua na pasta. O de um download pela metade é apagado.", "A finished file stays in the folder. That of a half done download is deleted.")).clicked() {
-                        drop_it = Some((i.id, true));
+    /// What the links in the field are.
+    fn seen(&self, ui: &mut Ui, t: &I18n, items: &[Item]) {
+        const FEW: usize = 5;
+        ui.add_space(4.0);
+        for w in self.urls.split_whitespace().take(FEW) {
+            ui.horizontal(|ui| match check_url(w) {
+                Ok(u) => {
+                    let name = name_in(&u);
+                    let (icon, tint) = kind(&name);
+                    ui::icon(ui, icon, 16.0, tint);
+                    if items.iter().any(|i| i.url == u.as_str()) {
+                        ui::badge(ui, t.tx("já está na lista", "already in the list"), P.warn);
                     }
-                    let run = matches!(i.status, St::Queued | St::Downloading);
-                    if (run || i.status == St::Paused) && ui::button(ui, t.t("downloads.cancel"), true).on_hover_text(t.tx("Apaga o que já foi baixado deste arquivo.", "Deletes what was already downloaded of this file.")).clicked() {
-                        drop_it = Some((i.id, false));
-                    }
-                    if run && ui::button(ui, t.t("downloads.pause"), true).clicked() {
-                        e.pause(Some(i.id));
-                    }
-                    if matches!(i.status, St::Paused | St::Error | St::Canceled) && ui::button(ui, t.t("downloads.resume"), true).clicked() {
-                        e.resume(Some(i.id));
-                    }
-                    if i.status == St::Completed
-                        && let Some(f) = &i.file
-                        && ui::button(ui, t.t("downloads.showInFolder"), true).clicked()
-                    {
-                        sys::show_in_folder(f);
-                    }
-                    let (k, c) = match i.status {
-                        St::Queued => ("queued", P.muted),
-                        St::Downloading => ("downloading", P.corona),
-                        St::Paused => ("paused", P.warn),
-                        St::Completed => ("completed", P.ok),
-                        St::Error => ("error", P.bad),
-                        St::Canceled => ("canceled", P.muted),
-                    };
-                    let k = format!("downloads.status.{k}");
-                    let (s, c) = if i.status == St::Completed && i.page { (t.tx("Página da web", "Web page"), P.warn) } else { (t.t(&k), c) };
-                    ui.label(RichText::new(s).color(c));
-                });
+                    ui.label(RichText::new(u.host_str().unwrap_or_default()).size(12.0).color(P.muted));
+                    // a link without a name in it: the server will say
+                    let name = if u.path().ends_with('/') || !name.contains('.') { t.tx("o nome vem do servidor", "the name comes from the server") } else { &name };
+                    ui.add(egui::Label::new(RichText::new(name).color(P.strong)).truncate());
+                }
+                Err(m) => {
+                    ui::icon(ui, "AlertTriangle", 16.0, P.warn);
+                    ui.add(egui::Label::new(RichText::new(format!("{} {w}", m.of(t))).color(P.warn)).truncate());
+                }
             });
-            let done = i.done();
-            if matches!(i.status, St::Queued | St::Downloading | St::Paused) {
-                // each piece fills on its own
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), egui::Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(r, 2.0, P.raised);
-                for x in &i.pieces {
-                    let at = |b: u64| r.left() + r.width() * (b as f64 / i.size.max(1) as f64) as f32;
-                    p.rect_filled(egui::Rect::from_x_y_ranges(at(x.start)..=at(x.start + x.done), r.y_range()), 1.0, P.corona);
+        }
+        let all = self.urls.split_whitespace().count();
+        if all > FEW {
+            ui::help(ui, &t.tx("e mais {n}", "and {n} more").replace("{n}", &(all - FEW).to_string()));
+        }
+    }
+
+    fn more(&mut self, ui: &mut Ui, t: &I18n, e: &Engine) {
+        ui::fold(t.tx("Mais opções", "More options")).show(ui, |ui| {
+            let one = self.urls.split_whitespace().count() <= 1;
+            let max = lock(&e.s).d.settings.max_connections;
+            let auto = t.t("downloads.auto").to_string();
+            let i = &mut self.new;
+            ui::grid(ui, 300.0, 3, |ui, n| {
+                let (label, text, hint, on) = match n {
+                    0 => (t.tx("Nome do arquivo", "File name"), &mut i.name, t.tx("o do servidor", "the one of the server"), one),
+                    1 => ("SHA-256", &mut i.sha256, t.tx("para conferir no fim", "to check at the end"), one),
+                    _ => ("Referer", &mut i.referer, t.tx("página de onde o link veio", "page the link came from"), true),
+                };
+                let l = ui.label(RichText::new(label).size(12.0).color(P.muted));
+                ui.add_enabled(on, TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY).margin(7)).labelled_by(l.id).on_disabled_hover_text(t.tx("Só com um link", "Only with one link"));
+            });
+            ui.horizontal(|ui| {
+                let l = ui.label(RichText::new(t.t("downloads.connections")).size(12.0).color(P.muted));
+                ui.add(DragValue::new(&mut i.connections).range(0..=max).custom_formatter(move |v, _| if v == 0.0 { auto.clone() } else { v.to_string() })).labelled_by(l.id);
+                ui.add_space(12.0);
+                let l = ui.label(RichText::new(t.tx("Limite de velocidade", "Speed limit")).size(12.0).color(P.muted));
+                limit(ui, t, &mut i.limit_kb).labelled_by(l.id);
+            });
+        });
+    }
+
+    /// Where the files go and how: the first thing to know, before anything was downloaded.
+    fn first(&mut self, ui: &mut Ui, t: &I18n, set: &Settings) {
+        let room = self.free.as_ref().and_then(|f| f.1).map_or(String::new(), |f| format!("{}  ·  ", t.tx("{n} livres", "{n} free").replace("{n}", &t.bytes(f as f64))));
+        let folder = set.download_dir.components().rev().take(2).map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>();
+        let folder = folder.into_iter().rev().collect::<Vec<_>>().join("\\");
+        let speed = if set.limit_kb == 0 { t.tx("Sem limite de velocidade", "No speed limit").to_string() } else { format!("{} {}/s", t.tx("Até", "Up to"), t.bytes(set.limit_kb as f64 * 1024.0)) };
+        let hours = if set.schedule.enabled { format!("{} {} - {}", t.tx("Só das", "Only"), set.schedule.start, set.schedule.stop) } else { t.tx("A qualquer hora", "At any time").into() };
+        let cells = [
+            ("FolderOpen", folder, format!("{room}{}", t.tx("trocar a pasta", "change the folder"))),
+            ("Gauge", speed, t.tx("limitar para não pesar na rede", "limit it to spare the network").into()),
+            ("Clock", hours, t.tx("escolher um horário", "choose the hours").into()),
+        ];
+        ui::grid(ui, 270.0, cells.len(), |ui, n| {
+            let (icon, title, line) = &cells[n];
+            if ui::tile(ui, icon, ui::here(ui.ctx()).tint, title, line, None).clicked() {
+                self.set = Some(set.clone());
+                if n == 0 {
+                    self.choose(ui.ctx());
                 }
-                if i.pieces.is_empty() && i.size > 0 {
-                    p.rect_filled(egui::Rect::from_min_size(r.min, vec2(r.width() * (done as f32 / i.size as f32), 5.0)), 1.0, P.corona);
-                }
-                let mut s = format!("{} / {}", t.bytes(done as f64), if i.size > 0 { t.bytes(i.size as f64) } else { "--".into() });
-                if i.size > 0 {
-                    s += &format!("   {}%", t.num(done as f64 * 100.0 / i.size as f64, 1));
-                }
-                if i.status == St::Downloading {
-                    s += &format!("   {}/s", t.bytes(i.speed));
-                    if i.speed > 1.0 && i.size > done {
-                        let n = ((i.size - done) as f64 / i.speed) as u64;
-                        s += &format!("   {} {}", t.tx("falta", "left"), if n < 60 { format!("{n} s") } else if n < 3600 { format!("{} min", n / 60) } else { format!("{} h {} min", n / 3600, n % 3600 / 60) });
-                    }
-                    if !i.resumable && done > 0 {
-                        s += &format!("   ({})", t.t("downloads.noResume"));
-                    }
-                }
-                ui.label(RichText::new(s).font(theme::mono(11.5)).color(P.muted));
-            }
-            if let (St::Completed, Some(f)) = (i.status, &i.file) {
-                let sum = if i.sha256.is_empty() { "" } else { t.tx("   SHA-256 conferido", "   SHA-256 checked") };
-                ui.label(RichText::new(format!("{}   {}{sum}", f.display(), t.bytes(i.size as f64))).font(theme::mono(11.0)).color(P.muted));
-                if i.page {
-                    ui.colored_label(P.warn, t.tx("O servidor mandou uma página da web, e não um arquivo. O link pode pedir login ou abrir a página do download: abra-o no navegador e copie o link do arquivo.", "The server sent a web page, not a file. The link may ask for a login or open the download page: open it in the browser and copy the link of the file."));
-                }
-            }
-            if let Some(m) = i.error.as_ref().filter(|_| i.status == St::Downloading) {
-                ui.colored_label(P.warn, format!("{} {}", m.of(t), t.tx("Tentando de novo...", "Trying again...")));
-            }
-            if let Some(m) = i.error.as_ref().filter(|_| i.status == St::Error) {
-                ui.label(RichText::new(m.of(t)).color(P.bad));
             }
         });
-        drop_it
+    }
+    fn choose(&mut self, ctx: &egui::Context) {
+        self.dir.open(ctx, |d| d.pick_folder());
+    }
+
+    fn settings(&mut self, ui: &mut Ui, t: &I18n, e: &Engine) {
+        let Some(mut set) = self.set.clone() else { return };
+        let before = set.clone();
+        let mut close = false;
+        if let Some(d) = self.dir.poll() {
+            set.download_dir = d;
+        }
+        ui::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui::at_right(ui, |ui| close = ui::icon_button(ui, "X", t.tx("Fechar os ajustes", "Close the settings")).clicked());
+                ui::section(ui, t.tx("Ajustes", "Settings"));
+            });
+            ui.spacing_mut().item_spacing.y = 12.0;
+            let room = self.free.as_ref().filter(|f| f.0 == set.download_dir).and_then(|f| f.1).map_or(String::new(), |f| format!("  ·  {}", t.tx("{n} livres", "{n} free").replace("{n}", &t.bytes(f as f64))));
+            ui::setting(ui, "FolderOpen", t.tx("Pasta", "Folder"), &format!("{}{room}", set.download_dir.display()), |ui| {
+                if ui::act(ui, "FolderOpen", t.t("downloads.choose"), !self.dir.running()).clicked() {
+                    self.choose(ui.ctx());
+                }
+            });
+            ui::setting(ui, "Gauge", t.tx("Limite de velocidade", "Speed limit"), t.tx("Para todos os downloads juntos.", "For all downloads together."), |ui| limit(ui, t, &mut set.limit_kb));
+            ui::setting(ui, "Clock", t.tx("Baixar só em um horário", "Download only at certain hours"), t.tx("Fora dele os downloads esperam. O DarkHub precisa estar aberto, mesmo que só na bandeja.", "Outside them downloads wait. DarkHub must be open, even if only in the notification area."), |ui| {
+                ui::switch(ui, &mut set.schedule.enabled, t.t("downloads.schedule"));
+                if set.schedule.enabled {
+                    for (h, name) in [(&mut set.schedule.stop, t.tx("Até", "Until")), (&mut set.schedule.start, t.tx("Das", "From"))] {
+                        let color = if minutes(h).is_some() { P.text } else { P.bad };
+                        let r = ui.add(TextEdit::singleline(h).font(theme::mono(12.5)).desired_width(46.0).margin(7).text_color(color));
+                        crate::named(&r, name);
+                        ui.label(RichText::new(name).color(P.muted));
+                    }
+                }
+            });
+            if set.schedule.enabled && (minutes(&set.schedule.start).is_none() || minutes(&set.schedule.stop).is_none()) {
+                ui.label(RichText::new(t.tx("Use horas como 01:00 e 07:00.", "Use hours like 01:00 and 07:00.")).color(P.bad));
+            }
+            ui::setting(ui, "Folder", t.tx("Uma pasta para cada tipo", "A folder for each kind"), t.tx("Vídeos, músicas, documentos, compactados...", "Videos, music, documents, archives..."), |ui| ui::switch(ui, &mut set.organize_by_category, t.t("downloads.organize")));
+            ui::setting(ui, "Layers", t.tx("Downloads ao mesmo tempo", "Downloads at the same time"), t.tx("Os outros esperam na fila.", "The others wait in the queue."), |ui| ui.add(DragValue::new(&mut set.max_concurrent).range(1..=10)));
+            ui::fold(t.tx("Conexões e tentativas", "Connections and tries")).show(ui, |ui| {
+                let auto = t.t("downloads.auto").to_string();
+                ui::setting(ui, "Download", t.tx("Conexões por arquivo", "Connections per file"), t.tx("Automático: de 1 a 16, pelo tamanho do arquivo.", "Automatic: from 1 to 16, by the size of the file."), |ui| ui.add(DragValue::new(&mut set.default_connections).range(0..=set.max_connections).custom_formatter(move |v, _| if v == 0.0 { auto.clone() } else { v.to_string() })));
+                ui::setting(ui, "TrendingUp", t.tx("Máximo de conexões por arquivo", "Most connections per file"), t.tx("Alguns servidores bloqueiam quem abre muitas.", "Some servers block those who open many."), |ui| ui.add(DragValue::new(&mut set.max_connections).range(1..=64)));
+                ui::setting(ui, "RefreshCw", t.tx("Tentativas quando falha", "Tries after a failure"), "", |ui| ui.add(DragValue::new(&mut set.retries).range(0..=20)));
+            });
+        });
+        if set != before {
+            let s = set.clone();
+            e.edit(|x| {
+                // half an hour typed ("0" of "07:00") would count as no hours at all, and everything would start now
+                let old = std::mem::replace(&mut x.d.settings, s).schedule;
+                let new = &mut x.d.settings.schedule;
+                if new.enabled && (minutes(&new.start).is_none() || minutes(&new.stop).is_none()) {
+                    *new = old;
+                }
+            });
+        }
+        self.set = (!close).then_some(set);
+    }
+
+    /// Everything that is coming, together.
+    fn total(&self, ui: &mut Ui, t: &I18n, e: &Engine, items: &[Item], rates: &[f32]) {
+        let n = |s: St| items.iter().filter(|i| i.status == s).count();
+        let (run, wait, held) = (n(St::Downloading), n(St::Queued), n(St::Paused) + n(St::Error));
+        if run + wait + held == 0 {
+            return;
+        }
+        ui::card(ui, |ui| ui.horizontal(|ui| {
+            ui::at_right(ui, |ui| {
+                if run + wait > 0 && ui::act(ui, "Pause", t.t("downloads.pauseAll"), true).clicked() {
+                    e.pause(None);
+                }
+                if held > 0 && ui::act(ui, "Play", t.t("downloads.resumeAll"), true).clicked() {
+                    e.resume(None);
+                }
+            });
+            let speed: f64 = items.iter().filter(|i| i.status == St::Downloading).map(|i| i.speed).sum::<f64>() + 0.0; // the sum of nothing is -0
+            ui.allocate_ui(vec2(216.0, 46.0), |ui| ui.vertical(|ui| {
+                ui.set_width(216.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(if run > 0 { format!("{}/s", t.bytes(speed)) } else { t.tx("Parado", "Stopped").into() }).font(theme::mono(21.0)).color(P.strong));
+                let parts = [(run, t.tx("baixando", "downloading")), (wait, t.tx("na fila", "queued")), (held, t.tx("parados", "stopped"))];
+                ui.add(egui::Label::new(RichText::new(parts.iter().filter(|p| p.0 > 0).map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>().join("  ·  ")).size(12.0).color(P.muted)).truncate());
+            }));
+            let wide = ui.available_width() - 10.0;
+            if run > 0 && wide > 100.0 {
+                let (r, resp) = ui.allocate_exact_size(vec2(wide, 44.0), Sense::hover());
+                let top = rates.iter().copied().fold(1.0, f32::max);
+                dh_core::chart::spark(ui, r.shrink2(vec2(0.0, 2.0)), rates, top * 1.1, part::net());
+                let text = format!("{}: {}/s", t.tx("Maior velocidade", "Highest speed"), t.bytes(f64::from(top)));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &text));
+                resp.on_hover_text(text);
+            }
+        }));
+    }
+
+    /// One download, and what was clicked on it.
+    fn item(&self, ui: &mut Ui, t: &I18n, i: &Item, outside: bool) -> Option<Do> {
+        let mut what = None;
+        let done = i.done();
+        let part = (i.size > 0).then(|| (done as f64 / i.size as f64).clamp(0.0, 1.0));
+        let live = matches!(i.status, St::Queued | St::Downloading | St::Paused | St::Error) && (done > 0 || i.status == St::Downloading);
+        let (icon, tint) = kind(&i.name);
+        ui::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui::at_right(ui, |ui| {
+                    let more = ui::icon_button(ui, "MoreVertical", &format!("{}: {}", t.tx("Mais ações", "More actions"), i.name));
+                    if let Some(m) = egui::Popup::menu(&more).show(|ui| self.menu(ui, t, i)) {
+                        what = m.inner;
+                    }
+                    let button = |ui: &mut Ui, icon, name: &str| ui::icon_button(ui, icon, &format!("{name}: {}", i.name)).clicked();
+                    match i.status {
+                        St::Queued | St::Downloading => if button(ui, "Pause", t.t("downloads.pause")) {
+                            what = Some(Do::Pause);
+                        },
+                        St::Paused => if button(ui, "Play", t.t("downloads.resume")) {
+                            what = Some(Do::Resume);
+                        },
+                        St::Error | St::Canceled => if button(ui, "RefreshCw", t.tx("Tentar de novo", "Try again")) {
+                            what = Some(Do::Resume);
+                        },
+                        St::Completed => if let Some(f) = &i.file {
+                            if button(ui, "FolderOpen", t.t("downloads.showInFolder")) {
+                                sys::show_in_folder(f);
+                            }
+                            let open = ui::small(ui, t.tx("Abrir", "Open"));
+                            crate::named(&open, &format!("{} {}", t.tx("Abrir", "Open"), i.name));
+                            if open.clicked() {
+                                sys::open_path(f);
+                            }
+                        },
+                    }
+                    match (i.status, part) {
+                        (St::Downloading | St::Paused, Some(p)) => _ = ui.label(RichText::new(format!("{}%", t.num((p * 100.0).floor(), 0))).font(theme::mono(17.0)).color(if i.status == St::Paused { P.soft } else { P.strong })),
+                        (St::Downloading, None) => _ = ui::spinner(ui),
+                        _ => {}
+                    }
+                    let state = match i.status {
+                        St::Queued if outside => Some((t.tx("espera o horário", "waits for the hours"), P.soft)),
+                        St::Queued => Some((t.tx("na fila", "in the queue"), P.soft)),
+                        St::Paused if i.by_schedule => Some((t.tx("espera o horário", "waits for the hours"), P.soft)),
+                        St::Paused => Some((t.tx("pausado", "paused"), P.warn)),
+                        St::Error => Some((t.tx("não baixou", "failed"), P.bad)),
+                        St::Canceled => Some((t.tx("cancelado", "cancelled"), P.soft)),
+                        St::Completed if i.page => Some((t.tx("é uma página da web", "is a web page"), P.warn)),
+                        St::Completed if !i.sha256.is_empty() => Some((t.tx("SHA-256 confere", "SHA-256 matches"), P.ok)),
+                        _ => None,
+                    };
+                    if let Some((s, c)) = state {
+                        ui::badge(ui, s, c);
+                    }
+                });
+                ui::glyph(ui, icon, tint, 40.0);
+                ui.add_space(4.0);
+                ui::lines(ui, &i.name, &self.line(t, i, done));
+            });
+            if live {
+                ui.add_space(3.0);
+                bar(ui, i, done, tint);
+            }
+            if i.page && i.status == St::Completed {
+                ui::notice(ui, P.warn, t.tx("O link pode pedir login ou abrir a página do download: abra-o no navegador e copie o link do arquivo.", "The link may ask for a login or open the download page: open it in the browser and copy the link of the file."));
+            }
+        });
+        what
+    }
+
+    /// How far it is, or why it stopped.
+    fn line(&self, t: &I18n, i: &Item, done: u64) -> String {
+        let size = |b: u64| t.bytes(b as f64);
+        let host = check_url(&i.url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+        let sofar = if i.size > 0 { format!("{} {} {}", size(done), t.tx("de", "of"), size(i.size)) } else { size(done) };
+        let mut l = match (i.status, &i.error) {
+            (St::Error, Some(e)) => vec![e.of(t).to_string()],
+            (St::Downloading, Some(e)) => vec![format!("{} {}", e.of(t), t.tx("Tentando de novo...", "Trying again..."))],
+            (St::Downloading, _) if done == 0 => vec![t.tx("Ligando ao servidor...", "Connecting to the server...").into()],
+            (St::Downloading, _) => {
+                let mut l = vec![sofar, format!("{}/s", size(i.speed as u64))];
+                if i.speed > 1.0 && i.size > done {
+                    l.push(t.tx("falta {n}", "{n} left").replace("{n}", &lasts((i.size - done) as f64 / i.speed)));
+                }
+                if !i.resumable {
+                    l.push(t.tx("se parar, começa do zero", "starts over if it stops").into());
+                }
+                return l.join("  ·  ");
+            }
+            (St::Paused | St::Queued, _) if done > 0 => vec![sofar],
+            (St::Completed, _) => vec![size(i.size)],
+            _ => vec![],
+        };
+        l.push(host);
+        l.join("  ·  ")
+    }
+
+    fn menu(&self, ui: &mut Ui, t: &I18n, i: &Item) -> Option<Do> {
+        let mut what = None;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let item = |ui: &mut Ui, icon, text: &str| crate::menu_item(ui, icon, text, true);
+        if item(ui, "Copy", t.tx("Copiar o link", "Copy the link")) {
+            ui.ctx().copy_text(i.url.clone());
+        }
+        if item(ui, "ExternalLink", t.tx("Abrir o link no navegador", "Open the link in the browser")) {
+            sys::open_url(&i.url);
+        }
+        if matches!(i.status, St::Queued | St::Downloading | St::Paused) && item(ui, "XCircle", t.tx("Cancelar e apagar a parte baixada", "Cancel and delete what came")) {
+            what = Some(Do::Cancel { forget: false });
+        }
+        let off = if i.status == St::Completed { t.tx("Tirar da lista (o arquivo fica)", "Remove from the list (keeps the file)") } else { t.tx("Tirar da lista", "Remove from the list") };
+        if item(ui, "Trash2", off) {
+            what = Some(Do::Cancel { forget: true });
+        }
+        what
+    }
+}
+
+/// A limit in KB/s; 0 is none.
+fn limit(ui: &mut Ui, t: &I18n, kb: &mut u64) -> egui::Response {
+    let none = t.tx("sem limite", "no limit").to_string();
+    ui.add(DragValue::new(kb).range(0..=10_000_000).speed(50.0).custom_formatter(move |v, _| if v == 0.0 { none.clone() } else { format!("{v} KB/s") }).custom_parser(|s| s.trim().trim_end_matches(|c: char| !c.is_ascii_digit()).parse().ok().or(Some(0.0))))
+}
+
+/// How far it is; each piece fills on its own.
+fn bar(ui: &mut Ui, i: &Item, done: u64, tint: Color32) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, if i.size > 0 { format!("{}%", done * 100 / i.size) } else { String::new() }));
+    let p = ui.painter();
+    p.rect_filled(r, 3.0, P.line);
+    if i.size == 0 {
+        return;
+    }
+    let tint = if i.status == St::Downloading { tint } else { tint.gamma_multiply(0.45) };
+    let at = |b: u64| r.left() + r.width() * (b as f64 / i.size as f64) as f32;
+    let all = [Piece { start: 0, end: i.size, done }];
+    for x in if i.pieces.is_empty() { &all[..] } else { &i.pieces } {
+        p.rect_filled(egui::Rect::from_x_y_ranges(at(x.start)..=at(x.start + x.done), r.y_range()), 1.5, tint);
     }
 }
 
@@ -991,85 +1362,82 @@ impl dh_core::Page for Downloads {
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::title(ui, t.t("downloads.title"), t.t("downloads.subtitle"));
+        match self.load.poll() {
+            Some(Ok(e)) => self.e = Some(e),
+            _ if self.e.is_none() && !self.load.running() => self.open(ui.ctx()),
+            _ => {}
+        }
         let Some(e) = self.e.clone() else {
-            match self.load.poll() {
-                Some(Ok(e)) => self.e = Some(e),
-                _ if !self.load.running() => self.open(ui.ctx()),
-                _ => _ = dh_core::ui::spinner(ui),
-            }
-            ui.ctx().request_repaint();
+            ui::head(ui, t, |_| {});
+            ui::skeleton(ui, vec2(ui.available_width(), 72.0));
+            ui::waiting(ui, t, None, 3, 78.0);
             return;
         };
-        let (items, outside, save_error) = {
+        let (items, set, rates, outside, save_error) = {
             let s = lock(&e.s);
-            (s.d.items.clone(), !s.inside, s.save_error.clone())
+            (s.d.items.clone(), s.d.settings.clone(), s.rates.clone(), !s.inside, s.save_error.clone())
         };
-        ui::card(ui, |ui| {
-            let l = ui.label(t.t("downloads.addLabel"));
-            ui.add(TextEdit::multiline(&mut self.urls).font(theme::mono(12.0)).hint_text("https://").desired_rows(3).desired_width(f32::INFINITY)).labelled_by(l.id);
-            if ui::primary(ui, t.t("downloads.start"), !self.urls.trim().is_empty()).clicked() {
-                self.add(t);
+        if let Some(r) = self.room.poll() {
+            self.free = self.free.take().map(|f| (f.0, r.ok().flatten()));
+        }
+        if self.free.as_ref().is_none_or(|f| f.0 != set.download_dir) && !self.room.running() {
+            let d = set.download_dir.clone();
+            self.free = Some((d.clone(), None));
+            // the folder may not be there yet: the nearest one that is has the same drive
+            self.room.start(ui.ctx(), move || d.ancestors().find_map(free_space));
+        }
+        ui::head(ui, t, |ui| {
+            if ui::act(ui, "SlidersHorizontal", t.tx("Ajustes", "Settings"), true).clicked() {
+                self.set = if self.set.is_some() { None } else { Some(set.clone()) };
             }
-            match &self.msg {
-                Some(Ok(m)) => _ = ui.label(RichText::new(m).color(P.ok)),
-                Some(Err(m)) => _ = ui.label(RichText::new(m).color(P.bad)),
-                None => {}
+            if ui::act(ui, "FolderOpen", t.tx("Abrir a pasta", "Open the folder"), true).clicked() {
+                sys::open_folder(&set.download_dir);
             }
-            dh_core::ui::fold(t.t("downloads.showAdvanced")).show(ui, |ui| {
-                let one = self.urls.split_whitespace().count() <= 1;
-                let line = |ui: &mut Ui, l: &str, s: &mut String, on: bool| {
-                    let l = ui.label(RichText::new(l).color(P.muted));
-                    ui.add_enabled(on, TextEdit::singleline(s).desired_width(f32::INFINITY)).labelled_by(l.id);
-                };
-                line(ui, t.t("downloads.fileName"), &mut self.new.name, one);
-                line(ui, &format!("SHA-256 ({})", t.t("downloads.optional")), &mut self.new.sha256, one);
-                line(ui, &format!("Referer ({})", t.t("downloads.optional")), &mut self.new.referer, true);
-                ui.horizontal(|ui| {
-                    let auto = t.t("downloads.auto").to_string();
-                    let max = lock(&e.s).d.settings.max_connections;
-                    let l = ui.label(t.t("downloads.connections"));
-                    ui.add(DragValue::new(&mut self.new.connections).range(0..=max).custom_formatter(move |v, _| if v == 0.0 { auto.clone() } else { v.to_string() })).labelled_by(l.id);
-                    let l = ui.label(t.t("downloads.speedLimit"));
-                    ui.add(DragValue::new(&mut self.new.limit_kb).range(0..=10_000_000)).labelled_by(l.id);
-                });
-            });
         });
-        ui.horizontal(|ui| {
-            let any = |s: &[St]| items.iter().any(|i| s.contains(&i.status));
-            if ui::button(ui, t.t("downloads.resumeAll"), any(&[St::Paused, St::Error])).clicked() {
-                e.resume(None);
-            }
-            if ui::button(ui, t.t("downloads.pauseAll"), any(&[St::Queued, St::Downloading])).clicked() {
-                e.pause(None);
-            }
-            if ui::button(ui, t.t("downloads.clearFinished"), any(&[St::Completed, St::Canceled])).clicked() {
-                e.edit(|s| s.d.items.retain(|i| !matches!(i.status, St::Completed | St::Canceled)));
-            }
-            if ui::button(ui, t.t("downloads.settings"), true).clicked() {
-                self.set = if self.set.is_some() { None } else { Some(lock(&e.s).d.settings.clone()) };
-            }
-            let speed: f64 = items.iter().filter(|i| i.status == St::Downloading).map(|i| i.speed).sum::<f64>() + 0.0; // the sum of nothing is -0
-            ui.label(RichText::new(format!("{}/s", t.bytes(speed))).font(theme::mono(12.5)).color(P.soft));
-        });
-        self.settings(ui, t);
+        self.pasted(ui);
+        self.settings(ui, t, &e);
+        self.field(ui, t, &e, &items);
         if let Some(m) = save_error {
             ui::notice(ui, P.bad, m.of(t));
         }
-        if outside {
-            ui::notice(ui, P.warn, t.tx("Fora do horário escolhido: os downloads esperam a próxima janela.", "Outside the chosen hours: downloads wait for the next window."));
-        }
         if items.is_empty() {
-            ui::card(ui, |ui| ui.label(RichText::new(t.t("downloads.empty")).color(P.muted)));
+            return if self.set.is_none() { self.first(ui, t, &set) };
         }
-        for i in items.iter().rev() {
-            if let Some((id, forget)) = self.item(ui, t, &e, i) {
-                if i.status != St::Completed && i.done() > 0 {
+        if outside && items.iter().any(|i| i.status == St::Queued || i.by_schedule) {
+            ui::notice(ui, P.warn, &t.tx("Fora do horário escolhido: os downloads começam às {n}.", "Outside the chosen hours: downloads start at {n}.").replace("{n}", &set.schedule.start));
+        }
+        self.total(ui, t, &e, &items, &rates);
+        let mut what = None;
+        let (over, open): (Vec<_>, Vec<_>) = items.iter().rev().partition(|i| matches!(i.status, St::Completed | St::Canceled));
+        for i in &open {
+            what = ui.push_id(i.id, |ui| self.item(ui, t, i, outside)).inner.map(|w| (i.id, w)).or(what);
+        }
+        if !over.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui::at_right(ui, |ui| if ui::act(ui, "Eraser", t.tx("Limpar a lista", "Clear the list"), true).on_hover_text(t.tx("Os arquivos continuam na pasta.", "The files stay in the folder.")).clicked() {
+                    e.edit(|s| s.d.items.retain(|i| !matches!(i.status, St::Completed | St::Canceled)));
+                });
+                ui::section(ui, t.tx("Prontos", "Finished"));
+            });
+        }
+        for i in &over {
+            what = ui.push_id(i.id, |ui| self.item(ui, t, i, outside)).inner.map(|w| (i.id, w)).or(what);
+        }
+        match what {
+            Some((id, Do::Pause)) => e.pause(Some(id)),
+            Some((id, Do::Resume)) => e.resume(Some(id)),
+            Some((id, Do::Cancel { forget })) => {
+                if items.iter().any(|i| i.id == id && i.status != St::Completed && i.done() > 0) {
                     self.ask = Some((id, forget));
                 } else {
                     e.cancel(id, forget);
                 }
             }
+            None => {}
+        }
+        if items.iter().any(|i| i.status == St::Downloading) {
+            ui.ctx().request_repaint_after(MOVES);
         }
         if let Some((id, forget)) = self.ask {
             let Some(i) = items.iter().find(|i| i.id == id && i.status != St::Completed) else {
@@ -1084,6 +1452,10 @@ impl dh_core::Page for Downloads {
                 }
             }
         }
+    }
+    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
+        let s = self.e.as_ref()?.s.try_lock().ok()?;
+        (!s.tasks.is_empty()).then(|| (format!("{} {}", s.tasks.len(), t.tx("baixando", "downloading")), P.corona))
     }
 }
 
@@ -1112,6 +1484,7 @@ mod tests {
             assert!(p.windows(2).all(|w| w[0].end == w[1].start));
         }
         assert!(plan(0, 4).is_empty());
+        assert_eq!((name_in(&check_url("https://a/b/c%20d.zip?x=1").unwrap()), kind("c d.ZIP").0, kind("x").0), ("c d.zip".into(), "FileArchive", "File"));
         assert_eq!((auto(0), auto(5 * MB), auto(3000 * MB)), (1, 4, 16));
         assert_eq!(unique(Path::new("d"), "a.zip", |p| p.ends_with("a.zip")), Path::new("d").join("a (1).zip"));
         assert!(inside(1430, "23:00", "07:00") && inside(10, "23:00", "07:00") && !inside(720, "23:00", "07:00"));
@@ -1120,6 +1493,24 @@ mod tests {
         let th = Throttle::default();
         assert_eq!(th.take(1000, 1000), Duration::ZERO);
         assert!(th.take(1000, 1000) > Duration::from_millis(900));
+    }
+
+    #[test]
+    fn it_is_drawn_again_only_while_something_moves() {
+        let l = lab("pace");
+        let mut p = Downloads { e: Some(l.1.clone()), ..Default::default() };
+        let it = |id, status| Item { id, status, size: 9 * MB, got: MB, name: "a.zip".into(), url: "http://127.0.0.1:9/a.zip".into(), ..Default::default() };
+        l.1.edit(|s| s.d.items = vec![it(1, St::Paused), it(2, St::Completed)]);
+        assert!(crate::pace(&mut p) > Duration::from_secs(5), "nothing moves");
+        l.1.edit(|s| s.d.items.push(it(3, St::Downloading)));
+        let d = crate::pace(&mut p);
+        assert!((Duration::from_millis(100)..=MOVES).contains(&d), "{d:?}");
+    }
+    #[test]
+    fn links_in_a_pasted_text() {
+        let l = links("veja (https://a.com/x.zip), <http://b.com/w_(1).pdf> \"https://a.com/x.zip\" [y](https://c.com/z)\nftp://d/e site.com file:///c:/x https:// ");
+        assert_eq!(l, ["https://a.com/x.zip", "http://b.com/w_(1).pdf", "https://c.com/z"]);
+        assert!(links("nada aqui").is_empty());
     }
 
     /// A small web server of the test, on 127.0.0.1 only. `drops`: how many answers are cut in the middle.
@@ -1234,6 +1625,47 @@ mod tests {
         assert!(i.error.unwrap().en.contains("SHA-256"));
         assert_eq!(std::fs::read_dir(l.0.join("out")).unwrap().count(), 2);
         assert!(l.1.add(Item { sha256: "abc".into(), ..item(&w) }).is_err(), "a mistyped sum is refused, not ignored");
+    }
+
+    /// A list that another program holds is not an empty list.
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let l = lab("held");
+        let f = l.0.join("held.json");
+        let was = br#"{"items":[{"id":7,"url":"https://x.invalid/a","status":"paused"}],"imported":true}"#;
+        std::fs::write(&f, was).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let e = Engine::open(f.clone(), &l.0.join("none"), || {});
+        drop(held);
+        e.edit(|s| s.d.settings.retries = 3);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(lock(&e.s).save_error.is_some() && std::fs::read(&f).unwrap() == was);
+        assert_eq!(lock(&Engine::open(f, &l.0.join("none"), || {}).s).d.items.len(), 1);
+    }
+    /// Paused while the finished file was being checked: it goes on from there, and nothing is asked again.
+    #[test]
+    fn paused_at_the_end_does_not_start_again() {
+        let data = bytes(2 << 20);
+        let w = web(data.clone(), true);
+        let l = lab("end");
+        l.1.add(item(&w)).unwrap();
+        let f = until(&l.1, St::Completed).file.unwrap();
+        let part = f.with_added_extension("dhpart");
+        std::fs::rename(&f, &part).unwrap();
+        lock(&w.asked).clear();
+        l.1.edit(|s| {
+            let i = &mut s.d.items[0];
+            (i.status, i.got, i.pieces) = (St::Queued, 0, vec![Piece { start: 0, end: data.len() as u64, done: data.len() as u64 }]);
+        });
+        let i = until(&l.1, St::Completed);
+        assert!(i.file.as_ref() == Some(&f) && std::fs::read(&f).unwrap() == data && !part.exists());
+        assert_eq!(lock(&w.asked).len(), 1, "only the look at the file");
+        // told to stop before the file has its name: it keeps the half name, and the list says where
+        std::fs::rename(&f, &part).unwrap();
+        lock(&l.1.s).d.items[0].pieces = vec![Piece { start: 0, end: data.len() as u64, done: data.len() as u64 }];
+        lock(&l.1.s).d.items[0].status = St::Paused;
+        assert!(matches!(l.1.run(1, &AtomicBool::new(true)), Err(Stop::Asked)) && part.exists() && !f.exists());
     }
 
     #[test]
