@@ -65,7 +65,7 @@ jobs:
             @('electron\services\DarkHub.ClickEngine.cs', 'x64', @()),
             @('electron\services\DarkHub.SensorDaemon.cs', 'x64', @()),
             @('electron\services\DarkHub.DiskScan.cs', 'x64', @()),
-            @('electron\services\hwsensors\DarkHub.HwSensors.cs', 'x64', @('/r:electron\services\hwsensors\LibreHardwareMonitorLib.dll', '/r:System.Management.dll')),
+            @('electron\services\hwsensors\DarkHub.HwSensors.cs', 'x64', @('/r:electron\services\hwsensors\LibreHardwareMonitorLib.dll', '/r:electron\services\hwsensors\RAMSPDToolkit-NDD.dll', '/r:System.Management.dll')),
             @('electron\services\DarkHub.VaultBridgeHost.cs', 'anycpu', @()),
             @('electron\services\DarkHub.Mcp.cs', 'anycpu', @('/r:System.Web.Extensions.dll')),
             @('electron\services\DarkHub.HotkeyWatch.cs', 'anycpu', @())
