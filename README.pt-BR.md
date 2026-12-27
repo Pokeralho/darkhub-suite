@@ -53,6 +53,13 @@ Requisitos: Windows 10 ou 11, 64 bits. O DarkHub roda como administrador porque 
 de hardware precisam disso. Ele se atualiza sozinho pelas releases do GitHub (o download é conferido com o SHA-512
 publicado).
 
+### DarkHub 1.0 (prévia)
+
+O DarkHub foi reescrito em Rust nativo, sem Electron: ocupa menos memória, tem instalador próprio e páginas que a 0.9 não
+tem (a partir da alpha.4: Ajuste fino, FPS máximo com guias de overclock e BIOS, clipes, análise de travamentos, testes de tela, som e controle).
+As prévias são as versões `1.0.0-alpha` em [releases](https://github.com/Pokeralho/darkhub-suite/releases). Instalada por cima da
+0.9.7, ela toma o lugar dela e traz suas senhas e configurações. A 0.9.7 continua sendo a versão estável.
+
 ---
 
 ## Funcionalidades
@@ -215,6 +222,9 @@ Nativo     DarkHub.SensorDaemon (PDH, DXGI)      DarkHub.HwSensors (LibreHardwar
 Mapa do código para quem contribui: [docs/PROJECT_MAP.md](./docs/PROJECT_MAP.md). Regras de design:
 [DESIGN.md](./docs/DESIGN.md).
 
+A edição 1.0 fica em [rust/](./rust): `app` (janela, bandeja, atualizações), `core` (interface, textos, configurações), um crate
+por área em `crates`, e `setup` (o instalador). O que já foi portado e testado: [rust/PARITY.md](./rust/PARITY.md).
+
 ---
 
 ## Compilando a partir do código
@@ -241,6 +251,9 @@ Os instaladores vão para `dist_release/` (`DarkHub Setup x.y.z.exe` e `DarkHub 
 [docs/](./docs) (regras de design, traduções, mapa do projeto). As instruções para assistentes de código com IA estão em
 [docs/AGENTS.md](./docs/AGENTS.md) e em `.claude/`. Os mapas de código são gerados localmente com `npm run map`
 (`docs/map/` e uma pasta `graphify-out/` fora do Git).
+
+A edição 1.0 só precisa do Rust: `cargo run -p darkhub` dentro de `rust/`, e `cargo test` para os testes. O `rust/package.ps1` (com o NSIS) gera o
+instalador em `rust/dist/`.
 
 ---
 

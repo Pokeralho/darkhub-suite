@@ -51,6 +51,13 @@ irm https://raw.githubusercontent.com/Pokeralho/darkhub-suite/main/install.ps1 |
 Requirements: Windows 10 or 11, 64-bit. DarkHub runs as administrator because the optimizer, repairs and hardware
 sensors need it. It updates itself from GitHub releases (the download is checked against the published SHA-512).
 
+### DarkHub 1.0 (preview)
+
+DarkHub was rewritten in native Rust, with no Electron: a smaller memory footprint, its own installer, and pages that 0.9
+does not have (from alpha.4 on: Fine tuning, Max FPS with overclock and BIOS guides, clips, crash analysis, display, sound and controller
+tests). The previews are the `1.0.0-alpha` entries in [releases](https://github.com/Pokeralho/darkhub-suite/releases). Installed
+over 0.9.7, it replaces it and brings your passwords and settings. 0.9.7 is still the stable version.
+
 ---
 
 ## Features
@@ -205,6 +212,9 @@ Native     DarkHub.SensorDaemon (PDH, DXGI)      DarkHub.HwSensors (LibreHardwar
            native_pacer (Rust)                   yt-dlp, FFmpeg, ExifTool
 ```
 
+The 1.0 edition lives in [rust/](./rust): `app` (window, tray, updates), `core` (interface, texts, settings), one crate per area
+in `crates`, and `setup` (the installer). What was ported and tested: [rust/PARITY.md](./rust/PARITY.md).
+
 Code map for contributors: [docs/PROJECT_MAP.md](./docs/PROJECT_MAP.md). Design rules: [DESIGN.md](./docs/DESIGN.md).
 
 ---
@@ -228,6 +238,9 @@ npm run build          # native helpers + renderer + installer
 ```
 
 Installers are written to `dist_release/` (`DarkHub Setup x.y.z.exe` and `DarkHub x.y.z-portable.exe`).
+
+The 1.0 edition only needs Rust: `cargo run -p darkhub` inside `rust/`, and `cargo test` for its tests. `rust/package.ps1` (with NSIS) makes the
+installer in `rust/dist/`.
 
 **Where things are.** Contributor docs live in [.github/](./.github) (CONTRIBUTING, SECURITY) and [docs/](./docs)
 (design rules, translations, project map). Instructions for AI coding assistants are in [docs/AGENTS.md](./docs/AGENTS.md)
