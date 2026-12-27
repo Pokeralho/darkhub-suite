@@ -63,6 +63,22 @@ pub static TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        id: "gpubench",
+        what: tx("Roda uma cena 3D igual em qualquer PC e dá uma pontuação à sua placa de vídeo. O teste de estresse mostra se ela aguenta carga total sem perder velocidade nem errar cálculos.", "Runs a 3D scene that is the same on any PC and gives your graphics card a score. The stress test shows whether it holds under full load without losing speed or making calculation errors."),
+        when: tx("Você trocou o driver ou fez overclock e quer saber se a placa ficou mais rápida e continua estável.", "You changed the driver or overclocked and want to know whether the card got faster and is still stable."),
+        safe: tx("Não muda nada no PC, e os resultados ficam só nele. A carga esquenta a placa: o estresse para no limite de temperatura que você escolher, mas só se a placa informar a temperatura. Um resultado apagado não volta.", "It changes nothing on the PC, and the results stay only there. The load heats the card: the stress test stops at the temperature limit you choose, but only if the card reports its temperature. A deleted result does not come back."),
+        parts: &[
+            p(tx("Iniciar teste", "Start the test"), tx("Abre a cena em uma janela própria e mede rasterização (o desenho comum) e ray tracing (luz calculada raio a raio).", "Opens the scene in its own window and measures rasterization (ordinary drawing) and ray tracing (light worked out ray by ray)."), ""),
+            p(tx("Completo ou Rápido", "Full or Quick"), tx("O completo mede três trechos de cada teste, em cerca de 1 minuto; o rápido mede um só.", "Full measures three parts of each test, in about 1 minute; quick measures only one."), ""),
+            p(tx("Nome do teste", "Name of the test"), tx("Dá um nome ao resultado, como \"driver novo\", para você reconhecer depois.", "Gives the result a name, such as \"new driver\", so that you recognize it later."), ""),
+            p(tx("Resultados neste PC", "Results on this PC"), tx("Compara cada pontuação com a melhor; clique em uma para ver clock (a velocidade do chip), consumo e temperatura, ou apague.", "Compares each score with the best one; click one to see clock (the speed of the chip), power and temperature, or delete it."), ""),
+            p(tx("Iniciar estresse", "Start stress test"), tx("Mantém a placa em carga máxima e diz no fim se ela foi aprovada, com estabilidade, erros e queda de clock.", "Keeps the card at full load and says at the end whether it passed, with stability, errors and clock drop."), "stress"),
+            p(tx("Duração e carga", "Duration and load"), tx("Escolhe 5, 10, 20 ou 60 minutos e o tipo de carga: rasterização, ray tracing ou os dois alternados.", "Chooses 5, 10, 20 or 60 minutes and the kind of load: rasterization, ray tracing or both in turns."), "stress"),
+            p(tx("Parar em", "Stop at"), tx("Define de 80 a 95 °C a temperatura em que o teste para sozinho.", "Sets from 80 to 95 °C the temperature at which the test stops by itself."), "stress"),
+            p(tx("Testes neste PC", "Tests on this PC"), tx("Guarda os testes de estresse anteriores, com o resultado e o gráfico de cada um.", "Keeps the earlier stress tests, with the result and the chart of each one."), "stress"),
+        ],
+    },
+    Tool {
         id: "disk-rescue",
         what: tx(
             "Mostra a saúde dos discos, recupera arquivos apagados, copia discos inteiros e cuida das partições, as divisões de um disco. Em cima ficam as ferramentas que só leem e, separadas, as que mudam o disco.",

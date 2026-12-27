@@ -4,6 +4,7 @@
    "id": "tweak:taskbarAlignLeft",
    "category": "customization",
    "risk": "safe",
+   "min_build": 22000,
    "explorer": true,
    "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "TaskbarAl", "REG_DWORD", "0", "1" ]
    ]
@@ -12,6 +13,7 @@
    "id": "tweak:taskbarEndTask",
    "category": "customization",
    "risk": "safe",
+   "min_build": 22631,
    "explorer": true,
    "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings", "TaskbarEndTask", "REG_DWORD", "1", "0" ]
    ]
@@ -52,6 +54,7 @@
    "id": "tweak:classicContextMenu",
    "category": "customization",
    "risk": "safe",
+   "min_build": 22000,
    "explorer": true,
    "rows": [ [ "HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32", "", "REG_SZ", "", null ] ],
    "reset_keys": [ "HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
@@ -83,6 +86,7 @@
    "id": "tweak:explorerCompactMode",
    "category": "customization",
    "risk": "safe",
+   "min_build": 22000,
    "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "UseCompactMode", "REG_DWORD", "1", "0" ]
    ]
   },
@@ -301,6 +305,7 @@
    "risk": "safe",
    "admin": true,
    "reboot": true,
+   "conflicts": [ "tweak:overlayMinFps" ],
    "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm", "OverlayTestMode", "REG_DWORD", "5", null ]
    ]
   },
@@ -477,6 +482,7 @@
    "id": "tweak:hideHomeGallery",
    "category": "customization",
    "risk": "safe",
+   "min_build": 22621,
    "explorer": true,
    "rows": [ [ "HKCU\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", "System.IsPinnedToNameSpaceTree", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", "System.IsPinnedToNameSpaceTree", "REG_DWORD", "0", null ]
    ]
@@ -493,6 +499,7 @@
    "id": "tweak:classicStartMenu",
    "category": "customization",
    "risk": "safe",
+   "min_build": 26100,
    "admin": true,
    "reboot": true,
    "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FeatureManagement\\Overrides\\8\\3036241548", "EnabledState", "REG_DWORD", "1", null ]
@@ -518,6 +525,7 @@
    "id": "tweak:batteryPercentage",
    "category": "customization",
    "risk": "safe",
+   "min_build": 26100,
    "explorer": true,
    "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "IsBatteryPercentageEnabled", "REG_DWORD", "1", null ]
    ]
@@ -1102,6 +1110,93 @@
    "admin": true,
    "reboot": true,
    "dynamic": "msi"
+  },
+  {
+   "id": "tweak:windowedGames",
+   "category": "gaming",
+   "risk": "safe",
+   "min_build": 22000,
+   "dynamic": "windowed",
+   "title": [ "Otimizações para jogos em janela e taxa de atualização variável", "Optimizations for windowed games and variable refresh rate" ],
+   "desc": [ "Liga as duas opções do próprio Windows em Configurações > Sistema > Tela > Elementos gráficos. Jogos de DirectX 10 e 11 em janela ou janela sem borda passam a mostrar os quadros pelo mesmo caminho rápido da tela cheia: menos atraso, e G-Sync ou FreeSync também funcionam ali. Não muda nada em jogos de DirectX 12, Vulkan ou em tela cheia exclusiva. Vale quando o jogo abrir de novo.", "Turns on the two options of Windows itself in Settings > System > Display > Graphics. DirectX 10 and 11 games in a window or borderless window show their frames through the same quick path as full screen: less delay, and G-Sync or FreeSync work there too. It changes nothing in DirectX 12 or Vulkan games, nor in exclusive full screen. Takes effect when the game opens again." ]
+  },
+  {
+   "id": "tweak:forcedClock",
+   "category": "gaming",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "leftover": true,
+   "pieces": [ [ "bcd:useplatformclock", "", "" ], [ "bcd:useplatformtick", "", "" ], [ "bcd:tscsyncpolicy", "", "" ] ],
+   "title": [ "Remover relógio forçado no boot (HPET, platform tick, TSC)", "Remove a clock forced at boot (HPET, platform tick, TSC)" ],
+   "desc": [ "Só aparece quando este PC tem um relógio forçado na inicialização, coisa que guias antigos mandavam fazer com o bcdedit. O Windows já escolhe o relógio mais rápido do processador; forçar o HPET deixa cada leitura de tempo mais lenta e tira FPS, mais em jogos limitados pelo processador. Isto apaga os valores forçados. Desfazer põe de volta os que estavam.", "Only shows up when this PC has a clock forced at startup, something old guides told people to do with bcdedit. Windows already picks the fastest clock of the processor; forcing the HPET makes every time reading slower and costs FPS, most in games limited by the processor. This removes the forced values. Undoing puts back the ones that were there." ]
+  },
+  {
+   "id": "tweak:overlayMinFps",
+   "category": "gaming",
+   "risk": "safe",
+   "admin": true,
+   "reboot": true,
+   "min_build": 26100,
+   "conflicts": [ "tweak:disableMpo" ],
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm", "OverlayMinFPS", "REG_DWORD", "0", null ] ],
+   "title": [ "Camadas de vídeo sem FPS mínimo (OverlayMinFPS)", "Display overlays without a minimum FPS (OverlayMinFPS)" ],
+   "desc": [ "No Windows 11 24H2 em diante, uma janela que desenha poucos quadros (Discord, navegador, player) perde e ganha a própria camada de vídeo o tempo todo, e isso trava a imagem por instantes, também com dois monitores. Este valor diz ao Windows para não exigir um mínimo de quadros. O MPO continua ligado, por isso tente este antes de desligar o MPO; os dois não valem juntos. Se você não tem travadinhas em janelas, não muda nada.", "On Windows 11 24H2 and later, a window that draws few frames (Discord, browser, player) keeps losing and gaining its own display layer, and the picture freezes for an instant, also with two monitors. This value tells Windows not to ask for a minimum of frames. MPO stays on, so try this one before turning MPO off; the two do not work together. If your windows do not hitch, it changes nothing." ]
+  },
+  {
+   "id": "tweak:disableFth",
+   "category": "gaming",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "rows": [ [ "HKLM\\SOFTWARE\\Microsoft\\FTH", "Enabled", "REG_DWORD", "0", "1" ] ],
+   "title": [ "Desativar o Heap Tolerante a Falhas (FTH)", "Turn off the Fault Tolerant Heap (FTH)" ],
+   "desc": [ "Quando um programa fecha sozinho algumas vezes, o Windows passa a abri-lo com uma memória mais segura e bem mais lenta, sem avisar. Um jogo que ficou assim perde FPS sem motivo aparente. Isto impede que o Windows marque novos programas; os já marcados continuam até serem limpos. Em troca, um jogo com defeito pode fechar mais vezes. Se nenhum jogo seu fecha sozinho, não muda nada.", "When a program crashes a few times, Windows starts opening it with a safer and much slower memory, without telling. A game marked like that loses FPS for no visible reason. This stops Windows from marking more programs; the ones already marked stay so until they are cleared. In return, a faulty game may crash more often. If none of your games crash, it changes nothing." ]
+  },
+  {
+   "id": "tweak:hypervisorOff",
+   "category": "gaming",
+   "risk": "advanced",
+   "admin": true,
+   "reboot": true,
+   "security": true,
+   "uses": [ "tweak:disableVBS" ],
+   "pieces": [ [ "bcd:hypervisorlaunchtype", "Off", "Auto" ] ],
+   "title": [ "Desligar VBS e o hipervisor do Windows na inicialização", "Turn off VBS and the Windows hypervisor at startup" ],
+   "desc": [ "Vai além de Sem isolamento de núcleo: o hipervisor do Windows nem chega a carregar, então o jogo fala direto com o processador. Em testes públicos o ganho fica perto de 5%, até 10% em jogos limitados pelo processador, e quase nada quando o limite é a placa de vídeo. Se nada neste PC usa o hipervisor, o ganho é o mesmo do outro ajuste. Só vale depois de reiniciar.", "Goes further than No core isolation: the Windows hypervisor is not even loaded, so the game talks straight to the processor. In public tests the gain is close to 5%, up to 10% in games limited by the processor, and almost nothing when the graphics card is the limit. If nothing on this PC uses the hypervisor, the gain is the same as with the other tweak. Takes effect after restarting." ],
+   "warning": [ "Param de funcionar: WSL 2, Hyper-V, Docker, Área Restrita do Windows, emuladores de Android que usam o Hyper-V e outras máquinas virtuais que dependem dele. O PC fica com menos proteção contra vírus que atacam o kernel. FACEIT e, em alguns PCs, o Vanguard (Valorant) exigem esta proteção ligada: sem ela o jogo não abre. Para voltar, desfaça aqui e reinicie.", "These stop working: WSL 2, Hyper-V, Docker, Windows Sandbox, Android emulators that use Hyper-V and other virtual machines that depend on it. The PC has less protection against malware that attacks the kernel. FACEIT and, on some PCs, Vanguard (Valorant) require this protection: without it the game does not open. To go back, undo it here and restart." ]
+  },
+  {
+   "id": "tweak:cpuMitigations",
+   "category": "gaming",
+   "risk": "advanced",
+   "admin": true,
+   "reboot": true,
+   "security": true,
+   "dynamic": "meltdown",
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management", "FeatureSettingsOverride", "REG_DWORD", "3", null ], [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management", "FeatureSettingsOverrideMask", "REG_DWORD", "3", null ] ],
+   "title": [ "Desligar as correções de Spectre v2 e Meltdown do Windows", "Turn off the Windows fixes for Spectre v2 and Meltdown" ],
+   "desc": [ "Só aparece em processadores que o próprio Windows diz ter a falha Meltdown, quase todos Intel de até 2018. A correção atrasa cada chamada ao Windows. Em jogos o ganho costuma ser de 1% a 2%; passa disso só em processadores bem antigos, de quarta geração ou anterior, e em jogos que leem muito o disco. Só vale depois de reiniciar.", "Only shows up on processors that Windows itself says have the Meltdown flaw, nearly all of them Intel up to 2018. The fix slows down every call to Windows. In games the gain is usually 1% to 2%; more than that only on very old processors, fourth generation or earlier, and in games that read the disk a lot. Takes effect after restarting." ],
+   "warning": [ "Isto abre de novo uma falha séria e conhecida: um programa comum, ou até uma página da web, pode tentar ler senhas e dados de outros programas na memória. Não use em um PC com banco, trabalho ou contas importantes. Se o ganho não aparecer no seu jogo, desfaça.", "This reopens a serious, well-known flaw: an ordinary program, or even a web page, may try to read passwords and data of other programs in memory. Do not use it on a PC with banking, work or important accounts. If your game shows no gain, undo it." ]
+  },
+  {
+   "id": "tweak:nicGreen",
+   "category": "network",
+   "risk": "moderate",
+   "admin": true,
+   "reboot": true,
+   "dynamic": "green",
+   "title": [ "Desligar a economia da placa de rede com fio (EEE e Green Ethernet)", "Turn off power saving of the wired network card (EEE and Green Ethernet)" ],
+   "desc": [ "A placa de rede dorme entre um pacote e outro para poupar energia, e em algumas placas (Intel I225 e I226, várias Realtek) isso causa quedas e picos de ping. A própria Intel recomenda desligar nesse caso. Muda só o que o driver desta placa oferece; não mexe no Wi-Fi. A placa gasta um pouco mais e, se a sua conexão já é estável, não muda nada. Só vale depois de reiniciar.", "The network card sleeps between one packet and the next to save power, and on some cards (Intel I225 and I226, many Realtek ones) that causes drops and ping spikes. Intel itself recommends turning it off in that case. It only changes what the driver of this card offers; Wi-Fi is not touched. The card uses a little more power and, if your connection is stable already, nothing changes. Takes effect after restarting." ]
+  },
+  {
+   "id": "optimizer:cleanShaderCache",
+   "category": "gaming",
+   "risk": "safe",
+   "action": true,
+   "title": [ "Limpar o cache de shaders (DirectX, NVIDIA, AMD e Intel)", "Clear the shader cache (DirectX, NVIDIA, AMD and Intel)" ],
+   "desc": [ "Apaga os shaders que o Windows e o driver de vídeo guardaram. Use depois de trocar o driver, ou quando um jogo mostra falhas na imagem ou engasga onde antes não engasgava. Não aumenta o FPS por si só. Feche os jogos antes: o que estiver em uso fica.", "Deletes the shaders that Windows and the graphics driver have kept. Use it after changing the driver, or when a game shows broken graphics or stutters where it did not before. It does not raise FPS by itself. Close the games first: what is in use stays." ],
+   "warning": [ "Os jogos montam tudo de novo: nos primeiros minutos de cada um, o carregamento demora mais e a imagem engasga. Não vale a pena repetir sempre.", "Games build it all again: in the first minutes of each one, loading takes longer and the picture stutters. It is not worth doing often." ]
   }
  ],
  "profiles": [

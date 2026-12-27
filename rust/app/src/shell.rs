@@ -66,6 +66,8 @@ pub fn call_open(link: Option<&str>) -> bool {
     }
 }
 
+/// This copy was opened by the one that is closing, and waits for it.
+pub const AGAIN: &str = "--again";
 /// Added by `elevate`: this copy was already asked for as administrator.
 pub const ASKED: &str = "--asked";
 /// Windows accepted the question and the copy that opened is not administrator (an account or a policy that does not allow it).
@@ -238,7 +240,12 @@ pub fn listen(w: Window, ctx: &egui::Context) {
                 Window(h.0 as isize).show();
                 return LRESULT(0);
             },
-            WM_ENDSESSION if wp.0 != 0 => dh_core::settings::flush(), // nothing runs after this
+            WM_ENDSESSION if wp.0 != 0 => {
+                // nothing runs after this
+                #[cfg(feature = "dh_hardware")]
+                dh_hardware::ending();
+                dh_core::settings::flush()
+            }
             WM_ENDSESSION => _ = unsafe { ShutdownBlockReasonDestroy(h) }, // the person gave up
             _ => {}
         }
@@ -272,6 +279,9 @@ pub fn listen(w: Window, ctx: &egui::Context) {
 
 /// The page on screen, for the record of a stop.
 pub static PAGE: std::sync::Mutex<&str> = std::sync::Mutex::new("");
+/// How long the last picture took DarkHub itself, in ms: a stop longer than that was the PC or the graphics card, busy with
+/// something else.
+pub static DRAWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn slow_log() -> std::path::PathBuf {
     dh_core::settings::data_dir().join("slow.log")
 }
@@ -298,7 +308,8 @@ pub fn watch_stops(w: Window, ctx: egui::Context) {
             // over a minute the PC was asleep
             if ms > 250 && ms < 60_000 {
                 let page = *PAGE.lock().unwrap_or_else(|e| e.into_inner());
-                add_line(&slow_log(), &format!("{page} {ms} ms{}", if r.0 == 0 { "+" } else { "" }));
+                let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == h;
+                add_line(&slow_log(), &format!("{page} {ms} ms{}, drawing {} ms{}", if r.0 == 0 { "+" } else { "" }, DRAWN.load(Relaxed), if front { "" } else { ", behind another window" }));
             }
         }
     });
@@ -331,7 +342,7 @@ pub struct Tray {
     quit: MenuItem,
 }
 /// What a page keeps working that is worth turning on and off without the window.
-const SWITCHES: [&str; 4] = ["overlay", "darkpacer", "ultra-latency", "clips"];
+const SWITCHES: [&str; 5] = ["realtime", "overlay", "darkpacer", "ultra-latency", "clips"];
 /// The ones clicked in the menu near the clock.
 pub static FLIPPED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
 impl Tray {

@@ -276,12 +276,12 @@
 "Fewer notifications: no tips, suggestions or welcome experience (new users)."
 ],
 "sec.hvci.off": [
-"AVISO DE SEGURANÇA: desativar a Integridade de Memória (HVCI). Reduz a proteção do kernel. Alguns anticheats (ex.: Riot Vanguard, FACEIT) podem exigir ou verificar HVCI/VBS/TPM/Secure Boot - podem parar de funcionar.",
-"SECURITY WARNING: turn off Memory Integrity (HVCI). Reduces kernel protection. Some anti-cheats (such as Riot Vanguard and FACEIT) may require HVCI, VBS, TPM or Secure Boot and stop working."
+"Desativar a Integridade de Memória (HVCI). Reduz a proteção do kernel. Alguns anticheats (ex.: Riot Vanguard, FACEIT) podem exigir ou verificar HVCI/VBS/TPM/Secure Boot - podem parar de funcionar.",
+"Turn off Memory Integrity (HVCI). Reduces kernel protection. Some anti-cheats (such as Riot Vanguard and FACEIT) may require HVCI, VBS, TPM or Secure Boot and stop working."
 ],
 "sec.vbs.off": [
-"AVISO DE SEGURANÇA: desativar a Segurança Baseada em Virtualização (VBS). Reduz proteções do sistema e pode quebrar anticheats que verificam VBS.",
-"SECURITY WARNING: turn off Virtualization-Based Security (VBS). Reduces system protection and may break anti-cheats that check for it."
+"Desativar a Segurança Baseada em Virtualização (VBS). Reduz proteções do sistema e pode quebrar anticheats que verificam VBS.",
+"Turn off Virtualization-Based Security (VBS). Reduces system protection and may break anti-cheats that check for it."
 ],
 "perf.visualEffects.performance": [
 "Ajustar os efeitos visuais para melhor desempenho (novos usuários).",
@@ -332,8 +332,8 @@
 "Disable the disk diagnostics collection task (telemetry)."
 ],
 "sec.defender.realtimeOff": [
-"DarkOS: desligar a proteção em tempo real do Windows Defender por política suportada (DisableAntiSpyware + Real-Time Protection). REDUZ A SEGURANÇA. Com Tamper Protection ligado (padrão no Win11), o Windows pode ignorar/reverter até o usuário desligar o Tamper Protection na Segurança do Windows. Reversível pelo DarkHub (DarkOS Center). Firewall, SmartScreen, UAC e Windows Update permanecem ligados.",
-"Turn off Windows Defender real-time protection by policy. REDUCES SECURITY. While Tamper Protection is on, Windows may ignore or undo it until you turn that off in Windows Security. Firewall, SmartScreen, UAC and Windows Update stay on."
+"Desligar a proteção em tempo real do Windows Defender por política. Reduz a segurança. Com Tamper Protection ligado (padrão no Win11), o Windows pode ignorar/reverter até o usuário desligar o Tamper Protection na Segurança do Windows. Reversível pelo DarkHub (DarkOS Center). Firewall, SmartScreen, UAC e Windows Update permanecem ligados.",
+"Turn off Windows Defender real-time protection by policy. Reduces security. While Tamper Protection is on, Windows may ignore or undo it until you turn that off in Windows Security. Firewall, SmartScreen, UAC and Windows Update stay on."
 ],
 "svc.wbiosrvc.manual": [
 "Serviço de Biometria (WbioSrvc) como Manual (Hello Face removido da imagem).",

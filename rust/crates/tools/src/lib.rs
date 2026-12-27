@@ -5,6 +5,7 @@ mod ciphers;
 mod cleaner;
 mod clicker;
 mod convert;
+mod csv;
 mod decryption;
 mod devtools;
 mod diskbin;

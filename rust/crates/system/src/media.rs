@@ -56,7 +56,7 @@ pub fn build() -> Option<String> {
 }
 
 pub fn downloads() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads")
+    crate::realtime::downloads().map_or_else(|| PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads"), PathBuf::from)
 }
 
 /// DarkOS ISOs in Downloads, newest first.
@@ -105,8 +105,18 @@ fn run(args: &[&str], minutes: u64, mut each: impl FnMut(Said)) -> Result<(), St
     let script = sys::bundled("electron/services/darkos/usb-media.ps1").ok_or("usb-media.ps1")?;
     let mut c = proc::powershell();
     c.arg("-File").arg(script).args(args);
-    match proc::run(c, None, Duration::from_secs(minutes * 60), &AtomicBool::new(false), |l| said(&l).into_iter().for_each(&mut each)) {
-        Ok(_) => Ok(()),
+    let mut told = false;
+    let r = proc::run(c, None, Duration::from_secs(minutes * 60), &AtomicBool::new(false), |l| said(&l).into_iter().for_each(|s| {
+        told |= matches!(s, Said::Error(_));
+        each(s);
+    }));
+    ended(r, told)
+}
+/// `told`: the script itself said what went wrong, and who called has it.
+fn ended(r: Result<proc::Ran, proc::Stop>, told: bool) -> Result<(), String> {
+    match r {
+        Ok(r) if r.code == Some(0) || told => Ok(()),
+        Ok(r) => Err(r.stderr.lines().map(str::trim).find(|l| !l.is_empty()).map_or_else(|| format!("exit {}", r.code.unwrap_or(-1)), |l| l.chars().take(300).collect())),
         Err(proc::Stop::Silent(e) | proc::Stop::NotStarted(e)) => Err(e),
         Err(proc::Stop::Cancelled) => Err("cancelled".into()),
     }
@@ -124,7 +134,7 @@ pub fn write(d: &Drive, iso: &Path, mut step: impl FnMut(&str, Option<f32>)) -> 
     if !sys::elevated() {
         return Err("admin".into());
     }
-    let _busy = dh_core::proc::Busy::new("a gravação do pendrive do DarkOS", "the writing of the DarkOS USB drive");
+    let _busy = dh_core::proc::Busy::long("a gravação do pendrive do DarkOS", "the writing of the DarkOS USB drive");
     let (mut done, mut err) = (None, None);
     let iso = iso.to_str().ok_or("iso-missing")?;
     run(&["-Action", "write", "-DiskNumber", &d.number.to_string(), "-ExpectedSize", &d.size.to_string(), "-IsoPath", iso], 60, |s| match s {
@@ -144,6 +154,14 @@ pub fn write(d: &Drive, iso: &Path, mut step: impl FnMut(&str, Option<f32>)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The script's own words are not told twice, and without them the reason is the first line of the error.
+    #[test]
+    fn a_failure_gives_its_reason() {
+        let ran = |code, err: &str| Ok(proc::Ran { code: Some(code), stderr: err.into() });
+        assert_eq!((ended(ran(0, "x"), false), ended(ran(1, "x"), true)), (Ok(()), Ok(())));
+        assert_eq!(ended(ran(1, "\n  no space\nat line 1"), false), Err("no space".into()));
+        assert_eq!((ended(ran(3, ""), false), ended(Err(proc::Stop::Cancelled), false)), (Err("exit 3".into()), Err("cancelled".into())));
+    }
     #[test]
     fn release_page() {
         let r = parse(r#"<h2>DarkOS Eclipse v1.2 12 dez 2026</h2><a href="../files/DarkOS_26300.9550_x64.iso">x</a>"#).unwrap();

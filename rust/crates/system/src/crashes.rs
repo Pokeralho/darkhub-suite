@@ -60,7 +60,7 @@ pub struct Case {
     pub off: Off,
     /// It froze instead of closing by itself.
     pub hang: bool,
-    /// Hardware: Windows could not correct it.
+    /// Hardware: Windows could not correct it. Graphics: the card was really restarted.
     pub fatal: bool,
     /// Seconds that the PC had been on.
     pub up: Option<u64>,
@@ -79,7 +79,7 @@ impl Case {
             Kind::Hardware => (self.kind, self.what.clone(), self.fatal.into(), Off::Cut),
             Kind::Disk => (self.kind, self.what.clone(), 0, Off::Cut),
             Kind::Stall => (self.kind, String::new(), self.code, Off::Cut),
-            Kind::Gpu => (self.kind, String::new(), 0, Off::Cut),
+            Kind::Gpu => (self.kind, String::new(), self.fatal.into(), Off::Cut),
         }
     }
 }
@@ -417,10 +417,10 @@ pub fn sort(mut events: Vec<Event>, dumps: &[Dump], from: i64) -> Vec<Group> {
     events.sort_by_key(|e| e.at);
     let mut l = starts(&events, dumps);
     let boots: Vec<i64> = events.iter().filter(|e| e.source == POWER || e.source == "EventLog").map(|e| e.at).collect();
-    let screen = |at: i64, module: &str, file: Option<PathBuf>, l: &mut Vec<Case>| match l.iter_mut().find(|c| c.kind == Kind::Gpu && (c.at - at).abs() < 2 * MINUTE) {
+    let screen = |at: i64, module: &str, reset: bool, file: Option<PathBuf>, l: &mut Vec<Case>| match l.iter_mut().find(|c| c.kind == Kind::Gpu && (c.at - at).abs() < 2 * MINUTE) {
         // the driver writes several lines each time
-        Some(c) => c.file = c.file.take().or(file),
-        None => l.push(Case { module: module.into(), file, ..Case::new(at, Kind::Gpu) }),
+        Some(c) => (c.file, c.fatal) = (c.file.take().or(file), c.fatal || reset),
+        None => l.push(Case { module: module.into(), file, fatal: reset, ..Case::new(at, Kind::Gpu) }),
     };
     for e in &events {
         let c = |kind| Case::new(e.at, kind);
@@ -431,8 +431,10 @@ pub fn sort(mut events: Vec<Event>, dumps: &[Dump], from: i64) -> Vec<Group> {
                     l.push(Case { what: part(e).into(), fatal: fatal(e), code: e.id, ..c(Kind::Hardware) });
                 }
             }
-            ("Display", _) => screen(e.at, e.get("", 0), None, &mut l),
-            ("nvlddmkm" | "amdwddmg" | "amdkmdag", _) => screen(e.at, &e.source, None, &mut l),
+            ("Display", _) => screen(e.at, e.get("", 0), true, None, &mut l),
+            // it writes the same number for a program of the card that failed ("Error occurred on GPUID") and for a restart ("Reset TDR")
+            ("nvlddmkm", _) => screen(e.at, &e.source, e.data.iter().any(|d| d.1.contains("TDR")), None, &mut l),
+            ("amdwddmg" | "amdkmdag", _) => screen(e.at, &e.source, true, None, &mut l),
             ("disk" | "Disk", id) => l.push(Case { what: number(e.get("", 0)), code: id, ..c(Kind::Disk) }),
             // the driver knows its port and not the number of the disk
             ("storahci" | "stornvme", id) => l.push(Case { what: format!("port {}", if e.source == "storahci" { "SATA" } else { "NVMe" }), code: id, ..c(Kind::Disk) }),
@@ -450,7 +452,7 @@ pub fn sort(mut events: Vec<Event>, dumps: &[Dump], from: i64) -> Vec<Group> {
         if d.live {
             let from = d.path.parent().and_then(Path::file_name).map_or(String::new(), |n| n.to_string_lossy().into_owned());
             if SCREEN.contains(&code) || code == 0 && from.eq_ignore_ascii_case("WATCHDOG") {
-                screen(at, "", Some(d.path.clone()), &mut l);
+                screen(at, "", true, Some(d.path.clone()), &mut l);
             } else {
                 l.push(Case { code, params: d.head.map_or(vec![], |h| h.params.into()), what: from, file: Some(d.path.clone()), ..Case::new(at, Kind::Stall) });
             }
@@ -681,6 +683,11 @@ pub mod tests {
         let g = sort(l, &[live.clone()], 0);
         assert_eq!((g.len(), g[0].0.len(), g[0].last().kind), (1, 2, Kind::Gpu));
         assert_eq!(g[0].0[1].file, Some(live.path));
+        assert!(g[0].last().fatal);
+        // the same number for less: nothing says that the card restarted
+        let n = |at: &str, text: &str| e("nvlddmkm", 153, 2, at, &[r"\Device\Video3", text]);
+        let g = sort(vec![n("2026-12-10T10:00:00Z", "Error occurred on GPUID: 100"), n("2026-12-11T10:00:00Z", "Reset TDR occurred on GPUID:100")], &[], 0);
+        assert_eq!(g.iter().map(|g| g.last().fatal).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]

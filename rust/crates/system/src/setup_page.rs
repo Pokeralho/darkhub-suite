@@ -385,7 +385,7 @@ impl Page {
 
     /// One program of the list: all of it ticks.
     fn program(&self, ui: &mut Ui, t: &I18n, a: &'static App, icon: Option<egui::TextureId>) -> Response {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::click());
         let (on, step) = (self.picked.contains(a.id.as_str()), self.step(&a.id));
         let enabled = ui.is_enabled();
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, format!("{}. {}", a.name, describe(t, a))));
@@ -411,7 +411,7 @@ impl Page {
         let x = f.right() + 11.0;
         let wide = mark.x - 18.0 - x;
         let g = ui::text_in(ui, &a.name, theme::semibold(13.0), P.strong, wide, 1);
-        let l = ui::text_in(ui, &line, FontId::proportional(11.5), tone, wide, 1);
+        let l = ui::text_in(ui, &line, FontId::proportional(11.5), tone, wide, 2);
         let y = r.center().y - (g.size().y + 2.0 + l.size().y) / 2.0;
         let below = y + g.size().y + 2.0;
         ui.painter().galley(pos2(x, y), g, P.strong);
@@ -696,7 +696,9 @@ impl dh_core::Page for Page {
             self.look.start(ui.ctx(), setup::look);
         }
         self.listen(ui.ctx(), t);
-        self.components.listen(t);
+        if self.components.listen(t) {
+            self.look.start(ui.ctx(), setup::look); // the programs tab says whether winget is there
+        }
         let tab = self.tab;
         ui::page(ui, nav::name(t, "setuphub"), nav::about(t, "setuphub"), |ui| match tab {
             Tab::Apps => _ = ui::search(ui, &mut self.search, t.tx("Buscar programa", "Search a program"), 250.0),
@@ -732,6 +734,16 @@ mod tests {
         p.queue.remove(1);
         p.ended(&I18n::new(Lang::Pt));
         assert_eq!(p.step("Valve.Steam"), Some(&Step::Done(Outcome::Failed(String::new()))));
+    }
+    #[test]
+    fn every_program_says_what_it_is_in_both_languages() {
+        for l in [Lang::Pt, Lang::En] {
+            let t = I18n::new(l);
+            for a in setup::CATALOG.iter().flat_map(|c| &c.apps) {
+                let k = format!("app.desc.{}", a.id);
+                assert_ne!(t.t(&k), k, "{l:?}");
+            }
+        }
     }
     #[test]
     fn every_category_has_a_place_an_icon_and_a_name() {

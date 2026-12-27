@@ -810,6 +810,39 @@ mod tests {
         assert_eq!(Same::of("é ü", "é ü").moved(2..3), Some(2..3));
     }
 
+    /// The text of every page of a scanned TIFF, one after the other, also when it is read again.
+    #[test]
+    fn a_scan_of_several_pages_is_one_text() {
+        let Some((lang, _)) = Can::look().langs.into_iter().next() else { return };
+        let dir = crate::tool::Temp::new().unwrap();
+        let words = ["Recibo da oficina", "Troca de pneus", "Total pago"];
+        let mut b = crate::img::tests::scan(&[(255, 320, 0); 3], true);
+        for (n, w) in words.iter().enumerate() {
+            let svg = dir.0.join("a.svg");
+            std::fs::write(&svg, format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="30" font-family="Segoe UI" font-size="22"><rect width="320" height="30" fill="#fff"/><text x="20" y="22">{w}</text></svg>"##)).unwrap();
+            let i = crate::img::open(&svg, (0, 0), &Default::default()).unwrap().to_luma8();
+            let end = b.len() - (words.len() - 1 - n) * (2 + 10 * 12 + 4 + 320 * 30);
+            b[end - 320 * 30..end].copy_from_slice(&i);
+        }
+        let f = dir.0.join("recibos.tif");
+        std::fs::write(&f, b).unwrap();
+        let (ctx, t, o) = (Context::default(), I18n::new(dh_core::i18n::Lang::Pt), recognize::Options { lang, ..Default::default() });
+        for s in [Source::File(f.clone()), Source::Pages(f)] {
+            let (mut p, mut w, o, t) = (Page::default(), Stream::default(), o.clone(), t.clone());
+            w.start(&ctx, move |out| recognize::go(s, &o, &t, out));
+            let from = std::time::Instant::now();
+            while w.running() && from.elapsed().as_secs() < 60 {
+                w.poll().into_iter().for_each(|x| p.piece(x, &ctx));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(p.error.is_none() && p.name == "recibos.tif" && matches!(p.source, Some(Source::Pages(_))));
+            assert_eq!((p.of, p.sheets.len(), p.out.as_str()), (3, 3, words.join("\n\n").as_str()));
+            for (s, w) in p.sheets.iter().zip(words) {
+                assert!(p.out.chars().skip(s.from).collect::<String>().starts_with(w));
+            }
+        }
+    }
+
     /// A click on a word of the picture chooses it in the text.
     #[test]
     fn a_word_of_the_picture_is_found_in_the_text() {

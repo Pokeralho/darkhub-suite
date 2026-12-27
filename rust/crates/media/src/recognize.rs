@@ -161,6 +161,17 @@ fn prepare(i: &DynamicImage, contrast: bool, max: u32) -> GrayImage {
     g
 }
 
+/// Windows loses letters, and whole short lines, that are close to the edge of the picture.
+const EDGE: u32 = 60;
+fn framed(g: &GrayImage) -> GrayImage {
+    let mut n = [0u32; 256];
+    g.pixels().for_each(|p| n[usize::from(p.0[0])] += 1);
+    let paper = (0..=255u8).max_by_key(|v| n[usize::from(*v)]).unwrap_or(255);
+    let mut f = GrayImage::from_pixel(g.width() + 2 * EDGE, g.height() + 2 * EDGE, image::Luma([paper]));
+    imageops::replace(&mut f, g, EDGE.into(), EDGE.into());
+    f
+}
+
 type Line = Vec<Word>;
 /// The lines as Windows gives them. `None` when it has no recognizer for the language.
 fn lines(g: &GrayImage, lang: &str) -> Result<Option<Vec<Line>>, String> {
@@ -172,14 +183,15 @@ fn lines(g: &GrayImage, lang: &str) -> Result<Option<Vec<Line>>, String> {
         let l = Language::CreateLanguage(&HSTRING::from(lang))?;
         let e = OcrEngine::TryCreateFromLanguage(&l)?;
         let d = DataWriter::new()?;
-        d.WriteBytes(g)?;
+        let g = framed(g);
+        d.WriteBytes(&g)?;
         let b = SoftwareBitmap::CreateCopyFromBuffer(&d.DetachBuffer()?, BitmapPixelFormat::Gray8, g.width() as i32, g.height() as i32)?;
         let mut v = vec![];
         for l in e.RecognizeAsync(&b)?.join()?.Lines()? {
             let mut line = vec![];
             for w in l.Words()? {
                 let r = w.BoundingRect()?;
-                line.push(Word::new(w.Text()?.to_string(), (r.X, r.Y, r.Width, r.Height), None));
+                line.push(Word::new(w.Text()?.to_string(), ((r.X - EDGE as f32).max(0.0), (r.Y - EDGE as f32).max(0.0), r.Width, r.Height), None));
             }
             v.push(line);
         }
@@ -276,7 +288,7 @@ fn picture(i: &DynamicImage, o: &Options, t: &I18n, stop: &std::sync::atomic::At
         (f, g.dimensions())
     } else {
         dh_core::sys::keep_com();
-        let g = prepare(i, o.contrast, OcrEngine::MaxImageDimension().map_err(|e| e.message())?);
+        let g = prepare(i, o.contrast, OcrEngine::MaxImageDimension().map_err(|e| e.message())?.saturating_sub(2 * EDGE));
         let l = lines(&g, &o.lang)?.ok_or(t.tx("Este Windows não tem reconhecimento de texto para o idioma escolhido.", "This Windows has no text recognition for the chosen language."))?;
         let (text, mut words) = text(l, o.flow);
         place(&mut words, &text);
@@ -294,7 +306,7 @@ fn picture(i: &DynamicImage, o: &Options, t: &I18n, stop: &std::sync::atomic::At
 pub enum Source {
     /// A picture or a PDF. The text that a PDF brings along is taken as it is.
     File(PathBuf),
-    /// The pages of a PDF as pictures, also when it has a text of its own.
+    /// The pages of a PDF as pictures, also when it has a text of its own; or those of a TIFF.
     Pages(PathBuf),
     /// One that is open.
     Picture(Arc<DynamicImage>),
@@ -392,9 +404,12 @@ pub fn go(from: Source, o: &Options, t: &I18n, out: &work::Out<Piece>) {
                 None => _ = out.send(Piece::Nothing),
             })
         }
-        Source::Pages(p) => pages(&p, true, t, out, read),
+        Source::Pages(p) if tool::ext(&p) == "pdf" => pages(&p, true, t, out, read),
         Source::File(p) if tool::ext(&p) == "pdf" => pages(&p, false, t, out, read),
-        Source::File(p) => img::open(&p, (2000, 0), out.flag()).map(|i| open(tool::name(&p), i)).map_err(|e| {
+        Source::File(p) | Source::Pages(p) => match img::scanned(&p) {
+            Some((b, all)) => scan(&p, b, &all, out, read),
+            None => img::open(&p, (2000, 0), out.flag()).map(|i| open(tool::name(&p), i)),
+        }.map_err(|e| {
             // Windows says why a file cannot be read; what is wrong inside one, only the decoders do, in English
             let why = if std::fs::File::open(&p).is_ok() { t.tx("O arquivo está danificado ou não é uma imagem", "The file is damaged, or is not a picture") } else { t.tx("O Windows não deixou ler o arquivo", "Windows did not let the file be read") };
             format!("{}: {why} ({e}).", tool::name(&p))
@@ -405,6 +420,23 @@ pub fn go(from: Source, o: &Options, t: &I18n, out: &work::Out<Piece>) {
     }
 }
 
+/// A TIFF of several pages.
+fn scan(p: &Path, mut b: Vec<u8>, all: &[u64], out: &work::Out<Piece>, read: impl Fn(&DynamicImage) -> bool) -> Result<(), String> {
+    work::quiet(); // it may be a book
+    for (n, at) in all.iter().enumerate() {
+        let i = match img::page(&mut b, *at, out.flag()) {
+            _ if out.stopped() => break,
+            i => i.map_err(|e| format!("p{}: {e}", n + 1))?,
+        };
+        if n == 0 {
+            out.send(Piece::Open(tool::name(p), Source::Pages(p.into())));
+        }
+        if !out.send(Piece::Sheet(Sheet::new(&i, n, all.len()))) || !read(&i) {
+            break;
+        }
+    }
+    Ok(())
+}
 /// A PDF. `pictures`: read its pages also when it brings its own text.
 fn pages(p: &Path, pictures: bool, t: &I18n, out: &work::Out<Piece>, read: impl Fn(&DynamicImage) -> bool) -> Result<(), String> {
     const ENOUGH: &str = "enough";

@@ -34,11 +34,18 @@ enum Msg {
     Batch(Report),
     One(String, Told),
 }
+/// How it went with one game.
+#[derive(Clone, Copy)]
+enum End {
+    Well,
+    Part,
+    Same,
+}
 /// The job that is running.
 #[derive(Default)]
 struct Doing {
     /// The games in it, and how it went with the ones that are done.
-    games: BTreeMap<String, Option<bool>>,
+    games: BTreeMap<String, Option<End>>,
     now: Option<String>,
     /// What is being downloaded, bytes so far and in all.
     get: Option<(&'static str, u64, u64)>,
@@ -49,6 +56,8 @@ struct Doing {
 enum Do {
     Sheet,
     Update,
+    /// These stay as they are, though there are newer ones.
+    Leave(Vec<Step>),
     /// NVIDIA's files back to the game's own.
     Dlss,
     /// OptiScaler with these choices; the version, when it is not the newest one.
@@ -117,6 +126,10 @@ pub struct Page {
     /// The game, and the program or folder that was chosen for it.
     place: Ask<(String, PathBuf)>,
     added: Job<Res<String>>,
+    /// A small choice on its way to the disk.
+    quick: Job<()>,
+    /// The switch of the sheet as it was just left, until then.
+    launch: Option<bool>,
 }
 
 // --------------------------------------------------------------------- words
@@ -389,6 +402,9 @@ impl Page {
     fn arrived(&mut self, ui: &Ui, t: &I18n) {
         let crash = || settle::<()>(Err(())).unwrap_err().text(t);
         self.load.poll();
+        if self.quick.poll().is_some() {
+            self.launch = None;
+        }
         if let Some(o) = self.watch.poll() {
             self.opened = o;
         }
@@ -410,8 +426,8 @@ impl Page {
             match m {
                 Msg::On(Event::Get(name, n, all)) => d.get = Some((name, n, all)),
                 Msg::On(Event::Game(k)) => (d.now, d.get) = (Some(k), None),
-                Msg::On(Event::Did(k, r)) => {
-                    d.games.insert(k.clone(), Some(r.is_ok()));
+                Msg::On(Event::Did(k, r, changed)) => {
+                    d.games.insert(k.clone(), Some(if r.is_ok() { End::Well } else if changed { End::Part } else { End::Same }));
                     if let Err(e) = r {
                         self.fails.insert(k, e);
                     }
@@ -569,7 +585,10 @@ impl Page {
     fn batch(&mut self, ctx: &egui::Context, list: Vec<(String, Vec<Step>)>, force: bool) {
         self.fails.retain(|k, _| !list.iter().any(|l| l.0 == *k));
         self.begin(list.iter().map(|l| l.0.clone()));
-        self.job(ctx, move |get, stop, say| Msg::Batch(upscale::run(&list, force, stop, get, say)));
+        self.job(ctx, move |get, stop, say| {
+            list.iter().for_each(|(k, steps)| upscale::hold(k, steps, false)); // asked for: it is not left as it is any more
+            Msg::Batch(upscale::run(&list, force, stop, get, say))
+        });
     }
     fn one(&mut self, ctx: &egui::Context, key: String, work: impl FnOnce(Get) -> Told + Send + 'static) {
         self.fails.remove(&key);
@@ -586,7 +605,7 @@ impl Page {
         let Some(l) = s.find(&key) else { return };
         if what == Do::Sheet {
             self.open_sheet(key);
-        } else if what.changes() && l.anticheat.is_some() || matches!(what, Do::Delete(_)) || matches!(&what, Do::Out(None) if !l.broken) {
+        } else if what.changes() && l.anticheat.is_some() || matches!(what, Do::Delete(_)) || matches!(&what, Do::Out(c) if c.is_some() || !l.broken) {
             self.ask = Some((key, what));
         } else {
             self.act(ctx, s, key, what);
@@ -599,9 +618,9 @@ impl Page {
         let k = key.clone();
         match what {
             Do::Sheet => {}
+            Do::Leave(steps) => self.quick.start(ctx, move || upscale::hold(&k, &steps, true)),
             Do::Update => {
                 let steps = s.todo(&l);
-                upscale::hold(&key, &steps, false);
                 self.batch(ctx, vec![(key, steps)], force);
             }
             Do::Dlss => self.one(ctx, key, move |_| {
@@ -659,7 +678,8 @@ impl Page {
         let (name, guard, by_hand) = s.find(&key).map(|l| (l.name.clone(), l.anticheat.clone().unwrap_or_default(), l.by_hand)).unwrap_or_default();
         let yes = match &what {
             Do::Delete(copies) => ui::confirm(ui.ctx(), t, "upscale-delete", if copies.len() == 1 { t.tx("Apagar esta cópia?", "Delete this copy?") } else { t.tx("Apagar estas cópias?", "Delete these copies?") }, t.tx("Os arquivos saem do disco e não voltam. O jogo não muda.", "The files leave the disk for good. The game does not change."), t.tx("Apagar", "Delete")),
-            Do::Out(_) => {
+            Do::Out(Some(_)) => plain_question(ui, t, "upscale-copy", &t.tx("Usar esta cópia em {n}?", "Use this copy in {n}?").replace("{n}", &name), t.tx("Os arquivos dela voltam para a pasta do jogo. Se o OptiScaler estiver instalado, ele sai, e o que você ajustou com a tecla Insert se perde.", "Its files go back to the folder of the game. If OptiScaler is installed, it is taken out, and what you set with the Insert key is lost."), t.tx("Usar esta cópia", "Use this copy")),
+            Do::Out(None) => {
                 let text = if by_hand { t.tx(BY_HAND[0], BY_HAND[1]) } else { t.tx("O jogo volta aos arquivos dele. Os ajustes que você fez com a tecla Insert se perdem.", "The game goes back to its own files. What you set with the Insert key is lost.") };
                 plain_question(ui, t, "upscale-out", &t.tx("Tirar o OptiScaler de {n}?", "Take OptiScaler out of {n}?").replace("{n}", &name), text, t.tx("Tirar", "Take out"))
             }
@@ -954,8 +974,9 @@ impl Page {
         if let Some(d) = &self.doing {
             let Some(done) = d.games.get(key) else { return false };
             let (icon, text, color) = match done {
-                Some(true) => ("CheckCircle2", t.tx("Pronto", "Done"), P.ok),
-                Some(false) => ("AlertTriangle", t.tx("Ficou como estava", "Stayed as it was"), P.warn),
+                Some(End::Well) => ("CheckCircle2", t.tx("Pronto", "Done"), P.ok),
+                Some(End::Part) => ("AlertTriangle", t.tx("Atualizado em parte", "Updated in part"), P.warn),
+                Some(End::Same) => ("AlertTriangle", t.tx("Ficou como estava", "Stayed as it was"), P.warn),
                 None if d.now.as_deref() == Some(key) => ("", t.tx("Trocando os arquivos", "Replacing the files"), P.text),
                 None if d.get.is_some() => ("Download", t.tx("Baixando", "Downloading"), P.soft),
                 None => ("Clock", t.tx("Na fila", "Waiting"), P.muted),
@@ -1222,7 +1243,7 @@ impl Page {
                     *out = Some(what);
                 }
                 if state == State::Update && ui::button(ui, t.tx("Deixar como está", "Leave it as it is"), idle).on_disabled_hover_text(wait).clicked() {
-                    upscale::hold(&l.key(), &newer, true);
+                    *out = Some(Do::Leave(newer));
                 }
             });
         });
@@ -1279,10 +1300,12 @@ impl Page {
                     }
                 });
                 if !l.id.is_empty() {
-                    let (mut on, name) = (l.on_launch, t.tx("Conferir ao abrir pela Biblioteca", "Check when opened from the Library"));
+                    let (mut on, name) = (self.launch.unwrap_or(l.on_launch), t.tx("Conferir ao abrir pela Biblioteca", "Check when opened from the Library"));
                     ui.horizontal(|ui| {
-                        if ui::switch(ui, &mut on, name).clicked() {
-                            upscale::on_launch(l, on);
+                        if ui::switch(ui, &mut on, name).clicked() && !self.quick.running() {
+                            self.launch = Some(on);
+                            let l = l.clone();
+                            self.quick.start(ui.ctx(), move || upscale::on_launch(&l, on));
                         }
                         ui.label(name);
                         ui::tip(ui, t.tx("Se uma atualização do jogo tirar o OptiScaler, ele é colocado de novo antes de o jogo abrir.", "If an update of the game takes OptiScaler out, it is put back before the game opens."));
@@ -1532,6 +1555,10 @@ fn summary(t: &I18n, r: &Report, all: bool) -> (Color32, String) {
     let fine = if all { t.tx(" Tudo em dia.", " Everything is up to date.") } else { "" };
     let n = |s: &str| s.replace("{n}", &r.done.to_string()).replace("{all}", &(r.done + r.left.len()).to_string());
     let left = r.left.iter().map(|(name, e)| format!("{name}: {}", e.text(t))).collect::<Vec<_>>().join(" ");
+    if r.part > 0 {
+        let part = if r.part == 1 { t.tx("1 jogo mudou só em parte.", "1 game changed only in part.").into() } else { t.tx("{n} jogos mudaram só em parte.", "{n} games changed only in part.").replace("{n}", &r.part.to_string()) };
+        return (P.warn, if r.done > 0 { format!("{} {part} {left}", n(t.tx("{n} de {all} atualizados.", "{n} of {all} updated."))) } else { format!("{part} {left}") });
+    }
     match (r.stopped, r.done, r.left.is_empty()) {
         (true, 0, _) => (P.soft, t.tx("Parado. Nenhum jogo mudou.", "Stopped. No game changed.").into()),
         (true, 1, _) => (P.soft, t.tx("Parado. 1 jogo foi atualizado; os outros ficaram como estavam.", "Stopped. 1 game was updated; the others stayed as they were.").into()),
@@ -1767,6 +1794,7 @@ mod tests {
             (Report { done: 1, left: vec![("A".into(), f())], ..Default::default() }, false, "1 de 2 atualizados. A: está aberto."),
             (Report { left: vec![("A".into(), f())], ..Default::default() }, false, "A: está aberto."),
             (Report { stopped: true, ..Default::default() }, false, "Parado. Nenhum jogo mudou."),
+            (Report { left: vec![("A".into(), f())], part: 1, stopped: true, ..Default::default() }, false, "1 jogo mudou só em parte. A: está aberto."),
             (Report::default(), true, "Nada a trocar: os arquivos já são os mais novos."),
         ] {
             assert_eq!(summary(&t, &r, all).1, want);

@@ -187,6 +187,8 @@ pub struct Client {
     stop: Arc<AtomicBool>,
     /// Process number of the running helper, 0 without one.
     helper: Arc<AtomicU32>,
+    /// Milliseconds between two of its readings.
+    every: Arc<AtomicU32>,
     state: Arc<Mutex<State>>,
 }
 
@@ -222,6 +224,9 @@ impl Client {
     }
     pub fn helper(&self) -> u32 {
         self.helper.load(Relaxed)
+    }
+    pub(super) fn pace(&self, every: Duration) {
+        self.every.store(every.as_millis() as u32, Relaxed);
     }
     /// The latest sample, if it is not old.
     pub fn sample(&self) -> Option<Arc<Advanced>> {
@@ -275,16 +280,19 @@ impl Client {
 
     /// Reads until it ends or `stop` is set (`None`). `proc::run` closes stdin, and this helper ends when that happens.
     fn read_from(&self, exe: &std::path::Path, good: &mut bool) -> Option<String> {
-        use std::io::{BufRead, Read};
+        use std::io::{BufRead, Read, Write};
         use std::process::Stdio;
         use std::sync::mpsc::{RecvTimeoutError, channel};
-        let mut child = match proc::hidden(exe).arg("1000").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        let every = || self.every.load(Relaxed).max(1000);
+        let mut said = every();
+        // lean: without what only the Electron edition reads, and it lets the disks sleep
+        let mut child = match proc::hidden(exe).args([&said.to_string(), "lean"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => return Some(e.to_string()),
         };
         let _group = proc::Group::new(&child);
         self.helper.store(child.id(), Relaxed);
-        let _open = child.stdin.take();
+        let mut open = child.stdin.take();
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
             std::thread::spawn(move || std::io::BufReader::new(out).lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
@@ -295,7 +303,7 @@ impl Client {
             let _ = std::io::copy(&mut e, &mut std::io::sink()); // a full pipe would block it
             String::from_utf8_lossy(&s).lines().next().unwrap_or("").trim().to_string()
         }));
-        let mut last = Instant::now();
+        let (mut last, mut turn) = (Instant::now(), Instant::now());
         let end = loop {
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(l) => {
@@ -311,6 +319,15 @@ impl Client {
             if self.stop.load(Relaxed) {
                 break None;
             }
+            // a turn takes 200 ms: after a long one the PC was asleep, and so was the helper
+            if turn.elapsed() > Duration::from_secs(5) {
+                last = Instant::now();
+            }
+            turn = Instant::now();
+            if said != every() {
+                said = every();
+                _ = open.as_mut().map(|i| writeln!(i, "{said}"));
+            }
             if last.elapsed() > Duration::from_secs(30) {
                 break Some("DarkHub.HwSensors.exe: timeout");
             }
@@ -324,7 +341,7 @@ impl Client {
 }
 
 /// The helper runs with the rights of the app and loads a dozen libraries: a release only starts the shipped ones.
-fn checked_exe() -> Result<std::path::PathBuf, String> {
+pub fn checked_exe() -> Result<std::path::PathBuf, String> {
     let exe = sys::bundled("electron/services/hwsensors/DarkHub.HwSensors.exe").ok_or("DarkHub.HwSensors.exe")?;
     if cfg!(debug_assertions) {
         return Ok(exe);

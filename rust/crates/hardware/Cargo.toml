@@ -9,10 +9,11 @@ dh_core.workspace = true
 dh_optimizer.workspace = true
 darkhub_disk_rescue = { path = "../../../native_disk" }
 eframe.workspace = true
+nvml-wrapper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 winreg.workspace = true
-windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Security_Authorization", "Win32_System_EventLog", "Win32_System_Diagnostics_Debug"] }
+windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Security_Authorization", "Win32_System_EventLog", "Win32_System_Diagnostics_Debug", "Win32_UI_Shell_PropertiesSystem"] }
 chrono.workspace = true
 base64.workspace = true
 regex.workspace = true

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The installer of DarkHub: the window. It opens where DarkHub opens and ends with the picture that DarkHub begins with.
 //! `/S` installs without a window; `--updated` (from DarkHub, also the Electron edition) begins by itself; `--force-run` opens
-//! DarkHub at the end.
+//! DarkHub at the end. `--uninstall`, as `Remove.exe` in the folder of DarkHub, is the same window the other way round.
 mod engine;
 
 use dh_core::i18n::I18n;
@@ -21,7 +21,13 @@ fn main() {
     #[cfg(not(debug_assertions))]
     let shot: Shot = None;
     let software = std::env::var_os(window::SOFTWARE).is_some();
+    // also opened with two clicks in the folder, with no argument
+    let remover = std::env::current_exe().is_ok_and(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case(engine::REMOVER)));
+    let removing = has("--uninstall") || remover || shot.as_ref().is_some_and(|s| s.0.starts_with("remov"));
     if shot.is_none() {
+        if removing && let Some(code) = engine::step_out() {
+            std::process::exit(code);
+        }
         if !software && !engine::alone() {
             std::process::exit(2);
         }
@@ -29,6 +35,9 @@ fn main() {
             std::process::exit(engine::pass_on(&args));
         }
         if software && !engine::software() {
+            if removing {
+                std::process::exit(engine::remove_plain());
+            }
             std::process::exit(engine::pass_on(&args)); // no way to draw: the setup inside has a window of its own
         }
     }
@@ -44,7 +53,7 @@ fn main() {
     }
     let opts = eframe::NativeOptions { viewport: vp, centered: shot.is_none(), ..Default::default() };
     let (updating, run) = (has("--updated"), has("--force-run"));
-    let r = eframe::run_native("DarkHub Setup", opts, Box::new(move |cc| Ok(Box::new(Setup::new(cc, updating, run, shot)))));
+    let r = eframe::run_native("DarkHub Setup", opts, Box::new(move |cc| Ok(Box::new(Setup::new(cc, updating, run, removing, shot)))));
     if r.is_err() && !software {
         // a program can have only one window loop in its life
         let again = std::env::current_exe().and_then(|e| std::process::Command::new(e).args(&args).env(window::SOFTWARE, "1").status());
@@ -56,6 +65,15 @@ fn main() {
 /// What this program answers: 0 installed, 1 closed before, 2 failed.
 static CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
 
+/// Said once it is gone.
+struct Text(&'static str, &'static str);
+impl Text {
+    fn of<'a>(&self, t: &'a I18n) -> &'a str {
+        t.tx(self.0, self.1)
+    }
+}
+const KEEPS: Text = Text("Suas senhas, configurações e registros para desfazer continuam em %APPDATA%\\DarkHub Native; a quarentena e as cópias da limpeza, em %ProgramData%, nas pastas DarkHub-. Apague essas pastas se não quiser mais nada; se voltar, tudo estará lá.", "Your passwords, settings and undo records stay in %APPDATA%\\DarkHub Native; the quarantine and the cleaning copies, in %ProgramData%, in the DarkHub- folders. Delete these folders if you want nothing kept; if you come back, all will be there.");
+
 type Shot = Option<(String, std::path::PathBuf)>;
 
 enum Step {
@@ -64,11 +82,15 @@ enum Step {
     Wait,
     Install,
     Open,
+    /// It is gone from this PC.
+    Removed,
     Failed(Failure),
 }
 
 struct Setup {
     t: I18n,
+    /// Taking DarkHub out instead of putting it in.
+    removing: bool,
     step: Step,
     window: isize,
     had: Option<String>,
@@ -94,7 +116,7 @@ struct Setup {
 }
 
 impl Setup {
-    fn new(cc: &eframe::CreationContext, updating: bool, run: bool, shot: Shot) -> Self {
+    fn new(cc: &eframe::CreationContext, updating: bool, run: bool, removing: bool, shot: Shot) -> Self {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install(&cc.egui_ctx);
@@ -117,11 +139,11 @@ impl Setup {
         }
         let size = std::env::current_exe().and_then(|e| engine::payload(&e)).map_or(0, |p| p.unpacked);
         let had = engine::installed();
-        let was = if updating { None } else { engine::starts() };
+        let was = if updating || removing { None } else { engine::starts() };
         // on for who sees this for the first time; from then on, what the person chose
         let starts = was.map(|on| on || had.is_none() || !saved.welcomed);
         let mut s = Self {
-            starts, started: was.unwrap_or_default(), no_start: false,
+            removing, starts, started: was.unwrap_or_default(), no_start: false,
             t: I18n::new(lang), step: Step::Ask, window, had, size, open: run || !updating, progress: Default::default(), installing: Default::default(), asking: Default::default(),
             opening: Default::default(), card: 0, since: 0.0, licence: false, shot, asked: false,
         };
@@ -129,7 +151,8 @@ impl Setup {
             None if updating => s.install(&cc.egui_ctx),
             Some("licence") => s.licence = true,
             Some("wait") => s.step = Step::Wait,
-            Some("install") => {
+            Some("removed") => s.step = Step::Removed,
+            Some("install" | "removing") => {
                 s.progress.set(Phase::Copying, 0.62);
                 s.step = Step::Install;
             }
@@ -144,6 +167,9 @@ impl Setup {
         self.step = Step::Install;
         self.progress = Default::default();
         let p = self.progress.clone();
+        if self.removing {
+            return self.installing.start(ctx, move || engine::remove(&p).map(|()| true));
+        }
         let starts = self.starts.filter(|on| *on != self.started);
         self.installing.start(ctx, move || {
             engine::install(&p)?;
@@ -155,6 +181,10 @@ impl Setup {
         if let Some(r) = self.installing.poll() {
             CODE.store(if matches!(r, Ok(Ok(_))) { 0 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
             match r.unwrap_or_else(|()| Err(Failure::Other("--".into()))) {
+                Ok(_) if self.removing => {
+                    self.step = Step::Removed;
+                    engine::forget();
+                }
                 Ok(started) if self.open => {
                     self.step = Step::Open;
                     self.no_start = !started;
@@ -191,19 +221,14 @@ impl Setup {
         }
     }
 
-    /// The version that stayed opens again: it closed itself for the update.
-    fn give_up(&mut self, ctx: &egui::Context) {
-        if self.open && self.had.is_some() && engine::folder().join("DarkHub.exe").exists() {
-            let _ = std::process::Command::new(engine::folder().join("DarkHub.exe")).spawn();
-        }
-        ctx.send_viewport_cmd(ViewportCommand::Close);
-    }
-
     fn scene(&mut self, ui: &mut Ui, r: Rect) {
         let ctx = ui.ctx().clone();
         let id = |s: &str| Id::unique(("setup", s));
         let (install, done) = (matches!(self.step, Step::Install), matches!(self.step, Step::Open));
         let turn = match self.step {
+            // it opens as DarkHub does and goes out
+            Step::Install if self.removing => 1.0 - self.progress.all(),
+            Step::Ask | Step::Wait if self.removing => 1.0,
             Step::Install => self.progress.all(),
             Step::Open => 1.0,
             _ => 0.0,
@@ -213,7 +238,7 @@ impl Setup {
         let (eye, y) = eclipse::stage(ui, r, turn, motion::grow(&ctx, id("open"), 1.1), woke);
         let seen = motion::on(&ctx, id("count"), install, motion::SLOW);
         if seen > 0.0 {
-            let text = format!("{:.0}%", turn * 100.0);
+            let text = format!("{:.0}%", if self.removing { 1.0 - turn } else { turn } * 100.0);
             ui.painter().text(eye.center(), egui::Align2::CENTER_CENTER, &text, theme::display(eye.height() * 0.24), P.strong.gamma_multiply(seen));
             ui.interact(eye, id("eye"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &text));
         }
@@ -222,6 +247,7 @@ impl Setup {
             Step::Wait => "wait",
             Step::Install => "install",
             Step::Open => "open",
+            Step::Removed => "removed",
             Step::Failed(_) => "failed",
         };
         // what changes with the step arrives; the eclipse stays
@@ -229,17 +255,25 @@ impl Setup {
         motion::arriving(ui, e, 12.0, |ui| match self.step {
             Step::Ask => self.ask(ui, r, y),
             Step::Wait => {
-                let y = eclipse::words(ui, r, y, self.t.tx("O DarkHub está trabalhando", "DarkHub is working"), self.t.tx("Ele está no meio de uma cópia, um download ou uma instalação. Quando terminar, a instalação começa sozinha. Nada foi alterado.", "It is in the middle of a copy, a download or an installation. When that ends, the installation begins by itself. Nothing was changed."));
+                let line = if self.removing { self.t.tx("Ele está no meio de uma cópia, um download ou uma instalação. Quando terminar, a remoção começa sozinha. Nada foi alterado.", "It is in the middle of a copy, a download or an installation. When that ends, the removal begins by itself. Nothing was changed.") } else { self.t.tx("Ele está no meio de uma cópia, um download ou uma instalação. Quando terminar, a instalação começa sozinha. Nada foi alterado.", "It is in the middle of a copy, a download or an installation. When that ends, the installation begins by itself. Nothing was changed.") };
+                let y = eclipse::words(ui, r, y, self.t.tx("O DarkHub está trabalhando", "DarkHub is working"), line);
                 self.row(ui, r, y + 26.0, |s, ui| {
                     ui::spinner(ui);
                     if ui::button(ui, s.t.t("common.cancel"), true).clicked() {
-                        s.give_up(ui.ctx());
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                     }
                 });
             }
             Step::Install => self.working(ui, r, y),
             Step::Open => {
                 eclipse::words(ui, r, y, self.t.tx("Pronto", "Ready"), if self.no_start { self.t.tx("O início com o Windows não ligou. Ligue em Opções, dentro do DarkHub.", "Start with Windows could not be set. Turn it on in Settings, inside DarkHub.") } else { self.t.tx("Abrindo o DarkHub", "Opening DarkHub") });
+            }
+            Step::Removed => {
+                let y = eclipse::words(ui, r, y, self.t.tx("DarkHub removido", "DarkHub removed"), KEEPS.of(&self.t));
+                self.row(ui, r, y + 26.0, |s, ui| if ui::button(ui, s.t.t("common.close"), true).clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                });
+                self.links(ui, r, y + 90.0, r.bottom() - 90.0);
             }
             Step::Failed(_) => self.failed(ui, r, y),
         });
@@ -251,7 +285,25 @@ impl Setup {
         ui::middle(&mut row, |ui| add(self, ui));
     }
 
+    fn ask_remove(&mut self, ui: &mut Ui, r: Rect, y: f32) {
+        let t = self.t.clone();
+        let y = eclipse::words(ui, r, y, t.tx("Remover o DarkHub?", "Remove DarkHub?"), t.tx("O programa sai deste PC, com o início com o Windows. O que o Otimizador mudou continua como está, e a quarentena fica guardada: para desfazer ou recuperar, faça isso antes, dentro do DarkHub.", "The program leaves this PC, and so does its start with Windows. What the Optimizer changed stays as it is, and the quarantine is kept: to undo or restore, do so first, inside DarkHub."));
+        self.row(ui, r, y + 30.0, |s, ui| {
+            if ui::button(ui, t.tx("Ficar com ele", "Keep it"), true).clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+            if ui::danger(ui, t.tx("Remover", "Remove"), true).clicked() {
+                s.install(ui.ctx());
+            }
+        });
+        let facts = format!("{} {}  ·  {}", t.tx("Versão", "Version"), self.had.as_deref().unwrap_or(env!("CARGO_PKG_VERSION")), engine::folder().display());
+        ui.painter().text(pos2(r.center().x, r.bottom() - 58.0), egui::Align2::CENTER_CENTER, facts, theme::mono(11.0), P.muted);
+    }
+
     fn ask(&mut self, ui: &mut Ui, r: Rect, y: f32) {
+        if self.removing {
+            return self.ask_remove(ui, r, y);
+        }
         let t = self.t.clone();
         let now = env!("CARGO_PKG_VERSION");
         let (line, action) = match &self.had {
@@ -299,6 +351,11 @@ impl Setup {
 
     fn working(&mut self, ui: &mut Ui, r: Rect, y: f32) {
         let t = self.t.clone();
+        if self.removing {
+            let line = if self.progress.phase() == Phase::Checking { t.tx("Fechando o DarkHub e devolvendo os ajustes temporários", "Closing DarkHub and giving back the temporary settings") } else { t.tx("Apagando os arquivos do programa", "Deleting the files of the program") };
+            eclipse::words(ui, r, y, t.tx("Removendo", "Removing"), line);
+            return ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        }
         let line = match self.progress.phase() {
             Phase::Checking => t.tx("Conferindo o instalador", "Checking the installer"),
             Phase::Copying => t.tx("Copiando os arquivos", "Copying the files"),
@@ -363,20 +420,21 @@ impl Setup {
         let t = self.t.clone();
         let Step::Failed(why) = &self.step else { return };
         let (line, again) = match why {
+            Failure::Files | Failure::Working if self.removing => (t.tx("Alguns arquivos do DarkHub estão em uso. Feche os navegadores e os jogos abertos e tente de novo.", "Some files of DarkHub are in use. Close the browsers and games that are open and try again.").to_string(), true),
             Failure::Damaged => (t.tx("O instalador está incompleto ou foi alterado. Baixe de novo na página do DarkHub no GitHub. Nada foi alterado neste PC.", "The installer is incomplete or was changed. Download it again from the page of DarkHub on GitHub. Nothing was changed on this PC.").to_string(), false),
             Failure::Space(n) => (t.tx("Faltam {n} no disco do Windows. Libere espaço e tente de novo. Nada foi alterado.", "{n} are missing on the drive of Windows. Free some space and try again. Nothing was changed.").replace("{n}", &t.bytes(*n as f64)), true),
             Failure::Files | Failure::Working if self.had.is_none() => (t.tx("O Windows não deixou gravar os arquivos. O antivírus pode estar segurando algum. Espere um pouco e tente de novo.", "Windows did not let the files be written. The antivirus may be holding one. Wait a little and try again.").into(), true),
             Failure::Files | Failure::Working => (t.tx("Os arquivos do DarkHub estão em uso. Feche o DarkHub e os navegadores e tente de novo. A versão que estava aqui continua funcionando.", "The files of DarkHub are in use. Close DarkHub and the browsers and try again. The version that was here still works.").into(), true),
             Failure::Other(e) => (e.clone(), CODE.load(std::sync::atomic::Ordering::Relaxed) != 0),
         };
-        let title = if CODE.load(std::sync::atomic::Ordering::Relaxed) == 0 { t.tx("Instalado", "Installed") } else { t.tx("Não deu para instalar", "Could not install") };
+        let title = if CODE.load(std::sync::atomic::Ordering::Relaxed) == 0 { t.tx("Instalado", "Installed") } else if self.removing { t.tx("Não deu para remover", "Could not remove") } else { t.tx("Não deu para instalar", "Could not install") };
         let y = eclipse::words(ui, r, y, title, &line);
         self.row(ui, r, y + 30.0, |s, ui| {
             if again && ui::go(ui, "RotateCcw", t.tx("Tentar de novo", "Try again"), true).clicked() {
                 s.install(ui.ctx());
             }
             if ui::button(ui, t.t("common.close"), true).clicked() {
-                s.give_up(ui.ctx());
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
         });
     }
@@ -385,6 +443,14 @@ impl Setup {
 impl eframe::App for Setup {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         P.bg.to_normalized_gamma_f32()
+    }
+
+    /// The version that stayed opens again, whatever closed this window: it closed itself for the update.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        let gave_up = matches!(self.step, Step::Wait | Step::Failed(_)) && self.shot.is_none();
+        if gave_up && !self.removing && self.open && self.had.is_some() && engine::folder().join("DarkHub.exe").exists() {
+            let _ = std::process::Command::new(engine::folder().join("DarkHub.exe")).spawn();
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {

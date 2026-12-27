@@ -2,13 +2,14 @@ use super::{Tool, p, tx};
 
 pub static TOOLS: &[Tool] = &[
     Tool {
-        id: "dashboard",
+        id: "home",
         what: tx("Mostra em uma tela como o PC está agora: uso, temperaturas, espaço, internet, segurança e lixo acumulado. As tarefas de manutenção mais comuns ficam a um clique.", "Shows on one screen how the PC is now: usage, temperatures, space, internet, security and piled up junk. The most common maintenance tasks are one click away."),
         when: tx("O PC está lento e você quer saber em segundos se o problema é processador, memória, disco ou driver.", "The PC is slow and you want to know in seconds whether the problem is the processor, memory, drive or a driver."),
         safe: tx("Os cartões só leem; nada muda sem o seu clique. O que a limpeza apaga não passa pela Lixeira e não volta. As correções de segurança têm Desfazer na mesma janela, menos religar a verificação em tempo real.", "The cards only read; nothing changes without your click. What the cleaning deletes does not go to the Recycle Bin and does not come back. The security fixes have Undo in the same window, except turning real-time checks back on."),
         parts: &[
-            p(tx("Estado do PC", "State of the PC"), tx("No alto da página, diz se há avisos ou se algo está no limite; clique para ver a lista e ir até cada um.", "At the top of the page, says whether there are warnings or something is at its limit; click to see the list and go to each one."), ""),
-            p(tx("Peças ao vivo", "Live parts"), tx("Processador, placa de vídeo, memória, discos e rede com gráfico; passe o mouse para ver detalhes e clique para abrir mais.", "Processor, graphics card, memory, drives and network with a chart; hover to see details and click to open more."), ""),
+            p(tx("Estado do PC", "State of the PC"), tx("No alto da página, diz se algo pede atenção ou está no limite; clique em um aviso para ir aonde ele se resolve.", "At the top of the page, says whether something needs attention or is at its limit; click a warning to go where it is solved."), ""),
+            p(tx("Suas ferramentas", "Your tools"), tx("As que você mais usa ficam a um clique; fixe as preferidas pelo alfinete que aparece no menu ao passar o mouse.", "The ones you use the most are one click away; pin your favourites with the pin that shows in the menu under the mouse."), ""),
+            p(tx("Peças ao vivo", "Live parts"), tx("Processador, placa de vídeo, discos e rede com gráfico, e a memória no olho; passe o mouse para ver detalhes e clique para abrir mais.", "Processor, graphics card, drives and network with a chart, and the memory in the eye; hover to see details and click to open more."), ""),
             p(tx("Lixo para limpar", "Junk to clean"), tx("Conta os temporários com mais de 24 horas; Limpar mostra o que sai, pergunta antes e pode incluir Lixeira e restos do Windows Update.", "Counts temporary files over 24 hours old; Clean shows what goes, asks first and can include the Recycle Bin and Windows Update leftovers."), ""),
             p(tx("Limpeza profunda", "Deep cleaning"), tx("Abre a ferramenta Limpeza, que procura lixo em mais lugares.", "Opens the Cleaner tool, which looks for junk in more places."), ""),
             p(tx("Segurança", "Security"), tx("Dá uma nota a firewall, antivírus, controle de conta e rastreadores; em cada item você resolve, desfaz ou deixa fora da nota.", "Scores firewall, antivirus, account control and trackers; on each item you can fix, undo or leave it out of the score."), "security"),

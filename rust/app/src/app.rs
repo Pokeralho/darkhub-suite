@@ -92,6 +92,8 @@ fn pages() -> Pages {
     all.extend(dh_system::pages());
     #[cfg(feature = "dh_hardware")]
     all.extend(dh_hardware::pages());
+    #[cfg(feature = "dh_tuning")]
+    all.extend(dh_tuning::pages());
     #[cfg(feature = "dh_network")]
     all.extend(dh_network::pages());
     #[cfg(feature = "dh_games")]
@@ -129,9 +131,6 @@ fn draw_page(pages: &mut Pages, id: &'static str, ui: &mut Ui, cx: &mut Cx, tool
             *cx.go = Some("utilities");
             ui.ctx().request_repaint();
         }
-    }
-    if id == "dashboard" {
-        nav::set_asks(home::notes(&cx.sensors.snapshot(), cx.t, pages));
     }
     if id == "home" {
         home::show(ui, cx, pages, tools);
@@ -177,8 +176,8 @@ pub struct App {
     keep_import: ui::Job<Result<usize, String>>,
     ask_import: ui::Ask<Result<Vec<u8>, String>>,
     ask_model: ui::Ask<Result<(), String>>,
-    /// Preferences saved for another PC or brought from one: what to say.
-    ask_carry: ui::Ask<(bool, String)>,
+    /// Preferences saved for another PC or brought from one: whether they wait for the next start, whether it went well, and what to say.
+    ask_carry: ui::Ask<(bool, bool, String)>,
     /// Ctrl+K opened the icon-only menu for a search.
     peek: bool,
     /// DarkHub stopped by itself last time.
@@ -189,6 +188,8 @@ pub struct App {
     unseen: bool,
     /// The X hid the window and nobody opened it again.
     away: bool,
+    /// What the pages keep working in the background, and when they were asked: each writes a line of text to answer.
+    on: Option<(std::time::Instant, Vec<(&'static str, bool)>)>,
     /// Result of the last action of the settings page.
     notice: Option<(bool, String)>,
     update: ui::Job<Result<Option<update::New>, String>>,
@@ -201,6 +202,9 @@ pub struct App {
     intro: Option<bool>,
     /// Closing was asked with work in progress: the question is on screen.
     leaving: bool,
+    /// Preferences brought from a file wait for the next start, and the person asked for it now.
+    brought: bool,
+    reopen: bool,
     leave: bool,
     /// The user asked to check: also say when there is nothing new or it failed.
     asked: bool,
@@ -289,7 +293,14 @@ impl App {
             #[cfg(debug_assertions)]
             film,
             intro,
-            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
+            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
+    }
+
+    /// The switch of every page that has one, not older than a moment.
+    fn switches(&mut self) -> Vec<(&'static str, bool)> {
+        let fresh = self.on.take().filter(|o| o.0.elapsed() < std::time::Duration::from_millis(250));
+        let read = || (std::time::Instant::now(), self.pages.iter().filter_map(|(id, p)| Some((*id, p.background(&self.t)?.on))).collect());
+        self.on.insert(fresh.unwrap_or_else(read)).1.clone()
     }
 
     fn ask_to_leave(&mut self, ctx: &egui::Context) {
@@ -298,12 +309,13 @@ impl App {
         }
         let work: Vec<_> = dh_core::proc::busy().iter().map(|b| format!("• {}", self.t.tx(b.0, b.1))).collect();
         if work.is_empty() {
-            self.leaving = false; // it ended meanwhile; the user is still here and closes when they want
+            (self.leaving, self.reopen) = (false, false); // it ended meanwhile; the user is still here and closes when they want
             return;
         }
         let text = format!("{}\n{}", self.t.tx("Fechar agora interrompe:", "Closing now interrupts:"), work.join("\n"));
         if let Some(yes) = ui::confirm(ctx, &self.t, "leave", self.t.tx("Fechar com trabalho em andamento?", "Close with work in progress?"), &text, self.t.tx("Fechar mesmo assim", "Close anyway")) {
             self.leaving = false;
+            self.reopen &= yes;
             if yes {
                 self.leave = true;
                 ui::quit(ctx);
@@ -333,7 +345,7 @@ impl App {
         } else if id.starts_with("ext__") {
             self.section = &nav::SECTIONS[0];
         }
-        if nav::find(id).is_some() && !matches!(id, "home" | "dashboard" | "guide") {
+        if nav::find(id).is_some() && !matches!(id, "home" | "guide") {
             self.settings.opened.insert(0, id.into());
             self.settings.opened.truncate(60);
             self.save_settings();
@@ -603,7 +615,7 @@ impl App {
         let state = self.pages.get(i.id).and_then(|p| p.badge(&self.t)).filter(|s| s.1 != P.muted);
         let pinned = self.settings.pins.iter().any(|p| p == i.id);
         let words = if pinned { self.t.tx("Desafixar", "Unpin") } else { self.t.tx("Fixar no início", "Pin to home") };
-        let row = Row { name: nav::name(&self.t, i.id), icon: i.icon, tint, on, enter, about: nav::about(&self.t, i.id), state: state.as_ref().map(|s| (s.0.as_str(), s.1)), pin: (!matches!(i.id, "home" | "dashboard")).then_some((pinned, words)) };
+        let row = Row { name: nav::name(&self.t, i.id), icon: i.icon, tint, on, enter, about: nav::about(&self.t, i.id), state: state.as_ref().map(|s| (s.0.as_str(), s.1)), pin: (i.id != "home").then_some((pinned, words)) };
         let (r, toggled) = menu_item(ui, &row);
         if toggled {
             *pin = Some(i.id);
@@ -845,6 +857,9 @@ impl eframe::App for App {
     /// Pages give back what they changed for a while (latency settings, PresentMon), all at once, with the window already gone.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         shell::closing(); // first: who opens DarkHub from now on waits for this copy instead of calling it
+        if self.reopen && let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg(shell::AGAIN).spawn();
+        }
         let from = std::time::Instant::now();
         self.tray = None;
         self.keep_place();
@@ -904,11 +919,18 @@ impl eframe::App for App {
                 && let Some(b) = p.background(&self.t)
             {
                 p.set_background(!b.on, ctx);
+                self.on = None;
             }
         }
+        // minimised, near the clock or behind a game
+        let unseen = self.shot.is_none() && ctx.input(|i| i.viewport().visible()) == Some(false);
+        self.sensors.unseen(unseen);
+        #[cfg(feature = "dh_network")]
+        dh_network::web::covered(unseen);
+        let on = self.switches();
         if let Some(tray) = &self.tray {
             // also when it was not possible: the mark in the menu follows what really is
-            tray.follow(|id| Some(self.pages.get(id).and_then(|p| p.background(&self.t)).is_some_and(|b| b.on)));
+            tray.follow(|id| Some(on.iter().any(|s| *s == (id, true))));
         }
         if !ctx.input(|i| i.viewport().close_requested()) {
             if ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
@@ -939,7 +961,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         let began = std::time::Instant::now();
         let ctx = ui.ctx().clone();
@@ -958,12 +980,14 @@ impl eframe::App for App {
         if let Some(id) = nav::called() {
             self.open(id);
         }
-        for (id, on) in nav::switches(self.pages.iter().filter_map(|(id, p)| Some((*id, p.background(&self.t)?.on))).collect()) {
+        for (id, on) in nav::switches(self.switches()) {
             if let Some(p) = self.pages.get_mut(id) {
                 p.set_background(on, &ctx);
+                self.on = None;
             }
         }
         *shell::PAGE.lock().unwrap_or_else(|e| e.into_inner()) = self.page;
+        shell::DRAWN.store((frame.info().cpu_usage.unwrap_or(0.0) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
         if let Some(id) = shell::LINK.swap(false, std::sync::atomic::Ordering::Relaxed).then(shell::take_link).flatten() {
             self.open("presets");
             if let Some(p) = self.pages.get_mut("presets") {
@@ -1091,8 +1115,8 @@ impl eframe::App for App {
         resize_border(ui);
         #[cfg(debug_assertions)]
         if let Some(f) = &mut self.film {
-            f.trace(self.page, began, _frame.info().cpu_usage);
-            let over = f.frame(&ctx, self.shot.as_ref().map_or(std::path::Path::new(""), |s| &s.file), _frame.info().cpu_usage);
+            f.trace(self.page, began, frame.info().cpu_usage);
+            let over = f.frame(&ctx, self.shot.as_ref().map_or(std::path::Path::new(""), |s| &s.file), frame.info().cpu_usage);
             if let Some(id) = f.go.take().and_then(|p| known(&p)) {
                 self.open(id);
             }
@@ -1345,7 +1369,7 @@ mod tests {
     #[test]
     fn every_menu_item_has_a_page() {
         let p = pages();
-        let missing: Vec<_> = nav::SECTIONS.iter().flat_map(|s| s.items).filter(|i| i.id != "home" && !p.contains_key(i.id)).map(|i| i.id).collect();
+        let missing: Vec<_> = nav::SECTIONS.iter().flat_map(|s| s.items).filter(|i| !p.contains_key(nav::host(i.id))).map(|i| i.id).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
 

@@ -231,7 +231,7 @@ pub fn count(at: &Places, ids: &BTreeSet<String>, watch: &Watch) -> Vec<(String,
 }
 
 /// Windows is installing an update, has one downloaded or waits for a restart: what it downloaded is in use, even when nothing holds
-/// it open. The same question as the one of the dashboard (`temp::updates`). Asks Windows without going online; without an answer it
+/// it open. The same question as the one of the home page (`temp::updates`). Asks Windows without going online; without an answer it
 /// counts as waiting.
 fn update_waits() -> bool {
     const ASK: &str = r#"$c='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion'

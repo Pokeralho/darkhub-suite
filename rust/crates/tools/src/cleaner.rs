@@ -360,7 +360,7 @@ impl Page {
     fn oldest(&self) -> Option<i64> {
         self.found.values().map(|f| f.at as i64).filter(|a| *a > 0).min()
     }
-    /// They are old, or the dashboard cleaned meanwhile.
+    /// They are old, or the home page cleaned meanwhile.
     fn stale(&self) -> bool {
         self.oldest().is_some_and(|at| now() - at > 600_000 || activity::list().iter().any(|e| e.page == "cleaner" && e.at > at))
     }

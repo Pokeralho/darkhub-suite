@@ -1,4 +1,4 @@
-//! Security score of the dashboard: five checks of the real state of Windows, what puts each one right, and the way back.
+//! Security score of the home page: five checks of the real state of Windows, what puts each one right, and the way back.
 use crate::{Msg, hosts, realtime, security};
 use dh_core::i18n::I18n;
 use dh_core::nav::{self, Note};
@@ -104,13 +104,18 @@ fn firewall(to: Option<[bool; 3]>) -> Com<[bool; 3]> {
 
 const UAC: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 
+/// No other company's antivirus among them.
+fn only_defender(l: &[(String, bool)]) -> bool {
+    l.iter().all(|a| a.0.contains("Defender"))
+}
+
 impl Read {
     /// Some 50 ms.
     fn now() -> Self {
         let runs = realtime::defender();
         let mut antivirus = com(|| products(WSC_SECURITY_PROVIDER_ANTIVIRUS)).ok();
-        // Security Center may be stopped, or not know yet: Defender itself says how it is
-        if runs == Some(true) && antivirus.as_ref().is_none_or(Vec::is_empty) {
+        // Security Center may be stopped, or not know yet (also of a pause that has just ended): Defender itself says how it is
+        if runs == Some(true) && antivirus.as_ref().is_none_or(|l| only_defender(l)) {
             let set = |key: &str| dh_optimizer::win::dword(key, "DisableRealtimeMonitoring") == Some(1);
             let paused = set(r"HKLM\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection") || set(r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection");
             antivirus = Some(vec![("Microsoft Defender".into(), !paused)]);
@@ -335,7 +340,7 @@ impl Known {
         if !self.risk() {
             return nav::unnote("security");
         }
-        nav::note(Note { id: "security", icon: "Shield", text: [format!("Segurança do PC: {n} para resolver"), format!("Security of the PC: {n} to fix")], page: "dashboard", tab: "security".into(), bad: false });
+        nav::note(Note { id: "security", icon: "Shield", text: [format!("Segurança do PC: {n} para resolver"), format!("Security of the PC: {n} to fix")], page: "home", tab: "security".into(), bad: false });
     }
     /// The colour of the whole: amber exactly when it is among the warnings.
     fn tint(&self) -> Color32 {
@@ -406,10 +411,6 @@ impl Score {
         }
     }
 
-    /// Something answered already.
-    pub fn known(&self) -> bool {
-        self.known.is_some()
-    }
     /// The window with every item.
     pub fn open(&mut self) {
         (self.shown, self.msg) = (true, None);
@@ -751,6 +752,13 @@ mod tests {
         let out = proc::output(c, std::time::Duration::from_secs(20)).unwrap().to_uppercase();
         let on = out.lines().filter(|l| l.trim_end().ends_with(" ON") || l.trim_end().ends_with(" LIGADO") || l.trim_end().ends_with(" ATIVADO")).count();
         assert_eq!(firewall(None).unwrap().iter().filter(|x| **x).count(), on, "{out}");
+    }
+
+    #[test]
+    fn who_answers_for_the_antivirus() {
+        let l = |n: &[&str]| n.iter().map(|n| (n.to_string(), false)).collect::<Vec<_>>();
+        assert!(only_defender(&[]) && only_defender(&l(&["Microsoft Defender Antivírus"])) && only_defender(&l(&["Windows Defender"])));
+        assert!(!only_defender(&l(&["Avast Antivirus", "Microsoft Defender Antivirus"])));
     }
 
     /// Firewall, UAC and trackers, there and back. Defender has its own test, which needs restarts.

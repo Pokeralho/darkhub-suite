@@ -11,6 +11,8 @@ use dh_core::work::{Out, Stream};
 use dh_core::{Cx, motion};
 use eframe::egui::{self, Color32, FontId, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 /// Server ready to choose: name, host, by TCP 443 (does not answer ping), icon and name of its group.
@@ -247,10 +249,38 @@ enum Beat {
     Wrong(Say),
 }
 
-/// Asks the router and the server once a second, until nobody listens.
-fn watch(out: &Out<Beat>, host: &str, tcp: bool) {
+/// The page was on screen a moment ago. One that is minimised or behind a game is not drawn, and nobody tells it so.
+fn looked(seen: &AtomicU64, birth: Instant) -> bool {
+    (birth.elapsed().as_millis() as u64).saturating_sub(seen.load(Relaxed)) < 2500
+}
+/// The same for both loops of `watch`, which ask at different moments: when one rests the other does too, or a window that was
+/// away for three seconds would come back to half of the answers.
+fn both(looked: impl Fn() -> bool + Sync) -> impl Fn() -> bool + Sync {
+    let gone = AtomicBool::new(false);
+    move || {
+        if !gone.load(Relaxed) && !looked() {
+            gone.store(true, Relaxed);
+        }
+        !gone.load(Relaxed)
+    }
+}
+/// Where the measuring rested, the line stops and begins again: a second or two apart is an answer that was late.
+fn rests(l: &[(f64, Option<f32>)]) -> Vec<(f64, Option<f32>)> {
+    let mut all = Vec::with_capacity(l.len());
+    for (n, x) in l.iter().enumerate() {
+        if n > 0 && x.0 - l[n - 1].0 > 4.0 {
+            all.push((l[n - 1].0 + 0.001, None));
+        }
+        all.push(*x);
+    }
+    all
+}
+
+/// Asks the router and the server once a second, until nobody listens or looks.
+fn watch(out: &Out<Beat>, host: &str, tcp: bool, looked: &(dyn Fn() -> bool + Sync)) {
+    let looked = both(looked);
     let every = |once: &mut dyn FnMut(Instant) -> bool| {
-        while !out.stopped() {
+        while !out.stopped() && looked() {
             let at = Instant::now();
             if !once(at) {
                 return;
@@ -300,6 +330,8 @@ struct Live {
     tcp: bool,
     work: Stream<Beat>,
     birth: Instant,
+    /// Last time it was drawn, in ms of that clock.
+    seen: Arc<AtomicU64>,
     /// When it was paused, on that clock.
     paused: Option<f64>,
     here: Option<Option<Box<Adapter>>>,
@@ -317,7 +349,7 @@ struct Live {
 }
 impl Default for Live {
     fn default() -> Self {
-        Self { host: SERVERS[0].1.into(), tcp: false, work: Stream::default(), birth: Instant::now(), paused: None, here: None, router: vec![], server: vec![], rest: false, wrong: None, long: false, times: [None; SERVERS.len()], round: Stream::default(), own: None }
+        Self { host: SERVERS[0].1.into(), tcp: false, work: Stream::default(), birth: Instant::now(), seen: Arc::default(), paused: None, here: None, router: vec![], server: vec![], rest: false, wrong: None, long: false, times: [None; SERVERS.len()], round: Stream::default(), own: None }
     }
 }
 fn push(l: &mut Vec<Reading>, r: Reading) {
@@ -413,14 +445,18 @@ impl Live {
             self.times[n] = Some(v);
         }
     }
-    /// It measures by itself while somebody looks.
+    /// It measures by itself while somebody looks, and begins again when the window is back.
     fn go_on(&mut self, ctx: &egui::Context) {
+        self.seen.store(self.birth.elapsed().as_millis() as u64, Relaxed);
         if self.here.is_none() && !self.round.running() && self.times == [None; SERVERS.len()] {
             self.measure(ctx);
         }
         if self.paused.is_none() && self.wrong.is_none() && !self.work.running() {
-            let (host, tcp) = (self.host.clone(), self.tcp);
-            self.work.start(ctx, move |out| watch(out, &host, tcp));
+            let (host, tcp, seen, birth) = (self.host.clone(), self.tcp, self.seen.clone(), self.birth);
+            self.work.start(ctx, move |out| watch(out, &host, tcp, &|| looked(&seen, birth)));
+        }
+        if self.work.running() {
+            ctx.request_repaint_after(Duration::from_secs(1)); // a slow answer draws nothing, and that is not somebody who left
         }
     }
 
@@ -531,7 +567,7 @@ impl Live {
             let lost = marks(&server, mark);
             let say = |v: f32| if v == 0.0 || v == mark { t.tx("sem resposta", "no answer").into() } else { ms(t, f64::from(v)) };
             let look = Look { now: self.paused.unwrap_or_else(|| self.now()), seconds: n as f64, least: Some(20.0), limit: None, axis: true, say: &say };
-            chart::paint(ui, at, &resp, t, &look, &[Line { samples: server, tint: part::net() }, Line { samples: router, tint: P.sky }, Line { samples: lost, tint: P.bad }]);
+            chart::paint(ui, at, &resp, t, &look, &[Line { samples: rests(&server), tint: part::net() }, Line { samples: rests(&router), tint: P.sky }, Line { samples: lost, tint: P.bad }]);
         });
         split(ui, line, numbers);
         self.long = long;
@@ -1283,6 +1319,11 @@ impl Tools {
             l => l.iter().map(|a| format!("{}: {}", a.name, f(a))).collect::<Vec<_>>().join("  ·  "),
         };
         let prop = |k: &str| each(&|a| a.props.get(k).map_or(t.t("netx.na").into(), |p| match if p.display.is_empty() { p.value.as_str() } else { p.display.as_str() } {
+            // Windows gives the words of the driver, in its own language
+            _ if k == "*FlowControl" && p.value == "0" => t.t("netx.off").into(),
+            _ if k == "*FlowControl" && p.value == "1" => t.tx("Só ao enviar", "Sending only").into(),
+            _ if k == "*FlowControl" && p.value == "2" => t.tx("Só ao receber", "Receiving only").into(),
+            _ if k == "*FlowControl" && p.value == "3" => t.tx("Nos dois sentidos", "Both ways").into(),
             "Enabled" => t.t("netx.on").into(),
             "Disabled" => t.t("netx.off").into(),
             other => other.to_string(),
@@ -1716,5 +1757,41 @@ impl dh_core::Page for Tools {
             "tweaks" => Tab::Tweaks,
             _ => Tab::Live,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_nobody_looked_is_a_gap_and_not_a_loss() {
+        let l = [(1.0, Some(9.0)), (2.0, None), (3.0, Some(8.0)), (9.0, Some(7.0)), (10.0, Some(7.0))];
+        assert_eq!(rests(&l), [l[0], l[1], l[2], (3.001, None), l[3], l[4]]);
+        assert_eq!(marks(&l, 5.0).iter().filter(|m| m.1 == Some(5.0)).count(), 1);
+    }
+
+    #[test]
+    fn both_loops_rest_together() {
+        let n = AtomicU64::new(0);
+        let looked = both(|| n.fetch_add(1, Relaxed) != 1);
+        assert_eq!([looked(), looked(), looked()], [true, false, false], "the window was back before the other one asked");
+    }
+
+    /// Minimised or behind a game the page is not drawn: the questions end by themselves, before the next one.
+    #[test]
+    fn it_stops_asking_when_nobody_looks() {
+        let (birth, seen) = (Instant::now() - Duration::from_secs(60), AtomicU64::new(58_500));
+        assert!(looked(&seen, birth));
+        seen.store(57_000, Relaxed);
+        assert!(!looked(&seen, birth));
+        let mut s = Stream::default();
+        s.start(&egui::Context::default(), move |out| watch(out, "127.0.0.1", false, &|| looked(&seen, birth)));
+        let t = Instant::now();
+        while s.running() && t.elapsed() < Duration::from_secs(5) {
+            assert!(s.poll().is_empty(), "nothing was asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!s.running());
     }
 }

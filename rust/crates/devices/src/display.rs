@@ -192,35 +192,34 @@ fn loud(ui: &mut Ui, t: &I18n, m: &Monitor, many: bool, busy: bool) -> bool {
         let mut c = ui.new_child(UiBuilder::new().max_rect(r.shrink2(vec2(20.0, 12.0))).layout(Layout::left_to_right(Align::Center)));
         let ui = &mut c;
         let label = t.tx("Taxa em uso", "Rate in use");
-        ui::ring(ui, 78.0, Some(now as f32 / best as f32), P.warn, label, &now.to_string());
-        ui.add_space(12.0);
-        let fix = ui::at_right(ui, |ui| {
-            if busy {
+        let left = ui::ring(ui, 78.0, Some(now as f32 / best as f32), P.warn, label, &now.to_string()).rect.right() + 20.0;
+        let (fix, right) = ui::at_right(ui, |ui| {
+            let fix = if busy {
                 ui::spinner(ui);
-                return false;
-            }
-            ui::play(ui, &if narrow { format!("{best} Hz") } else { format!("{} {best} Hz", t.tx("Usar", "Use")) }, true).clicked()
+                false
+            } else {
+                ui::play(ui, &if narrow { format!("{best} Hz") } else { format!("{} {best} Hz", t.tx("Usar", "Use")) }, true).clicked()
+            };
+            (fix, ui.min_rect().left() - 12.0)
         });
         let who = if many { title(t, m) } else { t.tx("Seu monitor", "Your monitor").into() };
         let head = t.tx("{m} faz {b} Hz e está em {n}", "{m} does {b} Hz and is at {n}").replace("{m}", &who).replace("{b}", &best.to_string()).replace("{n}", &now.to_string());
         let line = t.tx("{x} vezes mais quadros na tela, sem custo.", "{x} times more frames on the screen, for free.").replace("{x}", &t.num(f64::from(best) / f64::from(now.max(1)), 1));
-        headline(ui, &head, &line);
+        headline(ui, Rect::from_x_y_ranges(left..=right.max(left + 40.0), r.y_range()), &head, &line);
         fix
     })
 }
-fn headline(ui: &mut Ui, head: &str, line: &str) {
-    ui.vertical(|ui| {
-        let wide = ui.available_width();
-        let a = [20.0, 17.0, 15.0].into_iter().map(|s| ui::text_in(ui, head, theme::display(s), P.strong, wide, 2)).find(|g| g.rows.len() == 1).unwrap_or_else(|| ui::text_in(ui, head, theme::display(15.0), P.strong, wide, 2));
-        let b = ui::text_in(ui, line, FontId::proportional(13.0), P.soft, wide, 2);
-        let tall = a.size().y + 4.0 + b.size().y;
-        ui.add_space(((ui.available_height() - tall) / 2.0).max(0.0));
-        let (r, resp) = ui.allocate_exact_size(vec2(wide, tall), Sense::hover());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{head}. {line}")));
-        let y = a.size().y + 4.0;
-        ui.painter().galley(r.min, a, P.strong);
-        ui.painter().galley(r.min + vec2(0.0, y), b, P.soft);
-    });
+/// Between the ring and the button, in the middle of the card.
+fn headline(ui: &mut Ui, room: Rect, head: &str, line: &str) {
+    let fit = |s, rows| ui::text_in(ui, head, theme::display(s), P.strong, room.width(), rows);
+    let a = [20.0, 17.0, 15.0].into_iter().map(|s| fit(s, 1)).find(|g| !g.elided).unwrap_or_else(|| fit(15.0, 2));
+    let b = ui::text_in(ui, line, FontId::proportional(13.0), P.soft, room.width(), 2);
+    let y = a.size().y + 4.0;
+    let r = Rect::from_center_size(room.center(), vec2(room.width(), y + b.size().y));
+    let resp = ui.interact(r, ui.scope_id().with("headline"), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{head}. {line}")));
+    ui.painter().galley(r.min, a, P.strong);
+    ui.painter().galley(r.min + vec2(0.0, y), b, P.soft);
 }
 
 /// A rate to choose. The strokes under the number are the pictures that fit in the same time.
@@ -378,7 +377,7 @@ impl Page {
             ("Activity", t.tx("Taxa variável (VRR)", "Variable rate (VRR)"), vrr, t.tx("Faixa que o monitor declara para acompanhar os quadros do jogo (FreeSync, HDMI VRR). Em DisplayPort muitos não a declaram: -- não quer dizer que não tem.", "Range that the monitor declares to follow the frames of the game (FreeSync, HDMI VRR). On DisplayPort many do not declare it: -- does not mean that it has none.")),
             ("Expand", t.tx("Tamanho", "Size"), size, ""),
             ("Plug", t.tx("Conexão", "Connection"), plug.into(), ""),
-            ("Scale", t.tx("Escala do Windows", "Windows scale"), format!("{:.0}%", m.scale * 100.0), ""),
+            ("Type", t.tx("Escala do Windows", "Windows scale"), format!("{:.0}%", m.scale * 100.0), ""),
         ];
         ui::grid(ui, 240.0, items.len() + 1, |ui, i| {
             let Some(i) = i.checked_sub(1) else {
@@ -592,6 +591,7 @@ impl dh_core::Page for Page {
 mod tests {
     use super::*;
     use crate::screen::tests::monitor;
+    use egui_kittest::kittest::Queryable;
     #[test]
     fn the_desk_is_drawn_as_it_is() {
         let at = |a: [i32; 4]| Monitor { at: a, ..Default::default() };
@@ -607,6 +607,23 @@ mod tests {
         let l = [(2560, 1440, 60), (1920, 1080, 60), (1920, 1200, 60), (1280, 720, 60), (1024, 768, 60), (640, 480, 60)];
         let m = monitor(Mode { w: 1024, h: 768, hz: 60 }, &l);
         assert_eq!(common(&m), [(2560, 1440), (1920, 1080), (1280, 720), (1024, 768)], "and the one in use, whatever it is");
+    }
+    #[test]
+    fn the_warning_does_not_cover_itself() {
+        for wide in [1026.0, 700.0, 420.0] {
+            let m = monitor(Mode { w: 2560, h: 1440, hz: 60 }, &[(2560, 1440, 60), (2560, 1440, 165)]);
+            let mut ready = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(wide, 160.0)).build_ui(move |ui| {
+                if !std::mem::replace(&mut ready, true) {
+                    return theme::install(ui.ctx()); // fonts exist from the next pass on
+                }
+                loud(ui, &I18n::new(dh_core::i18n::Lang::Pt), &m, true, false);
+            });
+            h.run_steps(30);
+            let at = |w: &str| h.get_by_label_contains(w).rect();
+            let (ring, text, go) = (at("Taxa em uso"), at("vezes mais"), h.get_by_role(egui::accesskit::Role::Button).rect());
+            assert!(ring.right() < text.left() && text.right() < go.left(), "{wide}: {ring:?} {text:?} {go:?}");
+        }
     }
     #[test]
     fn what_changes_is_said_and_no_more() {

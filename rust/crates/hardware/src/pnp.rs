@@ -95,6 +95,41 @@ impl Node {
         }
         Some(Node { id: strings(&b).into_iter().next()?, inst })
     }
+    /// The largest piece of memory that Windows gave this device (bytes): how much of a graphics card the processor sees at once.
+    pub fn memory(&self) -> Option<u64> {
+        let mut most = None;
+        unsafe {
+            let mut conf = 0;
+            if CM_Get_First_Log_Conf(Some(&mut conf), self.inst, ALLOC_LOG_CONF) != CR_SUCCESS {
+                return None;
+            }
+            for kind in [ResType_Mem, ResType_MemLarge] {
+                let mut last = conf;
+                loop {
+                    let mut next = 0;
+                    let more = CM_Get_Next_Res_Des(&mut next, last, kind, None, 0) == CR_SUCCESS;
+                    if last != conf {
+                        let _ = CM_Free_Res_Des_Handle(last);
+                    }
+                    if !more {
+                        break;
+                    }
+                    let mut size = 0;
+                    if CM_Get_Res_Des_Data_Size(&mut size, next, 0) == CR_SUCCESS {
+                        let mut b = vec![0u8; size as usize];
+                        // both kinds begin with a count and a type (32 bits each), then the first and the last address
+                        let at = |b: &[u8], n: usize| Some(u64::from_le_bytes(b.get(n..n + 8)?.try_into().ok()?));
+                        if CM_Get_Res_Des_Data(next, b.as_mut_ptr().cast(), size, 0) == CR_SUCCESS && let (Some(from), Some(to)) = (at(&b, 8), at(&b, 16)) {
+                            most = most.max(to.checked_sub(from).map(|n| n + 1));
+                        }
+                    }
+                    last = next;
+                }
+            }
+            let _ = CM_Free_Log_Conf_Handle(conf);
+        }
+        most
+    }
     pub fn enable(&self) -> Result<(), String> {
         let r = unsafe { CM_Enable_DevNode(self.inst, 0) };
         if r == CR_SUCCESS { Ok(()) } else { Err(format!("cfgmgr32 0x{:02X}", r.0)) }

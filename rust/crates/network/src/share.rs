@@ -103,6 +103,8 @@ struct State {
     msg: Option<(Instant, Result<Say, Say>)>,
     keys: Option<Keys>,
     taking: bool,
+    /// How many pictures were taken: an older one that is still being sent leaves the clipboard to the newest.
+    taken: u64,
     /// A hotkey is being recorded: pressing it must not take a picture.
     quiet: Option<Instant>,
 }
@@ -144,13 +146,13 @@ impl Drop for Keys {
 /// A key that writes or moves the cursor, alone or with Shift: as a hotkey it would go off while the user types.
 fn typing(k: &str) -> bool {
     let k = k.strip_prefix("Shift+").unwrap_or(k);
-    k.chars().count() == 1 || k.strip_prefix("Num").is_some_and(|n| n.len() == 1) || ["Space", "Enter", "Backspace", "Tab", "Delete", "Up", "Down", "Left", "Right"].contains(&k)
+    k.chars().count() == 1 || k.strip_prefix("Num").is_some_and(|n| n.len() == 1) || ["Space", "Enter", "Backspace", "Tab", "Delete", "Up", "Down", "Left", "Right", "Abnt/"].contains(&k)
 }
 
 /// "ctrl+shift+f6" as "Ctrl+Shift+F6"; `None` when it cannot be watched. Esc is reserved.
 pub(crate) fn hotkey(s: &str) -> Option<String> {
     const MODS: [(&str, &[&str]); 4] = [("Ctrl", &["CTRL", "CONTROL"]), ("Alt", &["ALT"]), ("Shift", &["SHIFT"]), ("Win", &["WIN", "SUPER", "META"])];
-    const NAMED: [&str; 26] = ["Mouse4", "Mouse5", "MouseMiddle", "Space", "Tab", "Enter", "Backspace", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Up", "Down", "Left", "Right", "CapsLock", "ScrollLock", "Pause", "PrintScreen", "NumAdd", "NumSub", "NumMult", "NumDiv", "NumDec"];
+    const NAMED: [&str; 28] = ["Mouse4", "Mouse5", "MouseMiddle", "Space", "Tab", "Enter", "Backspace", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Up", "Down", "Left", "Right", "CapsLock", "ScrollLock", "Pause", "PrintScreen", "NumAdd", "NumSub", "NumMult", "NumDiv", "NumDec", "Num.", "Abnt/"];
     let (mut mods, mut main) = ([false; 4], None);
     for p in s.split('+').map(str::trim) {
         let up = p.to_ascii_uppercase();
@@ -571,7 +573,6 @@ impl Share {
         let me = self.clone();
         std::thread::spawn(move || {
             let r = me.picture(region, click);
-            lock(&me.s).taking = false;
             (me.wake)();
             if let Err(e) = r {
                 notify("DarkHub", me.say(&e));
@@ -581,7 +582,16 @@ impl Share {
     }
     fn picture(self: &Arc<Self>, region: bool, click: bool) -> Result<(), Say> {
         let c = lock(&self.s).d.config.clone();
-        let Some(i) = shot::take(if region { &c.region_monitor } else { &c.monitor }, region, if click { sys::window() } else { 0 })? else { return Ok(()) };
+        let i = shot::take(if region { &c.region_monitor } else { &c.monitor }, region, if click { sys::window() } else { 0 });
+        // the next one does not wait for the AI nor for the upload of this one
+        let turn = {
+            let mut s = lock(&self.s);
+            s.taking = false;
+            s.taken += u64::from(matches!(i, Ok(Some(_))));
+            s.taken
+        };
+        (self.wake)();
+        let Some(i) = i? else { return Ok(()) };
         let ai = upscaler().is_some() && (c.ai_enhance == "all" || c.ai_enhance == "region" && region);
         if c.sound {
             std::thread::spawn(shot::shutter);
@@ -615,10 +625,10 @@ impl Share {
                     (f, i, false)
                 }
             };
-            return if c.auto_upload { self.post(&f, &i, &c, lost) } else if let Some(e) = &lost { Err(uncopied(e)) } else { notify(self.say(&if better { say!("Print aprimorado", "Screenshot enhanced") } else { say!("Print salvo sem aprimorar", "Screenshot saved, not enhanced") }), &f.file_name().unwrap_or_default().to_string_lossy()); Ok(()) };
+            return if c.auto_upload { self.post(&f, &i, &c, turn, lost) } else if let Some(e) = &lost { Err(uncopied(e)) } else { notify(self.say(&if better { say!("Print aprimorado", "Screenshot enhanced") } else { say!("Print salvo sem aprimorar", "Screenshot saved, not enhanced") }), &f.file_name().unwrap_or_default().to_string_lossy()); Ok(()) };
         }
         if c.auto_upload {
-            return self.post(&f, &i, &c, lost);
+            return self.post(&f, &i, &c, turn, lost);
         }
         if let Some(e) = &lost {
             return Err(uncopied(e));
@@ -627,10 +637,12 @@ impl Share {
         notify(self.say(&say!("Print salvo", "Screenshot saved")), &format!("{w}x{h}  {name}"));
         Ok(())
     }
-    /// Sends a picture that was just taken and puts the link where the user chose. `lost`: why it was not copied before.
-    fn post(self: &Arc<Self>, f: &Path, i: &image::RgbaImage, c: &Config, lost: Option<Say>) -> Result<(), Say> {
+    /// Sends a picture that was just taken and puts the link where the user chose. `turn`: which picture it is. `lost`: why it was
+    /// not copied before.
+    fn post(self: &Arc<Self>, f: &Path, i: &image::RgbaImage, c: &Config, turn: u64, lost: Option<Say>) -> Result<(), Say> {
         let l = self.upload(f)?;
-        let lost = match c.clip.as_str() {
+        let clip = if lock(&self.s).taken == turn { c.clip.as_str() } else { "" };
+        let lost = match clip {
             "link" => shot::clipboard(None, Some(&l.direct())).err(),
             "both" => shot::clipboard(Some(i), Some(&l.direct())).err(),
             _ => lost,
@@ -638,7 +650,7 @@ impl Share {
         if let Some(e) = lost {
             return Err(Say::new(format!("O print foi enviado e o link está na lista do Susuya, mas não foi copiado: {}", e.pt), format!("The screenshot was sent and the link is in the Susuya list, but it was not copied: {}", e.en)));
         }
-        let copied = matches!(c.clip.as_str(), "link" | "both");
+        let copied = matches!(clip, "link" | "both");
         let m = if copied { say!("Print enviado ao Susuya; link copiado.", "Screenshot sent to Susuya; link copied.") } else { say!("Print enviado ao Susuya.", "Screenshot sent to Susuya.") };
         notify("DarkHub", self.say(&m));
         self.tell(Ok(m));
@@ -648,7 +660,7 @@ impl Share {
     fn upload(self: &Arc<Self>, f: &Path) -> Result<Link, Say> {
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Relaxed);
-        let _busy = proc::Busy::new("o envio de arquivos ao Susuya", "the upload of files to Susuya");
+        let _busy = proc::Busy::long("o envio de arquivos ao Susuya", "the upload of files to Susuya");
         let (sent, cancel) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let ttl = {
             let mut s = lock(&self.s);
@@ -1044,7 +1056,7 @@ impl Page {
         ui::section(ui, t.tx("Últimas capturas", "Latest captures"));
         if shots.is_empty() {
             return ui::card(ui, |ui| ui::empty(ui, "Camera", t.t("share.noShots"), t.tx("Use o atalho em qualquer programa ou jogo. A imagem fica no PC até você enviar.", "Use the hotkey in any program or game. The picture stays on the PC until you send it."), |ui| if !c.region_hotkey.is_empty() {
-                ui::keys(ui, &c.region_hotkey);
+                ui::keys(ui, &dh_core::keyname::shown(&c.region_hotkey));
             }));
         }
         let today = chrono::Local::now().date_naive();
@@ -1127,7 +1139,7 @@ impl Page {
                 ui::section(ui, t.tx("Ajustes da captura", "Capture settings"));
             });
             ui.spacing_mut().item_spacing.y = 12.0;
-            ui::setting(ui, "Keyboard", t.tx("Atalhos em qualquer programa", "Hotkeys in any program"), t.tx("Funcionam com o DarkHub na bandeja. O jogo em primeiro plano continua recebendo a tecla.", "They work with DarkHub in the notification area. The game in front still gets the key."), |ui| ui::switch(ui, &mut c.watch, t.tx("Atalhos em qualquer programa", "Hotkeys in any program")));
+            ui::setting(ui, "Keyboard", t.tx("Atalhos em qualquer programa", "Hotkeys in any program"), t.tx("Funcionam com o DarkHub só perto do relógio. O jogo em primeiro plano continua recebendo a tecla.", "They work with DarkHub only near the clock. The game in front still gets the key."), |ui| ui::switch(ui, &mut c.watch, t.tx("Atalhos em qualquer programa", "Hotkeys in any program")));
             let mut clip = vec![("image", t.t("share.clip.image")), ("none", t.t("share.clip.none"))];
             if c.auto_upload {
                 clip.extend([("link", t.t("share.clip.link")), ("both", t.t("share.clip.both"))]);
@@ -1216,6 +1228,10 @@ impl dh_core::Page for Page {
         self.bind = true;
         self.open(ctx);
     }
+    /// `file:<path>`: another page has something to send. It is only chosen here.
+    fn open_tab(&mut self, tab: &str) {
+        self.fresh.extend(tab.strip_prefix("file:").map(PathBuf::from));
+    }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         match self.load.poll() {
@@ -1302,7 +1318,7 @@ impl dh_core::Page for Page {
         let mut s = lock(&self.e.as_ref()?.s);
         let on = s.d.config.watch && s.alive();
         let c = &s.d.config;
-        let keys = [&c.region_hotkey, &c.hotkey].into_iter().filter(|k| !k.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        let keys = [&c.region_hotkey, &c.hotkey].into_iter().filter(|k| !k.is_empty()).map(|k| dh_core::keyname::shown(k)).collect::<Vec<_>>().join(", ");
         let line = if keys.is_empty() { t.tx("Nenhum atalho escolhido em Susuya.", "No hotkey chosen in Susuya.").into() } else { format!("{}: {keys}", t.tx("Captura a tela por atalho em qualquer programa", "Captures the screen by hotkey in any program")) };
         Some(Background { on, line })
     }
@@ -1328,7 +1344,7 @@ mod tests {
 
     #[test]
     fn hotkeys_and_plans() {
-        for (a, b) in [("ctrl+shift+f12", Some("Ctrl+Shift+F12")), ("shift + CONTROL + x", Some("Ctrl+Shift+X")), ("printscreen", Some("PrintScreen")), ("Num5", Some("Num5")), ("mouse4", Some("Mouse4")), ("Alt+;", Some("Alt+;")), ("F25", None), ("Ctrl", None), ("A+B", None), ("Esc", None), ("Ctrl+F1\nSET x", None), ("", None)] {
+        for (a, b) in [("ctrl+shift+f12", Some("Ctrl+Shift+F12")), ("shift + CONTROL + x", Some("Ctrl+Shift+X")), ("printscreen", Some("PrintScreen")), ("Num5", Some("Num5")), ("mouse4", Some("Mouse4")), ("Alt+;", Some("Alt+;")), ("ctrl+abnt/", Some("Ctrl+Abnt/")), ("num.", Some("Num.")), ("F25", None), ("Ctrl", None), ("A+B", None), ("Esc", None), ("Ctrl+F1\nSET x", None), ("", None)] {
             assert_eq!(hotkey(a).as_deref(), b, "{a}");
         }
         assert_eq!(plan(2560, 1440, false, false, false), ("realesr-animevideov3-x2", 2, 2));

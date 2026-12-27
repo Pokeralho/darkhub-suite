@@ -317,7 +317,7 @@ impl Page {
         }
         let line = self.line.clone();
         self.down.start(ctx, move |out| {
-            let _busy = proc::Busy::new("o download de vídeos", "the video download");
+            let _busy = proc::Busy::long("o download de vídeos", "the video download");
             loop {
                 let (id, u, o, cancel) = {
                     // the two locks together: what left the queue can already be stopped

@@ -7,6 +7,7 @@ pub mod guide;
 pub mod history;
 pub mod i18n;
 pub mod icon;
+pub mod keyname;
 pub mod kit;
 pub mod links;
 pub mod motion;

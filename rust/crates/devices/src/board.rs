@@ -138,6 +138,7 @@ pub fn paint(ui: &Ui, area: Rect, l: Layout, k: &Keys, now: f64, live: bool) {
         }
     }
 }
+// no transparent colour: the tall Enter is drawn in two parts, one over the other
 fn look(k: &Press, tint: Color32, live: bool) -> (Color32, Color32, Color32) {
     if k.down {
         return (P.corona, P.corona_hover, P.ink);
@@ -146,9 +147,9 @@ fn look(k: &Press, tint: Color32, live: bool) -> (Color32, Color32, Color32) {
         return (P.raised.lerp_to_gamma(P.bad, 0.18), P.bad, P.strong);
     }
     if k.count > 0 {
-        return (P.raised.lerp_to_gamma(tint, 0.26), tint.gamma_multiply(0.75), P.strong);
+        return (P.raised.lerp_to_gamma(tint, 0.26), P.bg.lerp_to_gamma(tint, 0.75), P.strong);
     }
-    (P.raised.gamma_multiply(if live { 1.0 } else { 0.6 }), P.line_strong, if live { P.text } else { P.muted })
+    (P.bg.lerp_to_gamma(P.raised, if live { 1.0 } else { 0.6 }), P.line_strong, if live { P.text } else { P.muted })
 }
 
 #[cfg(test)]

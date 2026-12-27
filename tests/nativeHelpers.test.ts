@@ -30,7 +30,7 @@ beforeAll(() => {
   const hwDir = path.join(dir, 'hw')
   fs.mkdirSync(hwDir)
   for (const f of fs.readdirSync(hw)) if (f.endsWith('.dll')) fs.copyFileSync(path.join(hw, f), path.join(hwDir, f))
-  const refs = [`/r:${path.join(hwDir, 'LibreHardwareMonitorLib.dll')}`, '/r:System.Management.dll']
+  const refs = [`/r:${path.join(hwDir, 'LibreHardwareMonitorLib.dll')}`, `/r:${path.join(hwDir, 'RAMSPDToolkit-NDD.dll')}`, '/r:System.Management.dll']
   csc(['/platform:x64', '/optimize+', ...refs, `/out:${path.join(hwDir, 'DarkHub.HwSensors.exe')}`, path.join(hw, 'DarkHub.HwSensors.cs')])
   fs.copyFileSync(path.join(hw, 'DarkHub.HwSensors.exe.config'), path.join(hwDir, 'DarkHub.HwSensors.exe.config'))
   csc(['/platform:x64', '/main:NvmlHarness', ...refs, `/out:${path.join(hwDir, 'NvmlHarness.exe')}`, path.join(hw, 'DarkHub.HwSensors.cs'), path.join(native, 'NvmlHarness.cs')])

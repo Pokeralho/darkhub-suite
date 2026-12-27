@@ -29,6 +29,12 @@ pub const LANGUAGES: [Language; 10] = [
     l("rust", "Rust", &["rs"], &["rustc.exe"], "winget install Rustlang.Rustup"),
     l("batch", "Batch (cmd)", &["bat", "cmd"], &["cmd.exe"], ""),
 ];
+/// `dotnet run` compiles in the same step, and the first time that takes most of a minute.
+pub const BUILDS: u64 = 60;
+/// Seconds until it is stopped, when the person gives `secs` to the program.
+pub fn allowed(i: usize, secs: u64) -> u64 {
+    secs + if LANGUAGES[i].id == "csharp" { BUILDS } else { 0 }
+}
 pub fn for_file(f: &Path) -> Option<usize> {
     let e = tool::ext(f);
     LANGUAGES.iter().position(|l| l.exts.contains(&e.as_str()))
@@ -164,6 +170,7 @@ mod tests {
             }
             println!("{}: ok", l.id);
         }
+        assert_eq!((allowed(5, 10), allowed(0, 10)), (10 + BUILDS, 10));
         let ps = found[2].as_deref().unwrap();
         assert_eq!(once(2, ps, "while(1){}", "", 2).0, End::Timeout);
         assert_eq!(once(9, found[9].as_deref().unwrap(), "exit /b 7", "", 9).0, End::Exit(7));

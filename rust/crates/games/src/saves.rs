@@ -1,7 +1,7 @@
 //! Game save backup. Where each game keeps its saves comes from the Ludusavi manifest (data from PCGamingWiki). Versions are
 //! plain folders in the Electron edition's format, stored by template so they also restore on another user or PC.
 use crate::discover::{self, Found};
-use crate::fsx::{self, Res, fail};
+use crate::fsx::{self, Fail, Res, fail};
 use crate::library::{self, Game};
 use dh_core::{proc, settings, web};
 use regex::Regex;
@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
+use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const MANIFEST: &str = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml";
 const WEEK: i64 = 7 * 86_400_000;
@@ -205,6 +206,8 @@ pub struct Match {
     pub entry: Entry,
     pub found: Found,
     pub custom: bool,
+    /// It is not on this PC any more: only its copies are.
+    pub gone: bool,
 }
 /// Steam id first, then the install folder's name, then the game's name.
 pub fn matches(index: &[Entry], installed: Vec<Found>) -> Vec<Match> {
@@ -224,7 +227,7 @@ pub fn matches(index: &[Entry], installed: Vec<Found>) -> Vec<Match> {
         // a name with no Latin letters gives an empty key, which would match anything
         let by = |m: &HashMap<String, &Entry>, k: String| if k.is_empty() { None } else { m.get(&k).map(|e| (*e).clone()) };
         let e = by(&id, f.app_id.clone()).or_else(|| by(&dir, folder)).or_else(|| by(&name, name_key(&f.name)))?;
-        seen.insert(e.name.clone()).then_some(Match { entry: e, found: f, custom: false })
+        seen.insert(e.name.clone()).then_some(Match { entry: e, found: f, ..Default::default() })
     }).collect()
 }
 
@@ -274,56 +277,64 @@ fn wild(pat: &str) -> Regex {
     Regex::new(&format!("(?i)^{p}$")).expect("escaped")
 }
 const MOST: usize = 100_000;
-/// Existing files of a pattern, and whether some were left out. Links met on the way are never entered.
-pub fn expand(pattern: &str) -> (Vec<PathBuf>, bool) {
-    fn tree(p: &Path, depth: usize, out: &mut Vec<PathBuf>, cut: &mut bool) {
+/// What a folder holds. One that is there and does not open is told in `short`: a copy without it is not the save.
+fn entries(dir: &Path, short: &mut Option<Fail>) -> Vec<std::fs::DirEntry> {
+    std::fs::read_dir(dir).and_then(Iterator::collect).unwrap_or_else(|e: std::io::Error| {
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            short.get_or_insert_with(|| fail("Uma pasta dos saves não abre, e a cópia ficaria incompleta:", "A folder of the saves does not open, and the copy would be incomplete:").with(format!("{}: {e}", dir.display())));
+        }
+        vec![]
+    })
+}
+/// Existing files of a pattern, and why some were left out. Links met on the way are never entered.
+pub fn expand(pattern: &str) -> (Vec<PathBuf>, Option<Fail>) {
+    fn tree(p: &Path, depth: usize, out: &mut Vec<PathBuf>, short: &mut Option<Fail>) {
         let Ok(m) = (if depth == 0 { std::fs::metadata(p) } else { std::fs::symlink_metadata(p) }) else { return };
         if depth > 0 && fsx::is_link(&m) {
             return;
         }
         if out.len() >= MOST || depth > 40 {
-            *cut = true;
+            short.get_or_insert_with(|| fail("Esta pasta tem arquivos demais para um save, e a cópia ficaria incompleta. Escolha só a pasta dos saves.", "This folder has too many files for a save, and the copy would be incomplete. Choose only the saves' folder."));
         } else if m.is_file() {
             out.push(p.into());
         } else if m.is_dir() {
-            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-                tree(&e.path(), depth + 1, out, cut);
+            for e in entries(p, short) {
+                tree(&e.path(), depth + 1, out, short);
             }
         }
     }
-    fn walk(base: &Path, parts: &[&str], deep: usize, out: &mut Vec<PathBuf>, cut: &mut bool) {
-        let Some((seg, rest)) = parts.split_first() else { return tree(base, 0, out, cut) };
+    fn walk(base: &Path, parts: &[&str], deep: usize, out: &mut Vec<PathBuf>, short: &mut Option<Fail>) {
+        let Some((seg, rest)) = parts.split_first() else { return tree(base, 0, out, short) };
         if out.len() >= MOST {
             return;
         }
-        let dir = || std::fs::read_dir(base).into_iter().flatten().flatten();
         if *seg == "**" {
-            walk(base, rest, 0, out, cut);
+            walk(base, rest, 0, out, short);
             if deep < 16 {
-                for e in dir().filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && !fsx::is_link(&m))) {
-                    walk(&e.path(), parts, deep + 1, out, cut);
+                for e in entries(base, short).into_iter().filter(|e| e.metadata().is_ok_and(|m| m.is_dir() && !fsx::is_link(&m))) {
+                    walk(&e.path(), parts, deep + 1, out, short);
                 }
             }
         } else if seg.contains(['*', '?']) {
             let r = wild(seg);
-            for e in dir().filter(|e| r.is_match(&e.file_name().to_string_lossy())) {
-                walk(&e.path(), rest, 0, out, cut);
+            for e in entries(base, short).into_iter().filter(|e| r.is_match(&e.file_name().to_string_lossy())) {
+                walk(&e.path(), rest, 0, out, short);
             }
         } else {
-            walk(&if base.as_os_str().is_empty() { PathBuf::from(format!("{seg}\\")) } else { base.join(seg) }, rest, 0, out, cut);
+            walk(&if base.as_os_str().is_empty() { PathBuf::from(format!("{seg}\\")) } else { base.join(seg) }, rest, 0, out, short);
         }
     }
-    let (mut out, mut cut) = (vec![], false);
+    let (mut out, mut short) = (vec![], None);
     let parts: Vec<&str> = pattern.split('\\').filter(|s| !s.is_empty()).collect();
     // a folder of the network starts at its computer and share
     let (base, rest) = match &parts[..] {
         [pc, share, rest @ ..] if pattern.starts_with(r"\\") => (PathBuf::from(format!(r"\\{pc}\{share}\")), rest),
         all => (PathBuf::new(), all),
     };
-    walk(&base, rest, 0, &mut out, &mut cut);
+    walk(&base, rest, 0, &mut out, &mut short);
     let mut seen = HashSet::new();
     out.retain(|p| seen.insert(fsx::key(p)));
-    (out, cut)
+    (out, short)
 }
 
 struct Source {
@@ -331,18 +342,17 @@ struct Source {
     template: String,
     rel: String,
 }
-/// The saves there are now, and whether there are too many to take them all.
-/// The files of the saves as they are now.
-fn collect(m: &Match, s: &Settings) -> (Vec<Source>, bool) {
+/// The files of the saves as they are now, and why some are missing.
+fn collect(m: &Match, s: &Settings) -> (Vec<Source>, Option<Fail>) {
     // the copies may be inside a folder of saves, and saves inside the folder of the copies
     let root = fsx::key(&s.backup_root);
     let copy = |f: &Path| fsx::inside(f, Path::new(&s.backup_root)) && fsx::key(f)[root.len() + 1..].split('\\').nth(1).is_some_and(|v| is_id(v) || v == ".new");
-    let (mut v, mut seen, mut short) = (vec![], HashSet::new(), false);
+    let (mut v, mut seen, mut short) = (vec![], HashSet::new(), None);
     for t in &m.entry.files {
         let Some(p) = resolve(t, &m.found) else { continue };
         let (mut real, mut tpl) = (prefix(&p), template_prefix(t));
         let (files, cut) = expand(&p);
-        short |= cut;
+        short = short.or(cut);
         for f in files.into_iter().filter(|f| !copy(f)) {
             if fsx::key(&f) == fsx::key(&real) {
                 // the template names one file: what is stored needs its name, so the folder is the prefix
@@ -411,8 +421,8 @@ pub fn versions(s: &Settings, name: &str) -> Vec<Version> {
     let d = game_dir(s, name);
     let mut v: Vec<Version> = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|e| {
         let id = e.file_name().to_string_lossy().into_owned();
-        let info = serde_json::from_slice(&std::fs::read(e.path().join("backup.json")).ok()?).ok()?;
-        is_id(&id).then_some(Version { id, info })
+        let info = serde_json::from_slice(&std::fs::read(e.path().join("backup.json")).ok().filter(|_| is_id(&id))?).ok()?;
+        Some(Version { id, info })
     }).collect();
     let order = |v: &Version| (v.info.at as i64, v.id.get(16..).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0));
     v.sort_by_key(|v| std::cmp::Reverse(order(v)));
@@ -433,8 +443,8 @@ pub fn backup(m: &Match, s: &Settings, label: &str) -> Res<Done> {
 
 fn store(m: &Match, s: &Settings, label: &str) -> Res<Done> {
     let (src, short) = collect(m, s);
-    if short {
-        return Err(fail("Esta pasta tem arquivos demais para um save, e a cópia ficaria incompleta. Escolha só a pasta dos saves.", "This folder has too many files for a save, and the copy would be incomplete. Choose only the saves' folder."));
+    if let Some(e) = short {
+        return Err(e);
     }
     if src.is_empty() && m.entry.registry.is_empty() {
         return Ok(Done::Nothing);
@@ -474,10 +484,7 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
     let mut reg = sha2::Sha256::new();
     for (n, k) in m.entry.registry.iter().map(|k| k.replace('/', "\\")).enumerate() {
         let file = format!("registry-{n}.reg");
-        let mut c = proc::hidden(system("reg.exe"));
-        c.args(["export", &k]).arg(stage.join(&file)).arg("/y");
-        // a game that never ran has no key: that is not an error
-        if proc::output(c, Duration::from_secs(30)).is_ok() && stage.join(&file).is_file() {
+        if export(&k, &stage.join(&file))? {
             reg.update(std::fs::read(stage.join(&file))?);
             i.registry.push(RegStored { key: k, file });
         }
@@ -509,11 +516,45 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
     }
     Ok(Done::New { files: i.files.len(), bytes: i.bytes })
 }
+/// A key of this user into a file. False: a game that never ran has none, and that is not an error.
+fn export(key: &str, to: &Path) -> Res<bool> {
+    let there = key.split_once('\\').map(|k| RegKey::predef(HKEY_CURRENT_USER).open_subkey(k.1));
+    if matches!(there, Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(false);
+    }
+    let mut c = proc::hidden(system("reg.exe"));
+    c.args(["export", key]).arg(to).arg("/y");
+    proc::output(c, Duration::from_secs(30)).map_err(|e| fail("Não foi possível copiar a parte do save que fica no registro do Windows:", "Could not copy the part of the save that is in the Windows registry:").with(e))?;
+    Ok(true)
+}
+/// Puts a key back as it was in the copy, without what was written there since. The present one waits under another name
+/// and comes back when Windows does not take the copy.
+fn import(key: &str, from: &Path) -> Result<(), String> {
+    let text = |e: std::io::Error| e.to_string();
+    let (up, name) = key.trim_end_matches('\\').split_once('\\').and_then(|k| k.1.rsplit_once('\\')).ok_or("?")?;
+    let up = RegKey::predef(HKEY_CURRENT_USER).create_subkey(up).map_err(text)?.0;
+    let aside = format!("{name}.darkhub");
+    let _ = up.delete_subkey_all(&aside); // of a restore that was cut short; its state is in the copy made before it
+    let was = match up.rename_subkey(name, &aside) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        r => r.map(|()| true).map_err(text)?,
+    };
+    let mut c = proc::hidden(system("reg.exe"));
+    c.arg("import").arg(from);
+    let r = proc::output(c, Duration::from_secs(30));
+    if r.is_ok() {
+        let _ = up.delete_subkey_all(&aside);
+    } else if was {
+        let _ = up.delete_subkey_all(name);
+        up.rename_subkey(&aside, name).map_err(text)?;
+    }
+    r.map(|_| ())
+}
 fn system(exe: &str) -> PathBuf {
     PathBuf::from(var("windir")).join("System32").join(exe)
 }
 
-/// Where each stored file goes back to. `None`: not a place a restore may write to.
+/// Where each stored file goes back to, whether the copy still has it or not. `None`: not a place a restore may write to.
 pub fn targets(m: &Match, i: &Info, dir: &Path) -> Vec<(PathBuf, Option<PathBuf>, String)> {
     i.files.iter().map(|f| {
         let group = dir.join("files").join(i.groups.iter().position(|g| *g == f.prefix_template).unwrap_or(usize::MAX).to_string());
@@ -527,7 +568,7 @@ pub fn targets(m: &Match, i: &Info, dir: &Path) -> Vec<(PathBuf, Option<PathBuf>
             let p = if f.rel.is_empty() { PathBuf::from(&b) } else { Path::new(&b).join(&f.rel) };
             (!p.to_string_lossy().contains(['*', '?']) && (f.rel.is_empty() || fsx::inside(&p, Path::new(&b)))).then_some(p)
         });
-        let ok = fsx::inside(&src, &dir.join("files")) && src.is_file();
+        let ok = fsx::inside(&src, &dir.join("files"));
         (src, to.filter(|_| ok), f.sha256.clone())
     }).collect()
 }
@@ -554,6 +595,10 @@ fn writable(f: &Path) {
         let _ = std::fs::set_permissions(f, p);
     }
 }
+/// Nothing of a copy has a place to go to.
+pub fn lost() -> Fail {
+    fail("Nada foi restaurado: o DarkHub não sabe onde este jogo guarda os saves neste PC. Se foi você que escolheu a pasta, adicione a mesma de novo. Se não, instale o jogo e tente de novo, ou abra a pasta das cópias e copie os arquivos à mão.", "Nothing was restored: DarkHub does not know where this game keeps its saves on this PC. If you chose the folder yourself, add the same one again. If not, install the game and try again, or open the folder of the copies and copy the files by hand.")
+}
 /// Puts a version back. What is there now is saved first, so it can be undone; if that fails, nothing changes.
 /// Saves created since are taken out too, or the game would mix both. Returns (restored, skipped, taken out).
 pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> {
@@ -566,7 +611,7 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
     let list = targets(m, &info, &dir);
     // everything is checked before the first file is written
     for (src, _, sha) in list.iter().filter(|t| t.1.is_some()) {
-        if !sha.is_empty() && web::sha256_file(src)? != *sha {
+        if !src.is_file() || !sha.is_empty() && web::sha256_file(src)? != *sha {
             return Err(fail("Este backup está danificado. Nada foi restaurado:", "This backup is damaged. Nothing was restored:").with(src.display()));
         }
     }
@@ -576,10 +621,14 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
         if !reg_only(&reg_text(&f)?, &r.key) {
             return Err(fail("O arquivo de registro deste backup mexe fora do lugar do jogo. Nada foi restaurado.", "The registry file of this backup reaches outside the game's place. Nothing was restored."));
         }
-        regs.push(f);
+        regs.push((&r.key, f));
     }
-    let (now, _) = collect(m, s);
-    if !now.is_empty() || !regs.is_empty() {
+    if regs.is_empty() && list.iter().all(|t| t.1.is_none()) {
+        return Err(lost());
+    }
+    let (now, short) = collect(m, s);
+    // `store` says what does not open
+    if short.is_some() || !now.is_empty() || !regs.is_empty() {
         match store(m, s, SAFETY) {
             Ok(_) => {}
             Err(e) => return Err(fail("Não foi possível guardar o estado atual, então nada foi restaurado.", "The current state could not be saved, so nothing was restored.").with(e.detail)),
@@ -602,10 +651,8 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
             out += 1;
         }
     }
-    for f in regs {
-        let mut c = proc::hidden(system("reg.exe"));
-        c.arg("import").arg(&f);
-        proc::output(c, Duration::from_secs(30)).map_err(|e| fail("Os arquivos voltaram, mas o registro do jogo não:", "The files are back, but the game's registry is not:").with(e))?;
+    for (key, f) in regs {
+        import(key, &f).map_err(|e| fail("Os arquivos voltaram, mas o registro do jogo não:", "The files are back, but the game's registry is not:").with(e))?;
     }
     Ok((n, list.len() - n, out))
 }
@@ -617,6 +664,33 @@ pub fn remove(s: &Settings, name: &str, id: &str) -> Res<()> {
         return Err(fail("Esta versão não existe mais.", "This version no longer exists."));
     }
     Ok(std::fs::remove_dir_all(d)?)
+}
+/// All the copies of a game, to the Recycle Bin. Where there is none (a USB drive), Windows asks before deleting for good.
+pub fn recycle(s: &Settings, name: &str) -> Res<()> {
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::*;
+    let _one = BUSY.try_lock().map_err(|_| fail("Outro backup está em andamento.", "Another backup is running."))?;
+    let d = game_dir(s, name);
+    if versions(s, name).is_empty() {
+        return Err(fail("Estas cópias não existem mais.", "These copies no longer exist."));
+    }
+    let bad = |e: String| fail("As cópias não foram para a Lixeira:", "The copies did not go to the Recycle Bin:").with(e);
+    let at = d.clone();
+    let r = std::thread::spawn(move || unsafe {
+        // on its own thread; every object of COM dies before CoUninitialize
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let r = (|| {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING | FOFX_EARLYFAILURE | FOFX_RECYCLEONDELETE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(&windows::core::HSTRING::from(&*at), None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()
+        })();
+        CoUninitialize();
+        r
+    }).join();
+    r.map_err(|_| bad(String::new()))?.map_err(|e| bad(e.message()))?;
+    if d.exists() { Err(bad(d.display().to_string())) } else { Ok(()) }
 }
 
 #[derive(Clone, Default)]
@@ -648,7 +722,7 @@ pub fn row(m: Match, s: &Settings) -> Row {
         places.extend(top.filter(|p| !places.contains(p)));
     }
     // all of them are of this user
-    let registry = m.entry.registry.iter().filter_map(|k| k.split_once(['/', '\\'])).any(|k| winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(k.1.replace('/', "\\")).is_ok());
+    let registry = m.entry.registry.iter().filter_map(|k| k.split_once(['/', '\\'])).any(|k| RegKey::predef(HKEY_CURRENT_USER).open_subkey(k.1.replace('/', "\\")).is_ok());
     let same = |g: &&Game| fsx::inside(Path::new(&g.exe_path), &m.found.dir) || same_game(&g.name, &m.entry.name);
     let game = library::get().ok().and_then(|l| l.games.iter().find(same).cloned()).unwrap_or_else(|| Game { name: m.entry.name.clone(), steam_app_id: m.entry.steam.map(|s| s.to_string()).unwrap_or_default(), store: m.found.store.into(), ..Default::default() });
     Row { files: src.len(), bytes, registry, places, changed: versions.first().is_some_and(|v| last > v.info.at + 2000.0), versions, game, m }
@@ -663,16 +737,37 @@ fn with_custom(mut m: Vec<Match>, custom: &[Custom]) -> Vec<Match> {
         let files = c.paths.iter().map(|p| p.replace('\\', "/"));
         match m.iter_mut().find(|x| same_game(&x.entry.name, &c.name)) {
             Some(x) => x.entry.files.extend(files),
-            None => m.push(Match { entry: Entry { name: c.name.clone(), files: files.collect(), ..Default::default() }, found: Found { name: c.name.clone(), ..Default::default() }, custom: true }),
+            None => m.push(Match { entry: Entry { name: c.name.clone(), files: files.collect(), ..Default::default() }, found: Found { name: c.name.clone(), ..Default::default() }, custom: true, gone: false }),
         }
     }
     m
 }
-/// Installed games with a known save place, each one as soon as it was looked at; `tell` says false to end early. Returns how
+/// The games whose copies are here and that are not in `there`, by the names of their folders. Where the saves of the ones
+/// on the list go is still known.
+fn gone(s: &Settings, index: &[Entry], there: &HashSet<String>) -> Vec<Match> {
+    std::fs::read_dir(&s.backup_root).into_iter().flatten().flatten().filter_map(|d| {
+        let dir = d.file_name().to_string_lossy().into_owned();
+        if there.contains(&dir.to_lowercase()) {
+            return None;
+        }
+        let name = versions(s, &dir).into_iter().next()?.info.game;
+        // a folder that somebody renamed is only found by its own name
+        let name = if safe_name(&name).to_lowercase() == dir.to_lowercase() { name } else { dir };
+        let entry = index.iter().find(|e| e.name == name).cloned().unwrap_or_else(|| Entry { name: name.clone(), ..Default::default() });
+        let app_id = entry.steam.map(|s| s.to_string()).unwrap_or_default();
+        Some(Match { entry, found: Found { name, app_id, ..Default::default() }, custom: false, gone: true })
+    }).collect()
+}
+/// Installed games with a known save place, then the ones that left copies behind, each one as soon as it was looked at; `tell` says false to end early. Returns how
 /// many games the list knows. Without the list, the folders the person pointed to are still there.
 pub fn scan(s: &Settings, force: bool, stage: &dyn Fn(bool), tell: impl Fn(Row) -> bool) -> Res<usize> {
     let index = list(force, stage);
-    let _ = with_custom(matches(index.as_deref().unwrap_or_default(), discover::known()), &s.custom).into_iter().all(|m| tell(row(m, s)));
+    let here = with_custom(matches(index.as_deref().unwrap_or_default(), discover::known()), &s.custom);
+    let there = here.iter().map(|m| safe_name(&m.entry.name).to_lowercase()).collect();
+    // without the list, a game that is here would look gone
+    if here.into_iter().all(|m| tell(row(m, s))) && let Ok(i) = &index {
+        let _ = gone(s, i, &there).into_iter().all(|m| tell(row(m, s)));
+    }
     index.map(|i| i.len())
 }
 
@@ -827,6 +922,13 @@ mod tests {
         let before = std::fs::read(save.join(r"slot1\a.sav")).unwrap();
         assert!(restore(&m, &s, &good.id).unwrap_err().en.contains("damaged"));
         assert_eq!(std::fs::read(save.join(r"slot1\a.sav")).unwrap(), before);
+        // one that lost a file is refused too, and so is one without a place: nothing is mixed
+        let (src, _, _) = targets(&m, info, &game_dir(&s, "My: Game").join(&good.id)).into_iter().find(|t| t.0.ends_with("a.sav")).unwrap();
+        std::fs::remove_file(src).unwrap();
+        assert!(restore(&m, &s, &good.id).unwrap_err().en.contains("damaged"));
+        let nowhere = Match { entry: Entry { name: "My: Game".into(), ..Default::default() }, ..Default::default() };
+        assert_eq!(restore(&nowhere, &s, &good.id).unwrap_err(), lost());
+        assert_eq!(std::fs::read(save.join(r"slot1\a.sav")).unwrap(), before);
         // crafted records do not reach outside
         let mut evil = info.clone();
         evil.files[0].rel = r"..\..\evil.txt".into();
@@ -834,6 +936,98 @@ mod tests {
         assert!(targets(&m, &evil, &game_dir(&s, "My: Game").join(&good.id)).iter().take(2).all(|t| t.1.is_none()));
         remove(&s, "My: Game", &good.id).unwrap();
         assert!(remove(&s, "My: Game", "..").is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_does_not_open_stops_the_copy() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("saves-closed");
+        let shut = d.join(r"save\slot");
+        std::fs::create_dir_all(&shut).unwrap();
+        std::fs::write(d.join(r"save\a.sav"), b"a").unwrap();
+        std::fs::write(shut.join("b.sav"), b"b").unwrap();
+        let m = Match { entry: Entry { name: "Shut".into(), files: vec![d.join("save").display().to_string()], ..Default::default() }, custom: true, ..Default::default() };
+        let s = Settings { backup_root: d.join("out").display().to_string(), ..Default::default() };
+        // everybody, by its number: the name is another one in each language
+        let acl = |a: [&str; 2]| assert!(proc::hidden(system("icacls.exe")).arg(&shut).args(a).output().unwrap().status.success());
+        acl(["/deny", "*S-1-1-0:(RD)"]);
+        let r = backup(&m, &s, "");
+        acl(["/remove:d", "*S-1-1-0"]);
+        assert!(r.is_err_and(|e| e.detail.contains("slot")) && !d.join("out").join("Shut").exists());
+        assert!(matches!(backup(&m, &s, "").unwrap(), Done::New { files: 2, .. }));
+        // what is there now cannot be seen, and so not kept: a restore does not go over it
+        std::fs::remove_file(d.join(r"save\a.sav")).unwrap();
+        std::fs::write(shut.join("b.sav"), b"later").unwrap();
+        acl(["/deny", "*S-1-1-0:(RD)"]);
+        let r = restore(&m, &s, &versions(&s, "Shut")[0].id);
+        acl(["/remove:d", "*S-1-1-0"]);
+        assert!(r.is_err_and(|e| e.detail.contains("slot")) && std::fs::read(shut.join("b.sav")).unwrap() == b"later");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn the_registry_goes_back_as_it_was() {
+        let d = temp("saves-reg");
+        let top = format!(r"Software\DarkHubNativeTest{}saves", std::process::id());
+        let key = format!(r"HKEY_CURRENT_USER\{top}\Game");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let f = d.join("a.reg");
+        let none = export(&key, &f);
+        let k = hkcu.create_subkey(format!(r"{top}\Game")).unwrap().0;
+        k.set_value("level", &1u32).unwrap();
+        let (kept, no_place) = (export(&key, &f), export(&key, &d.join(r"no\a.reg")));
+        k.set_value("level", &2u32).unwrap();
+        k.set_value("later", &1u32).unwrap();
+        k.create_subkey("later too").unwrap();
+        std::fs::write(d.join("bad.reg"), "nothing").unwrap();
+        let bad = import(&key, &d.join("bad.reg"));
+        let read = |n: &str| hkcu.open_subkey(format!(r"{top}\Game")).unwrap().get_value::<u32, _>(n).ok();
+        let same = (read("level"), read("later"));
+        let good = import(&key, &f);
+        let now = (read("level"), read("later"), hkcu.open_subkey(&top).unwrap().enum_keys().count());
+        hkcu.delete_subkey_all(&top).unwrap();
+        assert!(!none.unwrap() && kept.unwrap() && no_place.is_err() && bad.is_err() && good.is_ok());
+        assert_eq!((same, now), ((Some(2), Some(1)), (Some(1), None, 1)));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn copies_of_games_that_left_are_still_found() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("saves-gone");
+        let save = d.join("save");
+        std::fs::create_dir_all(&save).unwrap();
+        std::fs::write(save.join("a.sav"), b"one").unwrap();
+        let s = Settings { backup_root: d.join("out").display().to_string(), ..Default::default() };
+        let e = |n: &str| Entry { name: n.into(), steam: Some(7), files: vec![save.display().to_string()], ..Default::default() };
+        for n in ["Here", "Left: Two", "Unknown"] {
+            backup(&Match { entry: e(n), custom: true, ..Default::default() }, &s, "").unwrap();
+        }
+        std::fs::create_dir_all(d.join(r"out\Photos")).unwrap();
+        let mut v = gone(&s, &[e("Here"), e("Left: Two")], &["here".to_string()].into());
+        v.sort_by_key(|m| m.entry.name.clone());
+        assert_eq!(v.iter().map(|m| (m.entry.name.as_str(), m.entry.files.len(), m.found.app_id.as_str(), m.gone)).collect::<Vec<_>>(), [("Left: Two", 1, "7", true), ("Unknown", 0, "", true)]);
+        std::fs::remove_file(save.join("a.sav")).unwrap();
+        let id = versions(&s, "Left: Two")[0].id.clone();
+        assert_eq!(restore(&v[0], &s, &id).unwrap(), (1, 0, 0));
+        assert_eq!(std::fs::read(save.join("a.sav")).unwrap(), b"one");
+        // one whose folder the person chose: with the same folder again it goes back, with another one it cannot
+        let id = versions(&s, "Unknown")[0].id.clone();
+        let with = |p: &Path| with_custom(vec![], &[Custom { name: "Unknown".into(), paths: vec![p.display().to_string()] }]).remove(0);
+        assert_eq!(restore(&with(&d), &s, &id).unwrap_err(), lost());
+        assert_eq!(restore(&with(&save), &s, &id).unwrap().0, 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    #[ignore = "changes the Recycle Bin: only in the test VM"]
+    fn vm_copies_go_to_the_recycle_bin() {
+        dh_core::sys::only_in_vm();
+        let d = temp("saves-bin");
+        let s = Settings { backup_root: d.display().to_string(), ..Default::default() };
+        let v = d.join(r"G\20260131-235959");
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join("backup.json"), "{}").unwrap();
+        recycle(&s, "G").unwrap();
+        assert!(!d.join("G").exists() && recycle(&s, "G").is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 

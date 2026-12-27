@@ -2,7 +2,7 @@
 //! The other tools (apps, programs, processes...) are in `tools`. Nothing here reads the system on the thread of the window.
 use crate::about::{self, Area, Kind, kind};
 use crate::apps::{GIVE_UP, Left};
-use crate::catalog::{Item, Risk, catalog};
+use crate::catalog::{Catalog, Item, Risk, catalog, one_die_rests};
 use crate::engine::{Engine, State, engine};
 use crate::search::{says, search};
 use crate::state::{All, Button, Control, Count, Line, buttons, control, count, detail, essentials, in_area, is_plan, missing, of_profile, twin};
@@ -13,11 +13,12 @@ use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
 use dh_core::work::{Stream, each};
-use dh_core::{Cx, Page, activity, motion, proc, sys};
+use dh_core::{Cx, Page, activity, motion, nav, proc, sys};
 use eframe::egui::{self, Align, Color32, FontId, Id, Key, Layout, Margin, PointerButton, Rect, Response, RichText, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The narrowest that a tile of the opening view gets; all of what is written on them has room there.
 const TILE: f32 = 190.0;
@@ -28,6 +29,8 @@ pub enum View {
     #[default]
     Home,
     Area(Area),
+    /// The deep ones for games, of all areas.
+    Advanced,
     Changed,
     Tool(Tool),
 }
@@ -44,8 +47,9 @@ enum Part {
     /// What can be undone; and: the record was damaged, another window holds it, this is DarkOS.
     Record(Vec<String>, [bool; 4]),
     States(All),
-    /// The active power plan, and what the first versions left in the network settings: still there, and taken away.
-    Rest(String, (Vec<&'static str>, Vec<String>)),
+    /// The active power plan; what the first versions left in the network settings: still there, and taken away; and whether
+    /// this is a processor that rests one of its two dies during a game.
+    Rest(String, (Vec<&'static str>, Vec<String>), bool),
 }
 
 #[derive(PartialEq)]
@@ -113,6 +117,9 @@ pub struct OptimizerPage {
     flags: [bool; 4],
     plan: String,
     old_tcp: (Vec<&'static str>, Vec<String>),
+    one_die: bool,
+    /// When it was last read.
+    fresh: Option<Instant>,
     queue: Option<Queue>,
     tasks: Vec<Task>,
     /// How the last try of each tweak ended.
@@ -150,17 +157,7 @@ fn many(n: usize, one: &str, more: &str) -> String {
     mix(if n == 1 { one } else { more }, &[("n", &n.to_string())])
 }
 
-/// Header of a view inside a page: `ui::page` with the way back before it. True: back.
-pub fn inner(ui: &mut Ui, back: &str, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) -> bool {
-    ui.horizontal_top(|ui| {
-        let r = ui.allocate_ui_with_layout(vec2(30.0, 52.0), Layout::left_to_right(Align::Center), |ui| ui::icon_button(ui, "ArrowLeft", back).clicked()).inner;
-        ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
-            ui::page(ui, title, sub, actions);
-        });
-        r
-    }).inner
-}
+pub use ui::inner;
 
 /// The keys that mean "back", when nothing else is waiting for them.
 pub fn goes_back(ui: &Ui) -> bool {
@@ -395,11 +392,12 @@ fn nothing(t: &I18n) -> [&str; 3] {
 
 type Quick<'a> = (Act, &'static str, Color32, &'a str, &'a str);
 /// What the opening view offers to do at once: icon, name and few words of each.
-fn quick(t: &I18n) -> [Quick<'_>; 5] {
+fn quick(t: &I18n) -> [Quick<'_>; 6] {
     let item = |id: &str| Act::Item(format!("optimizer:{id}"));
     [
         (item("optimizeRAM"), "MemoryStick", P.peach, t.tx("Liberar memória", "Free memory"), t.tx("Efeito de alguns minutos", "Lasts a few minutes")),
         (item("cleanTemp"), "Eraser", P.teal, t.tx("Limpar temporários", "Clean temp files"), t.tx("Arquivos que sobraram", "Files left behind")),
+        (item("cleanShaderCache"), "Gpu", P.rose, t.tx("Limpar shaders", "Clear shaders"), t.tx("Se trocou o driver", "After a new driver")),
         (item("flushDns"), "RefreshCw", P.lime, t.tx("Limpar DNS", "Flush DNS"), t.tx("Se um site não abre", "When a site won't open")),
         (item("optimizeAudioLatency"), "Headphones", P.violet, t.tx("Áudio na frente", "Audio first"), t.tx("Vale até reiniciar", "Until you restart")),
         (Act::RestorePoint, "LifeBuoy", P.sky, t.tx("Restauração", "Restore point"), t.tx("Cria um ponto agora", "Creates one now")),
@@ -407,19 +405,35 @@ fn quick(t: &I18n) -> [Quick<'_>; 5] {
 }
 
 /// Why a tweak is not for this PC.
-fn not_here<'a>(i: &Item, t: &'a I18n) -> &'a str {
+fn not_here<'a>(i: &Item, one_die: bool, t: &'a I18n) -> &'a str {
     let id = i.id.to_lowercase();
-    if id.contains("nvidia") {
+    if one_die && i.id == "optimizer:cpuUnpark" {
+        t.tx("Neste processador, deixar metade dos núcleos dormir é o que mantém o jogo na outra metade, perto do mesmo cache. Acordar todos pode tirar FPS", "On this processor, letting half of the cores rest is what keeps the game on the other half, near the same cache. Waking them all may cost FPS")
+    } else if i.leftover {
+        t.tx("Não há nada disso neste PC, e é assim que deve ser", "There is none of it on this PC, which is how it should be")
+    } else if i.id == "tweak:cpuMitigations" {
+        t.tx("Este processador não tem a falha, ou o Windows não soube dizer", "This processor does not have the flaw, or Windows could not tell")
+    } else if i.id == "tweak:nicGreen" {
+        t.tx("Nenhuma placa de rede em uso oferece isto", "No network card in use offers this")
+    } else if id.contains("nvidia") {
         t.tx("Para placas NVIDIA", "For NVIDIA cards")
     } else if id.contains(":amd") {
         t.tx("Para placas AMD", "For AMD cards")
     } else if id.contains(":intel") {
         t.tx("Para vídeo Intel", "For Intel graphics")
-    } else if i.min_build > 0 || i.max_build > 0 {
+    } else if i.uses.iter().filter_map(|u| catalog().get(u)).chain([i]).any(|i| i.min_build > 0 || i.max_build > 0) {
         t.tx("Para outra versão do Windows", "For another version of Windows")
     } else {
         t.tx("Este PC não tem o que ele muda", "This PC does not have what it changes")
     }
+}
+
+/// Icon and hue of the advanced ones.
+fn deep_look() -> (&'static str, Color32) {
+    ("Rocket", P.peach)
+}
+fn deep(cat: &'static Catalog) -> impl Iterator<Item = &'static Item> {
+    cat.listed().filter(|i| about::advanced(i))
 }
 
 impl OptimizerPage {
@@ -427,6 +441,7 @@ impl OptimizerPage {
 
     fn read(&mut self, ctx: &egui::Context) {
         let source = self.source.0;
+        self.fresh = Some(Instant::now());
         self.load.start(ctx, move |out| {
             let e = source();
             out.send(Part::Record(changes(e), [e.broken, e.other_open, sys::is_darkos(), e.unread]));
@@ -441,7 +456,7 @@ impl OptimizerPage {
                 late.lock().unwrap_or_else(PoisonError::into_inner).extend(items.into_iter().filter(|i| states.get(&i.id).is_some_and(|s| s.state == State::Unknown(String::new()))));
                 out.send(Part::States(states))
             });
-            out.send(Part::Rest(win::active_plan().map_or(String::new(), |p| win::plan_name(&p)), (oldtcp::found(&*e.sys), oldtcp::removed())));
+            out.send(Part::Rest(win::active_plan().map_or(String::new(), |p| win::plan_name(&p)), (oldtcp::found(&*e.sys), oldtcp::removed()), one_die_rests(&facts.cpu)));
             // what only PowerShell can read takes seconds
             let late = late.into_inner().unwrap_or_else(PoisonError::into_inner);
             if !late.is_empty() && !out.stopped() {
@@ -454,7 +469,7 @@ impl OptimizerPage {
         for p in self.load.poll() {
             match p {
                 Part::Record(applied, flags) => (self.applied, self.flags) = (Some(applied), flags),
-                Part::Rest(plan, tcp) => (self.plan, self.old_tcp) = (plan, tcp),
+                Part::Rest(plan, tcp, one) => (self.plan, self.old_tcp, self.one_die) = (plan, tcp, one),
                 // what is still on its way does not hide what was known
                 Part::States(s) => self.all.extend(s.into_iter().filter(|(_, s)| s.state != State::Unknown(String::new())).collect::<Vec<_>>()),
             }
@@ -625,6 +640,13 @@ impl OptimizerPage {
         ui::spans(ui, 150.0, 5, &cells, |ui, n| if n == 0 { self.health(ui, t) } else { self.record(ui, t) });
 
         let cat = catalog();
+        // in sight without scrolling: these weigh the most in games
+        let c = count(deep(cat), &self.all);
+        let what = t.tx("O que mais pesa em jogos: driver, relógio, VBS e rede", "What weighs most in games: driver, clock, VBS and network");
+        let line = if c.blank() { what.to_string() } else { format!("{}  ·  {what}", Count { lost: 0, ..c }.text(t)) };
+        if card(ui, &Card { icon: deep_look().0, tint: deep_look().1, share: Some(c), name: t.tx("Avançados", "Advanced"), line: &line, tone: P.muted, mark: None, busy: false, tall: 68.0 }).clicked() {
+            self.view = View::Advanced;
+        }
         ui::section(ui, t.tx("Perfis prontos", "Ready-made profiles"));
         // all of them on one line, also in the smallest window
         let (min, tall) = if wide < 1000.0 { (150.0, 126.0) } else { (TILE, 112.0) };
@@ -650,8 +672,15 @@ impl OptimizerPage {
             }
         });
         ui::section(ui, t.tx("Mais ferramentas", "More tools"));
-        ui::grid(ui, TILE, Tool::HOME.len(), |ui, n| {
-            let k = Tool::HOME[n];
+        // six in lines of three: never one alone below five
+        let third = TILE.max(wide / 4.0);
+        ui::grid(ui, third, Tool::HOME.len() + 1, |ui, n| {
+            let Some(k) = Tool::HOME.get(n).copied() else {
+                if card(ui, &Card { icon: "Tune", tint: P.lime, share: None, name: nav::name(t, "tuning"), line: nav::about(t, "tuning"), tone: P.muted, mark: None, busy: false, tall: 58.0 }).clicked() {
+                    nav::go_to(cx, "tuning", "");
+                }
+                return;
+            };
             if card(ui, &Card { icon: k.icon(), tint: k.tint(), share: None, name: k.name(t), line: k.line(t), tone: P.muted, mark: None, busy: false, tall: 58.0 }).clicked() {
                 self.view = View::Tool(k);
             }
@@ -660,7 +689,7 @@ impl OptimizerPage {
         // each one answers on its own card
         let quick = quick(t);
         let mut run = None;
-        ui::grid(ui, TILE, quick.len(), |ui, n| {
+        ui::grid(ui, third, quick.len(), |ui, n| {
             let (act, icon, tint, name, line) = &quick[n];
             let said = act.item().and_then(|id| self.said.get(id)).map(|r| result(r, t));
             let (tone, line) = said.as_ref().map_or((P.muted, *line), |(c, s)| (*c, s.as_str()));
@@ -788,7 +817,59 @@ impl OptimizerPage {
         self.notices(ui, t);
     }
 
-    fn area(&mut self, ui: &mut Ui, t: &I18n, a: Area) {
+    /// The deep ones for games of all areas together, each with what it costs in sight.
+    fn advanced(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let t = cx.t;
+        let c = count(deep(catalog()), &self.all);
+        let line = t.tx("Cada um diz quanto rende, o que custa e quando não muda nada", "Each one says what it gives, what it costs and when it changes nothing");
+        let sub = if c.blank() { line.to_string() } else { format!("{}  ·  {line}", c.text(t)) };
+        let mut query = std::mem::take(&mut self.query);
+        self.header(ui, t, t.tx("Avançados", "Advanced"), &sub, |ui| _ = ui::search(ui, &mut query, t.tx("Buscar em tudo", "Search everything"), 170.0));
+        self.query = query;
+        if !self.query.trim().is_empty() {
+            return self.found(ui, t);
+        }
+        let mut go = None;
+        group(ui, P.line, |ui| for (id, icon) in [("tuning", "Tune"), ("benchmark", "Gauge")] {
+            if link(ui, icon, P.lime, nav::name(t, id), if id == "tuning" { nav::about(t, id) } else { t.tx("Meça o seu jogo antes e depois: fica só o que deu resultado", "Measure your game before and after: keep only what worked") }) {
+                go = Some(id);
+            }
+        });
+        if let Some(id) = go {
+            nav::go_to(cx, id, "");
+        }
+        let mut want = vec![];
+        let (absent, here): (Vec<_>, Vec<_>) = deep(catalog()).partition(|i| self.absent(i));
+        for a in about::ADVANCED {
+            let mut l: Vec<_> = here.iter().filter(|i| about::of(&i.id).is_some_and(|x| x.area == a)).copied().collect();
+            l.sort_by_key(|i| (i.risk, i.security));
+            if !l.is_empty() {
+                ui.add_space(4.0);
+                self.rows(ui, t, a.name(t), a.line(t), false, &l, &mut want);
+            }
+        }
+        self.not_for_this_pc(ui, t, absent);
+        self.wishes(ui.ctx(), t, want);
+    }
+
+    fn absent(&self, i: &Item) -> bool {
+        self.all.get(&i.id).is_some_and(|s| s.state == State::Absent)
+    }
+    fn not_for_this_pc(&self, ui: &mut Ui, t: &I18n, l: Vec<&'static Item>) {
+        if l.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        let title = many(l.len(), t.tx("Não se aplica a este PC ({n})", "Does not apply to this PC ({n})"), t.tx("Não se aplicam a este PC ({n})", "Do not apply to this PC ({n})"));
+        ui::fold(RichText::new(title).color(P.muted)).show(ui, |ui| {
+            for i in l {
+                ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", about::of(&i.id).map_or("", |a| a.name(t)), not_here(i, self.one_die, t))).size(12.0).color(P.muted)).wrap());
+            }
+        });
+    }
+
+    fn area(&mut self, ui: &mut Ui, cx: &mut Cx, a: Area) {
+        let t = cx.t;
         let cat = catalog();
         let c = count(in_area(cat, a), &self.all);
         let left = essentials(cat, Some(a), t).filter(|i| missing(i, &self.all)).count();
@@ -799,7 +880,7 @@ impl OptimizerPage {
         let (mut on, mut undo) = (false, false);
         self.header(ui, t, a.name(t), &sub, |ui| {
             if left > 0 {
-                on = after(ui::go(ui, "Zap", &many(left, t.tx("Ligar o que falta", "Turn on the missing one"), t.tx("Ligar os {n} que faltam", "Turn on the {n} missing")), idle), t);
+                on = after(ui::go(ui, "Zap", &many(left, t.tx("Ligar o essencial que falta", "Turn on the missing essential"), t.tx("Ligar os {n} essenciais", "Turn on the {n} essentials")), idle), t);
             }
             if mine.len() > 1 {
                 undo = after(ui::act(ui, "Undo2", &mix(t.tx("Desfazer {n}", "Undo {n}"), &[("n", &mine.len().to_string())]), idle), t);
@@ -829,14 +910,20 @@ impl OptimizerPage {
                 }
             }
             Area::Network => {
-                if group(ui, P.line, |ui| link(ui, Tool::Dns.icon(), Tool::Dns.tint(), Tool::Dns.name(t), Tool::Dns.line(t))) {
+                let (dns, more) = group(ui, P.line, |ui| (
+                    link(ui, Tool::Dns.icon(), Tool::Dns.tint(), Tool::Dns.name(t), Tool::Dns.line(t)),
+                    link(ui, "Sliders", P.lime, t.tx("Mais ajustes da placa de rede", "More settings of the network card"), t.tx("Interrupções, controle de fluxo e economia, em Rede", "Interrupts, flow control and power saving, in Network")),
+                ));
+                if dns {
                     self.view = View::Tool(Tool::Dns);
+                } else if more {
+                    nav::go_to(cx, "networktools", "tweaks");
                 }
                 self.old_tcp(ui, t, &mut want);
             }
             _ => {}
         }
-        let (absent, here): (Vec<_>, Vec<_>) = in_area(cat, a).filter(|i| !is_plan(&i.id)).partition(|i| self.all.get(&i.id).is_some_and(|s| s.state == State::Absent));
+        let (absent, here): (Vec<_>, Vec<_>) = in_area(cat, a).filter(|i| !is_plan(&i.id)).partition(|i| self.absent(i));
         for (k, name, line) in [
             (Kind::Once, t.tx("Fazer agora", "Do now"), t.tx("Roda uma vez", "Runs once")),
             (Kind::Essential, t.tx("Essenciais", "Essentials"), t.tx("Bons para qualquer PC", "Good for any PC")),
@@ -854,15 +941,7 @@ impl OptimizerPage {
                 self.rows(ui, t, name, line, k == Kind::Careful, &l, &mut want);
             }
         }
-        if !absent.is_empty() {
-            ui.add_space(4.0);
-            let title = many(absent.len(), t.tx("Não se aplica a este PC ({n})", "Does not apply to this PC ({n})"), t.tx("Não se aplicam a este PC ({n})", "Do not apply to this PC ({n})"));
-            ui::fold(RichText::new(title).color(P.muted)).show(ui, |ui| {
-                for i in absent {
-                    ui.label(RichText::new(format!("{}  ·  {}", about::of(&i.id).map_or("", |a| a.name(t)), not_here(i, t))).size(12.0).color(P.muted));
-                }
-            });
-        }
+        self.not_for_this_pc(ui, t, absent);
         self.wishes(ui.ctx(), t, want);
     }
 
@@ -870,7 +949,14 @@ impl OptimizerPage {
     fn found(&mut self, ui: &mut Ui, t: &I18n) {
         let l: Vec<&'static Item> = search(catalog().listed(), &self.query, t);
         let tools: Vec<Tool> = Tool::ALL.into_iter().filter(|k| says(&format!("{} {} {}", k.name(t), k.line(t), k.words()), &self.query)).collect();
+        let advanced = says("avancado avancados advanced", &self.query);
+        if advanced && group(ui, P.line, |ui| link(ui, deep_look().0, deep_look().1, t.tx("Avançados", "Advanced"), t.tx("O que mais pesa em jogos", "What weighs most in games"))) {
+            self.view = View::Advanced;
+        }
         if l.is_empty() && tools.is_empty() {
+            if advanced {
+                return;
+            }
             return ui::empty(ui, "Search", t.tx("Nada com esse nome", "Nothing by that name"), t.tx("Tente uma palavra do que você quer mudar: anúncios, barra, energia.", "Try a word of what you want to change: ads, taskbar, power."), |ui| {
                 if ui::button(ui, t.tx("Limpar a busca", "Clear the search"), true).clicked() {
                     self.query.clear();
@@ -992,7 +1078,7 @@ impl OptimizerPage {
             Control::Already(_) if self.flags[2] => (t.tx("Já ligado", "Already on").into(), P.ok, t.tx("Já vem assim no DarkOS, ou foi ligado por você", "DarkOS comes this way, or you turned it on").into()),
             Control::Already(_) => (t.tx("Já ligado", "Already on").into(), P.ok, t.tx("Ligado por você ou pelo próprio Windows, não pelo DarkHub", "Turned on by you or by Windows itself, not by DarkHub").into()),
             Control::Unknown(e) => (t.tx("Não deu para ler", "Could not be read").into(), P.warn, reason(t, e)),
-            Control::Absent => (t.tx("Não se aplica", "Does not apply").into(), P.muted, not_here(i, t).into()),
+            Control::Absent => (t.tx("Não se aplica", "Does not apply").into(), P.muted, not_here(i, self.one_die, t).into()),
         };
         ui::badge(ui, &text, color).on_hover_text(tip);
     }
@@ -1038,7 +1124,9 @@ impl OptimizerPage {
     fn plans(&self, ui: &mut Ui, t: &I18n, want: &mut Vec<Wish>) {
         let held = PLANS.iter().any(|p| self.applied.iter().flatten().any(|a| a == p));
         let busy = PLANS.iter().any(|p| self.on_it(p)) || self.on_it("optimizer:powerPlanRestore");
-        let line = if self.plan.is_empty() { t.tx("Quanto o processador pode acelerar", "How fast the processor may go").to_string() } else { format!("{} {}", t.tx("Agora:", "Now:"), self.plan) };
+        let line = if self.one_die {
+            format!("{} {}", t.tx("Neste processador, o Equilibrado rende mais em jogos. Agora:", "On this processor Balanced does better in games. Now:"), self.plan)
+        } else if self.plan.is_empty() { t.tx("Quanto o processador pode acelerar", "How fast the processor may go").to_string() } else { format!("{} {}", t.tx("Agora:", "Now:"), self.plan) };
         let name = t.tx("Plano de energia", "Power plan");
         choice_row(ui, ("Zap", P.peach, name, &line), busy, |ui| {
             // a copy that another program made of one of them has its name
@@ -1511,6 +1599,57 @@ pub fn names(l: &[String], t: &I18n) -> String {
 }
 
 impl Page for OptimizerPage {
+    /// For the opening page of the section: how many of the essentials are on, in one card. It only opens the Optimizer.
+    fn widget(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let t = cx.t;
+        // shown on its own, nobody tells it that Windows may have changed
+        if !self.load.running() && !self.tasks.iter().any(Task::open) && self.fresh.is_none_or(|f| f.elapsed() > Duration::from_secs(300)) {
+            self.read(ui.ctx());
+        }
+        self.poll(&ui.ctx().clone(), t);
+        let c = count(essentials(catalog(), None, t), &self.all);
+        let left = essentials(catalog(), None, t).filter(|i| missing(i, &self.all)).count();
+        let known = !c.blank() && (left > 0 || c.unread == 0);
+        let title = t.tx("Ajustes essenciais do Windows", "Essential Windows tweaks");
+        let line = if !known {
+            if self.load.died() { t.tx("Não deu para conferir", "Could not be checked") } else { t.tx("Conferindo este PC...", "Checking this PC...") }.to_string()
+        } else if left == 0 {
+            t.tx("Todos ligados", "All of them on").into()
+        } else {
+            many(left, t.tx("Falta {n} ajuste", "{n} tweak missing"), t.tx("Faltam {n} ajustes", "{n} tweaks missing"))
+        };
+        let (mut see, tint) = (false, if known && left == 0 { P.ok } else { P.corona });
+        let resp = motion::staged(ui, |ui| {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}. {line}")));
+            if !ui.is_rect_visible(r) {
+                return resp;
+            }
+            let hot = ui::surface(ui, r, &resp, tint, false);
+            let at = Rect::from_center_size(pos2(r.left() + 53.0, r.center().y), Vec2::splat(72.0));
+            let text = if known { format!("{}/{}", c.on, c.of) } else { String::new() };
+            ui::ring(&mut ui.new_child(UiBuilder::new().id_salt("ring").max_rect(at)), 72.0, known.then(|| c.share()), tint, title, &text);
+            let x = at.right() + 16.0;
+            let wide = r.right() - 14.0 - x;
+            let a = ui::text_in(ui, title, FontId::proportional(12.0), ui::quiet(hot), wide, 1);
+            let b = ui::text_in(ui, &line, theme::display(17.0), P.strong, wide, 1);
+            let button = if known && left > 0 { 34.0 } else { 0.0 };
+            let y = r.center().y - (a.size().y + 2.0 + b.size().y + button) / 2.0;
+            let below = y + a.size().y + 2.0;
+            let end = below + b.size().y + 8.0;
+            ui.painter().galley(pos2(x, y), a, P.text);
+            ui.painter().galley(pos2(x, below), b, P.text);
+            if button > 0.0 {
+                let mut ui = ui.new_child(UiBuilder::new().id_salt("see").max_rect(Rect::from_min_size(pos2(x, end), vec2(wide, 26.0))).layout(Layout::left_to_right(Align::Center)));
+                see = small(&mut ui, t.tx("Ver o que falta", "See what is missing"), title).clicked();
+            }
+            resp
+        });
+        if see || resp.clicked() {
+            nav::go_to(cx, "optimizer", if see { "essentials" } else { "" });
+        }
+    }
+
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
         if !std::mem::replace(&mut self.shown, true) && !self.tasks.iter().any(Task::open) {
@@ -1533,6 +1672,7 @@ impl Page for OptimizerPage {
         let n = match view {
             View::Home => 0,
             View::Changed => 1,
+            View::Advanced => 19,
             View::Area(a) => 2 + Area::ALL.iter().position(|x| *x == a).unwrap_or(0),
             View::Tool(k) => 20 + Tool::ALL.iter().position(|x| *x == k).unwrap_or(0),
         };
@@ -1541,6 +1681,7 @@ impl Page for OptimizerPage {
         let look = match view {
             View::Home => None,
             View::Changed => Some(("History", P.corona)),
+            View::Advanced => Some(deep_look()),
             View::Area(a) => Some((a.icon(), a.tint())),
             View::Tool(k) => Some((k.icon(), k.tint())),
         };
@@ -1549,7 +1690,8 @@ impl Page for OptimizerPage {
         }
         match view {
             View::Home => self.home(ui, cx),
-            View::Area(a) => self.area(ui, t, a),
+            View::Area(a) => self.area(ui, cx, a),
+            View::Advanced => self.advanced(ui, cx),
             View::Changed => self.changed(ui, t),
             View::Tool(k) => self.tool(ui, cx, k),
         }
@@ -1568,7 +1710,7 @@ impl Page for OptimizerPage {
         self.seen |= !self.tasks.iter().any(Task::open);
     }
 
-    /// An area, a tool, "changed", the id of a tweak (its line opens), "essentials" or a profile ("profile-gaming").
+    /// An area, a tool, "advanced", "changed", the id of a tweak (its line opens), "essentials" or a profile ("profile-gaming").
     fn open_tab(&mut self, tab: &str) {
         self.view = if let Some(a) = Area::ALL.into_iter().find(|a| a.id() == tab) {
             View::Area(a)
@@ -1577,6 +1719,8 @@ impl Page for OptimizerPage {
         } else if let Some(a) = about::of(tab) {
             self.wanted = Some(tab.into());
             View::Area(a.area)
+        } else if tab == "advanced" {
+            View::Advanced
         } else if tab == "changed" {
             View::Changed
         } else {
@@ -1711,7 +1855,7 @@ mod tests {
                 h.step();
                 assert!(h.query_all_by_label_contains(a.name(&t)).next().is_some(), "{a:?}");
             }
-            for tab in ["changed", "essentials", "profile-gaming", "profile-advanced", "tweak:disableIPv6", "programs", "gpus"] {
+            for tab in ["changed", "advanced", "essentials", "profile-gaming", "profile-advanced", "tweak:disableIPv6", "programs", "gpus"] {
                 h.state_mut().open_tab(tab);
                 for _ in 0..3 {
                     h.step();
@@ -1724,6 +1868,43 @@ mod tests {
             h.state_mut().open_tab("tweak:disableIPv6");
             let last = t.tx("Nome técnico:", "Technical name:");
             wait(&mut h, "the line that a link opened", |h| h.query_by_label_contains(last).is_some_and(|n| n.rect().top() > 24.0 && n.rect().bottom() < 420.0) && h.state().open.as_ref().is_some_and(|o| !o.fresh));
+        }
+    }
+
+    /// The card for the opening page of the section: as tall before the answer as after it, whole in the narrowest window, and
+    /// its button only opens the list.
+    #[test]
+    fn the_card_for_the_section_does_not_jump() {
+        static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
+        let dir = Dir::new("widget");
+        let f = Fake::new(26100);
+        assert!(ENGINE.set(Box::leak(Box::new(dir.engine(&f)))).is_ok());
+        let before = f.w.lock().unwrap().clone();
+        for (lang, wide) in [(Lang::Pt, 300.0), (Lang::En, 300.0), (Lang::Pt, 480.0)] {
+            let (t, sensors) = (I18n::new(lang), dh_core::sensors::Sensors::still(Default::default(), Default::default()));
+            let gone = Arc::new(Mutex::new((0.0f32, None)));
+            let (out, mut ready) = (gone.clone(), false);
+            let mut h = Harness::builder().with_size(vec2(wide, 300.0)).build_ui_state(move |ui, p: &mut OptimizerPage| {
+                if !std::mem::replace(&mut ready, true) {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install(ui.ctx());
+                    return; // the fonts come with the next frame
+                }
+                let mut go = None;
+                let top = ui.cursor().top();
+                p.widget(ui, &mut Cx { t: &t, sensors: &sensors, go: &mut go });
+                let mut o = out.lock().unwrap();
+                assert!(o.0 == 0.0 || o.0 == ui.min_rect().bottom() - top);
+                *o = (ui.min_rect().bottom() - top, o.1.or(go));
+            }, OptimizerPage { source: Source(|| ENGINE.get().unwrap()), ..Default::default() });
+            let see = if lang == Lang::Pt { "Ver o que falta: Ajustes essenciais do Windows" } else { "See what is missing: Essential Windows tweaks" };
+            wait(&mut h, "the count", |h| h.query_by_label(see).is_some());
+            let r = h.get_by_label(see).rect();
+            assert!(r.right() < wide && gone.lock().unwrap().0 == 118.0, "{r:?}");
+            click(&mut h, see);
+            h.step();
+            assert_eq!(gone.lock().unwrap().1, Some("optimizer"));
+            assert!(h.state().tasks.is_empty() && *f.w.lock().unwrap() == before);
         }
     }
 
@@ -1769,6 +1950,7 @@ mod tests {
                     fits(k.name(&t), k.line(&t), 58.0, TILE);
                     assert_eq!(fits(k.name(&t), k.line(&t), 58.0, REAL), 2, "{}", k.line(&t));
                 }
+                fits(nav::name(&t, "tuning"), nav::about(&t, "tuning"), 58.0, 230.0);
                 for (act, _, _, name, line) in quick(&t) {
                     fits(name, line, 58.0, TILE);
                     assert_eq!(fits(name, line, 58.0, REAL), 2, "{line}");
@@ -1910,7 +2092,7 @@ mod tests {
         let t = I18n::new(Lang::Pt);
         for i in catalog().listed().filter(|i| !is_plan(&i.id)) {
             assert!(about::of(&i.id).is_some(), "{}", i.id);
-            assert!(!not_here(i, &t).is_empty());
+            assert!(!not_here(i, false, &t).is_empty());
         }
         let l: Vec<_> = catalog().profiles.iter().map(|p| profile(&p.id, &t).2).collect();
         assert_eq!(l, ["Seguro", "Recomendado", "Jogos", "Avançado", "Latência mínima"]);

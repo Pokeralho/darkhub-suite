@@ -248,6 +248,8 @@ pub fn health_ring(ui: &mut Ui, t: &I18n, d: &Drive, r: Rect, hot: f32) {
             ui::ring(&mut at, r.height(), Some(f32::from(l) / 100.0), c, t.tx("Vida restante", "Life left"), &format!("{l}%"));
             if r.height() > 90.0 {
                 ui.painter().text(r.center() + vec2(0.0, 21.0), Align2::CENTER_CENTER, t.tx("de vida", "life left"), FontId::proportional(11.0), P.muted);
+            } else if r.height() > 60.0 {
+                ui.painter().text(r.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, t.tx("vida", "life"), FontId::proportional(9.5), P.muted);
             }
         }
         None => ui::glyph_at(ui, if d.table == IMAGE { "Disc" } else { "HardDrive" }, c, r.shrink(3.0), hot),

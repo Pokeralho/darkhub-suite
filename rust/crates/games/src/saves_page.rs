@@ -30,10 +30,13 @@ enum Did {
     All { new: usize, same: usize, none: usize, failed: Vec<(String, Fail)> },
     Restored(usize, usize, usize),
     Removed,
+    Recycled(String),
 }
 enum Asked {
     Restore(Match, String, String),
     Delete(Match, String, String),
+    /// All the copies of a game that is not on this PC any more.
+    Recycle(Match),
 }
 /// What a chosen folder is for.
 #[derive(Clone, PartialEq)]
@@ -152,6 +155,7 @@ impl Page {
             self.say.bad(t, &e);
         }
         match self.places.poll() {
+            Some(Ok((r, n, to))) if to.is_empty() && r.versions[n].info.registry.is_empty() => self.say.bad(t, &saves::lost()),
             Some(Ok((r, n, to))) => self.asked = Some(Asked::Restore(r.m.clone(), r.versions[n].id.clone(), before(t, &r, n, to))),
             Some(Err(())) => self.say.bad(t, &settle::<()>(Err(())).unwrap_err()),
             None => {}
@@ -170,6 +174,12 @@ impl Page {
                 Step::Row(r) => {
                     self.list = None;
                     self.seen.push(r.m.entry.name.clone());
+                    if r.m.gone && r.versions.is_empty() {
+                        // its last copy left, and there is nothing else to show of it
+                        self.rows.retain(|x| x.m.entry.name != r.m.entry.name);
+                        self.top |= self.game.take_if(|g| *g == r.m.entry.name).is_some();
+                        continue;
+                    }
                     // a name somebody typed is the game's with other capitals
                     if let Some(g) = self.game.as_mut().filter(|g| saves::same_game(g, &r.m.entry.name)) {
                         g.clone_from(&r.m.entry.name);
@@ -258,6 +268,7 @@ impl Page {
                 }
             }
             Ok(Did::Removed) => self.say.ok(t.tx("Cópia apagada.", "Copy deleted.")),
+            Ok(Did::Recycled(g)) => self.say.ok(fill(t.tx("As cópias de {g} foram para a Lixeira.", "The copies of {g} went to the Recycle Bin."), &[("g", &g)])),
         }
     }
     /// Opens the game another page asked for. One whose saves nobody knows opens the form to choose their folder.
@@ -303,7 +314,7 @@ impl Page {
         self.run(ctx, r.m.clone(), s, |m, s| saves::backup(m, s, "").map(|d| Did::Backup(name, d)));
     }
     fn everything(&mut self, ctx: &Context, s: &Settings) {
-        let (list, s): (Vec<Match>, _) = (self.rows.iter().filter(|r| can(r)).map(|r| r.m.clone()).collect(), s.clone());
+        let (list, s): (Vec<Match>, _) = (self.rows.iter().filter(|r| can(r) && !r.m.gone).map(|r| r.m.clone()).collect(), s.clone());
         self.say.clear();
         self.work.start(ctx, move |out: &Out<Step>| {
             let _busy = busy();
@@ -333,7 +344,7 @@ impl Page {
         let ctx = ui.ctx().clone();
         let idle = !self.work.running();
         ui::head(ui, t, |ui| {
-            if ui::go(ui, "Archive", t.tx("Guardar todos agora", "Back up all now"), idle && self.rows.iter().any(|r| can(r))).clicked() {
+            if ui::go(ui, "Archive", t.tx("Guardar todos agora", "Back up all now"), idle && self.rows.iter().any(|r| can(r) && !r.m.gone)).clicked() {
                 self.everything(&ctx, s);
             }
             if ui::again(ui, t, self.scan.running() || !idle) {
@@ -349,7 +360,7 @@ impl Page {
         }
         self.numbers(ui, t, s);
         ui.add_space(12.0);
-        if self.rows.is_empty() {
+        if self.rows.iter().all(|r| r.m.gone) {
             if self.scan.running() {
                 ui::grid(ui, 320.0, 6, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), CARD)));
             } else if self.unlisted {
@@ -367,7 +378,8 @@ impl Page {
             }
         }
         let mut ask = None;
-        let (some, none): (Vec<usize>, Vec<usize>) = (0..self.rows.len()).partition(|n| can(&self.rows[*n]) || !self.rows[*n].versions.is_empty());
+        let (gone, here): (Vec<usize>, Vec<usize>) = (0..self.rows.len()).partition(|n| self.rows[*n].m.gone);
+        let (some, none): (Vec<usize>, Vec<usize>) = here.into_iter().partition(|n| can(&self.rows[*n]) || !self.rows[*n].versions.is_empty());
         ui::grid(ui, 320.0, some.len(), |ui, i| {
             let r = &self.rows[some[i]];
             if let Some(now) = card(ui, t, r, self.at == r.m.entry.name, idle) {
@@ -380,6 +392,15 @@ impl Page {
             ui::grid(ui, 240.0, none.len(), |ui, i| {
                 if small(ui, &self.rows[none[i]]) {
                     ask = Some((none[i], false));
+                }
+            });
+        }
+        if !gone.is_empty() {
+            ui.add_space(12.0);
+            ui::section(ui, t.tx("Cópias de jogos que não estão mais neste PC", "Copies of games that are no longer on this PC"));
+            ui::grid(ui, 240.0, gone.len(), |ui, i| {
+                if small(ui, &self.rows[gone[i]]) {
+                    ask = Some((gone[i], false));
                 }
             });
         }
@@ -414,9 +435,9 @@ impl Page {
 
     /// How things are, at a glance, and the switch that makes it all happen by itself.
     fn numbers(&self, ui: &mut Ui, t: &I18n, s: &mut Settings) {
-        let with: Vec<&Row> = self.rows.iter().map(|r| &**r).filter(|r| can(r) || !r.versions.is_empty()).collect();
+        let with: Vec<&Row> = self.rows.iter().map(|r| &**r).filter(|r| !r.m.gone && (can(r) || !r.versions.is_empty())).collect();
         let safe = with.iter().filter(|r| !r.versions.is_empty() && !r.changed).count();
-        let copies: Vec<_> = with.iter().flat_map(|r| r.versions.iter().map(|v| (v.info.at as i64, v.info.bytes, &r.game.name))).collect();
+        let copies: Vec<_> = self.rows.iter().flat_map(|r| r.versions.iter().map(|v| (v.info.at as i64, v.info.bytes, &r.game.name))).collect();
         let mut v = vec![];
         if !with.is_empty() {
             v.push(("ShieldCheck", t.tx("Saves em dia", "Saves up to date"), fill(t.tx("{a} de {b}", "{a} of {b}"), &[("a", &safe.to_string()), ("b", &with.len().to_string())]), String::new(), Some(safe as f32 / with.len() as f32), false));
@@ -511,7 +532,7 @@ impl Page {
             // folders of the person that have nothing now
             all.extend(s.custom.iter().filter(|c| saves::same_game(&c.name, name)).flat_map(|c| &c.paths).map(PathBuf::from).filter(|p| !r.places.iter().any(|x| fsx::key(x) == fsx::key(p))));
             if all.is_empty() {
-                ui::help(ui, t.tx("O jogo ainda não guardou nada nos lugares conhecidos.", "The game has not saved anything in the known places yet."));
+                ui::help(ui, if r.m.gone { t.tx("O jogo saiu deste PC, e não há saves dele nos lugares conhecidos.", "The game left this PC, and there are no saves of it in the known places.") } else { t.tx("O jogo ainda não guardou nada nos lugares conhecidos.", "The game has not saved anything in the known places yet.") });
             }
             let mut out = None;
             for p in &all {
@@ -539,6 +560,9 @@ impl Page {
                 }
                 if !r.versions.is_empty() && ui::act(ui, "Archive", t.tx("Abrir a pasta das cópias", "Open the folder of the copies"), true).clicked() {
                     sys::open_path(&saves::game_dir(s, name));
+                }
+                if r.m.gone && !r.versions.is_empty() && ui::risk(ui, "Trash2", t.tx("Mandar todas para a Lixeira", "Send all to the Recycle Bin"), idle).clicked() {
+                    self.asked = Some(Asked::Recycle(r.m.clone()));
                 }
             });
         });
@@ -575,11 +599,13 @@ impl Page {
             None => return,
             Some(Asked::Restore(_, _, text)) => ui::confirm(ctx, t, "save-restore", t.tx("Restaurar esta cópia?", "Restore this copy?"), text, t.tx("Restaurar", "Restore")),
             Some(Asked::Delete(_, _, when)) => ui::confirm(ctx, t, "save-delete", &fill(t.tx("Apagar a cópia de {d}?", "Delete the copy of {d}?"), &[("d", when)]), t.tx("Esta cópia é apagada de vez. Os saves do jogo não mudam.", "This copy is deleted for good. The game's saves do not change."), t.tx("Apagar", "Delete")),
+            Some(Asked::Recycle(m)) => ui::confirm(ctx, t, "save-recycle", &fill(t.tx("Mandar todas as cópias de {n} para a Lixeira?", "Send all copies of {n} to the Recycle Bin?"), &[("n", &m.entry.name)]), t.tx("Dá para trazer de volta pela Lixeira do Windows.", "They can be brought back from the Recycle Bin of Windows."), t.tx("Mandar para a Lixeira", "Send to the Recycle Bin")),
         };
         let Some(yes) = answer else { return };
         match self.asked.take().filter(|_| yes) {
             Some(Asked::Restore(m, id, _)) => self.run(ctx, m, s, move |m, s| saves::restore(m, s, &id).map(|(n, k, o)| Did::Restored(n, k, o))),
             Some(Asked::Delete(m, id, _)) => self.run(ctx, m, s, move |m, s| saves::remove(s, &m.entry.name, &id).map(|()| Did::Removed)),
+            Some(Asked::Recycle(m)) => self.run(ctx, m, s, |m, s| saves::recycle(s, &m.entry.name).map(|()| Did::Recycled(m.entry.name.clone()))),
             None => {}
         }
     }
@@ -587,7 +613,7 @@ impl Page {
 
 /// Closing DarkHub in the middle of a restore would leave a save half old and half new.
 fn busy() -> dh_core::proc::Busy {
-    dh_core::proc::Busy::new("a cópia ou a restauração de saves", "the backup or the restore of saves")
+    dh_core::proc::Busy::long("a cópia ou a restauração de saves", "the backup or the restore of saves")
 }
 /// There is something to keep.
 fn can(r: &Row) -> bool {
@@ -787,6 +813,36 @@ mod tests {
         // nothing of the settings was touched, so nothing was written
         assert!(h.state().s == Some(s) && h.state().s == h.state().kept);
         std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn copies_of_a_game_that_left_have_their_own_place() {
+        let version = || saves::Version { id: "20260131-235959".into(), info: saves::Info { files: vec![Default::default()], ..Default::default() } };
+        let row = |n: &str, gone: bool| Arc::new(Row { m: Match { entry: saves::Entry { name: n.into(), ..Default::default() }, gone, ..Default::default() }, game: library::Game { name: n.into(), ..Default::default() }, versions: vec![version()], ..Default::default() });
+        let s = Settings { backup_root: r"C:\nowhere\none".into(), imported: true, ..Default::default() };
+        let mut h = harness(Page { rows: vec![row("Left", true), row("Mine", false)], kept: Some(s.clone()), s: Some(s), scanned: true, ..Default::default() });
+        h.run_steps(2);
+        h.get_by_label("Cópias de jogos que não estão mais neste PC");
+        h.get_by_label_contains("Saves em dia: 1 de 1"); // it is not one of the games to keep up to date
+        h.get_by_label("Left").click_accesskit();
+        h.run_steps(3);
+        // nobody knows where its saves go: it is said without a question that cannot be answered
+        h.get_by_label("Restaurar").click_accesskit();
+        for _ in 0..300 {
+            h.step();
+            if !h.state().places.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run_steps(2);
+        assert!(h.state().asked.is_none() && h.query_by_label_contains("Nada foi restaurado").is_some());
+        h.get_by_label("Mandar todas para a Lixeira").click_accesskit();
+        h.run_steps(3);
+        assert!(matches!(h.state().asked, Some(Asked::Recycle(_))));
+        h.get_by_label("Mandar todas as cópias de Left para a Lixeira?");
+        h.get_by_label("Cancelar").click_accesskit();
+        h.run_steps(3);
+        assert!(h.state().asked.is_none() && h.state().rows.len() == 2);
     }
     #[test]
     fn a_change_after_the_last_copy_is_told() {

@@ -11,7 +11,9 @@ use image::RgbaImage;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -66,6 +68,10 @@ struct Shelf {
     frame: u64,
     /// Bytes handed to the graphics card in this frame.
     sent: usize,
+    /// Somebody looks from time to time whether the pictures are still wanted.
+    watched: bool,
+    /// They were let go while nobody saw the window: none is read before it is seen again.
+    asleep: bool,
 }
 static SHELF: LazyLock<Mutex<Shelf>> = LazyLock::new(Default::default);
 fn shelf() -> MutexGuard<'static, Shelf> {
@@ -97,6 +103,10 @@ pub fn get(ctx: &Context, g: &Game, kind: Kind) -> Look {
     let s = &mut *s;
     if s.frame != now {
         (s.frame, s.sent) = (now, 0);
+        s.asleep = s.asleep && unseen();
+    }
+    if s.asleep {
+        return Look::Wait { far: false };
     }
     let e = match s.all.get_mut(&k) {
         Some(e) if !matches!(e.slot, Slot::Old) => e,
@@ -125,6 +135,9 @@ pub fn get(ctx: &Context, g: &Game, kind: Kind) -> Look {
             let p = Pic { tex: ctx.load_texture("game", std::mem::take(image), look), tint: *tint, born: ctx.input(|i| i.time) };
             e.slot = Slot::Ready(p.clone());
             forget(s);
+            if !std::mem::replace(&mut s.watched, true) {
+                watch(ctx.clone());
+            }
             Look::Pic(p)
         }
     }
@@ -157,6 +170,40 @@ fn forget(s: &mut Shelf) {
         s.all.remove(&k);
         held -= size;
     }
+}
+
+/// The window is in the notification area, minimised, or behind a game that fills the screen.
+fn unseen() -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{IsIconic, IsWindowVisible}};
+    let w = HWND(dh_core::sys::window() as *mut _);
+    // SAFETY: only questions; a window that is gone answers no
+    eframe::COVERED.load(Relaxed) || !w.is_invalid() && unsafe { !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() }
+}
+/// Lets all pictures go after five minutes in which none was on the screen: a game needs the memory of the card more. They
+/// are read again when they are looked at.
+fn watch(ctx: Context) {
+    std::thread::spawn(move || {
+        let mut away = 0;
+        while away < 10 {
+            std::thread::sleep(Duration::from_secs(30));
+            let drawn = shelf().frame + 2 >= ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+            away = if drawn && !unseen() { 0 } else { away + 1 };
+        }
+        let hidden = unseen();
+        let old = sleep(&mut shelf(), hidden);
+        drop(old);
+        // the card gives the memory back in the next picture of the window, which a hidden one only has when it is asked for
+        if hidden {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
+            std::thread::sleep(Duration::from_secs(1)); // the order is read in one turn and obeyed in the next
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
+    });
+}
+/// Takes out what holds memory; that a game has no picture is still known.
+fn sleep(s: &mut Shelf, hidden: bool) -> Vec<Entry> {
+    (s.watched, s.asleep) = (false, hidden);
+    s.all.extract_if(|_, e| e.size > 0).map(|e| e.1).collect()
 }
 
 /// One more thread, when there is work for it.
@@ -540,6 +587,16 @@ mod tests {
         again();
         // the card that stands for it stays until the answer
         assert!(matches!(get(&ctx, &g, Kind::Cover), Look::Wait { far: true }) && none());
+    }
+    #[test]
+    fn pictures_that_nobody_sees_are_let_go() {
+        let mut s = Shelf { watched: true, ..Default::default() };
+        for (n, size) in [(1, 0), (2, 5), (3, 7)] {
+            s.all.insert((n, Kind::Cover), Entry { slot: Slot::None, size, seen: 0 });
+        }
+        assert_eq!(sleep(&mut s, true).len(), 2);
+        // a new watch begins with the next picture, and what is not there is not asked for again
+        assert!(s.asleep && !s.watched && s.all.keys().map(|k| k.0).eq([1]));
     }
     #[test]
     fn logos_lose_their_borders_and_dark_ones_give_way() {

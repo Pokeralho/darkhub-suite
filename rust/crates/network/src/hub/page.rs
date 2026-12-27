@@ -122,6 +122,8 @@ struct View {
 enum Got {
     View(Box<Result<View, Say>>),
     Done(Result<Say, Say>),
+    /// The catalogue is another one: its address, and whether it is trusted.
+    Server(Result<(String, bool), Say>),
     Export(Result<Value, Say>),
     None,
 }
@@ -286,6 +288,11 @@ impl Page {
                 }
                 self.msg = Some(r);
             }
+            Some(Ok(Got::Server(r))) => self.msg = Some(r.map(|s| {
+                // the field follows what is known again, and the updates are asked of the new one
+                (self.known.server, self.server, self.online, self.list.0) = (s, None, None, 0);
+                say!("Servidor trocado.", "Server changed.")
+            })),
             Some(Ok(Got::Export(r))) => match r {
                 Ok(p) => {
                     if let Some(e) = &mut self.export {
@@ -866,25 +873,23 @@ impl Page {
             self.run(ui, move |h| h.dev_drop(&f).map_or_else(|e| Got::Done(Err(e)), |()| Got::None));
         }
         ui.add_space(8.0);
-        let mut now = self.server.take().unwrap_or_else(|| if self.known.server.0 == super::catalog::OFFICIAL { String::new() } else { self.known.server.0.clone() });
+        let mut now = self.server.clone().unwrap_or_else(|| if self.known.server.0 == super::catalog::OFFICIAL { String::new() } else { self.known.server.0.clone() });
         let other = !self.known.server.0.is_empty() && self.known.server.0 != super::catalog::OFFICIAL;
         let help = if other { t.t(if self.known.server.1 { "hub.customTrusted" } else { "hub.customServer" }) } else { t.t("hub.serverHint") };
         let save = ui::setting(ui, "Server", t.tx("Servidor do catálogo", "Catalogue server"), help, |ui| {
             let go = ui::button(ui, t.t("hub.save"), !busy).clicked();
             let r = ui.add(TextEdit::singleline(&mut now).hint_text("https://").desired_width(220.0));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t.t("hub.serverUrl")));
+            if r.changed() {
+                self.server = Some(now.clone()); // what was typed stays when the change does not work
+            }
             go
         });
         if save {
-            let url = now.clone();
-            (self.online, self.list.0) = (None, 0);
-            self.run(ui, move |h| {
-                let r = h.set_server(&url).map(|()| say!("Servidor trocado.", "Server changed."));
-                h.change.fetch_add(1, Relaxed); // read again who it is
-                Got::Done(r)
-            });
-        } else if !self.known.server.0.is_empty() {
-            self.server = Some(now);
+            self.run(ui, move |h| Got::Server(h.set_server(&now).map(|()| {
+                let s = h.server();
+                (s.url.clone(), s.trusted())
+            })));
         }
     }
 
@@ -1122,7 +1127,7 @@ fn package_id(s: &str) -> bool {
     s.split_once('.').is_some_and(|(a, b)| part(a, 39) && part(b, 63))
 }
 
-/// The app is closing: the browsers of the dashboard go before their window.
+/// The app is closing: the browsers of the home page go before their window.
 impl Drop for Page {
     fn drop(&mut self) {
         widgets::end();
@@ -1264,6 +1269,30 @@ mod tests {
         }
         dh_core::Page::open_tab(&mut p, "install:pokeralho.gaming-essentials");
         assert!(matches!(&p.want, Some(Want::Preview(i)) if i == "pokeralho.gaming-essentials"));
+    }
+
+    /// Another catalogue: what was typed stays until the change ends, and then the field and the links are those of the new one.
+    #[test]
+    fn the_field_follows_the_server_that_was_chosen() {
+        let (h, _) = super::super::test_hub("server");
+        std::fs::create_dir_all(&h.dir).unwrap();
+        std::fs::write(h.dir.join("server.json"), r#"{"url":"http://127.0.0.1:9","key":"x"}"#).unwrap();
+        let l = Live { mcp: Mcp::new(h.clone(), h.dir.join("mcp.json")), hub: h };
+        let mut p = Page::default();
+        (p.known.server, p.server) = (("http://127.0.0.1:9".into(), false), Some(String::new()));
+        let ctx = egui::Context::default();
+        let turn = |p: &mut Page| for _ in 0..20 {
+            ctx.run_ui(Default::default(), |ui| p.answers(ui, &l)).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        turn(&mut p);
+        assert_eq!((p.known.server.0.as_str(), p.server.as_deref()), ("http://127.0.0.1:9", Some("")));
+        l.hub.set_server("").unwrap();
+        let s = l.hub.server();
+        p.work.start(&egui::Context::default(), move || Got::Server(Ok((s.url.clone(), s.trusted()))));
+        turn(&mut p);
+        assert_eq!((p.known.server.clone(), p.server.clone()), ((super::super::catalog::OFFICIAL.to_string(), true), None));
+        assert!(matches!(&p.msg, Some(Ok(_))));
     }
 
     /// A question shows what would change, and only the button says yes.

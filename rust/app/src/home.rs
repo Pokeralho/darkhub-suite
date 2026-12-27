@@ -10,11 +10,12 @@ use std::path::PathBuf;
 
 /// The big eye of the home page: the pupil says the value, the bead goes round it from the top, and what is around is the engraving
 /// of an iris. Past `alarm` it wakes up red. `card` is where it may paint; it fades before the edges.
-fn eye(ui: &Ui, id: Id, card: Rect, c: Pos2, value: Option<f32>, alarm: f32, label: &str, detail: &str) {
+fn eye(ui: &Ui, id: Id, card: Rect, c: Pos2, value: Option<f32>, alarm: f32, label: &str, detail: &str) -> egui::Response {
     const PUPIL: f32 = 66.0;
-    let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(PUPIL * 2.4)), id, Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{label}: {}", value.map_or("--".into(), |v| format!("{v:.0}%")))));
+    let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(PUPIL * 2.4)), id, Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label}: {}", value.map_or("--".into(), |v| format!("{v:.0}%")))));
     let ctx = ui.ctx();
+    let hot = motion::on(ctx, id.with("hot"), resp.hovered() || resp.has_focus(), motion::BASE);
     let goal = value.unwrap_or(0.0).clamp(0.0, 100.0);
     // the first time it opens from nothing to the value; memory wobbles all the time and must not keep the graphics card drawing
     let open = motion::grow(ctx, id.with("arrive"), motion::SLOW);
@@ -23,9 +24,10 @@ fn eye(ui: &Ui, id: Id, card: Rect, c: Pos2, value: Option<f32>, alarm: f32, lab
     let edge = |v: f32| (v / 34.0).clamp(0.0, 1.0);
     let light = |q: Pos2| ((q.x - card.left() - card.width() * 0.30) / (card.width() * 0.42)).clamp(0.0, 1.0).powi(2) * edge(card.right() - q.x) * edge(q.y - card.top()) * edge(card.bottom() - q.y);
     let p = eclipse::eye(ui, card, c, &eclipse::Eye { pupil: PUPIL, turn, open, woke }, light);
-    for (y, text, font, color) in [(-27.0, label.to_string(), FontId::proportional(11.0), P.soft), (-1.0, value.map_or("--".into(), |v| format!("{v:.0}%")), theme::display(34.0), P.strong), (25.0, detail.to_string(), theme::mono(10.0), P.soft)] {
+    for (y, text, font, color) in [(-27.0, label.to_string(), FontId::proportional(11.0), P.soft.lerp_to_gamma(P.corona, hot)), (-1.0, value.map_or("--".into(), |v| format!("{v:.0}%")), theme::display(34.0), P.strong), (25.0, detail.to_string(), theme::mono(10.0), P.soft)] {
         p.text(c + vec2(0.0, y), egui::Align2::CENTER_CENTER, text, font, color);
     }
+    resp
 }
 
 /// What asks for the user: posted by the areas, on the tile of a tool, or a drive that is nearly full.
@@ -107,14 +109,16 @@ fn hero(ui: &mut Ui, cx: &mut Cx, s: &Snapshot, notes: &[Note], pages: &Pages, t
         12..18 => t.tx("Boa tarde", "Good afternoon"),
         _ => t.tx("Boa noite", "Good evening"),
     };
+    let busy = nav::busy();
     // only what was read counts: "all good" would be a promise about things nobody looked at
     let title = match notes {
         _ if !s.ready => t.tx("Seu PC agora", "Your PC now").to_string(),
+        [] if !busy.is_empty() => t.tx("Seu PC está ocupado", "Your PC is busy").into(),
         [] => t.tx("Nenhum aviso por enquanto", "No warnings for now").into(),
         [_] => t.tx("Uma coisa pede a sua atenção", "One thing asks for your attention").into(),
         l => t.tx("{n} coisas pedem a sua atenção", "{n} things ask for your attention").replace("{n}", &l.len().to_string()),
     };
-    let mut facts = vec![];
+    let mut facts: Vec<String> = busy.iter().map(|n| n.text(t).to_string()).collect();
     if s.uptime > 0 {
         let (d, h, m) = (s.uptime / 86400, s.uptime / 3600 % 24, s.uptime / 60 % 60);
         let on = match (d, h) {
@@ -135,7 +139,10 @@ fn hero(ui: &mut Ui, cx: &mut Cx, s: &Snapshot, notes: &[Note], pages: &Pages, t
         ui.painter().add(ui::plate(r, P.card, P.line));
         let gauge = Rect::from_center_size(pos2(r.right() - 150.0, r.center().y), Vec2::splat(180.0));
         let memory = if s.ram_total == 0 { "--".into() } else { format!("{} / {}", t.bytes(s.ram_used as f64), t.bytes(s.ram_total as f64)) };
-        eye(ui, Id::unique("home-eye"), r.shrink(1.0), gauge.center(), s.ram_pct(), 85.0, t.tx("Memória em uso", "Memory in use"), &memory);
+        let seen = eye(ui, Id::unique("home-eye"), r.shrink(1.0), gauge.center(), s.ram_pct(), 85.0, t.tx("Memória em uso", "Memory in use"), &memory);
+        if seen.on_hover_text(t.tx("Ver o que usa a memória", "See what uses the memory")).clicked() {
+            nav::go_to(cx, "monitor", "ram");
+        }
         let (x, wide) = (r.left() + 28.0, gauge.left() - 24.0 - r.left() - 28.0);
         for (y, text, font, c) in [(24.0, hello, theme::medium(12.5), P.corona), (42.0, &title, theme::display(28.0), P.strong), (81.0, &facts.join("  ·  "), FontId::proportional(13.0), P.soft)] {
             let g = ui::text_in(ui, text, font, c, wide, 1);
@@ -163,43 +170,6 @@ fn live(ui: &mut Ui, cx: &mut Cx, s: &Snapshot) {
     });
 }
 
-/// What is behind a card: the name, and each part one click away.
-fn hub_card(ui: &mut Ui, cx: &mut Cx, (id, icon, tint): (&'static str, &'static str, Color32), name: &str, about: &str, parts: &[(&'static str, &'static str, &str)]) {
-    motion::staged(ui, |ui| {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 116.0), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}. {about}")));
-        if !ui.is_rect_visible(r) {
-            return;
-        }
-        let hot = ui::surface(ui, r, &resp, tint, false);
-        let g = Rect::from_min_size(r.min + vec2(14.0, 14.0), Vec2::splat(42.0));
-        ui::glyph_at(ui, icon, tint, g, hot);
-        let (x, wide) = (g.right() + 12.0, r.right() - g.right() - 26.0);
-        for (y, text, font, color, rows) in [(16.0, name, theme::semibold(14.0), P.strong, 1), (35.0, about, FontId::proportional(12.0), ui::quiet(hot), 2)] {
-            let words = ui::text_in(ui, text, font, color, wide, rows);
-            ui.painter().galley(pos2(x, r.top() + y), words, color);
-        }
-        let step = ((r.width() - 24.0) / parts.len() as f32).min(34.0);
-        for (n, (icon, to, name)) in parts.iter().enumerate() {
-            let at = Rect::from_center_size(pos2(r.left() + 12.0 + step * (n as f32 + 0.5), r.bottom() - 28.0), Vec2::splat(step.min(32.0)));
-            let b = ui.interact(at, resp.id.with(n), Sense::click());
-            b.widget_info(|| WidgetInfo::labeled(Role::Button, true, *name));
-            let on = motion::on(ui.ctx(), b.id.with("hot"), b.hovered() || b.has_focus(), motion::FAST);
-            if on > 0.0 {
-                ui.painter().rect(at, 9.0, tint.gamma_multiply(0.14 * on), Stroke::new(1.0, tint.gamma_multiply(0.3 * on)), StrokeKind::Inside);
-            }
-            ui::icon_lit(ui, icon, at.center(), 18.0, P.muted.lerp_to_gamma(tint, on.max(hot * 0.5)), on);
-            if b.clicked() {
-                *cx.go = Some(to);
-            }
-            b.on_hover_text(*name);
-        }
-        if resp.clicked() {
-            *cx.go = Some(id);
-        }
-    });
-}
-
 pub fn show(ui: &mut Ui, cx: &mut Cx, pages: &mut Pages, tools: &[&'static str]) {
     let s = cx.sensors.snapshot();
     let notes = notes(&s, cx.t, pages);
@@ -209,24 +179,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, pages: &mut Pages, tools: &[&'static str])
         asks(ui, cx, &notes);
         ui.add_space(4.0);
     }
-    live(ui, cx, &s);
+    if let Some(p) = pages.get_mut(nav::host("home")) {
+        p.widget(ui, cx);
+    }
     if let Some(p) = pages.get_mut("library") {
         p.widget(ui, cx);
     }
     ui.add_space(6.0);
-    ui::section(ui, cx.t.tx("Explorar", "Explore"));
-    let all = &nav::SECTIONS[1..];
-    ui::grid(ui, 302.0, all.len() + 1, |ui, n| match all.get(n) {
-        Some(s) => {
-            let parts: Vec<_> = s.items.iter().map(|i| (i.icon, i.id, nav::name(cx.t, i.id))).collect();
-            hub_card(ui, cx, (s.id, s.icon, s.tint()), s.name(cx.t), s.about(cx.t), &parts);
-        }
-        None => {
-            let t = cx.t;
-            let parts = [("Power", t.t("settings.startupToggle")), ("AppWindow", t.t("settings.closeToTray")), ("Globe", t.tx("Idioma", "Language")), ("RefreshCw", t.tx("Atualizações", "Updates"))].map(|(icon, name)| (icon, "settings", name));
-            hub_card(ui, cx, ("settings", "Settings", P.text), nav::name(t, "settings"), nav::about(t, "settings"), &parts);
-        }
-    });
+    if let Some(p) = pages.get_mut(nav::host("home")) {
+        p.show(ui, cx);
+    }
 }
 
 /// What the tools on the page of "Ferramentas" can do with a file, by its extension.
@@ -286,6 +248,12 @@ pub fn section(ui: &mut Ui, cx: &mut Cx, pages: &mut Pages, s: &'static nav::Sec
     ui::title(ui, s.name(cx.t), s.about(cx.t));
     let mut carried = vec![];
     match s.id {
+        "boost" => {
+            ui::grid(ui, 300.0, 2, |ui, n| if let Some(p) = pages.get_mut(["optimizer", "maxfps"][n]) {
+                p.widget(ui, cx);
+            });
+            ui.add_space(4.0);
+        }
         "gaming" => {
             if let Some(p) = pages.get_mut("library") {
                 p.widget(ui, cx);

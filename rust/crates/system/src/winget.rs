@@ -13,7 +13,7 @@ const SILENCE: Duration = Duration::from_secs(6 * 3600);
 
 /// Closing DarkHub in the middle asks first: the installer would be cut.
 fn busy() -> proc::Busy {
-    proc::Busy::new("a instalação de programas", "the installation of programs")
+    proc::Busy::long("a instalação de programas", "the installation of programs")
 }
 
 const AGREE: [&str; 2] = ["--accept-source-agreements", "--disable-interactivity"];

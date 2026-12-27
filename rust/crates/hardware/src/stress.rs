@@ -1,10 +1,10 @@
 //! Processor stress test: every thread repeats the same calculation and checks the answer. A wrong answer means the
 //! processor (or its overclock or voltage) is not stable. The work done per second doubles as a benchmark.
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-/// Ends the test when the processor does not say its own limit (only Intel does).
+/// Ends the test when neither the processor (only Intel does) nor its family tells the limit.
 const TOO_HOT: f32 = 95.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -36,9 +36,15 @@ static CURRENT: Mutex<Option<Test>> = Mutex::new(None);
 pub fn current<T>(f: impl FnOnce(&mut Option<Test>) -> T) -> T {
     f(&mut CURRENT.lock().unwrap_or_else(|e| e.into_inner()))
 }
-/// Temperature that ends the test, and whether it is the limit of this very processor.
-pub fn stop_at(limit: Option<f32>) -> (f32, bool) {
-    (limit.unwrap_or(TOO_HOT), limit.is_some())
+/// A Ryzen works at its limit under full load, as AMD made it to: only over it something is wrong.
+fn known(cpu: &str) -> f32 {
+    crate::know::hottest(cpu).filter(|_| cpu.contains("Ryzen")).map_or(TOO_HOT, |t| t + 2.0)
+}
+/// Temperature that ends the test, and whether it is the limit that this very processor tells.
+pub fn stop_at(limit: Option<f32>, cpu: &str) -> (f32, bool) {
+    // asked on every frame, and a PC has one processor
+    static KNOWN: OnceLock<f32> = OnceLock::new();
+    (limit.unwrap_or_else(|| if cpu.is_empty() { TOO_HOT } else { *KNOWN.get_or_init(|| known(cpu)) }), limit.is_some())
 }
 
 /// Integers and floating point, long enough to keep the units busy and short enough to stop at once (a few ms).
@@ -88,14 +94,14 @@ impl Test {
         self.ended.is_none()
     }
     /// The readings of this second; stops when it is too hot.
-    pub fn watch(&mut self, temp: Option<f32>, clock: Option<f32>, limit: Option<f32>) {
+    pub fn watch(&mut self, temp: Option<f32>, clock: Option<f32>, stop: f32) {
         // the first seconds still show the idle clock
         if !self.running() || self.started.elapsed() < Duration::from_secs(3) {
             return;
         }
         self.hottest = [self.hottest, temp].into_iter().flatten().reduce(f32::max);
         self.slowest = [self.slowest, clock].into_iter().flatten().reduce(f32::min);
-        if temp.is_some_and(|t| t >= stop_at(limit).0) {
+        if temp.is_some_and(|t| t >= stop) {
             self.shared.why.store(2, Relaxed);
             self.shared.stop.store(true, Relaxed);
         }
@@ -143,10 +149,23 @@ mod tests {
         assert!(t.end() == End::Stopped && t.elapsed() < Duration::from_secs(5));
         let mut t = Test::start(Duration::from_secs(60), 1);
         t.started -= Duration::from_secs(4);
-        t.watch(Some(96.0), Some(4000.0), Some(100.0));
+        t.watch(Some(96.0), Some(4000.0), stop_at(Some(100.0), "").0);
         assert!(!t.shared.stop.load(Relaxed), "this processor goes up to 100");
-        t.watch(Some(96.0), Some(3500.0), None);
+        t.watch(Some(96.0), Some(3500.0), stop_at(None, "").0);
         finish(&mut t);
         assert_eq!((t.end(), t.hottest, t.slowest), (End::Hot, Some(96.0), Some(3500.0)));
+    }
+    #[test]
+    fn a_ryzen_may_work_at_its_own_limit() {
+        for (cpu, stop) in [
+            ("AMD Ryzen 7 7700X 8-Core Processor", 97.0),
+            ("AMD Ryzen 7 7800X3D 8-Core Processor", 91.0),
+            ("AMD Ryzen 7 5700 8-Core Processor", 97.0),
+            ("AMD Ryzen 7 7745HX with Radeon Graphics", TOO_HOT),
+            ("13th Gen Intel(R) Core(TM) i7-13700K", TOO_HOT),
+            ("AMD FX(tm)-8350 Eight-Core Processor", TOO_HOT),
+        ] {
+            assert_eq!(known(cpu), stop, "{cpu}");
+        }
     }
 }

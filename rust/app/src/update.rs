@@ -91,14 +91,27 @@ fn folder() -> PathBuf {
     dh_core::settings::data_dir().join("update")
 }
 
-/// The installer of the last update is not needed any more.
+/// An update is being downloaded: what is in the folder is needed again.
+static WANTED: Mutex<bool> = Mutex::new(false);
+/// The installer of the last update is not needed any more. It opens DarkHub before it ends, and its file is in use until then.
 pub fn clean() {
-    std::thread::spawn(|| std::fs::remove_dir_all(folder()));
+    std::thread::spawn(|| {
+        for _ in 0..12 {
+            {
+                let wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+                if *wanted || std::fs::remove_dir_all(folder()).is_ok() || !folder().exists() {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
 }
 
 /// Leaves with the installer running; the caller closes the app. A download that fell goes on from where it was, and one
 /// that is complete is not made again. `Err("busy")`: other work started meanwhile, and the installer would wait for it.
 pub fn install(n: &New, step: &Step) -> Result<(), String> {
+    *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = true;
     let file = folder().join(format!("DarkHub-Setup-{}.exe", n.version));
     if !dh_core::web::sha256_file(&file).is_ok_and(|h| h.eq_ignore_ascii_case(&n.sha256)) {
         dh_core::web::download_long(&n.url, &file, &n.sha256, MAX, &step.cancel, |done, _| step.done.store(done, Relaxed))?;

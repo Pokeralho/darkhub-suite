@@ -3,7 +3,7 @@
 use dh_core::sys;
 use eframe::egui::{self, Rect, ViewportCommand};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{ContainsFullScreenElementChangedEventHandler, DOMContentLoadedEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler};
@@ -118,6 +118,13 @@ pub fn sweep(now: Instant) {
     });
 }
 
+/// It has its place on the screen, and whether it stopped drawing there because nobody sees it (`covered`). Apart from
+/// `State`, which the browser itself keeps alive.
+#[derive(Default)]
+struct Drawing {
+    shown: Cell<bool>,
+    off: Cell<bool>,
+}
 #[derive(Default)]
 struct State {
     loading: Cell<bool>,
@@ -128,6 +135,7 @@ struct State {
 }
 pub struct Web {
     pub view: WebView,
+    drawing: Rc<Drawing>,
     _ctx: WebContext,
     s: Rc<State>,
     placed: Option<(Rect, Rect, bool)>,
@@ -224,7 +232,9 @@ impl Web {
             }
         };
         hook().map_err(|e| e.message())?;
-        Ok(Self { view, _ctx: web, s, placed: None, was_full: false })
+        let drawing = Rc::default();
+        OPEN.with_borrow_mut(|o| o.push((Rc::downgrade(&drawing), view.controller())));
+        Ok(Self { view, drawing, _ctx: web, s, placed: None, was_full: false })
     }
 
     pub fn loading(&self) -> bool {
@@ -248,6 +258,7 @@ impl Web {
         self.placed = None;
         _ = self.view.evaluate_script("document.querySelectorAll('video,audio').forEach(m=>m.pause())");
         self.mute(true);
+        self.drawing.shown.set(false);
         _ = self.view.set_visible(false);
         if std::mem::take(&mut self.was_full) {
             self.s.full.set(false);
@@ -307,7 +318,37 @@ impl Web {
                 }
             }
         }
+        self.drawing.shown.set(show);
         _ = self.view.set_visible(show);
+    }
+}
+
+thread_local!(static OPEN: RefCell<Vec<(Weak<Drawing>, ICoreWebView2Controller)>> = const { RefCell::new(Vec::new()) });
+/// Said by the app again and again: DarkHub is minimised or another window covers it, or it is back. A browser does not know
+/// and would go on drawing. One that plays goes on as it is: somebody may be listening.
+pub fn covered(on: bool) {
+    // nothing stays borrowed while a browser answers
+    let all: Vec<_> = OPEN.with_borrow_mut(|o| {
+        o.retain(|w| w.0.strong_count() > 0);
+        o.iter().filter_map(|w| Some((w.0.upgrade()?, w.1.clone()))).collect()
+    });
+    for (s, c) in all {
+        let playing = || {
+            let mut p = windows::core::BOOL(1);
+            unsafe { c.CoreWebView2().and_then(|w| w.cast::<ICoreWebView2_8>()).and_then(|w| w.IsDocumentPlayingAudio(&mut p)) }.is_err() || p.as_bool()
+        };
+        if let Some(draw) = draws(on, s.shown.get(), s.off.get(), playing) {
+            s.off.set(on);
+            _ = unsafe { c.SetIsVisible(draw) };
+        }
+    }
+}
+/// What to tell a browser, if there is something new to tell.
+fn draws(covered: bool, shown: bool, off: bool, playing: impl FnOnce() -> bool) -> Option<bool> {
+    match (covered, off) {
+        (true, false) => (shown && !playing()).then_some(false),
+        (false, true) => Some(shown),
+        _ => None,
     }
 }
 
@@ -342,6 +383,15 @@ mod tests {
         sweep(late);
         sweep(late);
         assert_eq!((calls.get(), TIMER.get()), (2, 0));
+    }
+    #[test]
+    fn covered_sites_stop_drawing_and_come_back() {
+        assert_eq!(draws(true, true, false, || false), Some(false));
+        assert_eq!(draws(true, true, false, || true), None, "what plays goes on");
+        assert_eq!(draws(true, false, false, || unreachable!()), None, "not on the screen");
+        assert_eq!(draws(true, true, true, || unreachable!()), None, "said once");
+        assert_eq!((draws(false, true, true, || false), draws(false, false, true, || false)), (Some(true), Some(false)));
+        assert_eq!(draws(false, true, false, || false), None);
     }
     #[test]
     fn programs_of_links() {

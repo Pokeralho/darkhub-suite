@@ -57,6 +57,8 @@ impl From<std::io::Error> for Fail {
         match e.raw_os_error() {
             Some(32 | 33) => fail("Arquivo em uso. Feche o jogo e tente de novo.", "File in use. Close the game and try again."),
             Some(5) => fail("O Windows negou o acesso a este arquivo ou pasta.", "Windows denied access to this file or folder."),
+            // from 10000 on they are of the network
+            Some(1..10_000) => fail("Não deu para ler ou gravar um arquivo.", "A file could not be read or written.").with(e),
             _ => fail("", "").with(e),
         }
     }

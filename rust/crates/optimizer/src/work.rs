@@ -94,6 +94,7 @@ pub fn run(e: &Engine, act: Act) -> Result<Note, String> {
                 Ok(Note::Ram(r.done, r.after.saturating_sub(r.before)))
             }
             "optimizer:cleanTemp" => Ok(Note::Freed(maint::clean_temp().bytes)),
+            "optimizer:cleanShaderCache" => maint::clean_shaders().map(|c| Note::Freed(c.bytes)),
             "optimizer:flushDns" => maint::flush_dns().map(done),
             "optimizer:optimizeAudioLatency" => maint::audio().map(|_| Note::Done),
             "optimizer:deepCleanOneDrive" => maint::remove_onedrive().map(|_| Note::Done),
@@ -336,6 +337,8 @@ pub fn owner_name(id: &str, t: &I18n) -> String {
         match id {
             dns::OWNER => t.tx("Servidores DNS", "DNS servers").into(),
             DEFENDER => t.tx("Proteção em tempo real do Defender", "Defender real-time protection").into(),
+            "fps:windowed" => t.tx("Jogos em janela mais rápidos", "Faster windowed games").into(),
+            "fps:gamemode" => t.tx("Modo de Jogo do Windows", "Windows Game Mode").into(),
             wintools::AUTOLOGON => t.t("wintools.action.autologon").into(),
             "group:hags" | "group:hags-off" => t.t("optimizer.audit.hags.statusLabel").trim_end_matches(':').into(),
             _ => id.into(),
@@ -400,6 +403,7 @@ pub fn why(t: &I18n, e: &str) -> String {
         "tamper" => t.t("optimizer.audit.defender.tamperHelp"),
         "critical" => t.t("optimizer.audit.proc.critical"),
         "audiodg.exe is not running" => t.tx("o Windows só liga este processo enquanto há som tocando", "Windows only runs this process while sound is playing"),
+        "the shader cache is in use" => t.tx("um jogo ou programa está usando o cache; feche os jogos e tente de novo", "a game or program is using the cache; close the games and try again"),
         "no network adapter in use" => t.tx("nenhuma placa de rede em uso", "no network adapter in use"),
         "invalid server" => t.tx("endereço de servidor inválido", "invalid server address"),
         "not a program" => t.tx("escolha um arquivo .exe que exista", "choose an .exe file that exists"),

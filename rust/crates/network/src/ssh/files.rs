@@ -50,6 +50,10 @@ struct Carry {
     names: Vec<String>,
 }
 const ROW: f32 = 28.0;
+/// Whether the list shows it: `q` is the filter, in small letters.
+fn on_screen(e: &Entry, hidden: bool, q: &str) -> bool {
+    (hidden || !e.name.starts_with('.')) && (q.is_empty() || e.name.to_lowercase().contains(q))
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Folder,
@@ -213,6 +217,12 @@ impl Files {
     fn text_form(&self, kind: Kind, of: &str, text: String, i: usize) -> Form {
         Form::Text(kind, of.into(), text, i == REMOTE, self.side[i].path.clone())
     }
+    /// Nothing out of sight stays selected: deleting or sending would take it along.
+    fn only_seen(&mut self, i: usize) {
+        let (hidden, s) = (self.hidden_files, &mut self.side[i]);
+        let q = s.filter.to_lowercase();
+        s.sel = s.list.iter().filter(|e| s.sel.contains(&e.name) && on_screen(e, hidden, &q)).map(|e| e.name.clone()).collect();
+    }
     fn delete_form(&self, i: usize) -> Form {
         let s = &self.side[i];
         Form::Delete(i == REMOTE, s.path.clone(), s.sel.iter().cloned().collect(), i == REMOTE && s.list.iter().any(|e| e.dir && !e.link && s.sel.contains(&e.name)))
@@ -355,7 +365,11 @@ impl Files {
         self.start(ctx, Batch { up: true, items });
     }
     fn start(&mut self, ctx: &egui::Context, b: Batch) {
-        let Some(r) = self.remote.clone().filter(|_| !self.check.running()) else { return };
+        let Some(r) = self.remote.clone() else { return };
+        if self.check.running() {
+            self.msg = Some(Err(say!("Estes arquivos ainda não foram: o DarkHub está conferindo os anteriores. Tente de novo em um instante.", "These files were not sent yet: DarkHub is still checking the ones before. Try again in a moment.")));
+            return;
+        }
         self.msg = None;
         self.check.start(ctx, move || {
             let mut hit = vec![];
@@ -374,7 +388,7 @@ impl Files {
             let t = Transfer::new(b.up, local, remote, policy);
             self.transfers.push(t.clone());
             let (r, turn, ctx) = (r.clone(), self.turn.clone(), ctx.clone());
-            let busy = Busy::new("transferências de arquivos por SFTP", "SFTP file transfers");
+            let busy = Busy::long("transferências de arquivos por SFTP", "SFTP file transfers");
             // one at a time, in order: the mutex is fair
             RT.spawn(async move {
                 let _busy = busy;
@@ -424,6 +438,7 @@ impl Files {
                 });
                 if bits::toggle(ui, self.hidden_files, if self.hidden_files { "Eye" } else { "EyeOff" }, t.t("ssh.sftp.showHidden")).clicked() {
                     self.hidden_files = !self.hidden_files;
+                    [LOCAL, REMOTE].into_iter().for_each(|i| self.only_seen(i));
                 }
                 if self.opening.running() || self.act.running() || self.check.running() || self.watch_job.running() {
                     ui::spinner(ui);
@@ -555,7 +570,9 @@ impl Files {
             if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 to = Some(self.side[i].typed.trim().to_string());
             }
-            ui::search(ui, &mut self.side[i].filter, t.t("ssh.snip.filter"), look);
+            if ui::search(ui, &mut self.side[i].filter, t.t("ssh.snip.filter"), look).changed() {
+                self.only_seen(i);
+            }
         });
         let w = ui.available_width();
         let cols = [w - if w > 430.0 { 196.0 } else { 80.0 }, 80.0, if w > 430.0 { 116.0 } else { 0.0 }];
@@ -585,11 +602,12 @@ impl Files {
             }
         }
         let q = self.side[i].filter.to_lowercase();
+        let hidden = self.hidden_files;
         if self.side[i].list.len() > MAX_LIST {
             ui.label(RichText::new(t.tx("Pasta grande demais: a lista mostra só parte dos itens.", "Folder too large: the list shows only part of the items.")).color(P.warn));
         }
         let all = self.side[i].list.clone();
-        let show: Vec<&Entry> = all.iter().filter(|e| (self.hidden_files || !e.name.starts_with('.')) && (q.is_empty() || e.name.to_lowercase().contains(&q))).collect();
+        let show: Vec<&Entry> = all.iter().filter(|e| on_screen(e, hidden, &q)).collect();
         let mut open = None;
         let foot = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 42.0), pos2(r.right() - 12.0, r.bottom() - 8.0));
         let tall = foot.top() - ui.cursor().top() - 8.0;
@@ -779,12 +797,11 @@ impl Files {
             }
         }
         if remote && e.dir && bits::item(ui, "Scale", t.t("ssh.sftp.calcSize")) {
-            let (p, n) = (full.clone(), e.name.clone());
+            let (p, n, t) = (full.clone(), e.name.clone(), t.clone());
             self.run(&ctx, true, move |r| {
                 let Some(r) = r else { return Ok(None) };
                 let (f, b) = RT.block_on(r.measure(&p))?;
-                let mb = b as f64 / 1048576.0;
-                Ok(Some(say!("{}: {} arquivos, {:.1} MB", "{}: {} files, {:.1} MB", n, f, mb)))
+                Ok(Some(say!("{}: {} arquivos, {}", "{}: {} files, {}", n, f, t.bytes(b as f64))))
             });
         }
         if bits::item(ui, "Copy", t.t("ssh.sftp.copyPath")) {
@@ -1449,5 +1466,29 @@ impl Editor {
     fn jump_from(&self) -> usize {
         let line: usize = self.text.split_inclusive('\n').take(self.cursor.0 - 1).map(|l| l.chars().count()).sum();
         line + self.cursor.1 - 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_filter_hides_is_not_selected() {
+        let d = std::env::temp_dir().join(format!("dh-sel-{}", std::process::id()));
+        let env = Env { store: Arc::new(super::super::vault::Store::open(d.join("vault.json"))), asks: Default::default(), wake: Arc::new(|| {}), logs: d.join("logs"), interactive: false };
+        let mut f = Files::new(env, Host { hostname: "127.0.0.1".into(), port: 1, ..Default::default() }, None, &egui::Context::default());
+        let e = |n: &str| Entry { name: n.into(), ..Default::default() };
+        f.side[REMOTE].list = Arc::new(vec![e(".env"), e("Notas.txt"), e("site.conf")]);
+        f.side[REMOTE].sel = [".env", "Notas.txt", "site.conf"].map(String::from).into();
+        f.hidden_files = true;
+        f.side[REMOTE].filter = "NOT".into();
+        f.only_seen(REMOTE);
+        assert_eq!(f.side[REMOTE].sel, ["Notas.txt".to_string()].into());
+        f.side[REMOTE].filter.clear();
+        f.side[REMOTE].sel = [".env", "site.conf"].map(String::from).into();
+        f.hidden_files = false;
+        f.only_seen(REMOTE);
+        assert!(matches!(f.delete_form(REMOTE), Form::Delete(true, _, l, false) if l == ["site.conf"]));
     }
 }

@@ -107,17 +107,15 @@ impl Page {
 
     fn tool(&mut self, ui: &mut Ui, cx: &mut Cx, x: &'static Tool) {
         let t = cx.t;
-        if ui::act(ui, "ArrowLeft", t.tx("Todas as ferramentas", "All the tools"), true).clicked() {
-            self.open = None;
-        }
-        ui.add_space(6.0);
         let (icon, tint) = face(x.id);
         ui::set_here(ui.ctx(), ui::Here { id: "guide", icon, tint });
-        ui::page(ui, nav::name(t, x.id), nav::about(t, x.id), |ui| {
+        if ui::inner(ui, t.tx("Todas as ferramentas", "All the tools"), nav::name(t, x.id), nav::about(t, x.id), |ui| {
             if ui::go(ui, icon, &t.tx("Abrir {n}", "Open {n}").replace("{n}", nav::name(t, x.id)), true).clicked() {
                 *cx.go = Some(x.id);
             }
-        });
+        }) {
+            self.open = None;
+        }
         facts(ui, tint, &[
             ("Lightbulb", t.tx("Para que serve", "What it is for"), x.what.of(t)),
             ("Target", t.tx("Quando usar", "When to use it"), x.when.of(t)),

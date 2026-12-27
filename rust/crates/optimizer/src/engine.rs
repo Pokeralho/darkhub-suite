@@ -143,7 +143,7 @@ fn same(a: &Setting, b: &Setting) -> bool {
     }
 }
 
-fn wide(b: &[u8]) -> Vec<u16> {
+pub fn wide(b: &[u8]) -> Vec<u16> {
     let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let end = w.iter().position(|c| *c == 0).unwrap_or(w.len());
     w[..end].to_vec()
@@ -530,7 +530,7 @@ impl Engine {
             return Err("administrator".into());
         }
         let on: Vec<Setting> = wants.iter().map(|w| w.on.clone()).collect();
-        let mut out = Outcome::default();
+        let (mut out, mut wrote) = (Outcome::default(), vec![]);
         for (w, now) in wants.iter().zip(self.sys.read(&on)) {
             let now = match now {
                 Ok(Some(now)) => now,
@@ -542,8 +542,17 @@ impl Engine {
             };
             let Some(usual) = w.usual.as_ref().filter(|_| meets(&w.on, &w.to, &now)) else { continue };
             match self.sys.write(&w.on, usual.as_ref()) {
-                Ok(()) => out.changed += 1,
+                Ok(()) => wrote.push((&w.on, usual)),
                 Err(e) => out.failed.push((w.on.to_string(), e)),
+            }
+        }
+        let back: Vec<Setting> = wrote.iter().map(|w| w.0.clone()).collect();
+        for ((on, usual), now) in wrote.iter().zip(self.sys.read(&back)) {
+            match (now, usual) {
+                (Ok(None), None) => out.changed += 1,
+                (Ok(Some(now)), Some(usual)) if meets(on, usual, &now) => out.changed += 1,
+                (Ok(_), _) => out.failed.push((on.to_string(), "Windows did not keep the value".into())),
+                (Err(e), _) => out.failed.push((on.to_string(), e)),
             }
         }
         for k in item.uses.iter().filter_map(|u| self.cat.get(u)).chain([item]).flat_map(|i| &i.reset_keys) {
@@ -657,6 +666,10 @@ fn judge(item: &Item, wants: &[Want], now: &HashMap<Setting, Read>, j: &Journal)
         None if on == 0 || !ours => State::Off,
         None => State::Partial(on, total),
     };
+    if item.leftover && !ours && s.state == State::On {
+        s.state = State::Absent; // nothing of it on this PC
+        return s;
+    }
     if !ours && s.state == State::On {
         s.by = held.and_then(|h| h.first().map(|o| (*o).clone()));
     }
@@ -693,6 +706,8 @@ pub mod tests {
                 gpus: ["nvidia", "amd", "intel"].iter().enumerate().map(|(i, v)| (format!(r"{DISPLAY_CLASS}\000{i}"), v.to_string())).collect(),
                 nics: vec!["{11111111-2222-3333-4444-555555555555}".into()],
                 plan: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
+                cpu: "AMD Ryzen 7 5800X3D 8-Core Processor".into(),
+                meltdown: true,
                 msi: vec![r"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\VEN_10DE\3&1\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties".into()],
             };
             Arc::new(Self { w: Mutex::default(), facts, writes_left: Mutex::new(usize::MAX), admin: true })
@@ -811,12 +826,13 @@ pub mod tests {
                         "service" => "2|1|run",
                         "power" => "a1841308-3541-4fab-bc81-f71556f20b4a",
                         "lastaccess" => ["", "2147483650", "2"][variant],
+                        "bcd" if item.leftover => ["Yes", "No", "Yes"][variant],
                         "bcd" => ["", "No", ""][variant],
                         "capability" => "Installed",
                         "feature" | "reservedstorage" => "Enabled",
                         "tcp" => ["enabled", "enabled", "disabled"][variant],
                         "deny" | "denydir" => ["absent", "open", "absent"][variant],
-                        "eee" => "1",
+                        "eee" | "nic" => "1",
                         "cpu" => "5",
                         "hibernate" => ["", "1", ""][variant],
                         "task" => "on",
@@ -1085,6 +1101,45 @@ pub mod tests {
         e.reset(&item.id).unwrap();
         assert_eq!(e.status_of(&item.id).unwrap().state, State::Off);
         assert!(!f.w.lock().unwrap().keys.iter().any(|k| k.contains("86ca1aa0")));
+    }
+
+    /// Windows says yes and keeps the old value: that is not "done".
+    #[test]
+    fn a_reset_that_did_not_hold_is_told() {
+        struct Deaf(Arc<Fake>);
+        impl Sys for Deaf {
+            fn read(&self, on: &[Setting]) -> Vec<Read> { self.0.read(on) }
+            fn write(&self, _: &Setting, _: Option<&Val>) -> Result<(), String> { Ok(()) }
+            fn key_exists(&self, k: &str) -> Result<bool, String> { self.0.key_exists(k) }
+            fn drop_empty_key(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn delete_tree(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn live(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn facts(&self) -> Facts { self.0.facts() }
+            fn elevated(&self) -> bool { true }
+        }
+        let (dir, f) = (Dir::new("deaf"), Fake::new(26100));
+        let w = &catalog().wants(catalog().get("tweak:longPaths").unwrap(), &f.facts, &f)[0];
+        let Setting::Reg { key, name } = &w.on else { panic!() };
+        f.put(key, name, w.to.clone());
+        let o = Engine::new(catalog(), Box::new(Deaf(f)), dir.0.join("journal.json")).reset("tweak:longPaths").unwrap();
+        assert_eq!((o.changed, o.failed.len()), (0, 1), "{o:?}");
+    }
+
+    /// A clock forced by hand: offered only while it is there, taken out whole, and put back as it was.
+    #[test]
+    fn a_leftover_is_only_offered_where_it_is() {
+        let (dir, f) = (Dir::new("leftover"), Fake::new(26100));
+        let id = "tweak:forcedClock";
+        let put = |v: [&str; 3]| f.w.lock().unwrap().pieces.extend(["useplatformclock", "useplatformtick", "tscsyncpolicy"].iter().zip(v).map(|(n, v)| (format!("bcd:{n}"), v.to_string())));
+        put(["", "", ""]);
+        let e = dir.engine(&f);
+        assert_eq!(e.status_of(id).unwrap().state, State::Absent);
+        put(["Yes", "", "Enhanced"]);
+        assert_eq!(e.status_of(id).unwrap().state, State::Off);
+        e.apply(id).unwrap();
+        assert_eq!(e.status_of(id).unwrap().state, State::On, "DarkHub did it: the way back stays in sight");
+        e.undo(id).unwrap();
+        assert_eq!(f.w.lock().unwrap().pieces["bcd:tscsyncpolicy"], "Enhanced");
     }
 
     #[test]

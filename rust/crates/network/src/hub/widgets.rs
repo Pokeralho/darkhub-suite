@@ -1,4 +1,4 @@
-//! What extensions add outside their own page: screens in the menu and cards on the dashboard.
+//! What extensions add outside their own page: screens in the menu and cards on the home page.
 use super::frame::Frame;
 use super::page::LIVE;
 use super::{Hub, Record, ext, model};
@@ -70,7 +70,7 @@ struct Cards {
     /// Which list of packages, and in which language.
     of: Option<(u64, Lang)>,
     all: Vec<Card>,
-    /// Counts the times the dashboard was left: who came back soon finds the cards as they were.
+    /// Counts the times the home page was left: who came back soon finds the cards as they were.
     visit: u32,
     away: bool,
 }

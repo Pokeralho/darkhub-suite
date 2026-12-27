@@ -98,7 +98,10 @@ impl Config {
     }
     /// Turn on and off, record, play.
     fn hotkeys(&self) -> [Option<Hotkey>; 3] {
-        [&self.hotkey, &self.rec.record_hotkey, &self.rec.play_hotkey].map(|s| Hotkey::parse(s))
+        self.keys().map(|s| Hotkey::parse(s))
+    }
+    fn keys(&self) -> [&String; 3] {
+        [&self.hotkey, &self.rec.record_hotkey, &self.rec.play_hotkey]
     }
     fn rate(&self) -> Rate {
         Rate { speed: self.rec.speed, loops: (!self.rec.continuous).then_some(self.rec.loops) }
@@ -153,6 +156,8 @@ struct Shared {
     ready: AtomicBool,
     /// The app is open for real: hotkeys work. Not in pictures and tests.
     live: AtomicBool,
+    /// The page was opened, or a hotkey used, at least once: now or before (then there is a settings file).
+    used: AtomicBool,
 }
 impl Shared {
     fn toggle(self: &Arc<Self>, what: usize) {
@@ -325,7 +330,7 @@ fn read_limited(f: &Path) -> Result<Vec<u8>, String> {
 
 impl Page {
     fn with(dir: PathBuf, electron: PathBuf, io: Arc<dyn Io>) -> Self {
-        let s = Shared { dir, engine: Engine::new(io), cfg: Mutex::default(), rec: Mutex::default(), before: Mutex::default(), disk: Mutex::default(), unread: Mutex::default(), capture: Mutex::default(), learned: Mutex::default(), failed: Mutex::default(), ready: AtomicBool::new(false), live: AtomicBool::new(false) };
+        let s = Shared { dir, engine: Engine::new(io), cfg: Mutex::default(), rec: Mutex::default(), before: Mutex::default(), disk: Mutex::default(), unread: Mutex::default(), capture: Mutex::default(), learned: Mutex::default(), failed: Mutex::default(), ready: AtomicBool::new(false), live: AtomicBool::new(false), used: AtomicBool::new(false) };
         Self { s: Arc::new(s), electron, booted: false, tab: Tab::Click, job: ui::Job::default(), notice: None, dirty: None, test: None, clear: false, screens: vec![], look: ui::Job::default(), looked: false, chosen: None, drawn: None, draw: ui::Job::default(), round: (0, Instant::now()) }
     }
 
@@ -337,6 +342,7 @@ impl Page {
         let (weak, electron, ctx) = (Arc::downgrade(&self.s), self.electron.clone(), ctx.clone());
         std::thread::spawn(move || {
             if let Some(s) = weak.upgrade() {
+                s.used.fetch_or([&s.dir, &electron].iter().any(|d| d.join("autoclicker.json").exists()), Relaxed);
                 match read(&s.dir, &electron) {
                     Ok((c, ev, before)) => {
                         *lock(&s.cfg) = c;
@@ -348,7 +354,7 @@ impl Page {
                 s.ready.store(true, Relaxed);
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
-            let mut watch = Watch::default();
+            let (mut watch, mut names, mut keys) = (Watch::default(), [const { String::new() }; 3], [None; 3]);
             while let Some(s) = weak.upgrade() {
                 let mut cap = lock(&s.capture);
                 let learning = cap.is_some();
@@ -359,17 +365,27 @@ impl Page {
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
                 drop(cap);
-                let (on, keys) = { let c = lock(&s.cfg); (c.on, c.hotkeys()) };
+                let on = {
+                    let c = lock(&s.cfg);
+                    if names.each_ref() != c.keys() {
+                        (names, keys) = (c.keys().map(String::clone), c.hotkeys());
+                    }
+                    c.on
+                };
                 let on = on && s.live.load(Relaxed) && keys.iter().any(Option::is_some);
                 if on && !learning {
                     if let Some(i) = watch.pressed(&keys, &*s.engine.io) {
                         s.toggle(i);
+                        if !s.used.swap(true, Relaxed) {
+                            s.save(); // the next start knows it
+                        }
                         ctx.request_repaint_of(egui::ViewportId::ROOT);
                     }
                 }
+                let quick = learning || on && s.used.load(Relaxed);
                 drop(s);
-                // 15 ms: a quick tap is still seen
-                std::thread::sleep(Duration::from_millis(if on || learning { 15 } else { 100 }));
+                // 15 ms: a quick tap is still seen. Who never used it does not pay for that
+                std::thread::sleep(Duration::from_millis(if quick { 15 } else { 100 }));
             }
         });
     }
@@ -398,7 +414,7 @@ impl Page {
         } else {
             ui.scope(|ui| {
                 ui.multiply_opacity(if c.on { 1.0 } else { 0.45 });
-                ui::keys(ui, &now);
+                ui::keys(ui, &dh_core::keyname::shown(&now));
             });
         }
         if ui::icon_button(ui, "Edit3", t.tx("Trocar atalho", "Change the hotkey")).on_hover_text(t.t("autoclicker.hotkey.help")).clicked() {
@@ -416,12 +432,12 @@ impl Page {
             return;
         }
         if c.hotkeys().iter().enumerate().any(|(j, h)| j != i && *h == Some(k)) {
-            self.notice = Some((false, format!("{} {}", k.name(), t.tx("já está em uso em outro atalho desta tela.", "is already another hotkey of this page."))));
+            self.notice = Some((false, format!("{} {}", dh_core::keyname::shown(&k.name()), t.tx("já está em uso em outro atalho desta tela.", "is already another hotkey of this page."))));
             return;
         }
         *c.key(i) = k.name();
         // alone, a key goes on doing what it does in the game
-        self.notice = Some((true, t.t("autoclicker.hotkey.saved").replace("{k}", &k.name()) + if k.bare() { ". " } else { "" } + if k.bare() { t.t("autoclicker.hotkey.bare") } else { "" }));
+        self.notice = Some((true, t.t("autoclicker.hotkey.saved").replace("{k}", &dh_core::keyname::shown(&k.name())) + if k.bare() { ". " } else { "" } + if k.bare() { t.t("autoclicker.hotkey.bare") } else { "" }));
     }
 
     /// What is going on, for the line under the title.
@@ -627,7 +643,7 @@ impl Page {
             // from inside a game there is no button to press
             let key = c.hotkeys()[2].filter(|_| c.on).map_or_else(
                 || t.tx("Sem essas teclas no teclado? Defina no Gravador um atalho para reproduzir: ele também para.", "No such keys on your keyboard? Set a hotkey to play in the Recorder: it also stops.").to_string(),
-                |k| format!("{} {}.", k.name(), t.tx("também para", "stops it too")),
+                |k| format!("{} {}.", dh_core::keyname::shown(&k.name()), t.tx("também para", "stops it too")),
             );
             ui::help(ui, &format!("{} {key}", t.tx("Pause ou Scroll Lock param na hora.", "Pause or Scroll Lock stop it at once.")));
         });
@@ -978,7 +994,7 @@ impl dh_core::Page for Page {
     }
     fn background(&self, t: &I18n) -> Option<Background> {
         let c = lock(&self.s.cfg);
-        let line = if c.hotkey.is_empty() { t.tx("Os atalhos de cliques e macros, em qualquer programa.", "The hotkeys of clicks and macros, in any program.").into() } else { format!("{} {}", c.hotkey, t.tx("liga e desliga os cliques, em qualquer programa.", "turns the clicks on and off, in any program.")) };
+        let line = if c.hotkey.is_empty() { t.tx("Os atalhos de cliques e macros, em qualquer programa.", "The hotkeys of clicks and macros, in any program.").into() } else { format!("{} {}", dh_core::keyname::shown(&c.hotkey), t.tx("liga e desliga os cliques, em qualquer programa.", "turns the clicks on and off, in any program.")) };
         Some(Background { on: c.on, line })
     }
     fn set_background(&mut self, on: bool, _: &egui::Context) {
@@ -1007,6 +1023,9 @@ impl dh_core::Page for Page {
             ui::head(ui, t, |_| {});
             ui::waiting(ui, t, None, 2, 180.0);
             return;
+        }
+        if self.s.live.load(Relaxed) && !self.s.used.swap(true, Relaxed) {
+            self.dirty = Some(Instant::now()); // the next start knows it
         }
         let before = lock(&self.s.cfg).clone();
         let mut c = before.clone();
@@ -1153,6 +1172,22 @@ mod tests {
         drop(page);
         let (now, before) = kept();
         assert!(now.len() > 2 && before == m(1));
+    }
+
+    /// Who never opened the page: the thread rests, and the hotkey works all the same.
+    #[test]
+    fn the_first_press_of_a_hotkey_counts() {
+        let d = Dir::new("acidle");
+        let io = Arc::new(Fake::default());
+        let mut page = Page::with(d.0.clone(), d.0.join("none"), io.clone());
+        dh_core::Page::start(&mut page, &egui::Context::default());
+        let until = |f: &dyn Fn() -> bool| assert!((0..500).any(|_| { std::thread::sleep(Duration::from_millis(10)); f() }));
+        until(&|| page.s.ready.load(Relaxed));
+        assert!(!page.s.used.load(Relaxed));
+        io.hold(&[0x11, 0x10, 0x75]);
+        until(&|| page.s.engine.mode().is_some() && d.0.join("autoclicker.json").exists());
+        io.hold(&[]);
+        assert!(page.s.used.load(Relaxed));
     }
 
     /// Start and stop by the button, then by the hotkey, with a pretend mouse.

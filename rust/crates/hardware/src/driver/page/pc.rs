@@ -259,25 +259,15 @@ impl Page {
             return Some(Act::Area(None, None)); // nothing of it is plugged in any more
         };
         let mut todo = None;
-        head(ui, 40.0, |ui| {
-            ui::at_right(ui, |ui| for (name, url) in self.links(k, &a).into_iter().rev() {
-                if ui::act(ui, "ExternalLink", name, true).clicked() {
-                    sys::open_url(url);
-                }
-            });
-            if ui::icon_button(ui, "ArrowLeft", t.tx("Voltar", "Back")).clicked() {
-                todo = Some(Act::Area(None, None));
+        let here = ui::here(ui.ctx());
+        ui::set_here(ui.ctx(), ui::Here { icon: k.icon(), tint, ..here });
+        if ui::inner(ui, t.tx("Voltar", "Back"), k.name(t), &self.words(t, &a).0.replace('\n', " · "), |ui| for (name, url) in self.links(k, &a).into_iter().rev() {
+            if ui::act(ui, "ExternalLink", name, true).clicked() {
+                sys::open_url(url);
             }
-            ui.add_space(2.0);
-            ui::glyph(ui, k.icon(), tint, 40.0);
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(k.name(t)).font(theme::semibold(16.0)).color(P.strong));
-                ui.label(RichText::new(self.words(t, &a).0.replace('\n', " · ")).size(12.5).color(P.muted));
-            });
-        });
-        ui.add_space(8.0);
+        }) {
+            todo = Some(Act::Area(None, None));
+        }
         // what somebody installed a driver for comes first; the rest works with what came with Windows
         let all: Vec<&Device> = a.devices.iter().map(|n| &self.s.devices[*n]).collect();
         let asks = |d: &Device| d.reason.is_some() || d.code == 22 || d.own() || self.offer(d).is_some();

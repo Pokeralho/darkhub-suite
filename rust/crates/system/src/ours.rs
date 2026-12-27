@@ -27,7 +27,7 @@ fn plugged(id: &str) -> bool {
     r == CR_SUCCESS && n > 1 // an empty list is one zero
 }
 
-/// The recommendation on the dashboard: only on a PC with the cooler, until dismissed.
+/// The recommendation on the home page: only on a PC with the cooler, until dismissed.
 #[derive(Default)]
 pub struct Tip {
     job: Job<bool>,

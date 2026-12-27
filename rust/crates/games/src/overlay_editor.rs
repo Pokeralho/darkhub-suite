@@ -375,7 +375,7 @@ fn value(ui: &mut Ui, t: &I18n, i: &mut Item, th: &Theme, size: Option<f32>) {
     let mut on = tone.is_some();
     let own = i.warn.is_some() && i.bad.is_some();
     // the built-in limits of a metric can be changed, not turned off
-    if ui.add_enabled(own || !on, ui::Check::new(&mut on, t.tx("Mudar de cor por limite", "Change color by limit"))).changed() {
+    if ui.add_enabled(own || !on, ui::Check::new(&mut on, t.tx("Mudar de cor por limite", "Change colour by limit"))).changed() {
         (i.warn, i.bad) = if on { (Some(80.0), Some(95.0)) } else { (None, None) };
     }
     if let Some((mut w, mut b)) = tone {
@@ -594,7 +594,7 @@ fn look(ui: &mut Ui, t: &I18n, th: &mut Theme) {
             colour(ui, t, t.t(k), v, d, false);
         }
         if !boxed {
-            colour(ui, t, t.tx("Cor da borda", "Edge color"), &mut th.light, "#f7f7f5", true);
+            colour(ui, t, t.tx("Cor da borda", "Edge colour"), &mut th.light, "#f7f7f5", true);
         }
     });
 }

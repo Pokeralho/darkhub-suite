@@ -134,8 +134,9 @@ impl History {
             *b = (b.0.min(v), b.1 + v, b.2.max(v), b.3 + 1);
         }
         let mut s: Vec<Option<Bucket>> = out.into_iter().map(|b| b.map(|(min, sum, max, n)| Bucket { min, avg: sum / n as f32, max })).collect();
-        // samples come a little over a second apart, so a narrow bucket can be empty with nothing missing: join its neighbours
-        let reach = (3.0 / step) as usize;
+        // samples come one to five seconds apart (`sensors::pace`), so a narrow bucket can be empty with nothing missing: join
+        // its neighbours
+        let reach = (6.0 / step).ceil() as usize;
         let mut last: Option<(usize, Bucket)> = None;
         for i in 0..s.len() {
             let Some(b) = s[i] else { continue };
@@ -210,6 +211,13 @@ mod tests {
             h.push(f64::from(i) * 1.07, row(Some(5.0)));
         }
         assert!(h.series(Metric::CpuLoad, 40.0, 40).iter().all(Option::is_some));
+        // nobody was looking, on battery
+        for i in 0..800 {
+            h.push(60.0 + f64::from(i) * 5.03, row(Some(5.0)));
+        }
+        for (seconds, points) in [(60.0, 20), (300.0, 100), (900.0, 150), (3600.0, 150)] {
+            assert!(h.series(Metric::CpuLoad, seconds, points)[1..].iter().all(Option::is_some), "{seconds}");
+        }
     }
     #[test]
     fn unread_is_not_zero_and_old_samples_leave() {

@@ -52,7 +52,19 @@ pub fn clean(name: &str) -> String {
 }
 /// `name.mp4`, or `name (2).mp4`: never one that is there, finished or being written.
 pub fn vacant(dir: &Path, name: &str) -> PathBuf {
-    (1u32..).map(|n| dir.join(if n == 1 { format!("{name}.mp4") } else { format!("{name} ({n}).mp4") })).find(|p| !p.exists() && !p.with_extension(format!("mp4.{PART}")).exists()).expect("numbers do not end")
+    (1u32..).map(|n| dir.join(if n == 1 { format!("{name}.mp4") } else { format!("{name} ({n}).mp4") })).find(|p| !p.exists() && !part_of(p).exists() && !half_of(p).exists()).expect("numbers do not end")
+}
+/// The same, and taken at once: two cuts of a clip may begin together. Gives the name and the file to write.
+pub fn claim(dir: &Path, name: &str) -> std::io::Result<(PathBuf, PathBuf)> {
+    loop {
+        let to = vacant(dir, name);
+        let half = half_of(&to);
+        match std::fs::File::create_new(&half) {
+            Ok(_) => return Ok((to, half)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 /// Beside the finished video, so that finishing is only a new name.
 pub fn part_of(mp4: &Path) -> PathBuf {
@@ -333,6 +345,10 @@ pub mod tests {
         std::fs::write(part_of(&t.0.join("a.mp4")), "x").unwrap();
         std::fs::write(t.0.join("a (2).mp4"), "x").unwrap();
         assert_eq!(vacant(&t.0, "a"), t.0.join("a (3).mp4"), "one being written counts");
+        // two cuts of one clip at the same time never share a file
+        let l: Vec<_> = std::thread::scope(|s| (0..8).map(|_| s.spawn(|| claim(&t.0, "a").unwrap())).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+        assert!(l.iter().enumerate().all(|(n, a)| a.1.exists() && l[..n].iter().all(|b| a.0 != b.0)), "{l:?}");
+        assert!(claim(&t.0.join("none"), "a").is_err());
         assert_eq!(part_of(Path::new(r"D:\v\Dr. X 1.2.mp4")), Path::new(r"D:\v\Dr. X 1.2.mp4.part"));
         assert!(!in_front(true).is_empty());
         assert_eq!(title(Path::new(r"C:\none\Pal-Win64-Shipping.exe")), "Pal");

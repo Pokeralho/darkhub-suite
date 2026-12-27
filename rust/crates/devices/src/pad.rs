@@ -272,7 +272,7 @@ fn slots(s: &Shared, ctx: &Context) {
     let mut packet = [0u32; 4];
     // asking an empty place takes long
     let (mut look, mut power) = (Instant::now(), Instant::now());
-    let mut shaken: Option<u32> = None;
+    let mut shaken: Option<(u32, usize)> = None;
     while !s.stop.load(Relaxed) {
         if s.pause.load(Relaxed) {
             rest(&mut shaken, s, ctx);
@@ -330,11 +330,15 @@ fn slots(s: &Shared, ctx: &Context) {
         let shake = *lock(&s.shake);
         match shake {
             Some((slot, motor, until)) if until > now => {
-                if shaken.is_none() {
+                if shaken != Some((slot, motor)) {
+                    // the other motor of the same one is set together; another controller has to stop
+                    if let Some((old, _)) = shaken.filter(|s| s.0 != slot) {
+                        unsafe { XInputSetState(old, &XINPUT_VIBRATION::default()) };
+                    }
                     // the light motor is not felt under a half
                     let v = XINPUT_VIBRATION { wLeftMotorSpeed: if motor == 0 { 45_000 } else { 0 }, wRightMotorSpeed: if motor == 1 { 55_000 } else { 0 } };
                     unsafe { XInputSetState(slot, &v) };
-                    shaken = Some(slot);
+                    shaken = Some((slot, motor));
                 }
             }
             _ => rest(&mut shaken, s, ctx),
@@ -353,8 +357,8 @@ fn slots(s: &Shared, ctx: &Context) {
     rest(&mut shaken, s, ctx);
 }
 /// The motors stop: also when the page closes in the middle.
-fn rest(shaken: &mut Option<u32>, s: &Shared, ctx: &Context) {
-    if let Some(slot) = shaken.take() {
+fn rest(shaken: &mut Option<(u32, usize)>, s: &Shared, ctx: &Context) {
+    if let Some((slot, _)) = shaken.take() {
         unsafe { XInputSetState(slot, &XINPUT_VIBRATION::default()) };
         *lock(&s.shake) = None;
         wake(ctx);

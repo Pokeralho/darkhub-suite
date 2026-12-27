@@ -150,8 +150,8 @@ fn numbers(ui: &mut Ui, t: &I18n, c: &Config, s: &State, m: &Snapshot) {
         Metric { icon: "Activity", tint: P.rose, label: t.tx("Drivers (DPC)", "Drivers (DPC)"), value: &drivers, detail: &core, level: None, alarm: false, link: false },
         Metric { icon: "Wifi", tint: P.lime, label: "Ping", value: &ping, detail: if risen { t.tx("Subiu agora", "It just rose") } else { &c.ping_host }, level: None, alarm: false, link: false },
         Metric { icon: "Cpu", tint: P.sky, label: t.tx("Processador", "Processor"), value: &cpu, detail: &clock, level: share(m.cpu_load), alarm: false, link: false },
-        Metric { icon: "Gpu", tint: P.peach, label: t.tx("Placa de vídeo", "Graphics card"), value: &card, detail: model, level: share(load), alarm: false, link: false },
-        Metric { icon: "MemoryStick", tint: P.teal, label: t.tx("Memória", "Memory"), value: &ram, detail: &used, level: share(m.ram_pct()), alarm: true, link: false },
+        Metric { icon: "Gpu", tint: theme::part::gpu(), label: t.tx("Placa de vídeo", "Graphics card"), value: &card, detail: model, level: share(load), alarm: false, link: false },
+        Metric { icon: "MemoryStick", tint: theme::part::ram(), label: t.tx("Memória", "Memory"), value: &ram, detail: &used, level: share(m.ram_pct()), alarm: true, link: false },
     ];
     // six in a line, or two lines of three: never one alone at the end
     ui::grid(ui, if ui.available_width() < 950.0 { 200.0 } else { 150.0 }, cells.len(), |ui, n| {

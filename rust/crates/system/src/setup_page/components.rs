@@ -105,7 +105,8 @@ impl Components {
         }
     }
 
-    pub fn listen(&mut self, t: &I18n) {
+    /// True: winget came back.
+    pub fn listen(&mut self, t: &I18n) -> bool {
         if let Some(r) = self.read.poll() {
             self.states = Some(r.unwrap_or_else(|()| Err(String::new())));
             if !self.work.running() && !self.stale {
@@ -132,7 +133,9 @@ impl Components {
                 activity::add("setuphub", t.t("rstx.title"), &good.join(", "));
             }
             self.stale = true;
+            return good.contains(&"winget");
         }
+        false
     }
 
     pub fn actions(&mut self, ui: &mut Ui, t: &I18n) {
@@ -321,11 +324,15 @@ mod tests {
         assert_eq!(c.ask, ["winget"]);
         // it came back: what was read before stays on the screen until Windows is asked again
         c.states = Some(Ok(HashMap::from([("photos", State::Missing)])));
-        (c.now, c.round) = (None, vec!["photos"]);
-        c.work.start(&egui::Context::default(), |out| _ = out.send(News::Ends("photos", Ok(false))));
-        while !c.stale {
-            c.listen(&t);
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        for (id, back) in [("winget", true), ("photos", false)] {
+            (c.now, c.round, c.stale) = (None, vec![id], false);
+            c.work.start(&egui::Context::default(), move |out| _ = out.send(News::Ends(id, Ok(false))));
+            let mut winget = false;
+            while !c.stale {
+                winget |= c.listen(&t);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(winget, back);
         }
         assert!(c.states.is_some() && c.done.get("photos") == Some(&Ok(false)));
     }

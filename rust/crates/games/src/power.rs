@@ -120,6 +120,14 @@ impl Energy {
         }
         self.last = Some((at, gpu, cpu));
     }
+    /// The time since the last reading does not count: the game was not in front.
+    pub fn skip(&mut self, counter: Option<f64>) {
+        self.last = None;
+        if let (Some((first, last)), Some(c)) = (&mut self.counter, counter) {
+            *first += c - *last;
+            *last = c;
+        }
+    }
     /// Joules of the graphics card.
     pub fn gpu(&self) -> Option<f64> {
         self.counter.map(|(a, b)| b - a).or((self.gpu > 0.0).then_some(self.gpu)).filter(|j| *j > 0.0)
@@ -318,6 +326,10 @@ mod tests {
         e.push(63.0, None, None, Some(5.0));
         e.push(64.0, None, None, Some(10.0));
         assert_eq!(e.gpu(), Some(5.0));
+        // on the desktop: neither the counter nor the clock goes on
+        e.skip(Some(500.0));
+        e.push(66.0, None, None, Some(520.0));
+        assert_eq!((e.gpu(), e.seconds), (Some(25.0), 5.0));
     }
     #[test]
     fn calibration_finds_what_was_hidden() {

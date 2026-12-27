@@ -1,13 +1,13 @@
 //! Works while DarkHub is open: frees memory when it runs short, holds back unwanted programs, and checks files that
 //! arrive in the watched folders.
-use crate::{clam, feeds, memory, quarantine};
+use crate::{clam, feeds, memory, pulse, quarantine};
 use dh_core::settings;
 use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading as th;
@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Downloads, KF_FLAG_DE
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Rule {
     pub name: String,
-    /// "lower" or "close".
+    /// "lower", "close", or "keep": never touched.
     pub action: String,
 }
 
@@ -25,7 +25,11 @@ pub struct Rule {
 pub struct Optimizer {
     pub enabled: bool,
     pub smart: bool,
+    /// Holds back, for a while, who takes the processor from the program in use.
+    pub balance: bool,
     pub memory: bool,
+    /// Empties the cache of Windows in a game.
+    pub cache: bool,
     pub memory_threshold_pct: u32,
     pub min_process_mb: u32,
     pub cooldown_min: u32,
@@ -33,7 +37,7 @@ pub struct Optimizer {
 }
 impl Default for Optimizer {
     fn default() -> Self {
-        Self { enabled: false, smart: true, memory: true, memory_threshold_pct: 15, min_process_mb: 150, cooldown_min: 10, rules: vec![] }
+        Self { enabled: false, smart: true, balance: true, memory: true, cache: false, memory_threshold_pct: 15, min_process_mb: 150, cooldown_min: 10, rules: vec![] }
     }
 }
 
@@ -98,7 +102,7 @@ impl Config {
         let mut seen = HashSet::new();
         o.rules.retain_mut(|r| rule_name(&r.name).is_some_and(|n| {
             r.name = n;
-            matches!(r.action.as_str(), "lower" | "close") && seen.insert(r.name.to_lowercase())
+            matches!(r.action.as_str(), "lower" | "close" | "keep") && seen.insert(r.name.to_lowercase())
         }));
         o.rules.truncate(64);
         let p = &mut self.protection;
@@ -154,6 +158,10 @@ fn known(id: &windows::core::GUID) -> Option<String> {
     }
 }
 
+pub fn downloads() -> Option<String> {
+    known(&FOLDERID_Downloads)
+}
+
 fn usual_folders() -> Vec<String> {
     [FOLDERID_Downloads, FOLDERID_Desktop].iter().filter_map(known).collect()
 }
@@ -190,6 +198,7 @@ struct Pending {
 pub struct Counters {
     pub trims: AtomicU64,
     pub freed: AtomicU64,
+    pub cache: AtomicU64,
     pub rules: AtomicU64,
     pub scanned: AtomicU64,
     pub detections: AtomicU64,
@@ -218,8 +227,49 @@ pub struct Engine {
     pub problem: Mutex<Option<Problem>>,
     /// Is there something to compare files with? 0: nobody looked yet, 1: no, 2: yes.
     able: AtomicU8,
-    /// Programs whose priority was lowered: process, when it started, what it had, name.
-    lowered: Mutex<Vec<(u32, u64, th::PROCESS_CREATION_FLAGS, String)>>,
+    lowered: Mutex<Vec<Held>>,
+    /// DarkHub is closing: nothing else is held back.
+    ending: AtomicBool,
+    /// Looks that a page still wants.
+    want: AtomicU8,
+    /// The thread that looks, to wake it up.
+    hand: OnceLock<std::thread::Thread>,
+    pub live: Mutex<Option<Live>>,
+}
+
+/// What the page of the optimizer shows of the last look.
+#[derive(Clone)]
+pub struct Live {
+    /// The whole processor, 0 to 100. `None` in the first look.
+    pub cpu: Option<f32>,
+    /// Available and total.
+    pub ram: (u64, u64),
+    pub lists: Option<memory::Lists>,
+    /// The window in front takes the whole screen.
+    pub playing: bool,
+    pub held: usize,
+    pub heavy: Vec<pulse::Heavy>,
+}
+
+/// One collection of memory, until it is known what came back.
+struct Collected {
+    at: f64,
+    /// Available before it.
+    free: u64,
+    from: Vec<(pulse::Key, u64)>,
+    said: bool,
+}
+/// Times are of `pulse::clock`.
+#[derive(Default)]
+struct Gc {
+    next: f64,
+    backoff: u32,
+    last: Option<Collected>,
+    /// The cache: not before this, how much since the last line, and when the next line may come.
+    cache: f64,
+    emptied: u64,
+    told: f64,
+    warned: f64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -238,6 +288,10 @@ pub static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
         problem: Mutex::default(),
         able: AtomicU8::new(0),
         lowered: Mutex::default(),
+        ending: AtomicBool::new(false),
+        want: AtomicU8::new(0),
+        hand: OnceLock::new(),
+        live: Mutex::default(),
     })
 });
 
@@ -327,9 +381,15 @@ impl Engine {
         self.keep(&l);
     }
 
+    /// DarkHub is closing.
+    pub fn end(&self) {
+        self.ending.store(true, Relaxed);
+        self.give_back();
+    }
+
     /// Every program gets back the priority it had.
     pub fn give_back(&self) {
-        lock(&self.lowered).drain(..).for_each(|(pid, start, old, _)| restore_priority(pid, start, old));
+        self.release(|_| true);
     }
 
     /// Checks these files now, whatever their type, and always says the result.
@@ -364,7 +424,8 @@ impl Engine {
             return;
         }
         let (e, c) = (self.clone(), ctx.clone());
-        std::thread::spawn(move || e.optimize(&c));
+        let hand = std::thread::spawn(move || e.optimize(&c));
+        let _ = self.hand.set(hand.thread().clone());
         let (e, c) = (self.clone(), ctx.clone());
         std::thread::spawn(move || {
             e.look();
@@ -372,68 +433,179 @@ impl Engine {
         });
     }
 
+    /// A page is showing what is running: look, even with the optimizer off. Called in every frame that shows it.
+    pub fn follow(&self) {
+        if self.want.swap(3, Relaxed) == 0 && let Some(t) = self.hand.get() {
+            t.unpark();
+        }
+    }
+
     fn optimize(&self, ctx: &Context) {
-        let mut next_trim = Instant::now();
-        let mut backoff = 1u32;
-        let mut next_rules = Instant::now();
-        let mut seen: HashSet<(u32, u64, bool)> = HashSet::new();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let (mut mind, mut room) = (pulse::Mind::default(), vec![]);
+        let mut gc = Gc::default();
+        // whom a rule already found
+        let mut seen: HashSet<(pulse::Key, bool)> = HashSet::new();
+        let mut looks = 0u32;
         loop {
-            std::thread::sleep(Duration::from_secs(5));
+            // the first two come fast, so that the page opens with numbers
+            std::thread::park_timeout(Duration::from_millis(if looks == 1 { 500 } else { 2000 }));
             let c = self.config().optimizer;
+            let shown = self.want.try_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1))).is_ok_and(|n| n > 0);
             if !c.enabled {
                 // turning it off gives every program its priority back
                 self.give_back();
+                mind.let_go();
                 seen.clear();
-                continue;
-            }
-            if c.memory && Instant::now() >= next_trim {
-                if let Some((a, t)) = memory::available().filter(|(a, t)| a * 100 < u64::from(c.memory_threshold_pct) * t) {
-                    let r = memory::trim(u64::from(c.min_process_mb) << 20);
-                    let freed = r.freed.unwrap_or(0);
-                    // little to gain: ask less often, or programs keep reading the same pages back
-                    backoff = if freed < 64 << 20 { (backoff * 2).min(32) } else { 1 };
-                    next_trim = Instant::now() + Duration::from_secs(u64::from((c.cooldown_min * backoff).min(60.max(c.cooldown_min))) * 60);
-                    self.count.trims.fetch_add(1, Relaxed);
-                    self.count.freed.fetch_add(freed, Relaxed);
-                    self.event("trim", vec![("mb", (freed >> 20).to_string()), ("n", r.processes.to_string()), ("pct", (a * 100 / t).to_string())]);
-                    ctx.request_repaint_of(ViewportId::ROOT);
+                gc = Gc::default();
+                if !shown {
+                    (mind, looks) = (pulse::Mind::default(), 0);
+                    continue;
                 }
             }
-            if Instant::now() >= next_rules {
-                next_rules = Instant::now() + Duration::from_secs(20);
-                let rules = rules(&c);
-                let sys = memory::processes();
-                let alive: HashSet<(u32, u64)> = sys.processes().iter().map(|(p, x)| (p.as_u32(), x.start_time())).collect();
-                seen.retain(|s| alive.contains(&(s.0, s.1)));
-                lock(&self.lowered).retain(|(pid, start, old, name)| {
-                    if !alive.contains(&(*pid, *start)) {
-                        return false;
-                    }
-                    let keep = rules.contains_key(name);
-                    if !keep {
-                        // its rule was removed
-                        restore_priority(*pid, *start, *old);
-                        seen.remove(&(*pid, *start, false));
-                    }
-                    keep
-                });
-                for (id, p) in sys.processes() {
-                    let name = p.name().to_string_lossy().into_owned();
-                    let key = (id.as_u32(), p.start_time());
-                    let Some(action) = rules.get(&name.to_lowercase()) else { continue };
-                    let close = action == "close";
-                    if !seen.insert((key.0, key.1, close)) || memory::critical(&name) {
-                        continue;
-                    }
-                    let done = if close { p.kill() } else { lower(key.0).map(|old| lock(&self.lowered).push((key.0, key.1, old, name.to_lowercase()))).is_some() };
-                    if done {
-                        self.count.rules.fetch_add(1, Relaxed);
-                        self.event(if close { "closed" } else { "lowered" }, vec![("name", name)]);
-                        ctx.request_repaint_of(ViewportId::ROOT);
+            let Some(l) = pulse::look(&mut room) else { continue };
+            looks = looks.saturating_add(1);
+            let front = memory::front();
+            let rules = rules(&c);
+            let keep: HashSet<String> = rules.iter().filter(|r| r.1 == "keep").map(|r| r.0.clone()).collect();
+            let step = mind.step(&l, front, &keep, threads);
+            if c.enabled {
+                self.apply_rules(&l, &rules, &mut seen);
+                if c.balance {
+                    self.balance(&mut mind, step.hold, &step.free);
+                } else {
+                    self.release(|h| !h.rule);
+                    mind.let_go();
+                }
+                if c.memory {
+                    self.collect(&mut gc, &mut mind, &l, &c, &keep);
+                    for (name, more, minutes) in step.leaks {
+                        self.event("leak", vec![("name", name), ("mb", (more >> 20).to_string()), ("min", minutes.to_string())]);
                     }
                 }
+                if c.cache && front.whole {
+                    self.cache(&mut gc, l.at);
+                }
+            }
+            if shown {
+                let held: HashSet<pulse::Key> = lock(&self.lowered).iter().map(|h| h.key).collect();
+                let ram = memory::available().unwrap_or_default();
+                let live = Live { cpu: mind.cpu, ram, lists: memory::lists(), playing: front.whole, held: held.len(), heavy: mind.heavy(&l, &held, ram.1, 8) };
+                *lock(&self.live) = Some(live);
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
         }
+    }
+
+    fn apply_rules(&self, l: &pulse::Look, rules: &HashMap<String, String>, seen: &mut HashSet<(pulse::Key, bool)>) {
+        let alive: HashSet<pulse::Key> = l.procs.iter().map(pulse::Seen::key).collect();
+        seen.retain(|s| alive.contains(&s.0));
+        lock(&self.lowered).retain(|h| alive.contains(&h.key));
+        // the ones whose rule was removed
+        for key in self.release(|h| h.rule && rules.get(&h.name).is_none_or(|a| a != "lower")) {
+            seen.remove(&(key, false));
+        }
+        for p in &l.procs {
+            let name = p.name.to_lowercase();
+            let Some(action) = rules.get(&name).filter(|a| *a != "keep") else { continue };
+            let close = action == "close";
+            if !seen.insert((p.key(), close)) || memory::critical(&name) {
+                continue;
+            }
+            let done = if close { end(p.key()) } else { self.hold(p.key(), &name, true) };
+            if done {
+                self.count.rules.fetch_add(1, Relaxed);
+                self.event(if close { "closed" } else { "lowered" }, vec![("name", p.name.clone())]);
+            }
+        }
+    }
+
+    fn balance(&self, mind: &mut pulse::Mind, hold: Vec<(pulse::Key, String, f32)>, free: &[pulse::Key]) {
+        self.release(|h| !h.rule && free.contains(&h.key));
+        for (key, name, cpu) in hold {
+            if self.hold(key, &name.to_lowercase(), false) {
+                self.count.rules.fetch_add(1, Relaxed);
+                self.event("hog", vec![("name", name), ("pct", format!("{cpu:.0}"))]);
+            } else {
+                mind.locked(key);
+            }
+        }
+    }
+
+    /// The collection of memory: only when it runs short, from who does nothing first, and it learns whose comes right back.
+    fn collect(&self, gc: &mut Gc, mind: &mut pulse::Mind, l: &pulse::Look, c: &Optimizer, keep: &HashSet<String>) {
+        let Some((free, all)) = memory::available() else { return };
+        if let Some(g) = &mut gc.last {
+            if !g.said {
+                g.said = true;
+                let freed = free.saturating_sub(g.free);
+                // little to gain: ask less often
+                gc.backoff = if freed < 64 << 20 { (gc.backoff * 2).clamp(1, 32) } else { 1 };
+                gc.next = l.at + f64::from((c.cooldown_min * gc.backoff).min(60.max(c.cooldown_min))) * 60.0;
+                self.count.trims.fetch_add(1, Relaxed);
+                self.count.freed.fetch_add(freed, Relaxed);
+                self.event("trim", vec![("mb", (freed >> 20).to_string()), ("n", g.from.len().to_string()), ("pct", (g.free * 100 / all.max(1)).to_string())]);
+            }
+            if l.at - g.at >= 60.0 {
+                let now: HashMap<pulse::Key, u64> = l.procs.iter().map(|p| (p.key(), p.set)).collect();
+                for (key, had) in &g.from {
+                    if now.get(key).is_some_and(|n| n * 10 >= had * 7) {
+                        mind.rest(*key, l.at + 3600.0);
+                    }
+                }
+                gc.last = None;
+            }
+        }
+        let line = u64::from(c.memory_threshold_pct) * all / 100;
+        if gc.last.is_none() && l.at >= gc.next && free < line {
+            let from: Vec<_> = mind.spare(l, u64::from(c.min_process_mb) << 20, line + all / 20 - free, keep).into_iter().filter(|p| memory::empty(p.0.0)).collect();
+            gc.next = l.at + 60.0;
+            if !from.is_empty() {
+                gc.last = Some(Collected { at: l.at, free, from, said: false });
+            }
+        }
+        if l.at >= gc.warned && let Some(pct) = memory::promised().filter(|p| *p >= 92) && let Some(p) = l.procs.iter().max_by_key(|p| p.private) {
+            gc.warned = l.at + 1800.0;
+            let t = dh_core::i18n::I18n::new(settings::lang());
+            dh_core::sys::notify(t.tx("A memória do PC está no fim", "The memory of the PC is running out"), &format!("{} {} ({}).", t.tx("Programas podem fechar sozinhos. Salve o que está fazendo. Quem mais usa:", "Programs may close by themselves. Save your work. The one that uses the most:"), p.name, t.bytes(p.private as f64)), true);
+            self.event("commit", vec![("pct", pct.to_string()), ("name", p.name.clone()), ("mb", (p.private >> 20).to_string())]);
+        }
+    }
+
+    /// In a game, when almost nothing is empty and Windows holds much for later.
+    fn cache(&self, gc: &mut Gc, now: f64) {
+        const LOW: u64 = 1 << 30;
+        if now < gc.cache || !memory::lists().is_some_and(|l| l.free < LOW && l.cache > 2 * LOW) {
+            return;
+        }
+        gc.cache = now + 60.0;
+        if let Some(b) = memory::empty_cache(LOW) {
+            self.count.cache.fetch_add(b, Relaxed);
+            gc.emptied += b;
+            // it may be many times in one game: one line for each half an hour
+            if now >= gc.told {
+                gc.told = now + 1800.0;
+                self.event("cache", vec![("mb", (std::mem::take(&mut gc.emptied) >> 20).to_string())]);
+            }
+        }
+    }
+
+    fn hold(&self, key: pulse::Key, name: &str, rule: bool) -> bool {
+        let mut l = lock(&self.lowered);
+        if self.ending.load(Relaxed) {
+            return false;
+        }
+        if let Some(h) = l.iter_mut().find(|h| h.key == key) {
+            h.rule |= rule; // a rule keeps what was only for a while
+            return false;
+        }
+        lower(key, rule).map(|was| l.push(Held { key, was, name: name.into(), rule })).is_some()
+    }
+    /// Gives these their priority back.
+    fn release(&self, which: impl Fn(&Held) -> bool) -> Vec<pulse::Key> {
+        let out: Vec<Held> = lock(&self.lowered).extract_if(.., |h| which(h)).collect();
+        out.iter().for_each(restore_priority);
+        out.iter().map(|h| h.key).collect()
     }
 
     fn protect(self: &Arc<Self>, ctx: &Context) {
@@ -622,6 +794,19 @@ impl Engine {
 }
 
 /// What happens to each program, by name in lower case. The user's rules win over the built-in ones.
+/// "Free memory now": all but what the automatic one never touches either.
+pub fn free_now() -> memory::Trim {
+    let c = ENGINE.config().optimizer;
+    memory::trim(|n| spared(&c, n))
+}
+/// The same question for who frees memory elsewhere (optimizer, presets).
+pub fn keeps_memory(name: &str) -> bool {
+    spared(&ENGINE.config().optimizer, name)
+}
+fn spared(c: &Optimizer, name: &str) -> bool {
+    pulse::delicate(name) || c.rules.iter().any(|r| r.action == "keep" && r.name.eq_ignore_ascii_case(name))
+}
+
 fn rules(c: &Optimizer) -> HashMap<String, String> {
     let mut m = HashMap::new();
     if c.smart {
@@ -645,23 +830,85 @@ fn with_process<T>(pid: u32, f: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
     }
 }
 
-/// The priority it had, when it was lowered.
-fn lower(pid: u32) -> Option<th::PROCESS_CREATION_FLAGS> {
+/// How a program was before it was held back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Was {
+    class: th::PROCESS_CREATION_FLAGS,
+    /// Only with a rule: the priority of its memory, and if Windows was already saving energy with it.
+    memory: Option<(u32, bool)>,
+}
+struct Held {
+    key: pulse::Key,
+    was: Was,
+    /// In lower case.
+    name: String,
+    /// By a rule, for as long as it is open; or only while the PC is short of processor.
+    rule: bool,
+}
+
+/// This very process, and not another one that got its number.
+fn same(h: HANDLE, start: i64) -> bool {
+    let mut t = [windows::Win32::Foundation::FILETIME::default(); 4];
+    let [a, b, c, d] = &mut t;
+    unsafe { th::GetProcessTimes(h, a, b, c, d).is_ok() && (i64::from(t[0].dwHighDateTime) << 32 | i64::from(t[0].dwLowDateTime)) == start }
+}
+fn read<T: Default>(h: HANDLE, what: th::PROCESS_INFORMATION_CLASS, mut v: T) -> Option<T> {
+    unsafe { th::GetProcessInformation(h, what, (&raw mut v).cast(), size_of::<T>() as u32).ok().map(|()| v) }
+}
+fn write<T>(h: HANDLE, what: th::PROCESS_INFORMATION_CLASS, v: T) {
+    let _ = unsafe { th::SetProcessInformation(h, what, (&raw const v).cast(), size_of::<T>() as u32) };
+}
+/// Windows runs it where it spends the least energy; `None`: as Windows thinks best.
+fn saver(h: HANDLE, on: bool) {
+    let eco = th::PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    write(h, th::ProcessPowerThrottling, th::PROCESS_POWER_THROTTLING_STATE { Version: th::PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: if on { eco } else { 0 }, StateMask: if on { eco } else { 0 } });
+}
+fn memory_priority(h: HANDLE, p: u32) {
+    write(h, th::ProcessMemoryPriority, th::MEMORY_PRIORITY_INFORMATION { MemoryPriority: th::MEMORY_PRIORITY(p) });
+}
+
+/// How it was, when it was lowered. `rule`: for good, so its memory goes first too, and it runs saving energy.
+fn lower((pid, start): pulse::Key, rule: bool) -> Option<Was> {
     with_process(pid, |h| unsafe {
-        let old = th::PROCESS_CREATION_FLAGS(th::GetPriorityClass(h));
-        if [th::BELOW_NORMAL_PRIORITY_CLASS, th::IDLE_PRIORITY_CLASS].contains(&old) {
-            return None; // already there
+        let class = th::PROCESS_CREATION_FLAGS(th::GetPriorityClass(h));
+        if class.0 == 0 || [th::BELOW_NORMAL_PRIORITY_CLASS, th::IDLE_PRIORITY_CLASS].contains(&class) || !same(h, start) {
+            return None; // already there, or gone
         }
-        th::SetPriorityClass(h, th::BELOW_NORMAL_PRIORITY_CLASS).ok().map(|()| old)
+        th::SetPriorityClass(h, th::BELOW_NORMAL_PRIORITY_CLASS).ok()?;
+        let memory = rule.then(|| read(h, th::ProcessMemoryPriority, th::MEMORY_PRIORITY_INFORMATION::default())).flatten().map(|m| {
+            let s = read(h, th::ProcessPowerThrottling, th::PROCESS_POWER_THROTTLING_STATE { Version: th::PROCESS_POWER_THROTTLING_CURRENT_VERSION, ..Default::default() });
+            memory_priority(h, m.MemoryPriority.0.min(2));
+            saver(h, true);
+            (m.MemoryPriority.0, s.is_some_and(|s| s.StateMask & th::PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0))
+        });
+        Some(Was { class, memory })
     })
 }
 
-fn restore_priority(pid: u32, start: u64, old: th::PROCESS_CREATION_FLAGS) {
-    use sysinfo::{Pid, ProcessesToUpdate, System};
-    let mut s = System::new();
-    s.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
-    if s.process(Pid::from_u32(pid)).is_some_and(|p| p.start_time() == start) {
-        with_process(pid, |h| unsafe { th::SetPriorityClass(h, old).ok() });
+fn restore_priority(l: &Held) {
+    with_process(l.key.0, |h| unsafe {
+        if !same(h, l.key.1) {
+            return None;
+        }
+        // the user, or the program itself, chose another one meanwhile: that one stays
+        if th::GetPriorityClass(h) == th::BELOW_NORMAL_PRIORITY_CLASS.0 {
+            let _ = th::SetPriorityClass(h, l.was.class);
+        }
+        if let Some((p, saving)) = l.was.memory {
+            memory_priority(h, p);
+            saver(h, saving);
+        }
+        Some(())
+    });
+}
+
+fn end((pid, start): pulse::Key) -> bool {
+    unsafe {
+        th::OpenProcess(th::PROCESS_QUERY_LIMITED_INFORMATION | th::PROCESS_TERMINATE, false, pid).is_ok_and(|h| {
+            let ok = same(h, start) && th::TerminateProcess(h, 1).is_ok();
+            let _ = CloseHandle(h);
+            ok
+        })
     }
 }
 
@@ -772,8 +1019,13 @@ mod tests {
     fn engine(c: Config) -> Arc<Engine> {
         Arc::new(Engine {
             config: Mutex::new(c), log: Mutex::default(), count: Counters::default(), pending: Mutex::default(), watch: AtomicU64::new(0), setup: AtomicBool::new(false), started: AtomicBool::new(false),
-            problem: Mutex::default(), able: AtomicU8::new(0), lowered: Mutex::default(),
+            problem: Mutex::default(), able: AtomicU8::new(0), lowered: Mutex::default(), ending: AtomicBool::new(false), want: AtomicU8::new(0), hand: OnceLock::new(), live: Mutex::default(),
         })
+    }
+    #[test]
+    fn freeing_by_hand_respects_the_padlock() {
+        let c = Optimizer { rules: vec![Rule { name: "Render.exe".into(), action: "keep".into() }, Rule { name: "slow.exe".into(), action: "lower".into() }], ..Default::default() };
+        assert!(spared(&c, "render.EXE") && spared(&c, "Discord.exe") && !spared(&c, "slow.exe") && !spared(&c, "chrome.exe"));
     }
     #[test]
     fn only_new_trust_is_undone() {
@@ -888,12 +1140,27 @@ mod tests {
     fn priority_goes_down_and_comes_back() {
         let mut c = std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new(r"C:\Windows\System32\PING.EXE"), th::NORMAL_PRIORITY_CLASS.0).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let old = lower(c.id()).unwrap();
-        assert!(lower(c.id()).is_none());
-        let mut s = sysinfo::System::new();
-        s.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        restore_priority(c.id(), s.process(sysinfo::Pid::from_u32(c.id())).unwrap().start_time(), old);
-        assert_eq!(with_process(c.id(), |h| Some(unsafe { th::GetPriorityClass(h) })), Some(old.0));
+        let l = pulse::look(&mut vec![]).unwrap();
+        let key = l.procs.iter().find(|p| p.pid == c.id()).unwrap().key();
+        let e = engine(Config::default());
+        let now = || with_process(key.0, |h| Some((unsafe { th::GetPriorityClass(h) }, read(h, th::ProcessMemoryPriority, th::MEMORY_PRIORITY_INFORMATION::default())?.MemoryPriority.0))).unwrap();
+        let before = now();
+        for rule in [false, true] {
+            assert!(e.hold(key, "ping.exe", rule) && !e.hold(key, "ping.exe", rule), "once is enough");
+            assert_eq!(now(), (th::BELOW_NORMAL_PRIORITY_CLASS.0, if rule { 2 } else { before.1 }));
+            assert_eq!(e.release(|h| h.rule == rule), [key]);
+            assert_eq!(now(), before);
+        }
+        // another process that got the same number is not touched
+        assert!(lower((key.0, key.1 + 1), false).is_none() && !end((key.0, key.1 + 1)));
+        // a choice of the user meanwhile stays
+        assert!(e.hold(key, "ping.exe", false));
+        with_process(key.0, |h| unsafe { th::SetPriorityClass(h, th::IDLE_PRIORITY_CLASS).ok() });
+        e.give_back();
+        assert_eq!(now().0, th::IDLE_PRIORITY_CLASS.0);
+        with_process(key.0, |h| unsafe { th::SetPriorityClass(h, th::NORMAL_PRIORITY_CLASS).ok() });
+        e.end();
+        assert!(!e.hold(key, "ping.exe", true), "nothing is left behind when DarkHub closes");
         c.kill().unwrap();
         c.wait().unwrap();
     }

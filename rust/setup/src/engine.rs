@@ -14,8 +14,6 @@ const MAGIC: &[u8; 8] = b"DHSETUP1";
 const FOOTER: u64 = 8 + 8 + 8 + 32;
 
 /// The last bytes of this program: MAGIC, size of the setup before them, size of DarkHub once unpacked, SHA-256 of the setup.
-// shortcut: a digital signature goes after them, and then they are no longer the last ones; when the installer is signed,
-// read them from before the signature
 pub struct Payload {
     file: File,
     size: u64,
@@ -25,15 +23,32 @@ pub struct Payload {
 pub fn payload(exe: &Path) -> io::Result<Payload> {
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
     let mut file = File::open(exe)?;
-    let all = file.metadata()?.len();
-    file.seek(SeekFrom::Start(all.checked_sub(FOOTER).ok_or_else(bad)?))?;
+    let mut all = before_signature(&mut file)?;
     let mut f = [0u8; FOOTER as usize];
-    file.read_exact(&mut f)?;
+    // a signature starts at a multiple of 8, with zeros up to there
+    for _ in 0..8 {
+        file.seek(SeekFrom::Start(all.checked_sub(FOOTER).ok_or_else(bad)?))?;
+        file.read_exact(&mut f)?;
+        if &f[..8] == MAGIC {
+            break;
+        }
+        all -= 1;
+    }
     let n = |at: usize| u64::from_le_bytes(f[at..at + 8].try_into().unwrap());
     let size = n(8);
     let start = (all - FOOTER).checked_sub(size).filter(|_| &f[..8] == MAGIC).ok_or_else(bad)?;
     file.seek(SeekFrom::Start(start))?;
     Ok(Payload { file, size, unpacked: n(16), sha256: f[24..].try_into().unwrap() })
+}
+/// Where the digital signature begins, which is put after everything; without one, the end of the file.
+fn before_signature(file: &mut File) -> io::Result<u64> {
+    let all = file.metadata()?.len();
+    let mut head = vec![];
+    file.take(4096).read_to_end(&mut head)?;
+    let n = |at: usize| head.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    // DOS header, PE header, fifth entry of the table of a 64-bit program
+    let at = n(0x3c).filter(|pe| n(*pe) == Some(0x4550)).and_then(|pe| n(pe + 24 + 112 + 4 * 8));
+    Ok(at.map(|a| a as u64).filter(|a| (1..all).contains(a)).unwrap_or(all))
 }
 impl Payload {
     /// Checked while it is copied. `Ok(false)`: it is not what was published.
@@ -73,12 +88,16 @@ pub fn starts() -> Option<bool> {
 
 /// DarkHub is in the middle of something that closing would cut (core/src/proc.rs). The first alpha said it as Local.
 pub fn working() -> bool {
+    held(w!("Global\\DarkHubNative.Busy")) || held(w!("Local\\DarkHubNative.Busy"))
+}
+/// Some program has this mutex.
+fn held(name: windows::core::PCWSTR) -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    [w!("Global\\DarkHubNative.Busy"), w!("Local\\DarkHubNative.Busy")].into_iter().any(|n| match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, n) } {
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) } {
         Ok(h) => unsafe { CloseHandle(h) }.is_ok(),
         Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(), // of another person who is signed in
-    })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -200,6 +219,85 @@ fn run(engine: &Path, unpacked: u64, p: &Progress) -> Result<(), Failure> {
     }
 }
 
+/// The window that removes DarkHub, in its folder. Windows starts it with `--uninstall`.
+pub const REMOVER: &str = "Remove.exe";
+/// Windows takes a path in any case, and gives it back as it was typed.
+fn within(exe: &Path, dir: &Path) -> bool {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    low(exe).starts_with(low(dir))
+}
+/// Out of the folder that is going away: a copy of this program takes over, or the plain window when there can be none.
+/// `None`: this one is out already.
+pub fn step_out() -> Option<i32> {
+    let me = std::env::current_exe().ok().filter(|e| within(e, &folder()))?;
+    // a second click: the copy of the first one is in use, and is the window to see
+    if held(ONE) {
+        to_front();
+        return Some(0);
+    }
+    let go = || -> Option<i32> {
+        let dir = dh_core::sys::admin_dir("Remove").ok()?;
+        let to = dir.join(REMOVER);
+        std::fs::copy(&me, &to).ok()?;
+        // a program also holds the folder where it was started
+        Command::new(to).arg("--uninstall").current_dir(dir).spawn().ok().map(|_| 0)
+    };
+    Some(go().unwrap_or_else(remove_plain))
+}
+/// How much of a folder is gone, 0..1.
+fn gone(before: u64, now: u64) -> f32 {
+    1.0 - now as f32 / before.max(1) as f32
+}
+/// What is still to delete. The folder changes its name on the way: read in this order, it may count twice, never as gone.
+fn left() -> u64 {
+    size_of_folder(&folder()) + size_of_folder(&folder().with_extension("old"))
+}
+/// The uninstaller that `installer.nsi` makes does it: it knows all that was put in Windows. This says how far it is.
+pub fn remove(p: &Progress) -> Result<(), Failure> {
+    p.set(Phase::Checking, 0.0);
+    if working() {
+        return Err(Failure::Working);
+    }
+    let other = |e: &dyn std::fmt::Display| Failure::Other(e.to_string());
+    let engine = dh_core::sys::admin_dir("Remove").map_err(|e| other(&e))?.join("engine.exe");
+    // on a second try it may be gone from the folder, and the copy of the first one is here
+    if let Err(e) = std::fs::copy(folder().join("Uninstall.exe"), &engine) && !engine.exists() {
+        return Err(other(&e));
+    }
+    let before = left();
+    // _?= has to be the last one and goes without quotes: it works where it is, and its end is the end of the work
+    let mut child = Command::new(&engine).raw_arg(format!("/S _?={}", folder().display())).spawn().map_err(|e| other(&e))?;
+    let code = loop {
+        if let Some(s) = child.try_wait().map_err(|e| other(&e))? {
+            break s.code();
+        }
+        let part = gone(before, left());
+        if part > 0.0 {
+            p.set(Phase::Copying, part);
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    };
+    match code {
+        // what was still in use waits beside it for Windows to restart
+        Some(0) if !folder().join("DarkHub.exe").exists() => Ok(()),
+        Some(2) if working() => Err(Failure::Working),
+        _ => Err(Failure::Files),
+    }
+}
+/// No window can be drawn here: the uninstaller has a plain one of its own.
+pub fn remove_plain() -> i32 {
+    Command::new(folder().join("Uninstall.exe")).spawn().map_or(2, |_| 0)
+}
+/// The copies that took DarkHub out cannot delete themselves: Windows does it when it restarts.
+pub fn forget() {
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
+    let Ok(dir) = dh_core::sys::admin_dir("Remove") else { return };
+    let _ = std::fs::remove_file(dir.join("engine.exe"));
+    for f in [dir.join(REMOVER), dir] {
+        let _ = unsafe { MoveFileExW(&HSTRING::from(f.as_path()), None, MOVEFILE_DELAY_UNTIL_REBOOT) };
+    }
+}
+
 /// With no window: the arguments go on to the setup (`/S`, `--updated`, `--force-run`), and its answer comes back.
 pub fn pass_on(args: &[String]) -> i32 {
     let p = Progress::default();
@@ -235,18 +333,24 @@ pub fn open(at: Option<[i32; 4]>) -> bool {
     false
 }
 
+const ONE: windows::core::PCWSTR = w!("Global\\DarkHubSetup");
+fn to_front() {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
+    if let Ok(h) = unsafe { FindWindowW(w!("Window Class"), w!("DarkHub Setup")) } {
+        let _ = unsafe { SetForegroundWindow(h) };
+    }
+}
 /// One installer at a time. False: there is another one, which comes to the front.
 pub fn alone() -> bool {
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError};
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
     // never closed: it lasts as long as the program
-    let made = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, w!("Global\\DarkHubSetup")) };
+    let made = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, ONE) };
     let first = match made {
         Ok(_) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
         Err(e) => e.code() != ERROR_ACCESS_DENIED.to_hresult(),
     };
-    if !first && let Ok(h) = unsafe { FindWindowW(w!("Window Class"), w!("DarkHub Setup")) } {
-        let _ = unsafe { SetForegroundWindow(h) };
+    if !first {
+        to_front();
     }
     first
 }
@@ -290,6 +394,28 @@ mod tests {
         f
     }
     #[test]
+    fn a_signed_setup_is_read_too() {
+        let engine = vec![7u8; 4099];
+        let f = made(&engine, Sha256::digest(&engine).into(), 0);
+        let mut b = std::fs::read(&f).unwrap();
+        // a window with a header, as a real one
+        let mut exe = vec![0u8; 1024];
+        exe[0x3c] = 0x80;
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        exe.append(&mut b);
+        exe.resize(exe.len().next_multiple_of(8), 0);
+        let at = exe.len() as u32;
+        exe[0x80 + 168..0x80 + 172].copy_from_slice(&at.to_le_bytes());
+        exe.extend([9; 5000]); // the signature
+        std::fs::write(&f, exe).unwrap();
+        let out = f.with_extension("signed");
+        let p = payload(&f).unwrap();
+        assert!(p.unpacked == 780 && p.save(&out, |_| ()).unwrap() && std::fs::read(&out).unwrap() == engine);
+        for f in [f, out] {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+    #[test]
     fn only_the_whole_setup_comes_out() {
         let engine = vec![7u8; (1 << 20) + 9];
         let sha: [u8; 32] = Sha256::digest(&engine).into();
@@ -305,6 +431,15 @@ mod tests {
         for f in [good, cut, other, out] {
             std::fs::remove_file(f).unwrap();
         }
+    }
+    #[test]
+    fn the_folder_is_known_in_any_case() {
+        let dir = Path::new(r"C:\Program Files\DarkHub");
+        assert!(within(Path::new(r"c:\program files\darkhub\Remove.exe"), dir) && !within(Path::new(r"C:\Program Files\DarkHub.old\Remove.exe"), dir));
+    }
+    #[test]
+    fn how_much_is_gone() {
+        assert_eq!((gone(200, 200), gone(200, 50), gone(200, 0), gone(0, 0)), (0.0, 0.75, 1.0, 1.0));
     }
     #[test]
     fn the_ring_never_goes_back() {

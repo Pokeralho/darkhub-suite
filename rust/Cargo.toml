@@ -3,7 +3,7 @@ resolver = "3"
 members = ["app", "core", "setup", "crates/*"]
 
 [workspace.package]
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 edition = "2024"
 publish = false
 
@@ -11,6 +11,7 @@ publish = false
 dh_core = { path = "core" }
 dh_optimizer = { path = "crates/optimizer" }
 dh_system = { path = "crates/system" }
+dh_tuning = { path = "crates/tuning" }
 dh_hardware = { path = "crates/hardware" }
 dh_network = { path = "crates/network" }
 dh_games = { path = "crates/games" }

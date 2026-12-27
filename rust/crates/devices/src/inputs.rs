@@ -212,6 +212,7 @@ fn stick(ui: &mut Ui, t: &I18n, s: &Stick, now: Vec2, title: &str, press: bool) 
             (Some(v), Some((word, color))) => {
                 let g = |v: f32| t.num(f64::from(v * 100.0), 1) + "%";
                 ui.label(RichText::new(g(v)).font(theme::display(30.0)).color(P.strong)).on_hover_text(t.tx("Quanto ele ficou longe do meio, solto, na pior vez.", "How far from the middle it stayed, released, the worst time."));
+                ui.label(RichText::new(t.tx("fora do centro", "off centre")).size(12.0).color(P.muted));
                 ui::badge(ui, word, color);
                 ui.add_space(2.0);
                 ui.label(RichText::new(format!("{} {}%", t.tx("Zona morta:", "Dead zone:"), s.zone().unwrap_or(0))).size(12.5).color(P.text)).on_hover_text(t.tx("O menor valor que, nas opções do jogo, esconde esse desvio.", "The lowest value that, in the options of the game, hides this drift."));
@@ -269,22 +270,7 @@ impl Page {
                 _ => number(ui, "Activity", tint, t.tx("Respostas", "Reports"), &rate, &detail),
             });
             ui.add_space(2.0);
-            ui::section(ui, t.tx("Vibração", "Vibration"));
-            match p.id {
-                Id::Slot(slot) => _ = ui.horizontal_wrapped(|ui| {
-                    let on = reader.shaking();
-                    for (motor, word) in [(0, t.tx("Esquerda, forte", "Left, strong")), (1, t.tx("Direita, leve", "Right, light"))] {
-                        let r = ui::act(ui, "Activity", word, true);
-                        if on == Some(motor) {
-                            ui.painter().rect_stroke(r.rect, 9.0, Stroke::new(1.5, P.corona), StrokeKind::Inside);
-                        }
-                        if r.clicked() {
-                            reader.shake(slot, motor);
-                        }
-                    }
-                }),
-                Id::Device(_) => _ = ui::help(ui, t.tx("O teste de vibração funciona nos controles de Xbox.", "The vibration test works on Xbox controllers.")),
-            }
+            ui::section(ui, t.tx("Gatilhos", "Triggers"));
             for (i, word) in [(0, "LT"), (1, "RT")] {
                 let word = if p.kind == Kind::Xbox { word } else if i == 0 { "L2" } else { "R2" };
                 ui.horizontal(|ui| {
@@ -300,6 +286,23 @@ impl Page {
                     }
                     ui.label(RichText::new(format!("{:.0}%", v * 100.0)).font(theme::mono(12.0)).color(P.text));
                 });
+            }
+            ui.add_space(2.0);
+            ui::section(ui, t.tx("Vibração", "Vibration"));
+            match p.id {
+                Id::Slot(slot) => _ = ui.horizontal_wrapped(|ui| {
+                    let on = reader.shaking();
+                    for (motor, word) in [(0, t.tx("Esquerda, forte", "Left, strong")), (1, t.tx("Direita, leve", "Right, light"))] {
+                        let r = ui::act(ui, "Activity", word, true);
+                        if on == Some(motor) {
+                            ui.painter().rect_stroke(r.rect, 9.0, Stroke::new(1.5, P.corona), StrokeKind::Inside);
+                        }
+                        if r.clicked() {
+                            reader.shake(slot, motor);
+                        }
+                    }
+                }),
+                Id::Device(_) => _ = ui::help(ui, t.tx("O teste de vibração funciona nos controles de Xbox.", "The vibration test works on Xbox controllers.")),
             }
         };
         if beside {

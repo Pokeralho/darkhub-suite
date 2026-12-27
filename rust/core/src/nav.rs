@@ -20,6 +20,7 @@ impl Section {
     pub fn name<'a>(&self, t: &'a I18n) -> &'a str {
         match self.id {
             "overview" => t.tx("Início", "Home"),
+            "boost" => t.tx("Otimização", "Boost"),
             "gaming" => t.tx("Jogos", "Games"),
             "hardware" => t.tx("Hardware", "Hardware"),
             "system" => t.tx("Sistema", "System"),
@@ -29,15 +30,17 @@ impl Section {
     }
     pub fn about<'a>(&self, t: &'a I18n) -> &'a str {
         match self.id {
-            "gaming" => t.tx("Biblioteca, overlay e mais FPS", "Library, overlay and more FPS"),
-            "hardware" => t.tx("Sensores, drivers, discos e USB", "Sensors, drivers, drives and USB"),
-            "system" => t.tx("Windows leve, limpo e seguro", "A light, clean and safe Windows"),
+            "boost" => t.tx("Tudo o que dá mais FPS e menos atraso", "Everything for more FPS and less lag"),
+            "gaming" => t.tx("Biblioteca, overlay, clipes e saves", "Library, overlay, clips and saves"),
+            "hardware" => t.tx("Sensores, discos, tela, som e controles", "Sensors, drives, display, sound and controllers"),
+            "system" => t.tx("Proteção, consertos e programas", "Protection, repairs and programs"),
             "utilities" => t.tx("Arquivos, vídeo, imagem e texto", "Files, video, pictures and text"),
             _ => t.tx("Rede, servidores e nossos serviços", "Network, servers and our services"),
         }
     }
     pub fn tint(&self) -> Color32 {
         match self.id {
+            "boost" => P.lime,
             "gaming" => P.violet,
             "hardware" => P.sky,
             "system" => P.teal,
@@ -54,18 +57,25 @@ const fn i(id: &'static str, key: &'static str, icon: &'static str, words: &'sta
 
 pub static SECTIONS: &[Section] = &[
     Section { id: "overview", icon: "Home", items: &[
-        i("home", "nav.home", "Home", ""),
-        i("dashboard", "nav.dashboard", "Gauge", "resumo status saude health summary"),
+        i("home", "nav.home", "Home", "dashboard painel resumo status saude lixo health summary junk"),
         i("guide", "nav.guide", "Grimoire", "ajuda como usar funcoes manual tutorial help how to functions"),
         i("presets", "nav.presets", "Puzzle", "extensoes plugins tema extensions"),
+    ] },
+    Section { id: "boost", icon: "Zap", items: &[
+        i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria telemetry debloat registro registry privacy windows defender desinstalar uninstall ponto de restauracao restore point energia power plan plano"),
+        i("maxfps", "nav.maxfps", "Overdrive", "fps maximo overclock oc undervolt bios uefi xmp docp expo resizable bar sam pbo curve gargalo desempenho reiniciar na bios bottleneck max performance restart into bios"),
+        i("tuning", "nav.tuning", "Tune", "ajuste fino avancado nucleos afinidade affinity cpu sets p-core e-core ccd v-cache x3d smt msi irq interrupcoes interrupts plano de energia parking epp nvidia profile inspector prioridade alta avancadas advanced cores"),
+        i("ultra-latency", "nav.ultralatency", "Flame", "latencia timer input lag baixa latency"),
+        i("darkpacer", "nav.darkpacer", "Activity", "limitar fps cap limiter frame pacing"),
+        i("optiscaler", "nav.optiscaler", "Expand", "upscale upscaling manager fsr xess dlss dlss5 nvidia frame generation gerar quadros"),
+        i("realtime", "nav.realtime", "ShieldCheck", "protecao antivirus virus prioridade regras otimizador memoria ram liberar cache vazamento protection rules optimizer memory leak"),
+        i("driver", "nav.driver", "Board", "placa de video nvidia amd intel atualizar update chipset rede wifi audio bluetooth webcam camera backup restaurar versao antiga ddu graphics network"),
+        i("startup", "nav.startup", "Rocket", "inicializacao iniciar boot servicos services tarefas tasks"),
+        i("cleaner", "nav.cleaner", "Eraser", "limpar lixo lixeira temporarios cache clean junk recycle bin"),
     ] },
     Section { id: "gaming", icon: "Gamepad2", items: &[
         i("library", "nav.library", "LibraryBig", "jogos biblioteca games steam"),
         i("overlay", "nav.overlay", "Overlay", "fps na tela contador osd counter"),
-        i("darkpacer", "nav.darkpacer", "Activity", "limitar fps cap limiter frame pacing"),
-        i("optiscaler", "nav.optiscaler", "Expand", "upscale upscaling manager fsr xess dlss dlss5 nvidia frame generation gerar quadros"),
-        i("ultra-latency", "nav.ultralatency", "Flame", "latencia timer input lag baixa latency"),
-        i("gpubench", "nav.gpubench", "Gpu", "placa de video teste graphics card stress"),
         i("clips", "nav.clips", "Record", "gravar tela gravacao video clipe replay ultimos segundos obs shadowplay record screen recording clip"),
         i("benchmark", "nav.benchmark", "Scale", "comparar fps teste compare test"),
         i("savebackup", "nav.savebackup", "Archive", "salvar jogos progresso saves"),
@@ -73,7 +83,7 @@ pub static SECTIONS: &[Section] = &[
     ] },
     Section { id: "hardware", icon: "Chip", items: &[
         i("monitor", "nav.monitor", "Thermometer", "sensores temperatura cpu gpu ram memoria memory ventoinha hardware processos sensors temperature fan"),
-        i("driver", "nav.driver", "Board", "placa de video nvidia amd intel atualizar update chipset rede wifi audio bluetooth webcam camera backup restaurar versao antiga ddu graphics network"),
+        i("gpubench", "nav.gpubench", "Gpu", "placa de video teste graphics card stress"),
         i("disk-rescue", "nav.diskrescue", "HardDrive", "disco saude health particao recuperar arquivos apagados formatar clonar ssd hd smart partition recover deleted files clone"),
         i("spacesniffer", "nav.diskmap", "Treemap", "espaco em disco pastas grandes space folders"),
         i("usb", "nav.usb", "Usb", "pendrive portas flash drive"),
@@ -82,13 +92,9 @@ pub static SECTIONS: &[Section] = &[
         i("inputs", "nav.inputs", "Joystick", "gamepad joystick xbox playstation teclado mouse testar analogico drift polling hz clique duplo controller keyboard tester double click"),
     ] },
     Section { id: "system", icon: "AppWindow", items: &[
-        i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria telemetry debloat registro registry privacy windows defender desinstalar uninstall ponto de restauracao restore point energia power plan plano"),
-        i("cleaner", "nav.cleaner", "Eraser", "limpar lixo lixeira temporarios cache clean junk recycle bin"),
-        i("startup", "nav.startup", "Rocket", "inicializacao iniciar boot servicos services tarefas tasks"),
         i("setuphub", "nav.setuphub", "Package", "instalar programas programs apps winget formatar install"),
         i("crashes", "nav.crashes", "Shatter", "tela azul bsod erro travou fechou sozinho reiniciou minidump blue screen crash freeze"),
         i("security", "nav.security", "ShieldAlert", "virus antivirus firewall malware scan verificar"),
-        i("realtime", "nav.realtime", "ShieldCheck", "protecao antivirus virus prioridade regras protection rules"),
         i("maintenance", "nav.maintenance", "Clock", "agendar limpeza automatica schedule"),
         i("powershell", "nav.powershell", "Terminal", "terminal script comandos commands reparar repair"),
         i("darkos", "nav.darkos", "LifeBuoy", "recuperacao recovery mods"),
@@ -128,6 +134,8 @@ pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
         "presets" => t.tx("Presets e extensões", "Presets and extensions"),
         "darkpacer" => "DarkPacer",
         "optiscaler" => "Upscale",
+        "maxfps" => t.tx("FPS máximo", "Max FPS"),
+        "tuning" => t.tx("Ajuste fino", "Fine tuning"),
         "ultra-latency" => "Ultra Low Latency",
         "benchmark" => t.tx("Antes e depois", "Before and after"),
         "clips" => t.tx("Clipes e gravação", "Clips and recording"),
@@ -167,13 +175,14 @@ static DARKOS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(crate::sys::
 pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
     match id {
         "home" => t.tx("Tudo do seu PC, em um lugar só", "Everything about your PC, in one place"),
-        "dashboard" => t.tx("Saúde do PC, lixo, segurança e ações rápidas", "PC health, junk, security and quick actions"),
         "guide" => t.tx("O que cada ferramenta faz, função por função", "What each tool does, function by function"),
         "presets" => t.tx("Perfis prontos e extensões", "Ready profiles and extensions"),
         "library" => t.tx("Seus jogos de todas as lojas, com capas", "Your games from every store, with covers"),
         "overlay" => t.tx("FPS, temperaturas e uso por cima do jogo", "FPS, temperatures and usage over the game"),
         "darkpacer" => t.tx("Trava o FPS e deixa os quadros estáveis", "Locks the FPS and evens out the frames"),
         "optiscaler" => t.tx("DLSS, FSR e XeSS em dia em cada jogo", "DLSS, FSR and XeSS up to date in each game"),
+        "maxfps" => t.tx("O que falta ligar, overclock e BIOS do seu PC", "What is still off, overclock and BIOS of your PC"),
+        "tuning" => t.tx("Núcleos por jogo, interrupções, energia e NVIDIA", "Cores per game, interrupts, power and NVIDIA"),
         "ultra-latency" => t.tx("Prepara o Windows para o jogo e depois desfaz", "Readies Windows for the game, then undoes it"),
         "gpubench" => t.tx("Testa a placa de vídeo com uma cena 3D", "Tests the graphics card with a 3D scene"),
         "benchmark" => t.tx("Mede CPU, memória e disco, antes e depois", "Measures CPU, memory and disk, before and after"),
@@ -194,7 +203,7 @@ pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
         "startup" => t.tx("O que abre com o Windows e quanto pesa", "What opens with Windows, and how heavy it is"),
         "setuphub" => t.tx("Instala os seus programas de uma vez", "Installs your programs in one go"),
         "security" => t.tx("Blinda o Windows e confere links e programas", "Hardens Windows and checks links and programs"),
-        "realtime" => t.tx("Vigia arquivos novos e prioriza programas", "Watches new files and prioritises programs"),
+        "realtime" => t.tx("Vigia arquivos, processador e memória", "Watches files, processor and memory"),
         "maintenance" => t.tx("Limpeza e cuidados em dia marcado", "Cleaning and care on a schedule"),
         "darkos" if *DARKOS => t.tx("Recuperação e recursos do DarkOS", "Recovery and features of DarkOS"),
         "darkos" => t.tx("Ajustes do DarkOS, um a um, no seu Windows", "DarkOS tweaks for your Windows, one by one"),
@@ -308,14 +317,13 @@ pub fn notes() -> Vec<Note> {
     l.sort_by_key(|n| !n.bad);
     l
 }
-/// All that asks for the user, as the home page counts it: the notes, full drives and what the tiles of the tools say. The app
-/// leaves it here for the dashboard, so that the two pages never disagree.
-static ASKS: Mutex<Vec<Note>> = Mutex::new(vec![]);
-pub fn asks() -> Vec<Note> {
-    ASKS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+/// What works at its limit now. It passes by itself, so it is no warning: the top of the home page only says it.
+static BUSY: Mutex<Vec<Note>> = Mutex::new(vec![]);
+pub fn busy() -> Vec<Note> {
+    BUSY.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
-pub fn set_asks(l: Vec<Note>) {
-    *ASKS.lock().unwrap_or_else(|e| e.into_inner()) = l;
+pub fn set_busy(l: Vec<Note>) {
+    *BUSY.lock().unwrap_or_else(|e| e.into_inner()) = l;
 }
 
 /// At the foot of the menu, outside the sections; the search finds it too.
@@ -361,20 +369,30 @@ pub fn extra(t: &I18n, query: &str) -> Vec<Extra> {
         plain(query).split_whitespace().all(|w| hay.contains(w))
     }).cloned().collect()
 }
-/// The page that draws a menu id: `presets` for the screens of extensions, which it takes as a tab.
+/// The page that draws a menu id: `presets` for the screens of extensions, which it takes as a tab, and the one with the health of
+/// the PC for the lower part of the home page.
 pub fn host(id: &'static str) -> &'static str {
-    if id.starts_with("ext__") { "presets" } else { id }
+    match id {
+        "home" => "dashboard",
+        x if x.starts_with("ext__") => "presets",
+        x => x,
+    }
 }
 /// The id of a tool or of an extension screen that is in the menu.
 pub fn id(name: &str) -> Option<&'static str> {
-    let name = if name == "dlss5" { "optiscaler" } else { name }; // a page of its own until 1.0.0-alpha.1
+    // pages of their own until 1.0.0-alpha.1 and alpha.3
+    let name = match name {
+        "dlss5" => "optiscaler",
+        "dashboard" => "home",
+        x => x,
+    };
     find(name).map(|i| i.id).or_else(|| EXTRA.read().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.id == name).map(|x| x.id))
 }
 
-/// Cards of extensions for the dashboard. Set by the area that runs extensions, so that no area depends on another.
+/// Cards of extensions for the home page. Set by the area that runs extensions, so that no area depends on another.
 pub struct Widgets {
     pub show: fn(&mut eframe::egui::Ui, &mut crate::Cx),
-    /// The dashboard is no longer on screen.
+    /// The home page is no longer on screen.
     pub hidden: fn(),
 }
 pub static WIDGETS: OnceLock<Widgets> = OnceLock::new();
@@ -399,6 +417,7 @@ pub fn plain(s: &str) -> String {
 
 /// The tools that answer to what was typed, the best one first; the settings are among them. The beginning of a word
 /// wins over its middle ("ram" is not in "ferramentas"), and one wrong letter is forgiven when nothing else fits.
+/// Of equals, the one that has it earlier among its words: they are written from the main one on.
 pub fn find_tools(t: &I18n, query: &str) -> Vec<&'static str> {
     let query = plain(query);
     let typed: Vec<&str> = query.split_whitespace().collect();
@@ -406,17 +425,17 @@ pub fn find_tools(t: &I18n, query: &str) -> Vec<&'static str> {
         return vec![];
     }
     let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).map(String::from).collect::<Vec<_>>();
-    let mut l: Vec<(u8, &'static str)> = SECTIONS.iter().flat_map(|s| s.items.iter().map(move |i| (s.name(t), i))).chain([("", &SETTINGS)]).filter_map(|(section, i)| {
+    let mut l: Vec<((u8, usize), &'static str)> = SECTIONS.iter().flat_map(|s| s.items.iter().map(move |i| (s.name(t), i))).chain([("", &SETTINGS)]).filter_map(|(section, i)| {
         let own = plain(&format!("{} {}", name(t, i.id), t.t(i.key))); // the longer name it had is still found
         let all = plain(&format!("{own} {section} {} {}", i.id, i.words));
         let (mine, any) = (words(&own), words(&all));
         let starts = |l: &[String], w: &str| l.iter().any(|k| k.starts_with(w));
         let rank = [typed.iter().all(|w| starts(&mine, w)), typed.iter().all(|w| starts(&any, w)), typed.iter().all(|w| all.contains(w)), typed.iter().all(|w| starts(&any, w) || any.iter().any(|k| one_off(k, w)))];
-        Some((rank.iter().position(|x| *x)? as u8, i.id))
+        Some(((rank.iter().position(|x| *x)? as u8, any.iter().position(|k| k.starts_with(typed[0]) || one_off(k, typed[0])).unwrap_or(any.len())), i.id))
     }).collect();
     l.sort_by_key(|x| x.0);
-    let good = l.first().map_or(0, |x| x.0.max(1));
-    l.into_iter().filter(|x| x.0 <= good).map(|x| x.1).collect()
+    let good = l.first().map_or(0, |x| x.0.0.max(1));
+    l.into_iter().filter(|x| x.0.0 <= good).map(|x| x.1).collect()
 }
 /// `word` begins with what was typed but for one letter that is wrong, missing, too many or in the place of the next.
 fn one_off(word: &str, typed: &str) -> bool {

@@ -198,6 +198,14 @@ impl Vault {
         self.credentials.retain(|c| c.id != id);
         self.hosts.iter_mut().filter(|h| h.credential_id == id).for_each(|h| h.credential_id.clear());
     }
+    pub fn set_terminal(&mut self, s: TermSettings) {
+        let old = &self.settings.terminal.default_theme_id;
+        if *old != s.default_theme_id {
+            // servers were added with a copy of the theme of then: who never chose another one expects the new one
+            self.hosts.iter_mut().filter(|h| h.theme_id == *old).for_each(|h| h.theme_id.clear());
+        }
+        self.settings.terminal = s;
+    }
     pub fn drop_snippet(&mut self, id: &str) {
         self.snippets.retain(|s| s.id != id);
         self.hosts.iter_mut().filter(|h| h.startup_snippet_id == id).for_each(|h| h.startup_snippet_id.clear());
@@ -678,6 +686,15 @@ mod tests {
         assert_eq!((v.hosts[0].username.as_str(), a.warn.len()), ("root", 1));
     }
 
+    #[test]
+    fn a_new_default_theme_reaches_the_servers_without_their_own() {
+        let h = |t: &str| Host { theme_id: t.into(), ..Default::default() };
+        let mut v = Vault { hosts: vec![h("darkhub-midnight"), h("nord"), h("")], ..Default::default() };
+        v.set_terminal(TermSettings { font_size: 15.0, ..Default::default() });
+        assert_eq!(v.hosts[0].theme_id, "darkhub-midnight", "another setting changes no theme");
+        v.set_terminal(TermSettings { default_theme_id: "dracula".into(), ..Default::default() });
+        assert_eq!((v.hosts.iter().map(|h| h.theme_id.as_str()).collect::<Vec<_>>(), v.settings.terminal.default_theme_id.as_str()), (vec!["", "nord", ""], "dracula"));
+    }
     #[test]
     fn a_password_that_worked_is_remembered() {
         let mut v = Vault::default();

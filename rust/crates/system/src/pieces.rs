@@ -91,9 +91,12 @@ pub fn card(ui: &mut Ui, c: Card) -> Response {
 /// The first thing of a page: how it is, in a ring, and what to do about it. `ring`: how much and the words inside;
 /// nothing yet while it is being read. The buttons go under the words.
 pub fn hero(ui: &mut Ui, tint: Color32, icon: &'static str, ring: Option<(f32, &str)>, title: &str, line: &str, actions: impl FnOnce(&mut Ui)) {
-    const TALL: f32 = 126.0;
     motion::staged(ui, |ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL), Sense::hover());
+        let all = ui.available_width();
+        // two lines of words push the buttons down, so the card is measured before it is drawn
+        let g = ui::text_in(ui, line, FontId::proportional(12.5), P.muted, all - 149.0, 2);
+        let tall = if g.rows.len() > 1 { 142.0 } else { 126.0 };
+        let (r, _) = ui.allocate_exact_size(vec2(all, tall), Sense::hover());
         ui.painter().add(ui::plate(r, P.card, P.line));
         ui::glow(ui, r.shrink(1.0), r.left_center() + vec2(66.0, 0.0), 300.0, tint, 0.11);
         let dial = Rect::from_center_size(pos2(r.left() + 66.0, r.center().y), Vec2::splat(98.0));
@@ -104,8 +107,6 @@ pub fn hero(ui: &mut Ui, tint: Color32, icon: &'static str, ring: Option<(f32, &
         let mut ui = ui.new_child(UiBuilder::new().id_salt("words").max_rect(Rect::from_min_max(pos2(dial.right() + 18.0, r.top() + 17.0), r.max - vec2(16.0, 8.0))));
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.add(Label::new(RichText::new(title).font(theme::display(18.0)).color(P.strong)).truncate());
-        let wide = ui.available_width();
-        let g = ui::text_in(&ui, line, FontId::proportional(12.5), P.muted, wide, 1);
         let cut = g.elided;
         let said = ui.add(Label::new(g));
         if cut {
@@ -116,17 +117,7 @@ pub fn hero(ui: &mut Ui, tint: Color32, icon: &'static str, ring: Option<(f32, &
     });
 }
 
-/// Header of a view inside a page: `ui::page` with the way back before it. True: back.
-pub fn inner(ui: &mut Ui, back: &str, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) -> bool {
-    ui.horizontal_top(|ui| {
-        let r = ui.allocate_ui_with_layout(vec2(30.0, 52.0), Layout::left_to_right(Align::Center), |ui| ui::icon_button(ui, "ArrowLeft", back).clicked()).inner;
-        ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
-            ui::page(ui, title, sub, actions);
-        });
-        r
-    }).inner
-}
+pub use ui::inner;
 /// The keys that mean "back", when nothing else is waiting for them.
 pub fn goes_back(ui: &Ui) -> bool {
     !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.pointer.button_pressed(PointerButton::Extra1) || i.key_pressed(Key::Escape)) && !ui.ctx().egui_wants_keyboard_input()

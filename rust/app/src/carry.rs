@@ -1,12 +1,47 @@
 //! The preferences in one file, for another PC or for after formatting. Only what is a choice of the person: nothing of this PC
-//! (undo records, paths of games, history) and nothing secret (vault, servers and accounts have their own copies).
+//! (undo records, paths, history), nothing secret (vault, servers and accounts have their own copies) and nothing that
+//! lets a file through the protection: this one may come from somebody else.
 use dh_core::settings;
 use serde_json::{Map, Value};
 use std::path::Path;
 
-const NAMES: [&str; 14] = ["settings", "overlay", "pacer", "converter", "ocr", "devtools-colors", "ps-snippets", "security-rules", "library-view", "sensor-alerts", "maintenance", "clips", "diskmap", "tips"];
-/// What belongs to the PC and not to the person, in `settings`.
-const HERE: [&str; 5] = ["window", "maximized", "welcomed", "crash_seen", "opened"];
+const NAMES: [&str; 13] = ["settings", "overlay", "pacer", "converter", "ocr", "youtube", "devtools-colors", "ps-snippets", "library-view", "sensor-alerts", "maintenance", "clips", "diskmap"];
+/// What belongs to the PC and not to the person: it neither goes nor comes. `a.b` is inside `a`.
+fn here(name: &str) -> &'static [&'static str] {
+    match name {
+        "settings" => &["window", "maximized", "welcomed", "crash_seen", "opened"],
+        "overlay" => &["power", "settings.logFolder", "settings.monitor"],
+        "pacer" => &["game"],
+        "youtube" => &["dir", "cookies_browser", "cookies_file"],
+        "clips" => &["folder", "monitor"],
+        "maintenance" => &["history"],
+        "diskmap" => &["folders"],
+        _ => &[],
+    }
+}
+/// When each task last ran: with the date of another PC, or of a plan that was off, one would run as soon as DarkHub opens.
+const DATES: [&str; 4] = ["enabledAt", "lastRunAt", "lastAttemptAt", "failures"];
+/// Takes out what is not of the person, and puts back what `old`, the file of this PC, had there.
+fn own(name: &str, new: &mut Value, old: &Value) {
+    for path in here(name) {
+        let (inside, key) = path.split_once('.').map_or((None, *path), |(a, b)| (Some(a), b));
+        let (at, was) = match inside {
+            Some(a) => (new.get_mut(a), &old[a]),
+            None => (Some(&mut *new), old),
+        };
+        if let Some(o) = at.and_then(Value::as_object_mut) {
+            o.remove(key);
+            if let Some(x) = was.get(key) {
+                o.insert(key.into(), x.clone());
+            }
+        }
+    }
+    if name == "maintenance" && let Some(tasks) = new.get_mut("tasks").and_then(Value::as_object_mut) {
+        for t in tasks.values_mut().filter_map(Value::as_object_mut) {
+            DATES.iter().for_each(|k| _ = t.remove(*k));
+        }
+    }
+}
 /// Waits for the next start: the pages keep their preferences in memory and would write them back over the new ones.
 const WAITING: &str = "carry-in.json";
 
@@ -15,9 +50,7 @@ pub fn pack(dir: &Path) -> std::io::Result<(Vec<u8>, usize)> {
     let mut files = Map::new();
     for name in NAMES {
         if let Some(b) = settings::read(&dir.join(format!("{name}.json")))? && let Ok(mut v) = serde_json::from_slice::<Value>(settings::no_bom(&b)) {
-            if let (true, Some(o)) = (name == "settings", v.as_object_mut()) {
-                HERE.iter().for_each(|k| _ = o.remove(*k));
-            }
+            own(name, &mut v, &Value::Null);
             files.insert(name.into(), v);
         }
     }
@@ -49,15 +82,7 @@ pub fn apply(dir: &Path) {
         let f = dir.join(format!("{name}.json"));
         let mut new = new.clone();
         let old = settings::read(&f).ok().flatten();
-        if let (true, Some(o)) = (name == "settings", new.as_object_mut()) {
-            let old: Value = old.as_deref().and_then(|b| serde_json::from_slice(settings::no_bom(b)).ok()).unwrap_or_default();
-            for k in HERE {
-                o.remove(k);
-                if let Some(x) = old.get(k) {
-                    o.insert(k.into(), x.clone());
-                }
-            }
-        }
+        own(name, &mut new, &old.as_deref().and_then(|b| serde_json::from_slice(settings::no_bom(b)).ok()).unwrap_or_default());
         if old.is_some() && std::fs::copy(&f, f.with_extension("before")).is_err() {
             continue; // without a copy of what was there it stays as it is
         }
@@ -70,6 +95,25 @@ pub fn apply(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_is_of_the_pc_neither_goes_nor_comes() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let mut o = v(r#"{"settings":{"monitor":"X","logFolder":"D:\\log","scale":2}}"#);
+        own("overlay", &mut o, &v(r#"{"settings":{"monitor":"Y","scale":1}}"#));
+        assert_eq!(o, v(r#"{"settings":{"monitor":"Y","scale":2}}"#));
+        let mut p = v(r#"{"fps":60,"game":"D:\\g.exe"}"#);
+        own("pacer", &mut p, &Value::Null);
+        assert_eq!(p, v(r#"{"fps":60}"#));
+        let task = r#"{"enabled":true,"enabledAt":1,"lastRunAt":2,"lastAttemptAt":3,"failures":4,"freq":"daily"}"#;
+        let all = v(&format!(r#"{{"tasks":{{"clamav":{task}}},"history":[1]}}"#));
+        let mut m = all.clone();
+        own("maintenance", &mut m, &all);
+        assert_eq!(m, v(r#"{"tasks":{"clamav":{"enabled":true,"freq":"daily"}},"history":[1]}"#));
+        // a file that is not as expected breaks nothing
+        for mut odd in [v("[1]"), v(r#"{"settings":3,"tasks":[1]}"#)] {
+            ["overlay", "maintenance"].iter().for_each(|n| own(n, &mut odd, &v("[2]")));
+        }
+    }
     #[test]
     fn preferences_go_to_another_pc_and_the_rest_stays() {
         let root = std::env::temp_dir().join(format!("dh-carry-{}", std::process::id()));
@@ -87,6 +131,8 @@ mod tests {
         assert_eq!(receive(&b, b"{}").unwrap(), None);
         assert_eq!(receive(&b, br#"{"darkhub":1,"files":{"vault":{"x":1}}}"#).unwrap(), None);
         assert_eq!(receive(&b, &file).unwrap(), Some(2));
+        // the copy that closes writes what it had in memory, and only then the next one brings the new ones in
+        std::fs::write(b.join("settings.json"), r#"{"language":"pt-BR","window":[9,9,9,9],"pins":["old"]}"#).unwrap();
         apply(&b);
         let read = |f: &str| serde_json::from_slice::<Value>(&std::fs::read(b.join(f)).unwrap()).unwrap();
         let s = read("settings.json");

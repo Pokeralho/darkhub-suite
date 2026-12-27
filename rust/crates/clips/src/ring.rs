@@ -16,6 +16,11 @@ pub struct Piece {
 /// Longer than this without a picture is another file: nobody wants to see a still one for an hour.
 pub const HOLE: f64 = 8.0;
 
+/// How many bytes the last seconds may take, at `rate` bits per second. Asked each time: the seconds may change while it records.
+pub fn room(rate: u64, seconds: u32) -> u64 {
+    rate / 8 * (u64::from(seconds) + 4) * 3 / 2
+}
+
 #[derive(Default)]
 pub struct Ring {
     pub pieces: VecDeque<Piece>,
@@ -113,6 +118,13 @@ mod tests {
         assert!(r.prune(30.0, u64::MAX).is_empty());
         assert_eq!(r.prune(30.0, 95).len(), 21, "the room counts too");
         assert_eq!((r.pieces.len(), r.prune(0.0, u64::MAX).len(), r.pieces.len()), (9, 9, 0));
+        // five minutes at the full rate fit, also when they were half a minute when the capture began
+        let mut r = ring(0);
+        for i in 0..400 {
+            r.push(Piece { file: "p".into(), start: f64::from(i), end: f64::from(i) + 1.0, bytes: 1_000_000, part: 0 });
+            r.prune(302.0, room(8_000_000, if i < 40 { 30 } else { 300 }));
+        }
+        assert_eq!(r.seconds(), 302.0);
     }
     #[test]
     fn lines_and_times() {

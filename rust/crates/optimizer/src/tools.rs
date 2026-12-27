@@ -425,7 +425,17 @@ impl OptimizerPage {
         self.tools.classes.stale |= pids != self.tools.pids;
         self.tools.pids.clone_from(&pids);
         self.tools.classes.keep(ui.ctx(), move || Ok(pids.into_iter().filter_map(|p| Some((p, apps::priority(p)?))).collect()));
+        const GAP: f32 = 22.0;
         let all = group(ui, P.line, |ui| {
+            // the same cells as the lines below
+            let (_, r) = ui.allocate_space(vec2(ui.available_width(), 24.0));
+            let mut head = ui.new_child(egui::UiBuilder::new().id_salt("heads").max_rect(r.shrink2(vec2(12.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            for (word, wide) in [("", 14.0), (t.tx("Prioridade", "Priority"), 128.0), ("CPU", 64.0), ("", 78.0), (t.tx("Memória", "Memory"), 84.0)] {
+                if word == "CPU" {
+                    head.add_space(GAP);
+                }
+                cell(&mut head, word, FontId::proportional(12.0), P.muted, wide);
+            }
             for p in &l {
                 let locked = maint::critical(&p.name) || p.name.eq_ignore_ascii_case("explorer.exe");
                 let on = now == Some(p.pid);
@@ -441,6 +451,7 @@ impl OptimizerPage {
                         }
                         let usual = level.is_empty() || class == Some(&NORMAL_PRIORITY_CLASS);
                         cell(ui, level, if usual { FontId::proportional(12.5) } else { theme::medium(12.5) }, if usual { P.muted } else { P.text }, 128.0);
+                        ui.add_space(GAP);
                         // the first reading says nothing about the processor
                         if s.procs_cpu { meter(ui, p.cpu / 100.0, &format!("{}%", t.num(p.cpu.into(), 1)), P.sky) } else { meter(ui, 0.0, "--", P.sky) }
                         cell(ui, &t.bytes(p.mem as f64), theme::mono(12.0), P.muted, 84.0);

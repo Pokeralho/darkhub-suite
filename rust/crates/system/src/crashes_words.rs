@@ -271,8 +271,8 @@ pub fn kind(t: &I18n, k: Kind, n: usize) -> &'static str {
         Kind::Hardware => t.tx("erros de peça", "hardware errors"),
         Kind::Disk if one => t.tx("aviso de disco", "disk warning"),
         Kind::Disk => t.tx("avisos de disco", "disk warnings"),
-        Kind::Gpu if one => t.tx("queda do driver de vídeo", "graphics driver reset"),
-        Kind::Gpu => t.tx("quedas do driver de vídeo", "graphics driver resets"),
+        Kind::Gpu if one => t.tx("erro do driver de vídeo", "graphics driver error"),
+        Kind::Gpu => t.tx("erros do driver de vídeo", "graphics driver errors"),
         Kind::Stall if one => t.tx("driver que parou", "driver that stopped"),
         Kind::Stall => t.tx("drivers que pararam", "drivers that stopped"),
         Kind::Program if one => t.tx("programa que fechou", "program that closed"),
@@ -413,6 +413,11 @@ pub fn say(t: &I18n, g: &Group) -> Say {
             };
             (title, what.into(), (Disk, sure, why.into()))
         }
+        Kind::Gpu if !c.fatal => (
+            t.tx("O driver de vídeo anotou um erro", "The graphics driver wrote down an error").into(),
+            t.tx("Um trabalho falhou na placa de vídeo, sem sinal de que ela reiniciou. Se nada piscou nem fechou, pode ignorar.", "A piece of work failed in the graphics card, with no sign that it restarted. If nothing flickered or closed, you can ignore it.").into(),
+            (Screen, Maybe, t.tx("Um programa ou jogo, o driver ou um overclock no limite.", "A program or game, the driver, or an overclock at its limit.").into()),
+        ),
         Kind::Gpu => (
             t.tx("O driver de vídeo caiu e voltou", "The graphics driver went down and came back").into(),
             t.tx("A placa de vídeo parou de responder e o Windows a reiniciou. A tela pisca ou o jogo fecha.", "The graphics card stopped answering and Windows restarted it. The screen flickers or the game closes.").into(),
@@ -652,7 +657,7 @@ mod tests {
         let l = [bug(1, "0x00000124", ""), bug(2, "0x0000dead", ""), bug(3, "0x000000d1", "weird.sys"), vec![
             e(whea, 47, at, &["a"]), e(whea, 17, at, &["a"]), e(whea, 19, at, &["a"]), e(whea, 1, at, &["a"]),
             e("disk", 153, at, &[r"\Device\Harddisk0\DR0"]), e("disk", 7, at, &[r"\Device\Harddisk1\DR0"]), e("disk", 11, at, &[r"\Device\Harddisk2\DR0"]), e("Ntfs", 55, at, &["DriveName=C:"]),
-            e("Display", 4101, at, &["nvlddmkm"]), e("Application Hang", 1002, at, &["a.exe"]), app(1, "", "", ""),
+            e("Display", 4101, at, &["nvlddmkm"]), e("nvlddmkm", 153, "2026-12-02T10:00:00Z", &["", "Error occurred"]), e("Application Hang", 1002, at, &["a.exe"]), app(1, "", "", ""),
             e("Microsoft-Windows-Kernel-Power", 41, "2026-12-05T10:00:00Z", &["BugcheckCode=0"]),
         ]].concat();
         let f = found(l);

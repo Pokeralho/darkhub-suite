@@ -26,7 +26,7 @@ const PERMISSIONS: [(&str, Risk, &str, &str); 9] = [
     ("tweaks.read", Risk::Low, "Ver quais ajustes do DarkHub estão ligados", "See which DarkHub tweaks are on"),
     ("notifications", Risk::Low, "Mostrar notificações do Windows", "Show Windows notifications"),
     ("clipboard", Risk::Low, "Copiar texto para a área de transferência", "Copy text to the clipboard"),
-    ("screen", Risk::Low, "Pegar a cor de um ponto da tela quando você clicar (só a cor escolhida chega à extensão)", "Pick the color of a point on the screen when you click (only the chosen color reaches the extension)"),
+    ("screen", Risk::Low, "Pegar a cor de um ponto da tela quando você clicar (só a cor escolhida chega à extensão)", "Pick the colour of a point on the screen when you click (only the chosen colour reaches the extension)"),
     ("network", Risk::Medium, "Acessar a internet, só nestes endereços", "Use the internet, only these addresses"),
     ("packages", Risk::Medium, "Pedir para instalar pacotes do DarkHub (você aprova cada um)", "Ask to install DarkHub packages (you approve each one)"),
 ];

@@ -205,6 +205,7 @@ impl Engine {
             return None;
         }
         self.next = Instant::now() + Duration::from_secs(1);
+        dh_core::sensors::every_second();
         let s = self.sensors.snapshot();
         let g = s.gpus.iter().find(|g| !self.adapter.is_empty() && g.name == self.adapter).or(s.main_gpu())?;
         let x = Sample { clock: g.clock, temp: g.temp, load: g.load, power: g.power };

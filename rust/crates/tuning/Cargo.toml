@@ -1,0 +1,18 @@
+[package]
+name = "dh_tuning"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dh_core.workspace = true
+dh_optimizer.workspace = true
+eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+winreg.workspace = true
+windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+egui_extras.workspace = true

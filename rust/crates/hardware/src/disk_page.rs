@@ -846,10 +846,9 @@ impl Page {
                     chooser(ui, t, "disk", cards, me, vec2(330.0, 50.0), |d| if v == View::Editor { no_write(self.drives.as_ref(), &self.target_of(d)) } else { None })
                 }).inner);
             }
-            if ui::act(ui, "ChevronLeft", t.tx("Voltar", "Back"), true).clicked() {
+            if ui::icon_button(ui, "ArrowLeft", t.tx("Voltar", "Back")).clicked() {
                 self.view = View::Home;
             }
-            ui.add_space(8.0);
             ui::glyph(ui, icon, ui::here(ui.ctx()).tint, 44.0);
             ui.add_space(6.0);
             ui.vertical(|ui| {

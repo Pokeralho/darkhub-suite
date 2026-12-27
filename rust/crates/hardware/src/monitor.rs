@@ -781,7 +781,7 @@ impl Page {
 
     fn stress(&mut self, ui: &mut Ui, t: &I18n, s: &Snapshot) {
         ui::card(ui, |ui| {
-            let (hot, own) = stress::stop_at(s.advanced.as_ref().and_then(|a| a.cpu_limit));
+            let (hot, own) = stress::stop_at(s.advanced.as_ref().and_then(|a| a.cpu_limit), &s.cpu_name);
             ui.horizontal(|ui| {
                 ui::section(ui, t.tx("Teste de estresse", "Stress test"));
                 let limit = if own { t.tx("o limite deste processador", "the limit of this processor") } else { t.tx("limite de segurança do teste", "safety limit of the test") };
@@ -1657,7 +1657,7 @@ fn reading(t: &I18n, kind: &str, v: Option<f32>) -> String {
     opt(t, v, digits, unit).trim_end().into()
 }
 
-fn date(t: &I18n, mdy: &str) -> String {
+pub fn date(t: &I18n, mdy: &str) -> String {
     // the registry and the firmware both use month-day-year
     match mdy.split(['-', '/']).collect::<Vec<_>>()[..] {
         [m, d, y] if t.lang == dh_core::i18n::Lang::Pt => format!("{d}/{m}/{y}"),

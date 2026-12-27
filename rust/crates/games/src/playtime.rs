@@ -259,7 +259,8 @@ pub fn library(ui: &mut Ui, t: &I18n, l: &Library, s: &Seen, rest: &mut u32) -> 
             let hot = motion::on(ui.ctx(), resp.id.with("hot"), resp.hovered() || resp.has_focus(), motion::FAST);
             ui.painter().rect_filled(place.expand2(vec2(3.0, 5.0)), 8.0, P.raised.gamma_multiply(hot));
             covers::paint(ui, Rect::from_min_size(place.min, vec2(COVER, r.height())), g, 5.0);
-            let text = ui::text_in(ui, &time(t, *seconds), theme::mono(11.5), P.soft.lerp_to_gamma(P.strong, hot), place.width() - COVER - 6.0, 2);
+            let text = if *seconds < 60 { "< 1 min".into() } else { time(t, *seconds) };
+            let text = ui::text_in(ui, &text, theme::mono(11.5), P.soft.lerp_to_gamma(P.strong, hot), place.width() - COVER - 6.0, 2);
             ui.painter().galley(pos2(place.left() + COVER + 7.0, r.center().y - text.size().y / 2.0), text, P.soft);
             if resp.on_hover_text(format!("{}: {}", g.name, time(t, *seconds))).clicked() {
                 ask = Some(g.id.clone());

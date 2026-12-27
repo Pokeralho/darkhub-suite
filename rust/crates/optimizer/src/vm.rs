@@ -61,6 +61,7 @@ fn outside(on: &Setting) -> String {
                 "dns" => ps("Get-DnsClientServerAddress | % {$_.InterfaceAlias+$_.AddressFamily+'='+($_.ServerAddresses -join ',')}"),
                 "tcp" => say("netsh.exe", &["int", "tcp", "show", "global"]),
                 "qos" => ps("Get-NetQosPolicy | % {$_.Name+' '+$_.AppPathName+' '+$_.DSCPAction}"),
+                "nic" => ps("Get-NetAdapterAdvancedProperty -AllProperties | ? RegistryKeyword -match 'EEE|Green' | % {$_.RegistryKeyword+'='+$_.RegistryValue}"),
                 "eee" => ps("Get-NetAdapterAdvancedProperty -AllProperties | ? RegistryKeyword -like '*EEE*' | % {$_.RegistryKeyword+'='+$_.RegistryValue}"),
                 "reservedstorage" => lines(&say("dism.exe", &["/online", "/english", "/get-reservedstoragestate"]), |l| l.contains("torage")),
                 "feature" => lines(&say("dism.exe", &["/online", "/english", "/get-featureinfo", &format!("/featurename:{rest}")]), |l| l.starts_with("State")),

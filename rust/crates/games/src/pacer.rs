@@ -428,7 +428,12 @@ impl Page {
             self.list.start(ui.ctx(), || library::all().games);
         }
         if let Some(Ok(l)) = self.list.poll() {
-            self.engine.get().library = l.clone();
+            let mut s = self.engine.get();
+            if s.library != l {
+                s.library = l.clone();
+                s.send(); // the limiter that is running only knows what it was told
+            }
+            drop(s);
             self.games = l;
             if let Some(g) = self.want.take().and_then(|w| wanted(&self.games, &w)) {
                 c.game = g;

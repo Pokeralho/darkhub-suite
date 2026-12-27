@@ -14,7 +14,7 @@ cd rust; cargo run --release
 - Foto de uma tela: `DarkHub.exe --shot <tela> <arquivo.png> [segundos] [aba]`.
 - Pacote e instalador: `rust\package.ps1` (precisa de `vendor\`, criada pelos scripts `scripts\fetch-*.ps1`, ou de `-Vendor <pasta>`).
 - Depois de criar ou mudar textos: `DH_UPDATE=1 cargo test -p darkhub the_template` atualiza o modelo dos tradutores (o teste cobra).
-- Textos e ícones vêm da edição Electron: na raiz do repositório, `node rust/export-assets.mjs`.
+- Textos: `core/assets/i18n/*.json` é da edição Rust e se edita à mão (não vem mais da Electron). Ícones: `core/assets/icons.py`.
 - Como portar ou mudar uma tela: `rust/PORTING.md`.
 
 ## Diferenças por tela
@@ -28,12 +28,17 @@ cd rust; cargo run --release
 | Benchmark de GPU | A cena abre em janela própria. O ranking online não tem servidor no ar |
 | Biblioteca | Nagle, DNS e QoS por jogo ficam no Ultra Low Latency |
 | Descriptografia | A mais: hash de qualquer arquivo |
-| Senhas | A mais: aviso de senha fraca ou repetida |
-| OCR | Tesseract ou o OCR do Windows (padrão, sem nota de confiança) |
+| Senhas | A mais: aviso de senha fraca ou repetida, senhas trazidas do CSV de navegadores e gerenciadores, as 5 últimas senhas de cada entrada |
+| Ajuste fino | Só aqui: núcleos e prioridade por jogo, interrupções, plano de energia próprio e perfil do driver NVIDIA, cada um com a volta |
+| Otimizador | A mais: o grupo "Avançados" |
+| Backup de saves | A mais: cópias de jogos que saíram do PC |
+| OCR | Tesseract ou o OCR do Windows (padrão, sem nota de confiança). A mais: TIFF de várias páginas |
 | Presets | Pacotes do Electron vêm com o que ele guardou para desfazer. Os que só valem como oficiais esperam a assinatura do Hub |
 | DarkHub SSH | Túneis trazidos do Electron não começam sozinhos |
 
 ## Vindo da edição Electron
+
+O desinstalador é a mesma janela do instalador (`setup/`, copiada como `Remove.exe`): o Windows a abre com `--uninstall`, ela sai da pasta do programa e roda o `Uninstall.exe` em silêncio. Onde nenhuma janela pode ser desenhada, vale a simples do NSIS.
 
 O instalador (`installer.nsi`) é a atualização do Electron: o atualizador dele o chama com `--updated --force-run`. Ele remove o programa antigo com o desinstalador dele, mantém `%APPDATA%\darkhub-suite`, usa a mesma pasta, mantém o início com o Windows numa tarefa agendada desta conta (abre já como administrador) e reabre. Na primeira abertura:
 
@@ -57,7 +62,13 @@ Windows 11 26300 comum, sem driver de vídeo e sem Visual C++, com administrador
 - **Hardware**: partições, recuperação de arquivos, drivers do catálogo, câmera, USB, inicialização.
 - **Jogos, Rede, Mídia, Utilitários**: limitador, overlay, injetor, OptiScaler e DLSS (arquivos), SSH com o OpenSSH do Windows, downloads, conversões, OCR, seleção de área, AutoClicker, limpeza real.
 - **Instalador**: instalar do zero, atualizar com o app aberto e desinstalar com a baixa latência ligada (energia e mouse voltam). Com trabalho em andamento ou um arquivo preso, nada muda e a versão atual fica inteira.
+- **Desinstalador novo**: com um arquivo preso nada sai; "Tentar de novo" remove tudo (pasta, atalhos, início com o Windows, link `darkhub://`), e só os dados da pessoa ficam. Instalar por cima de uma remoção cortada no meio também funciona.
 - **Troca do Electron 0.9.7**: pelo atualizador dele, com um GitHub de teste; cofre, início com o Windows, atalhos, link `darkhub://` e ponte do navegador. Depois, Rust para Rust pelo botão.
+
+- **Otimizador em tempo real** (`vm_optimizer`): com o processador a 100%, segurou os 4 processos que o ocupavam e devolveu a prioridade quando aliviou; liberou 423 MB de memória; regra aplicada e tudo devolvido ao fechar.
+- **Ajuste fino e Avançados**: prioridade, plano de energia e interrupções (estas também com um reinício no meio) aplicados e desfeitos; `windowedGames`, `overlayMinFps`, `disableFth` e `hypervisorOff` idem.
+- **Clipes, Som, Controles**: tela gravada com som e microfone (pelo modo antigo do Windows, em x264: a VM não tem placa), últimos segundos salvos, clipe na área de transferência e na Lixeira; volumes, aparelho principal e microfone mudo; teclas e cliques reais.
+- **FPS máximo**: os consertos do Windows ligam e voltam. **Saves**: cópias vão para a Lixeira. **Manutenção**: desligamento marcado e cancelado.
 
 Sem volta garantida: `removeCapabilities` não terminou de desfazer (o app avisa). O Windows recusa `disableReservedStorage` com atualização pendente e `disableWidgets` sempre.
 
@@ -65,6 +76,9 @@ Sem volta garantida: `removeCapabilities` não terminou de desfazer (o app avisa
 
 - **DarkOS**: a imagem do DarkOS; no Windows comum, cerca de 116 mods, perfis e snapshot; Edge; gravação de USB.
 - **Placa de vídeo e sensores reais**: pontuação do benchmark, efeito do DLSS e do OptiScaler, camada Vulkan, codificadores AMD e Intel, temperaturas, ventoinhas, SMART.
+- **FPS máximo**: ler o chip dos módulos de memória pelo SPD (precisa de administrador e do PawnIO; só a interpretação da resposta foi testada); aplicar clock, energia e limite em uma GeForce de verdade (só a leitura foi conferida); reiniciar direto na BIOS.
+- **Ajuste fino**: gravar o perfil em uma NVIDIA de verdade, Ryzen de dois blocos de núcleos, interrupções em placa de vídeo e de rede reais.
+- **Otimizador, "Avançados"**: o efeito em jogos.
 - **Contas e envios**: login do Google no YouTube até o fim, Kakugan, LuluFlix, Anteiku, upload do Compartilhar.
 - **Segurança e reparos**: ClamAV, EICAR, smb1, limpeza do repositório de componentes, reparo do Windows Update, recursos do Windows além do NFS.
-- **Outros**: SSH em servidor Linux, porta serial, pareamento da extensão do navegador, RAW de câmera, reparo de boot offline.
+- **Outros**: gravação da tela pela placa (só a forma antiga rodou na VM), troca de modo da tela e volta a um driver anterior (a VM não tem outro), SSH em servidor Linux, porta serial, pareamento da extensão do navegador, RAW de câmera, reparo de boot offline.

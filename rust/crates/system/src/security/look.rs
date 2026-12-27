@@ -58,14 +58,7 @@ impl<T: Send + 'static> Known<T> {
 pub fn inner(ui: &mut Ui, t: &I18n, icon: &'static str, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) -> bool {
     let here = ui::here(ui.ctx());
     ui::set_here(ui.ctx(), ui::Here { icon, ..here });
-    ui.horizontal_top(|ui| {
-        let r = ui.allocate_ui_with_layout(vec2(30.0, 52.0), Layout::left_to_right(Align::Center), |ui| ui::icon_button(ui, "ArrowLeft", t.tx("Voltar", "Back")).clicked()).inner;
-        ui.vertical(|ui| {
-            ui.set_width(ui.available_width());
-            ui::page(ui, title, sub, actions);
-        });
-        r
-    }).inner | goes_back(ui)
+    ui::inner(ui, t.tx("Voltar", "Back"), title, sub, actions) | goes_back(ui)
 }
 /// The key and the button of the mouse that go back, when they are not for something else.
 fn goes_back(ui: &Ui) -> bool {

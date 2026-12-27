@@ -1,12 +1,14 @@
 //! Real time screen: the check of the files that arrive, the optimizer, the quarantine and what happened.
 use crate::quarantine::{self, Item};
+use crate::pulse::{Heavy, State};
 use crate::realtime::{Config, ENGINE, Event, Guard, Optimizer, Problem, Protection, Rule, defender, rule_name};
 use crate::security::look::{self, Known};
-use crate::{Msg, Task, clam};
+use crate::{Msg, Task, clam, memory, pieces};
 use dh_core::i18n::I18n;
+use dh_core::history::Metric;
 use dh_core::theme::P;
 use dh_core::ui::{self, Ask, Job};
-use dh_core::{Background, Cx, nav, sys};
+use dh_core::{Background, Cx, chart, nav, parts, sys};
 use eframe::egui::{self, Color32, DragValue, Margin, RichText, TextEdit, Ui};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -48,7 +50,8 @@ pub struct Page {
     tab: Tab,
     facts: Known<Facts>,
     read_at: f64,
-    clam: Task<Result<(), String>>,
+    /// Whether ClamAV is on this PC, whatever became of its signatures.
+    clam: Task<(bool, Result<(), String>)>,
     installing: bool,
     /// Turning the protection on, which may download the lists.
     turning: Job<Result<(), String>>,
@@ -61,6 +64,11 @@ pub struct Page {
     rule: String,
     /// The options of the optimizer still being dragged or typed.
     draft: Option<Optimizer>,
+    /// The memory asked for by hand.
+    freeing: Job<memory::Trim>,
+    /// The programs on the list, and if the mouse was on it: then they keep their places.
+    heavy: Vec<Heavy>,
+    pointed: bool,
     msg: Msg,
 }
 
@@ -78,6 +86,10 @@ fn words(t: &I18n, e: &Event) -> (&'static str, Color32, String, String) {
         "trim" => return ("MemoryStick", P.sky, format!("{} {}", t.bytes(v("mb").parse::<f64>().unwrap_or(0.0) * 1048576.0), t.tx("de memória liberados", "of memory freed")), format!("{} {}, {} {}%", t.tx("De", "From"), if v("n") == "1" { t.tx("1 programa", "1 program").into() } else { format!("{} {}", v("n"), t.tx("programas", "programs")) }, t.tx("quando a memória livre estava em", "when the free memory was at"), v("pct"))),
         "lowered" => return ("TrendingDown", P.lime, format!("{} {}", v("name"), t.tx("perdeu prioridade", "got a lower priority")), t.tx("Continua aberto, sem disputar o processador com o jogo", "Still open, without competing with the game for the processor").into()),
         "closed" => return ("XCircle", P.peach, format!("{} {}", v("name"), t.tx("foi fechado", "was closed")), t.tx("Por uma regra", "By a rule").into()),
+        "hog" => return ("Gauge", P.sky, format!("{} {}", v("name"), t.tx("disputava o processador", "was taking the processor")), format!("{} {}%. {}", t.tx("Usava", "It was using"), v("pct"), t.tx("Volta ao normal sozinho quando o PC alivia", "It goes back to normal by itself when the PC eases"))),
+        "leak" => return ("TrendingUp", P.warn, format!("{} {}", v("name"), t.tx("não para de crescer na memória", "keeps growing in memory")), format!("{} {} {} {}. {}", t.bytes(v("mb").parse::<f64>().unwrap_or(0.0) * 1048576.0), t.tx("a mais em", "more in"), v("min"), t.tx("minutos, sem devolver", "minutes, without giving back"), t.tx("Fechar e abrir de novo resolve", "Closing it and opening it again solves it"))),
+        "commit" => return ("AlertTriangle", P.bad, format!("{} {}%", t.tx("A memória do PC chegou a", "The memory of the PC reached"), v("pct")), format!("{} {} ({})", t.tx("Perto do limite, programas fecham sozinhos. Quem mais usa:", "Near the limit, programs close by themselves. The one that uses the most:"), v("name"), t.bytes(v("mb").parse::<f64>().unwrap_or(0.0) * 1048576.0))),
+        "cache" => return ("Layers", P.sky, format!("{} {}", t.bytes(v("mb").parse::<f64>().unwrap_or(0.0) * 1048576.0), t.tx("de cache do Windows esvaziados", "of Windows' cache emptied")), t.tx("Com um jogo em tela cheia e quase nenhuma memória vazia", "With a game in full screen and almost no empty memory").into()),
         "clamFail" => return ("AlertTriangle", P.warn, t.tx("O ClamAV não foi instalado", "ClamAV was not installed").into(), crate::explain(t, v("e"))),
         "clamStale" => return ("AlertTriangle", P.warn, t.tx("As assinaturas do ClamAV não foram atualizadas", "The signatures of ClamAV were not updated").into(), crate::explain(t, v("e"))),
         "quarantined" => ("Lock", P.ok, format!("{} {}", t.tx("Isolado:", "Isolated:"), v("d"))),
@@ -125,6 +137,22 @@ fn left_out() -> Option<String> {
 
 const SUGGESTED: [&str; 6] = ["OneDrive.exe", "ms-teams.exe", "Spotify.exe", "EpicGamesLauncher.exe", "PhoneExperienceHost.exe", "Widgets.exe"];
 
+/// What the optimizer does by itself, in the history.
+const OPTIMIZER: [&str; 7] = ["trim", "lowered", "closed", "hog", "leak", "commit", "cache"];
+
+/// A line of `look::group` with the first letter of a program.
+fn program(ui: &mut Ui, name: &str, about: &str, right: impl FnOnce(&mut Ui)) {
+    let (_, r) = ui.allocate_space(egui::vec2(ui.available_width(), 46.0));
+    let inside = egui::UiBuilder::new().max_rect(r.shrink2(egui::vec2(10.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center));
+    let mut ui = ui.new_child(inside);
+    ui::at_right(&mut ui, right);
+    let (f, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
+    pieces::face(&ui, None, name, f);
+    ui.add_space(6.0);
+    let short = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
+    ui::lines(&mut ui, short, about);
+}
+
 impl Page {
     /// On may download the lists first.
     fn protect(&mut self, ctx: &egui::Context, on: bool) {
@@ -158,7 +186,7 @@ impl Page {
             let (o, k) = (&c.optimizer, &ENGINE.count);
             let (freed, rules) = (k.freed.load(Relaxed), k.rules.load(Relaxed));
             let line = match () {
-                () if !o.enabled => t.tx("Libera memória quando ela falta e segura programas de fundo.", "Frees memory when it runs short and holds back background programs.").into(),
+                () if !o.enabled => t.tx("Observa o PC o tempo todo: libera memória quando falta e segura quem atrapalha o jogo.", "Watches the PC all the time: frees memory when it runs short and holds back what disturbs the game.").into(),
                 () if freed == 0 && rules == 0 => t.tx("Nada precisou de ajuste desde que o DarkHub abriu.", "Nothing needed adjusting since DarkHub opened.").into(),
                 () => format!("{} {}, {rules} {}", t.bytes(freed as f64), t.tx("liberados", "freed"), t.tx("programas segurados desde que o DarkHub abriu.", "programs held back since DarkHub opened.")),
             };
@@ -308,15 +336,10 @@ impl Page {
         self.installing = install;
         let t = t.clone();
         self.clam.start(ctx, move |l| {
-            let r = (|| {
-                if install {
-                    let o = clam::install(&l.stop, &mut |s| l.line(s))?;
-                    if !o.good() {
-                        return Err(crate::setup_page::result_text(&t, &o).0);
-                    }
-                }
-                clam::update(&l.stop, |s| l.line(s))
-            })();
+            let there = if !install { Ok(()) } else {
+                clam::install(&l.stop, &mut |s| l.line(s)).and_then(|o| if o.good() { Ok(()) } else { Err(crate::setup_page::result_text(&t, &o).0) })
+            };
+            let r = (there.is_ok(), there.and_then(|()| clam::update(&l.stop, |s| l.line(s))));
             ENGINE.setup.store(false, Relaxed);
             r
         });
@@ -349,36 +372,52 @@ impl Page {
         let mut n = self.draft.take().unwrap_or_else(|| o.clone());
         let tint = ui::here(ui.ctx()).tint;
         let free = cx.sensors.snapshot().ram_pct().map(|p| 100.0 - f64::from(p));
+        self.now(ui, cx, o, &mut n);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui::section(ui, t.tx("O que ele faz", "What it does"));
             ui::tip(ui, t.t("rt.opt.desc"));
         });
         look::group(ui, |ui| {
+            look::line(ui, "Gauge", if n.balance { tint } else { P.faint }, t.tx("Dar o processador a quem você está usando", "Give the processor to what you are using"), t.tx("Quando ele lota, segura quem disputa por trás e solta quando alivia", "When it is full, holds back what competes behind and lets go when it eases"), |ui| {
+                ui::switch(ui, &mut n.balance, t.tx("Dar o processador a quem você está usando", "Give the processor to what you are using"));
+                ui::tip(ui, t.tx("Com um jogo em tela cheia ele age mais cedo. Nunca segura programas de voz, gravação, anti-cheat, partes do Windows, nem o que você usou nos últimos 5 minutos.", "With a game in full screen it acts earlier. It never holds back voice, recording or anti-cheat programs, parts of Windows, or what you used in the last 5 minutes."));
+            });
             let now = free.map_or(String::new(), |p| format!(". {} {}%", t.tx("Agora há", "Now there is"), t.num(p, 0)));
             let line = format!("{} {}% {}{now}", t.tx("Age com menos de", "Acts with less than"), n.memory_threshold_pct, t.tx("de memória livre", "of free memory"));
-            look::line(ui, "MemoryStick", if n.memory { tint } else { P.faint }, t.tx("Liberar memória quando ela falta", "Free memory when it runs short"), &line, |ui| drop(ui::switch(ui, &mut n.memory, t.t("rt.opt.memory"))));
+            look::line(ui, "MemoryStick", if n.memory { tint } else { P.faint }, t.tx("Liberar memória quando ela falta", "Free memory when it runs short"), &line, |ui| {
+                ui::switch(ui, &mut n.memory, t.t("rt.opt.memory"));
+                ui::tip(ui, t.tx("Começa por quem está parado há mais de um minuto e para assim que há o bastante. Quem pega a memória de volta logo depois fica de fora por uma hora. Também avisa quando um programa só cresce ou quando a memória está no fim.", "It starts with what has done nothing for over a minute and stops as soon as there is enough. What takes the memory right back is left out for an hour. It also warns when a program only grows, or when the memory is running out."));
+            });
             if n.memory {
+                ui.horizontal(|ui| {
+                    ui.add_space(46.0);
+                    ui.vertical(|ui| ui::fold(t.tx("Ajuste fino", "Fine tuning")).id_salt("fine").show(ui, |ui| {
                 let number = |ui: &mut Ui, name: &str, about: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, unit: &str| {
                     ui.horizontal(|ui| {
                         ui.set_height(30.0);
-                        ui.add_space(16.0);
                         ui::at_right(ui, |ui| {
                             let r = ui.add(DragValue::new(v).range(range).suffix(unit));
                             r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
                             ui::tip(ui, about);
                         });
-                        ui.add_space(36.0);
                         ui.label(RichText::new(name).size(12.5).color(P.soft));
                     });
                 };
                 number(ui, t.tx("Memória livre abaixo de", "Free memory below"), t.tx("Só age quando falta memória de verdade: liberar sem precisar deixa os programas mais lentos.", "It only acts when memory is really short: freeing it without need makes programs slower."), &mut n.memory_threshold_pct, 5..=40, "%");
                 number(ui, t.tx("Só programas acima de", "Only programs above"), t.tx("Programas menores não são tocados. O programa em primeiro plano também não.", "Smaller programs are not touched. Neither is the program in front."), &mut n.min_process_mb, 50..=2000, " MB");
                 number(ui, t.tx("Esperar entre uma vez e outra", "Wait between one time and the next"), t.tx("Se liberar pouco, ele espera cada vez mais.", "If it frees little, it waits longer and longer."), &mut n.cooldown_min, 2..=120, " min");
+                    }));
+                });
                 ui.add_space(4.0);
             }
             look::line(ui, "TrendingDown", if n.smart { tint } else { P.faint }, t.tx("Segurar os programas de fundo comuns", "Hold back the usual background programs"), t.tx("Atualizadores, OneDrive, Widgets e barra de jogos perdem prioridade", "Updaters, OneDrive, Widgets and game bar get a lower priority"), |ui| {
                 ui::switch(ui, &mut n.smart, t.t("rt.opt.smart"));
                 ui::tip(ui, t.t("rt.opt.smartHelp"));
+            });
+            look::line(ui, "Layers", if n.cache { tint } else { P.faint }, t.tx("Esvaziar o cache do Windows durante o jogo", "Empty Windows' cache during the game"), t.tx("Só para jogos que engasgam quando a memória enche", "Only for games that stutter when the memory fills up"), |ui| {
+                ui::switch(ui, &mut n.cache, t.tx("Esvaziar o cache do Windows durante o jogo", "Empty Windows' cache during the game"));
+                ui::tip(ui, t.tx("O Windows guarda na memória os arquivos já lidos e os devolve quando um programa pede. Em alguns PCs essa troca causa engasgos. O preço: o que foi esvaziado é lido do disco outra vez. Age com menos de 1 GB vazio, no máximo uma vez por minuto.", "Windows keeps the files it read in memory and gives that memory up when a program asks. On some PCs that exchange causes stutters. The price: what was emptied is read from the disk again. It acts with less than 1 GB empty, at most once a minute."));
             });
         });
         ui.add_space(10.0);
@@ -393,20 +432,25 @@ impl Page {
         let ok = rule_name(&self.rule);
         look::group(ui, |ui| {
             for (i, r) in n.rules.iter_mut().enumerate() {
-                let close = r.action == "close";
-                let line = if close { t.tx("Fechado sempre que abrir, sem salvar nada", "Closed whenever it opens, without saving") } else { t.tx("Fica aberto com prioridade baixa", "Stays open with a low priority") };
-                let mut want = close;
-                look::line(ui, if close { "XCircle" } else { "TrendingDown" }, if close { P.peach } else { tint }, &r.name, line, |ui| {
+                let (icon, color, line) = match r.action.as_str() {
+                    "close" => ("XCircle", P.peach, t.tx("Fechado sempre que abrir, sem salvar nada", "Closed whenever it opens, without saving")),
+                    "keep" => ("Lock", P.teal, t.tx("O otimizador nunca mexe nele", "The optimizer never touches it")),
+                    _ => ("TrendingDown", tint, t.tx("Fica aberto com prioridade baixa", "Stays open with a low priority")),
+                };
+                let was = r.action.clone();
+                let mut want = r.action.as_str();
+                look::line(ui, icon, color, &r.name, line, |ui| {
                     if ui::icon_button(ui, "X", &format!("{} {}", t.t("rt.remove"), r.name)).clicked() {
                         gone = Some(i);
                     }
-                    ui::choice(ui, &mut want, true, t.t("rt.rules.close"));
-                    ui::choice(ui, &mut want, false, t.tx("Segurar", "Hold back"));
+                    ui::choice(ui, &mut want, "close", t.t("rt.rules.close"));
+                    ui::choice(ui, &mut want, "lower", t.tx("Segurar", "Hold back"));
+                    ui::choice(ui, &mut want, "keep", t.tx("Nunca mexer", "Never touch"));
                 });
-                if want && !close {
+                if want == "close" && was != "close" {
                     self.ask = Some(Question::Close(r.name.clone()));
-                } else if !want {
-                    r.action = "lower".into();
+                } else {
+                    r.action = want.to_string();
                 }
             }
             ui.horizontal(|ui| {
@@ -443,6 +487,99 @@ impl Page {
                 ENGINE.set(|c| c.options(n));
             }
         }
+    }
+
+    /// The PC as it is now, and who weighs on it.
+    fn now(&mut self, ui: &mut Ui, cx: &Cx, o: &Optimizer, n: &mut Optimizer) {
+        ENGINE.follow();
+        let t = cx.t;
+        let live = ENGINE.live.lock().map(|l| l.clone()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui::section(ui, t.tx("Agora", "Now"));
+            ui::at_right(ui, |ui| {
+                let busy = self.freeing.running();
+                if ui::act(ui, "MemoryStick", if busy { t.tx("Liberando...", "Freeing...") } else { t.tx("Liberar memória agora", "Free memory now") }, !busy).on_hover_text(t.tx("Tira da memória o que os programas de fundo não estão usando. Cada um lê de volta o que precisar.", "Takes out of memory what the background programs are not using. Each one reads back what it needs.")).clicked() {
+                    self.freeing.start(ui.ctx(), crate::realtime::free_now);
+                }
+            });
+        });
+        let s = cx.sensors.snapshot();
+        let (cpu, ram) = (parts::cpu(t, &s).tint, parts::memory(t, &s).tint);
+        let pct = |v: Option<f32>| v.map_or("--".to_string(), |v| format!("{v:.0}%"));
+        let size = |b: Option<u64>| b.map_or("--".to_string(), |b| t.bytes(b as f64));
+        let l = live.as_ref();
+        let free = l.map(|l| l.ram.0);
+        let held = l.map_or(0, |l| l.held);
+        let lists = l.and_then(|l| l.lists);
+        ui::grid(ui, 190.0, 4, |ui, i| {
+            let used = l.filter(|l| l.ram.1 > 0).map(|l| 1.0 - l.ram.0 as f32 / l.ram.1 as f32);
+            let m = |icon, tint, label, value, detail, level| ui::Metric { icon, tint, label, value, detail, level, alarm: false, link: false };
+            _ = match i {
+                0 => ui::metric(ui, m("Cpu", cpu, t.tx("Processador", "Processor"), &pct(s.cpu_load), if l.is_some_and(|l| l.playing) { t.tx("com um programa em tela cheia", "with a program in full screen") } else { t.tx("em uso", "in use") }, s.cpu_load.map(|v| v / 100.0))),
+                1 => ui::metric(ui, ui::Metric { alarm: true, ..m("MemoryStick", ram, t.tx("Memória livre", "Free memory"), &size(free), &format!("{} {}", t.tx("de", "of"), size(l.map(|l| l.ram.1))), used) }),
+                2 => ui::metric(ui, m("Layers", P.violet, t.tx("Cache do Windows", "Windows' cache"), &size(lists.map(|l| l.cache)), &lists.map_or(String::new(), |l| format!("{} {}", t.bytes(l.free as f64), t.tx("vazios de verdade", "really empty"))), None)),
+                _ => ui::metric(ui, m("TrendingDown", if held > 0 { P.ok } else { P.muted }, t.tx("Segurados agora", "Held back now"), &held.to_string(), if !o.enabled { t.tx("o otimizador está desligado", "the optimizer is off") } else if held == 0 { t.tx("ninguém atrapalha", "nobody disturbs") } else { t.tx("com prioridade baixa", "with a low priority") }, None)),
+            };
+        });
+        ui.add_space(2.0);
+        ui::card(ui, |ui| {
+            let (r, over) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 96.0), egui::Sense::hover());
+            chart::live(ui, r, &over, cx, &[(Metric::RamUsed, ram), (Metric::CpuLoad, cpu)], 120.0, Some(100.0), &|v| format!("{v:.0}%"));
+            // the last thing it did, under what it changed
+            let last = ENGINE.log.lock().ok().and_then(|l| l.iter().find(|e| OPTIMIZER.contains(&e.kind.as_str())).cloned());
+            if let Some(e) = last {
+                let (icon, color, name, _) = words(t, &e);
+                ui.horizontal(|ui| {
+                    ui::icon(ui, icon, 13.0, color);
+                    ui.add(egui::Label::new(RichText::new(format!("{name}, {}", look::ago(t, e.at))).size(12.0).color(P.muted)).truncate());
+                });
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui::section(ui, t.tx("Quem pesa mais", "What weighs the most"));
+            ui::tip(ui, t.tx("Do que está aberto agora, sem as partes do Windows. Segurar deixa o programa aberto com prioridade baixa; o cadeado impede o otimizador de mexer nele.", "Of what is open now, without the parts of Windows. Holding back leaves the program open with a low priority; the padlock keeps the optimizer from touching it."));
+        });
+        let Some(live) = live else {
+            ui::waiting(ui, t, None, 4, 50.0);
+            return;
+        };
+        if self.pointed && !self.heavy.is_empty() {
+            // under the mouse nothing changes places: only the numbers
+            self.heavy.retain_mut(|h| live.heavy.iter().find(|n| n.name.eq_ignore_ascii_case(&h.name)).map(|n| *h = n.clone()).is_some());
+        } else {
+            self.heavy = live.heavy;
+        }
+        let r = ui.scope(|ui| look::group(ui, |ui| for h in &self.heavy {
+            let rule = n.rules.iter().find(|r| r.name.eq_ignore_ascii_case(&h.name)).map(|r| r.action.clone());
+            let mut line = format!("{} · {} {}", t.bytes(h.mem as f64), pct(live.cpu.map(|_| h.cpu)), t.tx("do processador", "of the processor"));
+            if h.count > 1 {
+                line += &format!(" · {} {}", h.count, t.tx("processos", "processes"));
+            }
+            ui.push_id(&h.name, |ui| program(ui, &h.name, &line, |ui| {
+                if rule_name(&h.name).is_some() && rule.is_none() && n.rules.len() < 64 {
+                    if ui::icon_button(ui, "Lock", &format!("{}: {}", t.tx("Nunca mexer", "Never touch"), h.name)).clicked() {
+                        put(&mut n.rules, h.name.clone(), "keep");
+                    }
+                    if ui::icon_button(ui, "TrendingDown", &format!("{}: {}", t.tx("Segurar sempre", "Always hold back"), h.name)).clicked() {
+                        put(&mut n.rules, h.name.clone(), "lower");
+                    }
+                }
+                ui.add_space(4.0);
+                let (word, color) = match (rule.as_deref(), h.state) {
+                    (_, State::Held) => (t.tx("Segurado", "Held back").to_string(), P.ok),
+                    (Some("keep"), _) => (t.tx("Intocável", "Untouchable").into(), P.teal),
+                    (Some("lower"), _) => (t.tx("Regra: segurar", "Rule: hold back").into(), P.lime),
+                    (Some(_), _) => (t.tx("Regra: fechar", "Rule: close").into(), P.peach),
+                    (_, State::InUse) => (t.tx("Em uso", "In use").into(), P.sky),
+                    (_, State::Working) => (t.tx("Trabalhando", "Working").into(), P.soft),
+                    (_, State::Still(s)) if s < 3600 => (format!("{} {} min", t.tx("Parado há", "Still for"), s / 60), P.muted),
+                    (_, State::Still(s)) => (format!("{} {} h", t.tx("Parado há", "Still for"), s / 3600), P.muted),
+                };
+                ui::badge(ui, &word, color);
+            }));
+        }));
+        self.pointed = ui.rect_contains_pointer(r.response.rect);
     }
 
     fn quarantine(&mut self, ui: &mut Ui, t: &I18n, p: &Protection) {
@@ -575,21 +712,34 @@ impl Page {
         if let Some(r) = self.clam.poll() {
             self.facts.again();
             self.msg = Some(match r {
-                Ok(Ok(())) if self.installing => {
+                Ok((true, Ok(()))) if self.installing => {
                     ENGINE.set(|c| c.protection.clamav = true);
                     (true, t.t("rt.clam.installed").into())
                 }
-                Ok(Ok(())) => {
+                Ok((_, Ok(()))) => {
                     if let Ok(mut p) = ENGINE.problem.lock() {
                         p.take_if(|p| matches!(p, Problem::Clam(_)));
                     }
                     (true, t.t("rt.clam.updated").into())
                 }
-                Ok(Err(e)) => (false, t.t(if self.installing { "rt.ev.clamFail" } else { "rt.ev.clamStale" }).replace("{e}", &crate::explain(t, &e))),
+                // installed without its signatures yet: they are asked for again by themselves
+                Ok((there, Err(e))) => {
+                    if there && self.installing {
+                        ENGINE.set(|c| c.protection.clamav = true);
+                    }
+                    (false, t.t(if there { "rt.ev.clamStale" } else { "rt.ev.clamFail" }).replace("{e}", &crate::explain(t, &e)))
+                }
                 Err(()) => {
                     ENGINE.setup.store(false, Relaxed);
                     (false, t.t("rt.failed").into())
                 }
+            });
+        }
+        if let Some(r) = self.freeing.poll() {
+            self.msg = Some(match r.ok().and_then(|r| r.freed.map(|f| (f, r.processes))) {
+                Some((f, n)) if f >= 1 << 20 => (true, format!("{} {}", t.bytes(f as f64), pieces::many(n, t.tx("liberados de 1 programa.", "freed from 1 program."), &format!("{} {n} {}", t.tx("liberados de", "freed from"), t.tx("programas.", "programs."))))),
+                Some(_) => (true, t.tx("Não havia nada parado para liberar.", "There was nothing idle to free.").into()),
+                None => (false, t.t("dashboard.ram.fail").into()),
             });
         }
         if let Some(l) = self.files.poll() {
@@ -614,7 +764,7 @@ impl dh_core::Page for Page {
     /// Nothing is left with a lower priority.
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         self.keep();
-        Some(Box::new(|| ENGINE.give_back()))
+        Some(Box::new(|| ENGINE.end()))
     }
 
     fn hidden(&mut self, _: &mut Cx) {
@@ -707,8 +857,8 @@ mod tests {
     fn every_event_has_words() {
         for l in [Lang::Pt, Lang::En] {
             let t = I18n::new(l);
-            for k in ["trim", "lowered", "closed", "quarantined", "detected", "clamFail", "clamStale", "scanNoLists", "scanUnread", "scanTrusted", "scanClean", "scanHashOnly", "scanSkipped"] {
-                let e = Event { at: 0, kind: k.into(), vars: ["mb", "n", "pct", "name", "d", "f", "e"].map(|v| (v.to_string(), "7".to_string())).to_vec() };
+            for k in ["hog", "leak", "commit", "cache", "trim", "lowered", "closed", "quarantined", "detected", "clamFail", "clamStale", "scanNoLists", "scanUnread", "scanTrusted", "scanClean", "scanHashOnly", "scanSkipped"] {
+                let e = Event { at: 0, kind: k.into(), vars: ["mb", "n", "pct", "min", "name", "d", "f", "e"].map(|v| (v.to_string(), "7".to_string())).to_vec() };
                 let (icon, _, name, about) = words(&t, &e);
                 assert!(ui::has_icon(icon) && !name.is_empty() && !about.is_empty(), "{k}");
             }

@@ -1,6 +1,7 @@
 //! Records a hotkey by pressing it, like the button of the Electron edition: any key, combination or side mouse button.
 //! Esc gives up, Tab moves on, and leaving the window stops.
 use dh_core::i18n::I18n;
+use dh_core::keyname::shown;
 use dh_core::theme::P;
 use dh_core::ui;
 use eframe::egui::{self, Align, Event, Layout, RichText, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
@@ -9,9 +10,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 const MODS: [(&str, &[u16]); 4] = [("Ctrl", &[0x11]), ("Alt", &[0x12]), ("Shift", &[0x10]), ("Win", &[0x5B, 0x5C])];
 /// Same names and codes as `DarkHub.HotkeyWatch.cs`, which watches the result.
-const KEYS: [(u16, &str); 37] = [
+/// The last two are the keys that only the Brazilian keyboard has, `/` and the point of its number pad.
+const KEYS: [(u16, &str); 39] = [
     (0x05, "Mouse4"), (0x06, "Mouse5"), (0x04, "MouseMiddle"), (0x20, "Space"), (0x09, "Tab"), (0x0D, "Enter"), (0x08, "Backspace"), (0x2D, "Insert"), (0x2E, "Delete"), (0x24, "Home"), (0x23, "End"), (0x21, "PageUp"), (0x22, "PageDown"), (0x26, "Up"), (0x28, "Down"), (0x25, "Left"), (0x27, "Right"), (0x14, "CapsLock"), (0x91, "ScrollLock"), (0x13, "Pause"), (0x2C, "PrintScreen"),
-    (0x6B, "NumAdd"), (0x6D, "NumSub"), (0x6A, "NumMult"), (0x6F, "NumDiv"), (0x6E, "NumDec"), (0xBD, "-"), (0xBB, "="), (0xBC, ","), (0xBE, "."), (0xBF, "/"), (0xBA, ";"), (0xDE, "'"), (0xDB, "["), (0xDD, "]"), (0xDC, "\\"), (0xC0, "`"),
+    (0x6B, "NumAdd"), (0x6D, "NumSub"), (0x6A, "NumMult"), (0x6F, "NumDiv"), (0x6E, "NumDec"), (0xBD, "-"), (0xBB, "="), (0xBC, ","), (0xBE, "."), (0xBF, "/"), (0xBA, ";"), (0xDE, "'"), (0xDB, "["), (0xDD, "]"), (0xDC, "\\"), (0xC0, "`"), (0xC1, "Abnt/"), (0xC2, "Num."),
 ];
 const ESC: u16 = 0x1B;
 const TAB: u16 = 0x09;
@@ -81,6 +83,7 @@ impl Recorder {
         }
         let listening = mine && matches!(self.phase, Phase::Before | Phase::Listen);
         let press = t.tx("Pressione as teclas (Esc cancela)", "Press the keys (Esc cancels)");
+        let value = &shown(value);
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
         let enabled = ui.is_enabled();
         let none = t.tx("sem atalho", "no hotkey");
@@ -133,7 +136,7 @@ mod tests {
         assert_eq!(press(&[0x11, 0x10, 0x7B]), (Some("Ctrl+Shift+F12".into()), Phase::After));
         assert_eq!(press(&[0x7B]), (None, Phase::After));
         assert_eq!(press(&[]).1, Phase::Off);
-        for (k, want) in [(&[ESC][..], None), (&[TAB], None), (&[0x10, TAB], None), (&[0x12, TAB], Some("Alt+Tab")), (&[0x2C], Some("PrintScreen")), (&[0x05], Some("Mouse4")), (&[0x5C, 0x65], Some("Win+Num5")), (&[0x51], Some("Q"))] {
+        for (k, want) in [(&[ESC][..], None), (&[TAB], None), (&[0x10, TAB], None), (&[0x12, TAB], Some("Alt+Tab")), (&[0x2C], Some("PrintScreen")), (&[0x05], Some("Mouse4")), (&[0x5C, 0x65], Some("Win+Num5")), (&[0x51], Some("Q")), (&[0x11, 0xC1], Some("Ctrl+Abnt/")), (&[0xC2], Some("Num."))] {
             let mut r = Recorder { phase: Phase::Listen, which: 0 };
             assert_eq!(r.step(&|x| k.contains(&x)).as_deref(), want);
         }

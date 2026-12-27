@@ -256,7 +256,7 @@ impl Ssh {
                                 done(field(ui, t.t("ssh.host.tags"), tags));
                                 pick(ui, t.t("ssh.host.jump"), &mut h.jump_host_id, [(String::new(), t.t("ssh.host.direct").to_string())].into_iter().chain(v.hosts.iter().filter(|x| x.id != h.id).map(|c| (c.id.clone(), c.label.clone()))));
                                 ui::help(ui, t.tx("A conexão passa por esse servidor antes de chegar ao destino (ProxyJump).", "The connection goes through this server before reaching the target (ProxyJump)."));
-                                two(ui, 0.5, |ui| pick(ui, t.t("ssh.host.startup"), &mut h.startup_snippet_id, [(String::new(), t.t("ssh.none").to_string())].into_iter().chain(v.snippets.iter().map(|c| (c.id.clone(), c.name.clone())))), |ui| pick(ui, t.t("ssh.host.theme"), &mut h.theme_id, term::THEMES.iter().map(|x| (x.id.to_string(), x.name.to_string()))));
+                                two(ui, 0.5, |ui| pick(ui, t.t("ssh.host.startup"), &mut h.startup_snippet_id, [(String::new(), t.t("ssh.none").to_string())].into_iter().chain(v.snippets.iter().map(|c| (c.id.clone(), c.name.clone())))), |ui| pick(ui, t.t("ssh.host.theme"), &mut h.theme_id, std::iter::once((String::new(), t.tx("O mesmo da aba Terminal", "Same as the Terminal tab").to_string())).chain(term::THEMES.iter().map(|x| (x.id.to_string(), x.name.to_string())))));
                                 two(ui, 0.5, |ui| _ = field(ui, t.t("ssh.host.charset"), &mut h.charset), |ui| {
                                     let mut s = h.keepalive_interval_ms / 1000;
                                     let l = ui.label(RichText::new(t.t("ssh.host.keepalive")).size(12.0).color(P.muted));
@@ -483,7 +483,7 @@ impl Ssh {
                             ui.label(RichText::new(t.tx("Em quais sessões", "In which sessions")).size(12.0).color(P.muted));
                             for (n, tab) in self.tabs.iter().enumerate() {
                                 let Tab::Term(x) = tab else { continue };
-                                for p in x.panes.iter().filter(|p| p.s.live()) {
+                                for p in x.panes.iter().filter(|p| p.s.status() == Status::Open) {
                                     let mut on = to.contains(&p.id);
                                     if ui::check(ui, &mut on, format!("{}. {}", n + 1, p.s.title)).changed() {
                                         if on { to.push(p.id) } else { to.retain(|i| *i != p.id) }
@@ -569,7 +569,9 @@ impl Ssh {
                     Form::Import(..) => Some(t.t("ssh.import.confirm")),
                     _ => Some(t.t("ssh.save")),
                 };
-                let can = !self.saving && match &form {
+                let blank = matches!(&form, Form::Host(_, _, Entry::Password, p) if p.is_empty());
+                let why = |r: Response| if blank { r.on_disabled_hover_text(t.tx("Digite a senha, ou escolha Perguntar a senha.", "Type the password, or choose Ask for the password.")) } else { r };
+                let can = !self.saving && !blank && match &form {
                     Form::Host(h, ..) => !h.hostname.trim().is_empty(),
                     Form::Serial(s, _) => !s.port.is_empty(),
                     Form::Run(s, x, to) => !to.is_empty() && render(s, x).is_ok(),
@@ -581,10 +583,10 @@ impl Ssh {
                 // a new server is there to be used
                 let new = matches!(&form, Form::Host(h, ..) if v.host(&h.id).is_none());
                 if new {
-                    and_connect = ui::go(ui, "Terminal", t.tx("Salvar e conectar", "Save and connect"), can).clicked();
-                    ok |= ui::button(ui, t.t("ssh.save"), can).clicked();
+                    and_connect = why(ui::go(ui, "Terminal", t.tx("Salvar e conectar", "Save and connect"), can)).clicked();
+                    ok |= why(ui::button(ui, t.t("ssh.save"), can)).clicked();
                 } else {
-                    ok |= label.is_some_and(|l| ui::primary(ui, l, can).clicked());
+                    ok |= label.is_some_and(|l| why(ui::primary(ui, l, can)).clicked());
                 }
                 ok = (ok || last.get() || and_connect) && can;
                 no = ui::button(ui, t.t("ssh.cancel"), !self.saving).clicked();
@@ -694,7 +696,11 @@ impl Ssh {
                             n += 1;
                         }
                     }
-                    self.msg = Some(Ok(say!("Enviado para {} sessão(ões).", "Sent to {} session(s).", n)));
+                    self.msg = Some(match n {
+                        0 => Err(say!("Nada foi enviado: a sessão escolhida não está conectada.", "Nothing was sent: the chosen session is not connected.")),
+                        1 => Ok(say!("Enviado para 1 sessão.", "Sent to 1 session.")),
+                        n => Ok(say!("Enviado para {} sessões.", "Sent to {} sessions.", n)),
+                    });
                 }
                 return;
             }

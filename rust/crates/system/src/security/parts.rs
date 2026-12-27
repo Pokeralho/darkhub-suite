@@ -105,6 +105,24 @@ fn by_program<'a>(l: &'a [Conn], filter: &str, listening: bool) -> Vec<(&'a str,
     out
 }
 
+/// What each list has, for who does not know its name.
+fn what<'a>(t: &'a I18n, id: &str) -> Option<&'a str> {
+    Some(match id {
+        "stevenblack-unified" => t.tx("Anúncios e vírus", "Ads and viruses"),
+        "stevenblack-fakenews" => t.tx("Anúncios, vírus e notícias falsas", "Ads, viruses and fake news"),
+        "stevenblack-gambling" => t.tx("Anúncios, vírus e apostas", "Ads, viruses and gambling"),
+        "stevenblack-porn" => t.tx("Anúncios, vírus e conteúdo adulto", "Ads, viruses and adult content"),
+        "hagezi-pro-mini" => t.tx("Anúncios, rastreadores e golpes", "Ads, trackers and scams"),
+        "hagezi-tif-mini" | "urlhaus-filter" => t.tx("Sites que espalham vírus", "Sites that spread viruses"),
+        "phishing-filter" => t.tx("Sites falsos que roubam senhas", "Fake sites that steal passwords"),
+        "spamhaus-drop" => t.tx("Redes tomadas por criminosos", "Networks taken over by criminals"),
+        "feodo-recommended" => t.tx("Servidores que comandam vírus", "Servers that command viruses"),
+        "ipsum-level3" => t.tx("Endereços que estão em três listas ou mais", "Addresses that are in three lists or more"),
+        "malicious-hash-sha256" | "signature-base-hashes" => t.tx("Arquivos de vírus conhecidos", "Files of known viruses"),
+        _ => return None,
+    })
+}
+
 impl Page {
     fn refresh(&mut self, ui: &mut Ui, t: &I18n) {
         if ui::again(ui, t, self.seen.reading()) {
@@ -156,6 +174,9 @@ impl Page {
                     None => t.tx("Ainda não baixada", "Not downloaded yet").into(),
                     Some(d) => format!("{} {}, {} {}", look::many(t, f.count), unit(t, kind), t.tx("baixada", "downloaded"), look::ago(t, d)),
                 };
+                if let Some(what) = what(t, &s.id) {
+                    about = format!("{what}. {about}");
+                }
                 if !f.error.is_empty() {
                     about = format!("{} {}. {about}", t.tx("O último download falhou:", "The last download failed:"), f.error.trim_end_matches('.'));
                 }
@@ -989,6 +1010,11 @@ mod tests {
     use super::*;
     use dh_core::i18n::Lang;
 
+    #[test]
+    fn every_list_says_what_it_has() {
+        let t = I18n::new(dh_core::i18n::Lang::En);
+        assert!(SOURCES.iter().all(|s| what(&t, &s.id).is_some()));
+    }
     #[test]
     fn a_link_is_only_called_clean_against_a_list() {
         let t = I18n::new(Lang::Pt);

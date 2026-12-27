@@ -108,7 +108,7 @@ mod tests {
         assert_eq!((w.poll(), w.poll()), (Some(7), None));
         // the window draws what was asked: until then egui does not call for it again
         for _ in 0..3 {
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| ());
+            ctx.run_ui(egui::RawInput::default(), |_| ()).textures_delta.clear();
         }
         paints.store(1, Relaxed);
         std::thread::sleep(Duration::from_millis(150));

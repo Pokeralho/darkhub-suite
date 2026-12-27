@@ -39,6 +39,8 @@ pub struct Page {
     cut: Option<Cut>,
     name: Option<(PathBuf, String, Option<Say>)>,
     remove: Option<Clip>,
+    /// For the page that sends files.
+    send: Option<std::path::PathBuf>,
     #[cfg(debug_assertions)]
     demo: Option<String>,
 }
@@ -48,6 +50,7 @@ enum Do {
     Folder,
     Rename,
     Copy,
+    Send,
     Remove,
 }
 
@@ -154,7 +157,7 @@ impl Page {
             if !c.record_key.is_empty() {
                 let ready = t.tx("Atalho sempre pronto", "Shortcut always ready");
                 ui.horizontal(|ui| {
-                    ui::at_right(ui, |ui| ui::switch(ui, &mut c.watch, ready).on_hover_text(t.tx("Começa a gravar pelo atalho também com o DarkHub na bandeja.", "Starts recording by the shortcut also with DarkHub in the notification area.")));
+                    ui::at_right(ui, |ui| ui::switch(ui, &mut c.watch, ready).on_hover_text(t.tx("Começa a gravar pelo atalho também com o DarkHub só perto do relógio.", "Starts recording by the shortcut also with DarkHub only near the clock.")));
                     ui::lines(ui, ready, if c.watch || c.replay || now.recording { "" } else { t.tx("Desligado: o atalho não começa uma gravação.", "Off: the shortcut does not start a recording.") });
                 });
             }
@@ -411,6 +414,8 @@ impl Page {
             Do::Cut => self.cut = Some(Cut::new(ui.ctx(), c)),
             Do::Rename => self.name = Some((c.file.clone(), c.name(), None)),
             Do::Remove => self.remove = Some(c),
+            // it waits there for a click on send
+            Do::Send => self.send = Some(c.file),
             Do::Copy => {
                 let e = e.clone();
                 std::thread::spawn(move || e.tell(files::copy(&c.file).map(|()| say!("Copiado. Cole no Discord ou numa pasta com Ctrl+V.", "Copied. Paste it in Discord or in a folder with Ctrl+V."))));
@@ -479,7 +484,7 @@ impl Page {
 fn menu(ui: &mut Ui, t: &I18n) -> Option<Do> {
     ui.spacing_mut().item_spacing.y = 2.0;
     let mut d = None;
-    for (icon, text, what) in [("PlayFill", t.tx("Assistir", "Watch"), Do::Play), ("SlidersHorizontal", t.tx("Cortar ou diminuir", "Cut or make smaller"), Do::Cut), ("Copy", t.tx("Copiar o arquivo", "Copy the file"), Do::Copy), ("FolderOpen", t.tx("Mostrar na pasta", "Show in folder"), Do::Folder), ("Edit3", t.tx("Renomear", "Rename"), Do::Rename), ("Trash2", t.tx("Mandar para a Lixeira", "Send to the Recycle Bin"), Do::Remove)] {
+    for (icon, text, what) in [("PlayFill", t.tx("Assistir", "Watch"), Do::Play), ("Scissors", t.tx("Cortar ou diminuir", "Cut or make smaller"), Do::Cut), ("Copy", t.tx("Copiar o arquivo", "Copy the file"), Do::Copy), ("UploadCloud", t.tx("Enviar por link", "Send as a link"), Do::Send), ("FolderOpen", t.tx("Mostrar na pasta", "Show in folder"), Do::Folder), ("Edit3", t.tx("Renomear", "Rename"), Do::Rename), ("Trash2", t.tx("Mandar para a Lixeira", "Send to the Recycle Bin"), Do::Remove)] {
         if item(ui, icon, text) {
             d = Some(what);
         }
@@ -593,6 +598,9 @@ impl dh_core::Page for Page {
         }
         self.doing(ui, t, &doing);
         self.clips(ui, t, &e, &c, clips.as_deref());
+        if let Some(f) = self.send.take() {
+            dh_core::nav::go_to(cx, "share", &format!("file:{}", f.display()));
+        }
         self.questions(ui, t, &e);
         if c != before {
             e.set(c);

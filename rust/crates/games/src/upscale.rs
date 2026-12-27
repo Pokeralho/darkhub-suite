@@ -399,12 +399,16 @@ pub fn load() -> Arc<Store> {
     cell().get_or_insert(Arc::new(s)).clone()
 }
 pub fn change(f: impl FnOnce(&mut Store)) {
+    edit(true, f);
+}
+/// `save`: false while many changes follow each other, when the last one writes them all.
+fn edit(save: bool, f: impl FnOnce(&mut Store)) {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Store::clone(&load());
     f(&mut s);
     tell(&mut s);
-    if !cfg!(test) {
+    if save && !cfg!(test) {
         settings::save_later("upscaling", &s);
     }
     *cell() = Some(Arc::new(s));
@@ -442,7 +446,20 @@ static READING: AtomicBool = AtomicBool::new(false);
 pub fn reading() -> bool {
     READING.load(Relaxed)
 }
-/// Reads every game again. Each one is on the list as soon as it was read; `told` is called after each.
+/// `f` with the disk and the processor last in line for this thread. Only for reading: whoever waited for a lock taken in
+/// here would wait long.
+fn behind<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
+    }
+    let _end = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok().then_some(End);
+    f()
+}
+/// Reads every game again, the ones never read first. Each one is on the list as soon as it was read; `told` is called after each.
 pub fn scan(told: &(dyn Fn() + Sync)) {
     if READING.swap(true, Relaxed) {
         return; // somebody is already at it
@@ -455,14 +472,16 @@ pub fn scan(told: &(dyn Fn() + Sync)) {
     }
     let end = End;
     let (all, card, packs, autopilot) = (places(), card(), optiscaler::packs(), dlss::autopilot().map(|a| a.0));
-    change(|s| {
+    edit(false, |s| {
         s.merge(all);
         (s.card, s.packs, s.autopilot) = (card, packs, autopilot);
     });
     told();
-    work::each(load().games.clone(), 4, |l| {
-        let l = look(&l);
-        change(|s| s.put(l));
+    let mut games = load().games.clone();
+    games.sort_by_key(|l| l.at != 0);
+    work::each(games, 2, |l| {
+        let l = behind(|| look(&l));
+        edit(false, |s| s.put(l));
         told();
         true
     });
@@ -499,17 +518,28 @@ pub fn learn(key: &str, exe: PathBuf, target: PathBuf) {
 }
 /// Leaves these as they are, until the person updates the game by hand, which is `on: false`.
 pub fn hold(key: &str, x: &[Step], on: bool) {
+    let s = load();
+    if x.iter().all(|x| s.held.get(key).is_some_and(|h| h.contains(x)) == on) {
+        return;
+    }
     change(|s| {
         let h = s.held.entry(key.into()).or_default();
         x.iter().for_each(|x| _ = if on { h.insert(*x) } else { h.remove(x) });
         s.held.retain(|_, h| !h.is_empty());
     });
 }
-/// Whether the library looks after OptiScaler when it opens the game.
+/// Whether the library looks after OptiScaler when it opens the game. Writes: not on the window's thread.
 pub fn on_launch(l: &Look, on: bool) {
     about(&l.key(), |l| l.on_launch = on);
-    let l = l.clone();
-    std::thread::spawn(move || in_library(&l, |o| o.apply_on_launch = on));
+    in_library(l, |o| look_after(o, l, on));
+}
+fn look_after(o: &mut library::Opti, l: &Look, on: bool) {
+    o.apply_on_launch = on;
+    // one installed before the game was in the library: without what it has now there would be nothing to put back
+    if let Some(i) = l.opti.as_ref().filter(|_| on && !l.by_hand) {
+        Choice::from(i).store(o);
+        (o.enabled, o.target_dir) = (true, l.target.display().to_string());
+    }
 }
 /// The Autopilot was installed or removed.
 pub fn autopilot_now() {
@@ -582,8 +612,8 @@ pub fn watch(ctx: egui::Context) {
 }
 /// The games that are running, by key.
 pub fn open(games: &[Look]) -> BTreeSet<String> {
-    let all: Vec<PathBuf> = fsx::processes().iter().filter_map(|p| fsx::process_path(p.0)).collect();
-    games.iter().filter(|l| all.iter().any(|p| fsx::inside(p, &l.dir))).map(Look::key).collect()
+    let all: Vec<String> = fsx::processes().iter().filter_map(|p| fsx::process_path(p.0)).map(fsx::key).collect();
+    games.iter().map(Look::key).filter(|k| all.iter().any(|p| p.strip_prefix(k.as_str()).is_some_and(|r| r.starts_with('\\')))).collect()
 }
 
 // -------------------------------------------------------------------- advice
@@ -685,15 +715,17 @@ pub enum Event {
     Get(&'static str, u64, u64),
     /// Key of the game whose files change now.
     Game(String),
-    /// How it went with one.
-    Did(String, Result<(), Fail>),
+    /// How it went with one, and whether files of it changed: also of one that failed later.
+    Did(String, Result<(), Fail>, bool),
 }
 #[derive(Debug, Default)]
 pub struct Report {
     /// Games that changed. One that turned out to have the newest files already is neither here nor below.
     pub done: usize,
-    /// Games that stayed as they were, and why.
+    /// Games that did not get everything, and why.
     pub left: Vec<(String, Fail)>,
+    /// How many of these changed in part.
+    pub part: usize,
     pub stopped: bool,
 }
 
@@ -711,7 +743,7 @@ pub fn run(list: &[(String, Vec<Step>)], force: bool, stop: &AtomicBool, get: Ge
                 continue;
             }
         };
-        say(Event::Did(l.key(), Err(no.clone())));
+        say(Event::Did(l.key(), Err(no.clone()), false));
         r.left.push((l.name.clone(), no));
     }
     let wants = |l: &Look, steps: &[Step]| {
@@ -753,6 +785,7 @@ pub fn run(list: &[(String, Vec<Step>)], force: bool, stop: &AtomicBool, get: Ge
             Err(e.clone())
         } else {
             say(Event::Game(key.clone()));
+            let was = look(l); // the list may be days old, and the game may have updated itself since
             let done = steps.iter().try_for_each(|x| {
                 changed |= match x {
                     Step::Opti => put(l, &Choice::from(&l.opti.clone().unwrap_or_default()), None, force, get).map(|_| true)?,
@@ -761,13 +794,18 @@ pub fn run(list: &[(String, Vec<Step>)], force: bool, stop: &AtomicBool, get: Ge
                 Ok(())
             });
             again(&key);
+            // the step that failed may have replaced one of its files before
+            changed |= done.is_err() && load().find(&key).is_some_and(|now| (&now.parts, &now.opti) != (&was.parts, &was.opti));
             done
         };
         match &done {
             Ok(()) => r.done += usize::from(changed),
-            Err(e) => r.left.push((l.name.clone(), e.clone())),
+            Err(e) => {
+                r.part += usize::from(changed);
+                r.left.push((l.name.clone(), e.clone()));
+            }
         }
-        say(Event::Did(key, done));
+        say(Event::Did(key, done, changed));
     }
     r
 }
@@ -1030,10 +1068,10 @@ pub mod tests {
         assert_eq!(super::open(&load().games), [all[2].key()].into());
         let said = std::cell::RefCell::new(vec![]);
         let guarded = [list(), vec![(all[3].key(), vec![Step::Dlss])]].concat();
-        let r = run(&guarded, false, &AtomicBool::new(false), &get, &|e| if let Event::Did(k, x) = e { said.borrow_mut().push((k, x.is_ok())) });
+        let r = run(&guarded, false, &AtomicBool::new(false), &get, &|e| if let Event::Did(k, x, changed) = e { said.borrow_mut().push((k, x.is_ok() == changed)) });
         let _ = (p.kill(), p.wait());
         assert_eq!((r.done, r.left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>()), (2, vec!["Open", "Guarded"]));
-        assert_eq!(said.borrow().len(), 4);
+        assert!(said.borrow().len() == 4 && said.borrow().iter().all(|s| s.1) && r.part == 0);
         // only the open one is left, and nothing asks for the file that has no newer version
         assert_eq!(load().waiting, [all[2].key()].into());
         let one = load().find(&all[0].key()).unwrap().clone();
@@ -1074,7 +1112,37 @@ pub mod tests {
         let r = run(&list, false, &AtomicBool::new(false), &get, &|_| {});
         assert_eq!((r.done, r.left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>()), (1, vec!["Both"]));
         assert_eq!([0, 1].map(|n| fsx::file_version(&all[n].dir.join("nvngx_dlss.dll")).unwrap()), ["310.9.16.0", "310.2.1.0"]);
+        // OptiScaler went in and DLSS did not: the game is not as it was
+        let pack = d.join("pack");
+        package(&pack, "v1");
+        let asked = std::cell::Cell::new(0);
+        let get = |w: &Want| match w {
+            Want::Opti(_) => Ok(pack.clone()),
+            // both files come, and one is not there any more when its turn comes
+            Want::Dlss(_) if asked.replace(asked.get() + 1) < 2 => Ok(new.clone()),
+            Want::Dlss(_) => Err(fail("caiu", "down")),
+        };
+        let said = std::cell::Cell::new(false);
+        let r = run(&[(all[1].key(), vec![Step::Opti, Step::Dlss])], false, &AtomicBool::new(false), &get, &|e| if let Event::Did(_, Err(_), true) = e { said.set(true) });
+        assert!((r.done, r.part, r.left.len()) == (0, 1, 1) && said.get(), "{r:?}");
+        // one that updated itself after it was read, and then nothing went in: DarkHub did not change it
+        write(all[0].dir.join("nvngx_dlss.dll"), fake([310, 3, 0, 0]));
+        let r = run(&list[..1], false, &AtomicBool::new(false), &|_| Err(fail("caiu", "down")), &|_| {});
+        assert!((r.done, r.part, r.left.len()) == (0, 0, 1), "{r:?}");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn looking_after_a_game_takes_what_is_installed() {
+        let i = Installed { loader: "winmm.dll".into(), upscaler: "fsr31".into(), input_choice: "auto".into(), ..Default::default() };
+        let l = Look { target: r"C:\G\bin".into(), opti: Some(i), ..Default::default() };
+        let mut o = library::Opti::default();
+        look_after(&mut o, &Look { by_hand: true, ..l.clone() }, true);
+        assert!(o.apply_on_launch && !o.enabled);
+        look_after(&mut o, &l, true);
+        assert_eq!((o.enabled, o.target_dir.as_str(), o.loader.as_str(), o.upscaler.as_str()), (true, r"C:\G\bin", "winmm.dll", "fsr31"));
+        look_after(&mut o, &l, false);
+        assert!(!o.apply_on_launch && o.enabled);
     }
 
     /// Reads the games of this PC and says how long it takes. Changes nothing.

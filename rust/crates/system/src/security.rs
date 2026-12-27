@@ -219,7 +219,7 @@ fn no_answer(t: &I18n, e: &str) -> State {
 }
 
 fn sites(t: &I18n, s: &Seen) -> State {
-    let (on, off) = (t.tx("Ligada", "On"), t.tx("Desligada", "Off"));
+    let (on, off) = (t.tx("Ligado", "On"), t.tx("Desligado", "Off"));
     let cards = match &s.cards {
         Ok(c) => c.as_slice(),
         Err(e) => return no_answer(t, e),
@@ -254,7 +254,7 @@ fn attacks(t: &I18n, s: &Seen) -> State {
         Err(e) => return no_answer(t, e),
     };
     if b.rules == 0 {
-        return State::new(How::Off, t.tx("Desligada", "Off"), t.tx("O Firewall não barra endereços conhecidos por ataques", "The Firewall does not bar addresses known for attacks"));
+        return State::new(How::Off, t.tx("Desligado", "Off"), t.tx("O Firewall não barra endereços conhecidos por ataques", "The Firewall does not bar addresses known for attacks"));
     }
     if *works == Some(false) {
         return State::new(How::Partial, t.tx("Sem efeito", "No effect"), t.tx("As regras existem, mas o Firewall do Windows está desligado", "The rules are there, but Windows Firewall is off"));
@@ -262,15 +262,15 @@ fn attacks(t: &I18n, s: &Seen) -> State {
     if b.on < b.rules {
         return State::new(How::Partial, t.tx("Parcial", "Partial"), t.tx("Só {a} de {b} regras do DarkHub estão ligadas", "Only {a} of {b} DarkHub rules are on").replace("{a}", &b.on.to_string()).replace("{b}", &b.rules.to_string()));
     }
-    State::new(How::On, t.tx("Ligada", "On"), t.tx("O Firewall barra {n} endereços, na entrada e na saída", "The Firewall bars {n} addresses, coming in and going out").replace("{n}", &look::many(t, b.addresses)))
+    State::new(How::On, t.tx("Ligado", "On"), t.tx("O Firewall barra {n} endereços, na entrada e na saída", "The Firewall bars {n} addresses, coming in and going out").replace("{n}", &look::many(t, b.addresses)))
 }
 
 fn files(t: &I18n, s: &Seen) -> State {
     match s.guard {
-        Guard::Off => State::new(How::Off, t.tx("Desligada", "Off"), t.tx("O DarkHub não confere os arquivos que chegam", "DarkHub does not check the files that arrive")),
-        Guard::Blind => State::new(How::Partial, t.tx("Sem listas", "No lists"), t.tx("Ligada, mas sem nada para comparar: não reconhece vírus", "On, but with nothing to compare with: it recognises no virus")),
-        Guard::Nowhere => State::new(How::Partial, t.tx("Sem pastas", "No folders"), t.tx("Ligada, mas sem nenhuma pasta para vigiar", "On, but with no folder to watch")),
-        Guard::On => State::new(How::On, t.tx("Ligada", "On"), if s.folders == 1 { t.tx("Confere o que chega em 1 pasta, com o DarkHub aberto", "Checks what arrives in 1 folder, with DarkHub open").into() } else { t.tx("Confere o que chega em {n} pastas, com o DarkHub aberto", "Checks what arrives in {n} folders, with DarkHub open").replace("{n}", &s.folders.to_string()) }),
+        Guard::Off => State::new(How::Off, t.tx("Desligado", "Off"), t.tx("O DarkHub não confere os arquivos que chegam", "DarkHub does not check the files that arrive")),
+        Guard::Blind => State::new(How::Partial, t.tx("Sem listas", "No lists"), t.tx("Ligado, mas sem nada para comparar: não reconhece vírus", "On, but with nothing to compare with: it recognises no virus")),
+        Guard::Nowhere => State::new(How::Partial, t.tx("Sem pastas", "No folders"), t.tx("Ligado, mas sem nenhuma pasta para vigiar", "On, but with no folder to watch")),
+        Guard::On => State::new(How::On, t.tx("Ligado", "On"), if s.folders == 1 { t.tx("Confere o que chega em 1 pasta, com o DarkHub aberto", "Checks what arrives in 1 folder, with DarkHub open").into() } else { t.tx("Confere o que chega em {n} pastas, com o DarkHub aberto", "Checks what arrives in {n} folders, with DarkHub open").replace("{n}", &s.folders.to_string()) }),
     }
 }
 
@@ -282,7 +282,7 @@ fn windows(t: &I18n, l: Option<&Result<Look, String>>) -> State {
     };
     let (all, out) = (l.essentials().count(), l.missing());
     if out.is_empty() {
-        return State::new(How::On, t.tx("Ligada", "On"), t.tx("As {n} proteções essenciais estão ligadas", "The {n} essential protections are on").replace("{n}", &all.to_string()));
+        return State::new(How::On, t.tx("Ligado", "On"), t.tx("As {n} proteções essenciais estão ligadas", "The {n} essential protections are on").replace("{n}", &all.to_string()));
     }
     let on = all - out.len();
     let word = format!("{on} {} {all}", t.tx("de", "of"));
@@ -757,14 +757,14 @@ mod tests {
         s.cards.as_mut().unwrap().push(filtered("Wi-Fi"));
         assert_eq!(sites(&t, &s).how, How::Partial);
         s.cards = Ok(vec![filtered("Wi-Fi")]);
-        assert_eq!(sites(&t, &s), State::new(How::On, "Ligada", "O DNS Quad9 recusa sites de vírus e golpes"));
+        assert_eq!(sites(&t, &s), State::new(How::On, "Ligado", "O DNS Quad9 recusa sites de vírus e golpes"));
         // rules that the firewall does not use protect nobody
         s.fire = Ok((feeds::Barred { rules: 4, on: 4, addresses: 1500 }, Some(false)));
         assert_eq!((attacks(&t, &s).how, attacks(&t, &s).word.as_str()), (How::Partial, "Sem efeito"));
         s.fire = Ok((feeds::Barred { rules: 4, on: 3, addresses: 1500 }, Some(true)));
         assert_eq!(attacks(&t, &s).how, How::Partial);
         s.fire = Ok((feeds::Barred { rules: 4, on: 4, addresses: 1500 }, Some(true)));
-        assert_eq!(attacks(&t, &s), State::new(How::On, "Ligada", "O Firewall barra 1.500 endereços, na entrada e na saída"));
+        assert_eq!(attacks(&t, &s), State::new(How::On, "Ligado", "O Firewall barra 1.500 endereços, na entrada e na saída"));
         // the guard without lists recognises nothing
         for (g, h) in [(Guard::Blind, How::Partial), (Guard::Nowhere, How::Partial), (Guard::On, How::On)] {
             s.guard = g;

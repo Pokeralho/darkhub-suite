@@ -123,7 +123,7 @@ pub struct Page {
     open: Option<Open>,
     read: Job<Result<(Info, String, Option<ColorImage>), String>>,
     /// Opening it would lose what was typed: waiting for the answer.
-    next: Option<PathBuf>,
+    next: Option<Next>,
     /// Several files, only to be cleaned.
     many: Vec<PathBuf>,
     tab: Tab,
@@ -233,12 +233,28 @@ fn told(ui: &mut Ui, icon: &'static str, name: &str, value: &str, action: Option
     })
 }
 
+/// Where to go from the open file.
+#[derive(Clone)]
+enum Next {
+    File(PathBuf),
+    List,
+}
 impl Page {
-    fn ask(&mut self, p: PathBuf, ctx: &egui::Context) {
+    /// Asks first when there are changes that were not saved.
+    fn ask(&mut self, n: Next, ctx: &egui::Context) {
         if self.open.as_ref().is_some_and(|o| o.pending().changes() > 0) {
-            self.next = Some(p);
+            self.next = Some(n);
         } else {
-            self.load(p, ctx);
+            self.go(n, ctx);
+        }
+    }
+    fn go(&mut self, n: Next, ctx: &egui::Context) {
+        match n {
+            Next::File(p) => self.load(p, ctx),
+            Next::List => {
+                self.open = None;
+                (self.saved, self.error, self.done, self.remove) = (None, None, None, None);
+            }
         }
     }
     fn load(&mut self, p: PathBuf, ctx: &egui::Context) {
@@ -258,7 +274,7 @@ impl Page {
     fn take(&mut self, l: Vec<PathBuf>, ctx: &egui::Context) {
         match l.len() {
             0 => {}
-            1 => self.ask(l[0].clone(), ctx),
+            1 => self.ask(Next::File(l[0].clone()), ctx),
             _ => {
                 self.many = l;
                 self.batched.clear();
@@ -384,8 +400,13 @@ impl Page {
                     if ui::act(ui, "Plus", t.tx("Outros arquivos", "Other files"), true).clicked() {
                         self.pick(&ctx, t, "", &[]);
                     }
-                } else if ui::go(ui, "Eraser", t.tx("Remover dados pessoais", "Remove personal data"), true).clicked() {
-                    self.start_batch(&ctx, t, self.many.clone(), Edit { strip: true, ..Default::default() });
+                } else {
+                    if ui::go(ui, "Eraser", t.tx("Remover dados pessoais", "Remove personal data"), true).clicked() {
+                        self.start_batch(&ctx, t, self.many.clone(), Edit { strip: true, ..Default::default() });
+                    }
+                    if self.many.iter().any(|f| converter::kind(&tool::ext(f)) == Some(converter::Kind::Audio)) {
+                        ui::badge(ui, t.tx("Músicas ficam sem título e capa", "Songs lose title and cover"), P.warn).on_hover_text(t.tx("Tira todos os campos das músicas, também o título, o artista e a capa. Para mudar só alguns, abra uma por vez.", "Takes every field out of the songs, the title, artist and cover too. To change only some, open one at a time."));
+                    }
                 }
             });
             let n = self.many.len();
@@ -398,7 +419,7 @@ impl Page {
             }
         });
         if let Some(f) = open {
-            self.ask(f, &ctx);
+            self.ask(Next::File(f), &ctx);
         }
     }
     fn progress(&mut self, ui: &mut Ui, t: &I18n) {
@@ -806,14 +827,14 @@ impl Page {
         }
     }
     fn questions(&mut self, ctx: &egui::Context, t: &I18n) {
-        if let Some(p) = self.next.take_if(|_| self.open.as_ref().is_none_or(|o| o.pending().changes() == 0)) {
-            self.load(p, ctx);
+        if let Some(n) = self.next.take_if(|_| self.open.as_ref().is_none_or(|o| o.pending().changes() == 0)) {
+            self.go(n, ctx);
         }
-        if let Some(p) = self.next.clone() {
+        if let Some(n) = self.next.clone() {
             match ui::confirm(ctx, t, "meta-next", t.tx("Descartar as alterações?", "Discard the changes?"), t.tx("Há alterações que ainda não foram gravadas neste arquivo.", "There are changes not yet saved to this file."), t.tx("Descartar", "Discard")) {
                 Some(true) => {
                     self.next = None;
-                    self.load(p, ctx);
+                    self.go(n, ctx);
                 }
                 Some(false) => self.next = None,
                 None => {}
@@ -869,8 +890,7 @@ impl dh_core::Page for Page {
             }
         });
         if list {
-            self.open = None;
-            (self.saved, self.error, self.done) = (None, None, None);
+            self.ask(Next::List, &ctx);
         }
         if let Some(e) = &self.error {
             ui::notice(ui, P.bad, e);
@@ -917,7 +937,7 @@ impl dh_core::Page for Page {
             "bytes" => self.tab = Tab::Hex,
             f => {
                 let l: Vec<PathBuf> = f.strip_prefix("file:").unwrap_or(f).split('|').map(PathBuf::from).filter(|p| p.is_absolute()).collect();
-                if l.len() > 1 { self.many = l } else { self.next = l.into_iter().next() }
+                if l.len() > 1 { self.many = l } else { self.next = l.into_iter().next().map(Next::File) }
             }
         }
     }
@@ -1015,5 +1035,15 @@ mod tests {
         until(&mut h, "Nada pessoal encontrado");
         assert!(t.0.join("foto (sem dados).jpg").is_file());
         assert_eq!(meta::read(&b).unwrap().values[2], "Kaneko", "the original stays");
+        // what was typed is not lost by going back to the list of the others
+        h.state_mut().many = vec![a, b];
+        h.state_mut().open.as_mut().unwrap().values[0] = "typed".into();
+        until(&mut h, "Lista");
+        h.get_by_label("Lista").click();
+        until(&mut h, "Descartar as alterações?");
+        assert!(h.state().open.is_some());
+        h.get_by_label("Descartar").click();
+        until(&mut h, "Clique em um para ver o que ele conta");
+        assert!(h.state().open.is_none());
     }
 }

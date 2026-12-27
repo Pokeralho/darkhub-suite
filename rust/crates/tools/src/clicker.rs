@@ -298,12 +298,13 @@ pub fn trace(e: &[Ev]) -> Trace {
 
 // ---- hotkeys ----
 
-const NAMED: [(&str, u32); 47] = [
+/// The last two are the keys that only the Brazilian keyboard has, `/` and the point of its number pad.
+const NAMED: [(&str, u32); 49] = [
     ("Mouse4", 5), ("Mouse5", 6), ("MouseMiddle", 4), ("Space", 0x20), ("Tab", 9), ("Enter", 0x0d), ("Backspace", 8), ("Insert", 0x2d), ("Delete", 0x2e), ("Home", 0x24), ("End", 0x23),
     ("PageUp", 0x21), ("PageDown", 0x22), ("Up", 0x26), ("Down", 0x28), ("Left", 0x25), ("Right", 0x27), ("CapsLock", 0x14), ("ScrollLock", 0x91), ("Pause", 0x13), ("PrintScreen", 0x2c),
     ("NumAdd", 0x6b), ("NumSub", 0x6d), ("NumMult", 0x6a), ("NumDiv", 0x6f), ("NumDec", 0x6e),
     ("Num0", 0x60), ("Num1", 0x61), ("Num2", 0x62), ("Num3", 0x63), ("Num4", 0x64), ("Num5", 0x65), ("Num6", 0x66), ("Num7", 0x67), ("Num8", 0x68), ("Num9", 0x69),
-    ("-", 0xbd), ("=", 0xbb), (",", 0xbc), (".", 0xbe), ("/", 0xbf), (";", 0xba), ("'", 0xde), ("[", 0xdb), ("]", 0xdd), ("\\", 0xdc), ("`", 0xc0),
+    ("-", 0xbd), ("=", 0xbb), (",", 0xbc), (".", 0xbe), ("/", 0xbf), (";", 0xba), ("'", 0xde), ("[", 0xdb), ("]", 0xdd), ("\\", 0xdc), ("`", 0xc0), ("Abnt/", 0xc1), ("Num.", 0xc2),
 ];
 /// Name and the virtual keys that count as it.
 const MODS: [(&str, [u32; 2]); 4] = [("Ctrl", [0x11, 0x11]), ("Alt", [0x12, 0x12]), ("Shift", [0x10, 0x10]), ("Win", [0x5b, 0x5c])];
@@ -459,6 +460,14 @@ fn wait(t: Instant, go_on: &dyn Fn() -> bool) -> bool {
             Some(d) => std::thread::sleep(d.min(Duration::from_millis(10))),
             None => return true,
         }
+    }
+}
+
+/// The hotkey that started it is still held, and its Ctrl or Shift would change what every click and key does. A second at most.
+fn let_go(io: &dyn Io, go_on: &dyn Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(1);
+    while mods_down(io) != 0 && Instant::now() < end && go_on() {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -625,6 +634,7 @@ impl Engine {
         let end = limit.map(|l| Instant::now() + l);
         self.begin(Mode::Click, move |io, stop| {
             let go_on = || !stop.load(Relaxed) && !panic_key(io, &killed) && end.is_none_or(|e| Instant::now() < e && io.over_us());
+            let_go(io, &go_on);
             click(io, button, Duration::from_millis(u64::from(every_ms.clamp(1, 10_000))), end.is_some(), &go_on, &count);
         });
     }
@@ -633,6 +643,7 @@ impl Engine {
         let (count, killed, ev) = (self.count.clone(), self.killed.clone(), ev.into());
         self.begin(Mode::Play, move |io, stop| {
             let go_on = || !stop.load(Relaxed) && !panic_key(io, &killed);
+            let_go(io, &go_on);
             play(io, &ev, r, &go_on, &count);
         });
     }
@@ -824,7 +835,7 @@ pub mod tests {
     }
     #[test]
     fn hotkey_names() {
-        for (s, want) in [("ctrl+shift+f6", "Ctrl+Shift+F6"), ("Shift+Ctrl+a", "Ctrl+Shift+A"), ("Ctrl++", "Ctrl+="), ("Mouse4", "Mouse4"), ("Alt+Num0", "Alt+Num0"), ("Win+\\", "Win+\\"), ("F24", "F24")] {
+        for (s, want) in [("ctrl+shift+f6", "Ctrl+Shift+F6"), ("Shift+Ctrl+a", "Ctrl+Shift+A"), ("Ctrl++", "Ctrl+="), ("Mouse4", "Mouse4"), ("Alt+Num0", "Alt+Num0"), ("Win+\\", "Win+\\"), ("F24", "F24"), ("Ctrl+Abnt/", "Ctrl+Abnt/"), ("Num.", "Num.")] {
             assert_eq!(Hotkey::parse(s).unwrap().name(), want);
         }
         for s in ["", "Ctrl", "Ctrl+", "Escape", "F25", "Ctrl+é", "Ctrl+Foo", "é"] {
@@ -890,6 +901,21 @@ pub mod tests {
         io.hold(&[0x91]);
         until("the clicker's stop", || e.mode().is_none());
         assert!(e.killed.load(Relaxed));
+    }
+    #[test]
+    fn waits_for_the_keys_of_the_hotkey_to_go_up() {
+        let io = Arc::new(Fake::default());
+        let e = Engine::new(io.clone());
+        for play in [false, true] {
+            io.hold(&[0x11, 0x75]);
+            if play { e.play(vec![ev(MOVE, 1, 1, 0)], Rate { speed: 1.0, loops: Some(1) }) } else { e.click(Button::Left, 1, None) }
+            std::thread::sleep(Duration::from_millis(60));
+            assert!(io.acts().is_empty());
+            io.hold(&[0x75]);
+            until("it starts", || !io.acts().is_empty());
+            e.stop();
+            io.sent.lock().unwrap().clear();
+        }
     }
     #[test]
     fn records_what_happens_outside_darkhub() {

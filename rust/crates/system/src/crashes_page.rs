@@ -211,6 +211,9 @@ impl Page {
         let on = |c: &Case| self.day.is_none_or(|d| days_ago(c.at) == d);
         let groups: Vec<&Group> = f.groups.iter().filter(|g| (g.last().kind == Kind::Program) == programs && g.0.iter().any(on)).collect();
         if groups.is_empty() {
+            if self.day.is_some() {
+                return ui::empty(ui, "Calendar", t.tx("Nada disto nesse dia", "None of this on that day"), t.tx("Outros dias podem ter. Mostre os 30 dias para ver.", "Other days may have some. Show all 30 days to see."), |_| {});
+            }
             let (icon, title, text) = if programs {
                 ("AppWindow", t.tx("Nenhum programa fechou sozinho", "No program closed by itself"), t.tx("Quando um programa ou um jogo fechar por um erro ou parar de responder, ele aparece aqui.", "When a program or a game closes because of an error or stops answering, it shows here."))
             } else {

@@ -221,6 +221,7 @@ fn say(on: &Setting, t: &I18n) -> (String, String) {
                 "capability" | "feature" => two(t.tx("Recurso do Windows", "Windows feature"), rest),
                 "deny" | "denydir" => (t.tx("Acesso à pasta ou ao arquivo", "Access to the folder or file").into(), rest.into()),
                 "eee" => (t.tx("Economia de energia da placa de rede", "Power saving of the network card").into(), String::new()),
+                "nic" => two(t.tx("Economia da placa de rede:", "Power saving of the network card:"), rest.rsplit(':').next().unwrap_or(rest)),
                 "dns" => (t.tx("Servidores DNS da conexão", "DNS servers of the connection").into(), String::new()),
                 "qos" => (t.tx("Prioridade de rede do jogo", "Network priority of the game").into(), String::new()),
                 "reservedstorage" => (t.tx("Espaço reservado", "Reserved space").into(), String::new()),
@@ -263,8 +264,8 @@ fn value(on: &Setting, v: Option<&Val>, t: &I18n) -> String {
         ("power", "ultimate") => t.tx("Desempenho máximo", "Ultimate performance").into(),
         ("power", "balanced") => t.tx("Equilibrado", "Balanced").into(),
         ("power", s) => win::plan_text(s),
-        ("task" | "tcp", "on" | "enabled") | ("hibernate", "" | "1") | ("feature" | "reservedstorage", "Enabled") | ("eee", "1") => yes.into(),
-        ("task" | "tcp", "off" | "disabled") | ("hibernate", "0") | ("feature" | "reservedstorage", "Disabled") | ("eee", "0") => no.into(),
+        ("task" | "tcp", "on" | "enabled") | ("hibernate", "" | "1") | ("feature" | "reservedstorage", "Enabled") | ("eee" | "nic", "1") => yes.into(),
+        ("task" | "tcp", "off" | "disabled") | ("hibernate", "0") | ("feature" | "reservedstorage", "Disabled") | ("eee" | "nic", "0") => no.into(),
         ("lastaccess", s) => if s.parse::<u32>().is_ok_and(|v| v & 1 == 1) { t.tx("não gravada", "not recorded") } else { t.tx("gravada", "recorded") }.into(),
         ("capability", s) => if s == "Installed" { t.tx("instalado", "installed") } else { t.tx("fora do PC", "not on the PC") }.into(),
         ("deny" | "denydir", "denied") => t.tx("bloqueado", "blocked").into(),
@@ -352,6 +353,10 @@ mod tests {
             e.undo(&i.id).unwrap();
             assert_eq!(now(&e), Control::Switch(false), "{}", i.id);
             *f.w.lock().unwrap() = on; // as if the person had done it by hand
+            if i.leftover {
+                assert_eq!(now(&e), Control::Absent, "{}: gone", i.id);
+                continue;
+            }
             assert!(matches!(now(&e), Control::Already(_)), "{}: {:?}", i.id, now(&e));
             seen += 1;
         }
@@ -365,15 +370,15 @@ mod tests {
         let mut all: All = cat.listed().filter(|i| !i.action).map(|i| (i.id.clone(), st(State::Off, false))).collect();
         let of = |area, all: &All| count(in_area(cat, area), all);
         // clearing the DNS runs once
-        assert_eq!(of(Area::Network, &all), Count { on: 0, of: 5, unread: 0, lost: 0 });
+        assert_eq!(of(Area::Network, &all), Count { on: 0, of: 6, unread: 0, lost: 0 });
         all.insert("tweak:disableIPv6".into(), st(State::On, true));
-        assert_eq!((of(Area::Network, &all).on, of(Area::Network, &all).of), (1, 5));
+        assert_eq!((of(Area::Network, &all).on, of(Area::Network, &all).of), (1, 6));
         all.insert("tweak:disableTeredo".into(), st(State::Absent, false));
         all.remove("optimizer:networkExtreme");
         all.insert("optimizer:advancedNetwork".into(), st(State::Unknown("x".into()), false));
         // one is on, one is not for this PC, one is still being read and one could not be read
-        assert_eq!(of(Area::Network, &all), Count { on: 1, of: 3, unread: 1, lost: 1 });
-        assert_eq!(of(Area::Network, &all).text(&t), "1 de 3 ligados, 1 não lido");
+        assert_eq!(of(Area::Network, &all), Count { on: 1, of: 4, unread: 1, lost: 1 });
+        assert_eq!(of(Area::Network, &all).text(&t), "1 de 4 ligados, 1 não lido");
         // the plans are one choice of their own
         assert_eq!(in_area(cat, Area::Energy).count(), 9);
         assert_eq!(of(Area::Energy, &all).of, 5);

@@ -119,6 +119,7 @@ fn parts() -> Vec<(String, COLORREF)> {
         (s.ping.map_or("-- ms".into(), |p| format!("{p} ms")), if alert { BAD } else { STRONG }),
         (format!("   CPU {}   RAM {}", pct(cpu()), pct(ram)), SOFT),
     ];
+    dh_core::sensors::every_second();
     let gpu = SENSORS.get().and_then(|s| lock(s).0.main_gpu().and_then(|g| g.load));
     if let Some(g) = gpu {
         out.push((format!("   GPU {g:.0}%"), SOFT));

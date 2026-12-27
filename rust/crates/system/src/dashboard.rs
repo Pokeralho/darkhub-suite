@@ -1,6 +1,6 @@
-//! Dashboard: how the PC is, in one look, and the quick maintenance actions.
+//! The lower part of the home page: how the PC is, in one look, and the quick maintenance actions.
 use crate::score::{self, Score};
-use crate::{maintenance, memory, temp};
+use crate::{maintenance, temp};
 use dh_core::activity;
 use dh_core::chart::{self, Look};
 use dh_core::history::Metric;
@@ -10,16 +10,19 @@ use dh_core::sensors::{Heat, Of, Snapshot};
 use dh_core::theme::{self, P, part};
 use dh_core::ui::{self, Job};
 use dh_core::{Cx, motion, nav, parts, proc, sys, work};
-use eframe::egui::{self, Align, Align2, Color32, Context, FontId, Layout, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Context, FontId, Layout, Rect, RichText, Role, Sense, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 /// A count older than this is made again when the page opens.
 const OLD: i64 = 10 * 60_000;
+/// The first count waits this long after DarkHub opens.
+const CALM: Duration = Duration::from_secs(20);
 /// Four of these side by side, or two when the window is narrow: the longest title of a tile fits.
 const COLUMN: f32 = 242.0;
-/// The three cards of the second line.
+const DIALS: f32 = 160.0;
+/// The cards of the second line.
 const SECOND: f32 = 164.0;
 const THIRD: f32 = 214.0;
 
@@ -148,12 +151,12 @@ impl Quick {
 }
 
 fn free_memory(t: &I18n) -> Result<String, String> {
-    match memory::trim(0).freed {
+    match crate::realtime::free_now().freed {
         None => Err(t.t("dashboard.ram.fail").into()),
         Some(b) if b < 1 << 20 => Ok(t.tx("Não havia nada parado para liberar", "There was nothing idle to free").into()),
         Some(b) => {
             let s = format!("{} {}", t.bytes(b as f64), t.tx("liberados", "freed"));
-            activity::add("dashboard", t.t("dashboard.ram.activity"), &s);
+            activity::add("home", t.t("dashboard.ram.activity"), &s);
             Ok(s)
         }
     }
@@ -165,7 +168,7 @@ fn restore_point(t: &I18n) -> Result<String, String> {
     let o = crate::ps(&["restorePoint"], &serde_json::Value::Null, 300).map_err(|e| crate::explain(t, &e))?;
     let n = o.lines().find_map(|l| l.strip_prefix("DHRP|")).ok_or_else(|| crate::explain(t, "NO_RESTORE_POINT"))?;
     let s = format!("{} {}", t.tx("Criado, número", "Created, number"), n.trim());
-    activity::add("dashboard", t.t("dashboard.restore.done"), &format!("{} {}", t.tx("Número", "Number"), n.trim()));
+    activity::add("home", t.t("dashboard.restore.done"), &format!("{} {}", t.tx("Número", "Number"), n.trim()));
     Ok(s)
 }
 
@@ -223,8 +226,8 @@ enum Ask {
 #[derive(Default)]
 pub struct Page {
     score: Score,
-    /// What works at its limit, as it was said in the last frame.
-    busy: Vec<Note>,
+    /// When DarkHub opened: what `start` reads by itself is not asked again.
+    born: Option<Instant>,
     /// The Recycle Bin goes too, and is in the number.
     bin: bool,
     /// "Clean" was clicked before the first count ended.
@@ -253,7 +256,11 @@ pub struct Page {
 impl Page {
     /// Everything slow, each time the page comes on screen. What was known stays on it meanwhile.
     fn visit(&mut self, ctx: &Context) {
-        self.score.read(ctx);
+        // the home page is the first one: whatever opens with Windows and with DarkHub goes first
+        let early = self.born.is_some_and(|b| b.elapsed() < CALM);
+        if !early {
+            self.score.read(ctx);
+        }
         let (ctx, read) = (ctx.clone(), self.read.clone());
         std::thread::spawn(move || {
             work::quiet();
@@ -262,7 +269,7 @@ impl Page {
             activity::list();
             read.store(true, Relaxed);
             ctx.request_repaint_of(ViewportId::ROOT);
-            if temp::now().last.is_none_or(|l| crate::now() - l.at > OLD) {
+            if !early && temp::now().last.is_none_or(|l| crate::now() - l.at > OLD) {
                 temp::count(4);
                 ctx.request_repaint_of(ViewportId::ROOT);
             }
@@ -277,54 +284,6 @@ impl Page {
     /// How much "Clean" would free.
     fn size(&self, l: &temp::Last) -> u64 {
         l.found.bytes + if self.bin { l.bin.unwrap_or(0) } else { 0 }
-    }
-
-    /// The same warnings as the home page and, in a quiet colour, what is only busy.
-    fn state(&mut self, ui: &mut Ui, cx: &mut Cx, calm: &Calm, ready: bool) {
-        let t = cx.t;
-        let asks = nav::asks();
-        self.busy = busy(t, calm, self.kernel.level == 2, &self.busy);
-        let (icon, text, c) = match asks.len() {
-            0 if !ready => ("", t.tx("Lendo", "Reading").to_string(), P.muted),
-            0 if self.busy.is_empty() => ("CheckCircle2", t.tx("Sem avisos", "No warnings").into(), P.ok),
-            0 => ("Activity", t.tx("PC ocupado", "PC is busy").into(), P.soft),
-            n => ("AlertTriangle", if n == 1 { t.tx("1 aviso", "1 warning").into() } else { format!("{n} {}", t.tx("avisos", "warnings")) }, if asks.iter().any(|n| n.bad) { P.bad } else { P.warn }),
-        };
-        let g = ui::text_in(ui, &text, theme::semibold(13.0), c, 200.0, 1);
-        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 46.0, 34.0), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}: {text}", t.tx("Estado do PC", "State of the PC"))));
-        let hot = motion::on(ui.ctx(), resp.id.with("hot"), resp.hovered() || resp.has_focus(), motion::FAST);
-        ui.painter().rect(r, 10.0, c.gamma_multiply(0.10 + 0.06 * hot), Stroke::new(1.0, c.gamma_multiply(0.28 + 0.3 * hot)), StrokeKind::Inside);
-        let at = pos2(r.left() + 19.0, r.center().y);
-        if icon.is_empty() {
-            ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(at, Vec2::splat(16.0)))).scope(|ui| ui::spinner(ui));
-        } else {
-            ui::icon_at(ui, icon, at, 16.0, c);
-        }
-        ui.painter().galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, c);
-        let l: Vec<_> = asks.iter().map(|n| (n, if n.bad { P.bad } else { P.warn })).chain(self.busy.iter().map(|n| (n, P.soft))).collect();
-        if l.is_empty() {
-            resp.on_hover_text(t.tx("Temperaturas, memória, discos, drivers e segurança, sem nada fora do normal", "Temperatures, memory, drives, drivers and security, with nothing out of the ordinary"));
-            return;
-        }
-        egui::Popup::from_toggle_button_response(&resp).width(380.0).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (i, (n, c)) in l.iter().enumerate() {
-                let text = n.text(t);
-                let r = ui::row(ui, i, text, false, 40.0, |ui| {
-                    ui::at_right(ui, |ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui::chevron(ui, r.center(), 0.0, P.soft);
-                    });
-                    ui::icon(ui, n.icon, 17.0, *c);
-                    ui.add_space(4.0);
-                    ui::lines(ui, text, "");
-                });
-                if r.clicked() {
-                    nav::go_to(cx, n.page, &n.tab);
-                }
-            }
-        });
     }
 
     fn dials(&mut self, ui: &mut Ui, cx: &mut Cx, s: &Snapshot) {
@@ -351,12 +310,12 @@ impl Page {
                 row(t.tx("Modelo", "Model"), Some(g.name.clone())), row(temp, warm(g.temp)), row(power, watts(g.power)),
                 row(t.tx("Memória de vídeo", "Video memory"), g.vram_used.zip(g.vram_total).map(|(a, b)| of(a, b))), row("Driver", Some(g.driver.clone()).filter(|d| !d.is_empty())),
             ]).unwrap_or_default()),
-            (parts::memory(t, s), Metric::RamUsed, used, vec![]),
             (parts::drives(t, s), Metric::DiskActivity, active, drives),
         ];
-        ui::spans(ui, COLUMN, 4, &[(1, 92.0 + 68.0); 4], |ui, n| {
-            let (part, line, what, facts) = &cards[n];
-            let r = ui::dial_tall(ui, &part.dial(), 68.0, |ui, r, over| {
+        ui::spans(ui, COLUMN, 4, &[(1, DIALS); 4], |ui, n| {
+            // the memory is in the eye over them
+            let Some((part, line, what, facts)) = cards.get(n) else { return self.network(ui, cx, s) };
+            let r = ui::dial_tall(ui, &part.dial(), DIALS - 92.0, |ui, r, over| {
                 chart::live(ui, r, over, cx, &[(*line, part.tint)], 60.0, None, &|v| format!("{v:.0}% {what}"));
                 if s.ready && *line == Metric::DiskActivity {
                     // the ring over it is the space: two numbers on one card
@@ -487,7 +446,7 @@ impl Page {
 
     fn network(&self, ui: &mut Ui, cx: &mut Cx, s: &Snapshot) {
         let (t, part) = (cx.t, parts::network(cx.t, s));
-        let r = ui::dial_tall(ui, &part.dial(), SECOND - 92.0, |ui, r, over| {
+        let r = ui::dial_tall(ui, &part.dial(), DIALS - 92.0, |ui, r, over| {
             chart::live(ui, r, over, cx, &[(Metric::NetDown, part.tint), (Metric::NetUp, P.soft)], 60.0, Some(100_000.0), &|v| format!("{}/s", t.bytes(f64::from(v))));
         });
         if r.clicked() {
@@ -609,8 +568,8 @@ impl Page {
                 });
             }
             for (i, e) in l.iter().take(5).enumerate() {
-                let tool = nav::find(&e.page);
-                let tint = nav::section(&e.page).map_or(P.muted, nav::Section::tint);
+                let tool = nav::id(&e.page).and_then(nav::find);
+                let tint = tool.and_then(|i| nav::section(i.id)).map_or(P.muted, nav::Section::tint);
                 let r = ui::row(&mut ui, i, &format!("{}. {}", e.title, e.detail), false, 33.0, |ui| {
                     ui::at_right(ui, |ui| ui.label(RichText::new(ago(t, e.at)).size(11.5).color(P.muted)));
                     ui::icon(ui, tool.map_or("History", |i| i.icon), 17.0, tint);
@@ -653,7 +612,7 @@ impl Page {
             let t = t.clone();
             return self.repair.go(ctx, move || {
                 repair().map_err(|e| format!("{} {e}", t.t("dashboard.repairFail")))?;
-                activity::add("dashboard", t.t("dashboard.repair.activity"), t.t("dashboard.repair.sub"));
+                activity::add("home", t.t("dashboard.repair.activity"), t.t("dashboard.repair.sub"));
                 Ok(t.tx("Aberto em outra janela", "Opened in another window").into())
             });
         }
@@ -717,10 +676,14 @@ impl Page {
 
 impl dh_core::Page for Page {
     fn start(&mut self, ctx: &Context) {
+        self.born = Some(Instant::now());
         self.score.read(ctx);
         let (mut heat, mut said) = (Hot::default(), false);
         dh_core::sensors::observe(move |s| {
             let now = heat.see(s.heats());
+            if heat.0 > 0 {
+                dh_core::sensors::every_second(); // ten readings take ten seconds, also with nobody looking
+            }
             match &now {
                 Some(h) => nav::note(hot(h)),
                 None if said => nav::unnote("heat"),
@@ -736,7 +699,7 @@ impl dh_core::Page for Page {
             read.store(true, Relaxed);
             ctx.request_repaint_of(ViewportId::ROOT);
             // after the app and everything that opens with it
-            std::thread::sleep(Duration::from_secs(20));
+            std::thread::sleep(CALM);
             if temp::now().last.is_none_or(|l| crate::now() - l.at > OLD) && !sys::in_use().full_screen {
                 temp::count(2);
                 ctx.request_repaint_of(ViewportId::ROOT);
@@ -765,12 +728,11 @@ impl dh_core::Page for Page {
         self.questions(&ctx, t, &now);
         self.score.window(ui, t);
 
-        ui::head(ui, t, |ui| self.state(ui, cx, &calm, s.ready && self.score.known()));
-        self.dials(ui, cx, &s);
-        ui::spans(ui, COLUMN, 4, &[(2, SECOND), (1, SECOND), (1, SECOND)], |ui, n| match n {
+        nav::set_busy(busy(t, &calm, self.kernel.level == 2, &nav::busy()));
+        ui::section(ui, t.tx("Cuidar do PC", "Take care of the PC"));
+        ui::spans(ui, COLUMN, 4, &[(2, SECOND), (2, SECOND)], |ui, n| match n {
             0 => self.junk(ui, cx, &now),
-            1 => self.score.card(ui, t, SECOND),
-            _ => self.network(ui, cx, &s),
+            _ => self.score.card(ui, t, SECOND),
         });
         self.actions(ui, cx);
         ui::spans(ui, COLUMN, 4, &[(2, THIRD), (2, THIRD)], |ui, n| match n {
@@ -781,6 +743,12 @@ impl dh_core::Page for Page {
             (w.show)(ui, cx);
         }
         self.tip.show(ui, t);
+    }
+
+    /// The parts of the PC, right under the top of the home page.
+    fn widget(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let s = cx.sensors.snapshot();
+        self.dials(ui, cx, &s);
     }
 
     fn open_tab(&mut self, tab: &str) {

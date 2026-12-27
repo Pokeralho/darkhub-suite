@@ -1,4 +1,4 @@
-//! What DarkHub did lately, shown on the dashboard.
+//! What DarkHub did lately, shown on the home page.
 use crate::settings;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;

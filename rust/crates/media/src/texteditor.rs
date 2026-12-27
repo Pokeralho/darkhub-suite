@@ -150,6 +150,8 @@ pub struct Page {
     /// Where to save the tab with this id.
     place: (u64, ui::Ask<PathBuf>),
     saving: Job<Saved>,
+    /// Asked for while another save was running: tab, file, and whether it may replace what changed there.
+    again: Vec<(u64, PathBuf, bool)>,
     /// Counts the changes, in any tab; `kept` is the one that is on the disk.
     edits: u64,
     kept: u64,
@@ -165,7 +167,7 @@ pub struct Page {
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { docs: vec![Doc { lines: 1, ..Default::default() }], now: 0, next: 1, shown: 0, find: Find::default(), ask: None, said: None, note: None, go_to: None, cursor: 0, paint: Default::default(), stdin: String::new(), limit: 10, feeding: false, exes: None, looking: Job::default(), running: Job::default(), ran: None, live: Live::default(), of: u64::MAX, cancel: Arc::default(), choose: Default::default(), to_open: vec![], opening: Job::default(), place: Default::default(), saving: Job::default(), edits: 0, kept: 0, changed: None, keeping: Job::default(), unkept: None, first: Job::default(), loaded: false, apart: false }
+        Self { docs: vec![Doc { lines: 1, ..Default::default() }], now: 0, next: 1, shown: 0, find: Find::default(), ask: None, said: None, note: None, go_to: None, cursor: 0, paint: Default::default(), stdin: String::new(), limit: 10, feeding: false, exes: None, looking: Job::default(), running: Job::default(), ran: None, live: Live::default(), of: u64::MAX, cancel: Arc::default(), choose: Default::default(), to_open: vec![], opening: Job::default(), place: Default::default(), saving: Job::default(), again: vec![], edits: 0, kept: 0, changed: None, keeping: Job::default(), unkept: None, first: Job::default(), loaded: false, apart: false }
     }
 }
 
@@ -264,7 +266,11 @@ impl Page {
         }
     }
     fn write(&mut self, ctx: &egui::Context, id: u64, path: PathBuf, force: bool) {
-        let Some(d) = self.docs.iter().find(|d| d.id == id).filter(|_| !self.saving.running()) else { return };
+        if self.saving.running() {
+            self.again.retain(|a| a.0 != id);
+            return self.again.push((id, path, force));
+        }
+        let Some(d) = self.docs.iter().find(|d| d.id == id) else { return };
         let (text, form, known) = (d.text.clone(), (d.encoding, d.eol), d.modified.filter(|_| !force && d.path.as_ref() == Some(&path)));
         self.saving.start(ctx, move || {
             let end = if known.is_some() && modified(&path).is_some_and(|m| Some(m) != known) {
@@ -282,6 +288,9 @@ impl Page {
     }
     fn saved(&mut self, s: Saved, now: f64, t: &I18n) {
         let i = self.docs.iter().position(|d| d.id == s.id);
+        if !matches!(s.end, Wrote::Done(_)) {
+            self.again.retain(|a| a.0 != s.id); // what went wrong is on the screen
+        }
         self.said = match s.end {
             Wrote::Done(when) => {
                 if let Some(i) = i {
@@ -321,7 +330,7 @@ impl Page {
             return;
         }
         (self.ran, self.live, self.cancel, self.of) = (None, Live::default(), Arc::default(), d.id);
-        let (code, input, limit, cancel, live) = (d.text.clone(), self.stdin.clone(), Duration::from_secs(self.limit), self.cancel.clone(), self.live.clone());
+        let (code, input, limit, cancel, live) = (d.text.clone(), self.stdin.clone(), Duration::from_secs(coderun::allowed(i, self.limit)), self.cancel.clone(), self.live.clone());
         self.running.start(ctx, move || coderun::run(i, &exe, &code, input, limit, &cancel, &live));
     }
     fn example(&mut self, n: usize, english: bool) {
@@ -453,6 +462,11 @@ impl Page {
             Some(Ok(s)) => self.saved(s, ctx.input(|i| i.time), t),
             Some(Err(())) => self.said = Some((P.bad, t.tx("O arquivo não foi salvo por um erro interno.", "The file was not saved: internal error.").into())),
             None => {}
+        }
+        while !self.saving.running() && let Some((id, p, force)) = self.again.pop() {
+            if self.docs.iter().any(|d| d.id == id && (d.dirty || d.path.as_ref() != Some(&p))) {
+                self.write(ctx, id, p, force);
+            }
         }
     }
     /// What is searched for, in the text as it is now. The text and the tab may have changed since the last frame.
@@ -809,7 +823,11 @@ impl Page {
         }));
         r2.response.on_hover_text(t.tx("A mesma ideia em cada linguagem", "The same idea in every language"));
         ui::at_right(&mut line, |ui| {
-            let s = t.tx("Tempo máximo do programa, em segundos", "How long the program may take, in seconds");
+            let s = if coderun::allowed(i, 0) > 0 {
+                t.tx("Tempo máximo do programa, em segundos. O C# ganha mais 60 s, porque compila antes de rodar.", "How long the program may take, in seconds. C# gets 60 s more, because it compiles before it runs.")
+            } else {
+                t.tx("Tempo máximo do programa, em segundos", "How long the program may take, in seconds")
+            };
             ui.add(egui::DragValue::new(&mut self.limit).range(1..=120).suffix(" s")).on_hover_text(s).widget_info(|| WidgetInfo::labeled(Role::SpinButton, true, s));
             ui::icon(ui, "Timer", 14.0, P.muted);
         });
@@ -837,13 +855,15 @@ impl Page {
             if let Some((_, end, _)) = self.ran.as_ref().filter(|r| mine && r.0 == i) {
                 let s = match end {
                     End::Compile => t.t("textx.compileError").to_string(),
-                    End::Timeout => t.t("textx.timeout").replace("{n}", &self.limit.to_string()),
+                    End::Timeout => t.t("textx.timeout").replace("{n}", &coderun::allowed(i, self.limit).to_string()),
                     End::Error(e) => e.clone(),
                     End::Exit(0) if none => t.tx("O programa terminou e não escreveu nada.", "The program ended and wrote nothing.").into(),
                     _ => return,
                 };
                 ui.add_space(if none { 0.0 } else { 8.0 });
                 ui.add(egui::Label::new(RichText::new(s).size(12.0).color(P.muted)).wrap());
+            } else if none && mine && running && coderun::allowed(i, 0) > 0 {
+                ui::help(ui, t.tx("O C# compila antes de rodar. Na primeira vez isso pode levar um minuto.", "C# compiles before it runs. The first time may take a minute."));
             } else if none && !(mine && running) {
                 ui::help(ui, if running { t.tx("O programa de outra aba está rodando.", "The program of another tab is running.") } else { t.tx("O que o programa escrever aparece aqui.", "What the program writes appears here.") });
             }
@@ -871,7 +891,7 @@ impl Page {
                 End::Exit(c) => (P.bad, t.tx("Erro {c}", "Error {c}").replace("{c}", &c.to_string()), t.t("textx.exit").replace("{c}", &c.to_string()).replace("{ms}", &ms)),
                 End::Compile => (P.bad, t.tx("Não compilou", "Not compiled").into(), t.t("textx.compileError").into()),
                 End::Cancelled => (P.muted, t.tx("Parado", "Stopped").into(), t.t("textx.cancelled").into()),
-                End::Timeout => (P.warn, t.tx("Tempo esgotado", "Out of time").into(), t.t("textx.timeout").replace("{n}", &self.limit.to_string())),
+                End::Timeout => (P.warn, t.tx("Tempo esgotado", "Out of time").into(), t.t("textx.timeout").replace("{n}", &coderun::allowed(i, self.limit).to_string())),
                 End::Error(e) => (P.bad, t.tx("Não abriu", "Did not start").into(), e.clone()),
             };
             ui::badge(ui, &s, c).on_hover_text(more);
@@ -1148,6 +1168,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(std::fs::read_to_string(&f).unwrap().len(), 4);
+        assert!(!h.state().docs[h.state().now].dirty);
+        // typed and saved again before the first save ended: the file gets the last text
+        let (t, ctx) = (I18n::new(Lang::Pt), h.ctx.clone());
+        let p = h.state_mut();
+        for s in ["first", "second", "last"] {
+            let n = p.now;
+            p.docs[n].text = s.into();
+            p.touch(n);
+            p.save(&ctx, &t, false);
+        }
+        assert!(p.saving.running() && p.again.len() == 1);
+        for _ in 0..400 {
+            h.run_steps(1);
+            if !h.state().saving.running() && h.state().again.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "last");
         assert!(!h.state().docs[h.state().now].dirty);
     }
     /// The page promises it, also when nobody clicked in the text before replacing.

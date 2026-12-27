@@ -17,6 +17,7 @@ mod ours;
 mod pieces;
 mod net;
 mod power;
+mod pulse;
 mod powershell;
 mod procscan;
 mod pstools;
@@ -47,6 +48,7 @@ use std::time::Duration;
 
 /// Menu id and page. Ids come from `dh_core::nav`.
 pub fn pages() -> Vec<(&'static str, Box<dyn Page>)> {
+    _ = dh_optimizer::maint::SPARED.set(realtime::keeps_memory);
     vec![
         ("dashboard", Box::new(dashboard::Page::default())),
         ("darkos", Box::new(darkos_page::Page::default())),

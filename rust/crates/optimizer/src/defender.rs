@@ -287,7 +287,7 @@ mod tests {
     }
     #[test]
     fn all_values_go_or_none() {
-        let key = format!(r"HKCU\Software\DarkHubNativeTest{}", std::process::id());
+        let key = format!(r"HKCU\Software\DarkHubNativeTest{}def", std::process::id());
         let v = |name: &str, data| Value { key: key.clone(), name: name.into(), data };
         put(&[v("a", Some(1)), v("b", Some(2))]).unwrap();
         let there = || [win::dword(&key, "a"), win::dword(&key, "b")];

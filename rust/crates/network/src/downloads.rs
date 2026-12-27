@@ -132,21 +132,59 @@ struct State {
     wrote: HashSet<u64>,
     saved: Option<Instant>,
     save_error: Option<Say>,
+    /// What ended and was not told yet: its name, and why it did not work.
+    news: Vec<(String, Option<Say>)>,
+    told: Option<Instant>,
 }
 
-/// Bytes per second. `take` says how long to wait.
+/// Bytes per second. `take` says how long to wait. When the next one may go, and the rate that this counts on.
 #[derive(Default)]
-struct Throttle(Mutex<Option<Instant>>);
+struct Throttle(Mutex<(Option<Instant>, u64)>);
 impl Throttle {
     fn take(&self, n: usize, rate: u64) -> Duration {
+        let now = Instant::now();
+        let mut s = lock(&self.0);
+        if s.1 != rate {
+            *s = (None, rate); // the queue made at the old speed does not count any more
+        }
         if rate == 0 {
             return Duration::ZERO;
         }
-        let now = Instant::now();
-        let mut free = lock(&self.0);
-        let start = free.unwrap_or(now).max(now);
-        *free = Some(start + Duration::from_secs_f64(n as f64 / rate as f64));
+        let start = s.0.unwrap_or(now).max(now);
+        s.0 = Some(start + Duration::from_secs_f64(n as f64 / rate as f64));
         start - now
+    }
+}
+
+/// Many small downloads end one after the other: one message for all of them.
+const TELLS: Duration = Duration::from_secs(15);
+/// Title and text of the message about what ended.
+fn told(news: &[(String, Option<Say>)]) -> (Say, Say) {
+    if let [(name, why)] = news {
+        return match why {
+            None => (say!("Download pronto", "Download finished"), name.clone().into()),
+            Some(e) => (say!("O download parou", "The download stopped"), Say::new(format!("{name}: {}", e.pt), format!("{name}: {}", e.en))),
+        };
+    }
+    let bad = news.iter().filter(|n| n.1.is_some()).count();
+    let title = match (news.len() - bad, bad) {
+        (n, 0) => say!("{} downloads prontos", "{} downloads finished", n),
+        (0, n) => say!("{} downloads pararam", "{} downloads stopped", n),
+        (n, bad) => Say::new(format!("{n} {}, {bad} com erro", if n == 1 { "download pronto" } else { "downloads prontos" }), format!("{n} {} finished, {bad} failed", if n == 1 { "download" } else { "downloads" })),
+    };
+    (title, news.iter().map(|n| n.0.as_str()).collect::<Vec<_>>().join(", ").into())
+}
+/// Only for who is not looking at DarkHub.
+fn tell(news: &[(String, Option<Say>)]) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0;
+    // SAFETY: only asks whose window is in front; without one the number stays 0
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    if pid != std::process::id() {
+        let (title, body) = told(news);
+        let pt = crate::lang() == dh_core::i18n::Lang::Pt;
+        let of = |s: Say| if pt { s.pt } else { s.en };
+        crate::notify(&of(title), &of(body));
     }
 }
 
@@ -165,6 +203,8 @@ enum Stop {
     Asked,
     /// No network, or the server is out of reach: worth waiting for.
     Offline(Say),
+    /// The server asks to come back in a moment: a few more tries.
+    Busy(Say),
     Failed(Say),
 }
 impl<T: Into<Say>> From<T> for Stop {
@@ -173,6 +213,8 @@ impl<T: Into<Say>> From<T> for Stop {
     }
 }
 
+/// A connection that is open and brings nothing.
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 fn agent(secure: bool, body: Option<Duration>) -> ureq::Agent {
     use ureq::config::AutoHeaderValue;
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
@@ -184,6 +226,7 @@ fn agent(secure: bool, body: Option<Duration>) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(body)
+        .timeout_per_read(Some(IDLE))
         .accept_encoding(AutoHeaderValue::Provided(Arc::new("identity".into())))
         .user_agent("DarkHub")
         .tls_config(tls);
@@ -232,7 +275,6 @@ struct Probe {
 
 fn get(url: &str, referer: &str, range: Option<(u64, u64)>, etag: &str) -> Result<ureq::http::Response<ureq::Body>, Stop> {
     // A piece that stalls is asked again from where it was; the limit is not a failure while bytes arrive.
-    // shortcut: a stalled download that cannot be resumed waits for the connection to drop, needs a socket idle limit
     let mut r = agent(url.starts_with("https:"), range.map(|_| Duration::from_secs(120))).get(url);
     if !referer.is_empty() {
         r = r.header("Referer", referer);
@@ -261,6 +303,7 @@ fn probe(url: &str, referer: &str) -> Result<Probe, Stop> {
         200 => (h("content-length").and_then(|c| c.trim().parse().ok()).unwrap_or(0), false),
         // an empty file has no first byte
         416 if h("content-range").is_some_and(|c| c.trim().ends_with("/0")) => (0, false),
+        c @ (429 | 500 | 502..=504) => return Err(Stop::Busy(http(c))),
         c => return Err(http(c).into()),
     };
     let html = h("content-type").is_some_and(|c| c.trim().to_lowercase().starts_with("text/html"));
@@ -321,7 +364,7 @@ impl Engine {
             (i.status, i.error, i.speed) = (St::Downloading, None, 0.0);
             let (id, stop) = (i.id, Arc::new(AtomicBool::new(false)));
             let last = (Instant::now(), i.done());
-            let _busy = dh_core::proc::Busy::new("downloads em andamento (voltam para a fila ao abrir o app)", "running downloads (back in the queue when the app opens)");
+            let _busy = dh_core::proc::Busy::long("downloads em andamento (voltam para a fila ao abrir o app)", "running downloads (back in the queue when the app opens)");
             s.tasks.insert(id, Task { stop: stop.clone(), last, _busy });
             s.wrote.insert(id);
             let me = self.clone();
@@ -332,10 +375,17 @@ impl Engine {
                     return; // whoever stopped it already wrote the state
                 }
                 s.tasks.remove(&id);
-                if let Some(i) = s.d.items.iter_mut().find(|i| i.id == id) {
+                let State { d, news, .. } = &mut *s;
+                if let Some(i) = d.items.iter_mut().find(|i| i.id == id) {
                     match r {
-                        Ok(()) => i.status = St::Completed,
-                        Err(Stop::Failed(e) | Stop::Offline(e)) => (i.status, i.error) = (St::Error, Some(e)),
+                        Ok(()) => {
+                            i.status = St::Completed;
+                            news.push((i.name.clone(), i.page.then(|| say!("veio uma página da web, e não o arquivo.", "a web page came, and not the file."))));
+                        }
+                        Err(Stop::Failed(e) | Stop::Offline(e) | Stop::Busy(e)) => {
+                            news.push((i.name.clone(), Some(e.clone())));
+                            (i.status, i.error) = (St::Error, Some(e));
+                        }
                         Err(Stop::Asked) => {}
                     }
                 }
@@ -355,6 +405,13 @@ impl Engine {
                     i.speed = if i.speed > 0.0 { i.speed * 0.6 + v * 0.4 } else { v };
                     t.last = (now, done);
                 }
+            }
+        }
+        if !s.news.is_empty() && s.told.is_none_or(|t| t.elapsed() > TELLS) {
+            s.told = Some(Instant::now());
+            let news = std::mem::take(&mut s.news);
+            if !cfg!(test) {
+                std::thread::spawn(move || tell(&news));
             }
         }
         let busy = !s.tasks.is_empty();
@@ -391,7 +448,7 @@ impl Engine {
         if busy {
             (self.wake)();
         }
-        let idle = if busy { 1 } else if sch.enabled { 20 } else { 3600 };
+        let idle = if busy || !s.news.is_empty() { 1 } else if sch.enabled { 20 } else { 3600 };
         let weak = Arc::downgrade(&self);
         let (g, _) = self.bell.wait_timeout(s, Duration::from_secs(idle)).unwrap_or_else(|e| e.into_inner());
         drop(g);
@@ -441,6 +498,18 @@ impl Engine {
     fn resume(&self, id: Option<u64>) {
         // "all" does not bring back what was cancelled on purpose
         self.edit(|s| s.d.items.iter_mut().filter(|i| if let Some(x) = id { x == i.id && i.status != St::Completed && i.status != St::Downloading } else { matches!(i.status, St::Paused | St::Error) }).for_each(|i| (i.status, i.by_schedule) = (St::Queued, false)));
+    }
+    /// Goes on with another address of the same file. `run` compares the size and the tag, and starts again if it is another one.
+    fn relink(&self, id: u64, url: &str) -> Result<(), Say> {
+        let url = check_url(url)?;
+        self.edit(|s| if let Some(i) = s.d.items.iter_mut().find(|i| i.id == id && matches!(i.status, St::Paused | St::Error)) {
+            if i.file.is_none() && !i.locked {
+                i.name = name_in(&url);
+            }
+            i.url = url.into();
+            (i.status, i.by_schedule) = (St::Queued, false);
+        });
+        Ok(())
     }
     /// Stops it and deletes what was half downloaded. A finished file is never touched.
     fn cancel(&self, id: u64, forget: bool) {
@@ -493,7 +562,7 @@ impl Engine {
             }
             let (count, max, e) = match e {
                 Stop::Asked => return Err(Stop::Asked),
-                Stop::Failed(e) => (&mut n.0, tries, e),
+                Stop::Failed(e) | Stop::Busy(e) => (&mut n.0, tries, e),
                 Stop::Offline(e) => (&mut n.1, if began && tries > 1 { 1000 } else { tries }, e),
             };
             *count += 1;
@@ -513,7 +582,7 @@ impl Engine {
         let p = loop {
             match probe(&it.url, &it.referer) {
                 Ok(p) => break p,
-                Err(e @ Stop::Offline(_)) => again(&mut attempt, it.size > 0 || it.done() > 0, 0, 0, e)?,
+                Err(e @ (Stop::Offline(_) | Stop::Busy(_))) => again(&mut attempt, it.size > 0 || it.done() > 0, 0, 0, e)?,
                 Err(e) => return Err(e),
             }
             self.with(id, stop, |_| ())?;
@@ -552,10 +621,12 @@ impl Engine {
             i.pieces.clone()
         })?;
         let (one, limit) = (Throttle::default(), it.limit_kb * 1024);
+        let everybody = || lock(&self.s).d.settings.limit_kb * 1024;
         let wait = |n: usize| {
-            let all = lock(&self.s).d.settings.limit_kb * 1024;
+            let all = everybody();
             let mut left = one.take(n, limit).max(self.all.take(n, all));
-            while !left.is_zero() && !stop.load(Relaxed) {
+            // the wait for a low limit may be long, and the person has just raised it
+            while !left.is_zero() && !stop.load(Relaxed) && !halt.load(Relaxed) && everybody() == all {
                 let nap = left.min(Duration::from_millis(200));
                 std::thread::sleep(nap);
                 left -= nap;
@@ -571,7 +642,8 @@ impl Engine {
                     .map(|_| {
                         sc.spawn(|| -> Result<(), Stop> {
                             while let Some(&k) = todo.get(next.fetch_add(1, Relaxed) as usize) {
-                                let mut attempt = (0, 0);
+                                // counted from the failure before: a refusal comes too fast for anything to arrive meanwhile
+                                let (mut attempt, mut before) = ((0, 0), self.with(id, stop, |i| i.done())?);
                                 loop {
                                     if halt.load(Relaxed) {
                                         return Ok(());
@@ -590,7 +662,13 @@ impl Engine {
                                     });
                                     match r {
                                         Ok(()) => break,
-                                        Err(e) => again(&mut attempt, true, start + done, at, e).inspect_err(|_| halt.store(true, Relaxed))?,
+                                        // a server that takes only a few connections refuses this one while the others go on: only
+                                        // when nothing at all comes is it a failure
+                                        Err(e) => {
+                                            let now = self.with(id, stop, |i| i.done())?;
+                                            again(&mut attempt, true, before, now, e).inspect_err(|_| halt.store(true, Relaxed))?;
+                                            before = now;
+                                        }
                                     }
                                 }
                             }
@@ -919,12 +997,15 @@ pub struct Downloads {
     free: Option<(PathBuf, Option<u64>)>,
     /// Waiting for a yes to delete what was half downloaded; `true` also takes it off the list.
     ask: Option<(u64, bool)>,
+    /// The new address being typed for one that stopped, and what is wrong with it.
+    link: Option<(u64, String, Option<Say>)>,
 }
 
 /// What was clicked on a line.
 enum Do {
     Pause,
     Resume,
+    Link,
     Cancel { forget: bool },
 }
 
@@ -964,7 +1045,7 @@ impl Downloads {
             self.paste = None;
             self.msg = Some(say!("Não há nenhum link copiado.", "There is no link copied."));
         }
-        if ui.ctx().text_edit_focused() || self.ask.is_some() {
+        if ui.ctx().text_edit_focused() || self.ask.is_some() || self.link.is_some() {
             return;
         }
         let Some(text) = ui.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(s) = e { Some(s.clone()) } else { None })) else { return };
@@ -1140,7 +1221,7 @@ impl Downloads {
                 }
             });
             ui::setting(ui, "Gauge", t.tx("Limite de velocidade", "Speed limit"), t.tx("Para todos os downloads juntos.", "For all downloads together."), |ui| limit(ui, t, &mut set.limit_kb));
-            ui::setting(ui, "Clock", t.tx("Baixar só em um horário", "Download only at certain hours"), t.tx("Fora dele os downloads esperam. O DarkHub precisa estar aberto, mesmo que só na bandeja.", "Outside them downloads wait. DarkHub must be open, even if only in the notification area."), |ui| {
+            ui::setting(ui, "Clock", t.tx("Baixar só em um horário", "Download only at certain hours"), t.tx("Fora dele os downloads esperam. O DarkHub precisa estar aberto, mesmo que só perto do relógio.", "Outside them downloads wait. DarkHub must be open, even if only near the clock."), |ui| {
                 ui::switch(ui, &mut set.schedule.enabled, t.t("downloads.schedule"));
                 if set.schedule.enabled {
                     for (h, name) in [(&mut set.schedule.stop, t.tx("Até", "Until")), (&mut set.schedule.start, t.tx("Das", "From"))] {
@@ -1284,6 +1365,42 @@ impl Downloads {
         what
     }
 
+    /// A link that expired, changed for a new one of the same file.
+    fn relink(&mut self, ui: &Ui, t: &I18n, e: &Engine, items: &[Item]) {
+        let Some((id, mut url, mut bad)) = self.link.take() else { return };
+        let Some(i) = items.iter().find(|i| i.id == id && matches!(i.status, St::Paused | St::Error)) else { return };
+        let m = ui::modal(ui.ctx(), egui::Id::unique("downloads-link")).show(ui.ctx(), |ui| {
+            ui.set_width(480.0);
+            ui::section(ui, t.tx("Trocar o link", "Change the link"));
+            ui.add(egui::Label::new(RichText::new(&i.name).color(P.strong)).truncate());
+            ui.label(t.tx("Cole um link novo do mesmo arquivo. O download continua de onde parou; se o arquivo for outro, começa do zero.", "Paste a new link of the same file. The download goes on from where it stopped; if it is another file, it starts over."));
+            let r = crate::hinted(ui, TextEdit::singleline(&mut url).font(theme::mono(12.5)).desired_width(f32::INFINITY).margin(8), "https://");
+            crate::named(&r, t.tx("Link novo", "New link"));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.memory(|m| m.focused().is_none()) && !enter {
+                r.request_focus();
+            }
+            if r.changed() {
+                bad = None;
+            }
+            if let Some(m) = &bad {
+                ui.label(RichText::new(m.of(t)).color(P.bad));
+            }
+            ui.add_space(8.0);
+            let some = !url.trim().is_empty();
+            ui.horizontal(|ui| (ui::primary(ui, t.tx("Continuar", "Go on"), some).clicked() || enter && some, ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked())).inner
+        });
+        if m.inner.0 {
+            match e.relink(id, &url) {
+                Ok(()) => return,
+                Err(x) => bad = Some(x),
+            }
+        } else if m.inner.1 || m.should_close() {
+            return;
+        }
+        self.link = Some((id, url, bad));
+    }
+
     /// How far it is, or why it stopped.
     fn line(&self, t: &I18n, i: &Item, done: u64) -> String {
         let size = |b: u64| t.bytes(b as f64);
@@ -1292,6 +1409,7 @@ impl Downloads {
         let mut l = match (i.status, &i.error) {
             (St::Error, Some(e)) => vec![e.of(t).to_string()],
             (St::Downloading, Some(e)) => vec![format!("{} {}", e.of(t), t.tx("Tentando de novo...", "Trying again..."))],
+            (St::Downloading, _) if i.size > 0 && done >= i.size && !i.sha256.is_empty() => vec![t.tx("Conferindo o arquivo com o SHA-256...", "Checking the file against the SHA-256...").into()],
             (St::Downloading, _) if done == 0 => vec![t.tx("Ligando ao servidor...", "Connecting to the server...").into()],
             (St::Downloading, _) => {
                 let mut l = vec![sofar, format!("{}/s", size(i.speed as u64))];
@@ -1320,6 +1438,9 @@ impl Downloads {
         }
         if item(ui, "ExternalLink", t.tx("Abrir o link no navegador", "Open the link in the browser")) {
             sys::open_url(&i.url);
+        }
+        if matches!(i.status, St::Paused | St::Error) && item(ui, "Link", t.tx("Trocar o link e continuar", "Change the link and go on")) {
+            what = Some(Do::Link);
         }
         if matches!(i.status, St::Queued | St::Downloading | St::Paused) && item(ui, "XCircle", t.tx("Cancelar e apagar a parte baixada", "Cancel and delete what came")) {
             what = Some(Do::Cancel { forget: false });
@@ -1427,6 +1548,7 @@ impl dh_core::Page for Downloads {
         match what {
             Some((id, Do::Pause)) => e.pause(Some(id)),
             Some((id, Do::Resume)) => e.resume(Some(id)),
+            Some((id, Do::Link)) => self.link = Some((id, String::new(), None)),
             Some((id, Do::Cancel { forget })) => {
                 if items.iter().any(|i| i.id == id && i.status != St::Completed && i.done() > 0) {
                     self.ask = Some((id, forget));
@@ -1439,6 +1561,7 @@ impl dh_core::Page for Downloads {
         if items.iter().any(|i| i.status == St::Downloading) {
             ui.ctx().request_repaint_after(MOVES);
         }
+        self.relink(ui, t, &e, &items);
         if let Some((id, forget)) = self.ask {
             let Some(i) = items.iter().find(|i| i.id == id && i.status != St::Completed) else {
                 self.ask = None;
@@ -1493,6 +1616,17 @@ mod tests {
         let th = Throttle::default();
         assert_eq!(th.take(1000, 1000), Duration::ZERO);
         assert!(th.take(1000, 1000) > Duration::from_millis(900));
+        assert_eq!((th.take(1000, 0), th.take(1000, 1000)), (Duration::ZERO, Duration::ZERO), "another limit counts from now on");
+    }
+
+    #[test]
+    fn what_ended_is_told_together() {
+        let n = |s: &str, bad: bool| (s.to_string(), bad.then(|| say!("caiu", "it fell")));
+        let en = |l: &[_]| { let (a, b) = told(l); (a.en, b.en) };
+        assert_eq!(en(&[n("a.zip", false)]), ("Download finished".into(), "a.zip".into()));
+        assert_eq!(en(&[n("a.zip", true)]), ("The download stopped".into(), "a.zip: it fell".into()));
+        assert_eq!(en(&[n("a", false), n("b", false)]), ("2 downloads finished".into(), "a, b".into()));
+        assert_eq!(told(&[n("a", false), n("b", true), n("c", true)]).0.pt, "1 download pronto, 2 com erro");
     }
 
     #[test]
@@ -1518,22 +1652,30 @@ mod tests {
         port: u16,
         asked: Arc<Mutex<Vec<String>>>,
         drops: Arc<AtomicU64>,
+        /// The one that is cut stays open, and nothing more comes.
+        hold: Arc<AtomicBool>,
+        /// Where a range begins, and how many times it is refused with a 503.
+        full: Arc<Mutex<Vec<(usize, u32)>>>,
     }
     fn web(data: Vec<u8>, ranges: bool) -> Web {
         serve(TcpListener::bind("127.0.0.1:0").unwrap(), data, ranges, "application/octet-stream")
     }
     fn serve(l: TcpListener, data: Vec<u8>, ranges: bool, kind: &'static str) -> Web {
-        let w = Web { port: l.local_addr().unwrap().port(), asked: Default::default(), drops: Default::default() };
-        let (asked, drops, data) = (w.asked.clone(), w.drops.clone(), Arc::new(data));
+        let w = Web { port: l.local_addr().unwrap().port(), asked: Default::default(), drops: Default::default(), hold: Default::default(), full: Default::default() };
+        let (asked, drops, hold, full, data) = (w.asked.clone(), w.drops.clone(), w.hold.clone(), w.full.clone(), Arc::new(data));
         std::thread::spawn(move || {
             for mut c in l.incoming().flatten() {
-                let (asked, drops, data) = (asked.clone(), drops.clone(), data.clone());
+                let (asked, drops, hold, full, data) = (asked.clone(), drops.clone(), hold.clone(), full.clone(), data.clone());
                 std::thread::spawn(move || {
                     let mut b = vec![0; 8192];
                     let n = c.read(&mut b).unwrap_or(0);
                     let req = String::from_utf8_lossy(&b[..n]).to_lowercase();
                     lock(&asked).push(req.clone());
                     let range = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).filter(|_| ranges).and_then(|r| r.trim().split_once('-')).map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+                    if range.is_some_and(|r| lock(&full).iter_mut().find(|f| f.0 == r.0 && f.1 > 0).map(|f| f.1 -= 1).is_some()) {
+                        let _ = write!(c, "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
                     let (head, body) = match range {
                         Some((a, b)) => (format!("206 Partial Content\r\nContent-Range: bytes {a}-{b}/{}\r\nETag: \"v1\"", data.len()), &data[a..=b]),
                         None => ("200 OK".into(), &data[..]),
@@ -1541,6 +1683,9 @@ mod tests {
                     let _ = write!(c, "HTTP/1.1 {head}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"..\\dado.bin\"\r\nConnection: close\r\n\r\n", body.len());
                     let cut = body.len() > 1 && drops.try_update(Relaxed, Relaxed, |d| d.checked_sub(1)).is_ok();
                     let _ = c.write_all(&body[..if cut { body.len() / 2 } else { body.len() }]);
+                    if cut && hold.load(Relaxed) {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
                 });
             }
         });
@@ -1575,6 +1720,65 @@ mod tests {
     }
     fn item(w: &Web) -> Item {
         Item { url: format!("http://127.0.0.1:{}/x", w.port), ..Default::default() }
+    }
+
+    /// A server that is busy for a moment, and that takes fewer connections than were opened: with a single try after the first,
+    /// what comes on the other one keeps the refused one waiting instead of ending everything.
+    #[test]
+    fn a_refused_connection_does_not_stop_the_others() {
+        let data = bytes(4 << 20);
+        let (w, l) = (web(data.clone(), true), lab("busy"));
+        *lock(&w.full) = vec![(0, 1), (plan(data.len() as u64, 2)[1].start as usize, 3)];
+        l.1.edit(|s| s.d.settings.retries = 1);
+        l.1.add(Item { connections: 2, limit_kb: 700, ..item(&w) }).unwrap();
+        let i = until(&l.1, St::Completed);
+        assert!(lock(&w.full).iter().all(|f| f.1 == 0), "it was refused as many times as planned");
+        assert!(std::fs::read(i.file.unwrap()).unwrap() == data);
+    }
+
+    /// The link expired in the middle: with a new one only what is missing is asked, and another file starts over.
+    #[test]
+    fn a_new_link_goes_on_from_where_it_stopped() {
+        let data = bytes(6 << 20);
+        let (w, l) = (web(data.clone(), true), lab("relink"));
+        let half = |n: usize| {
+            l.1.add(Item { limit_kb: 1500, ..item(&w) }).unwrap();
+            while lock(&l.1.s).d.items[n].done() < MB {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            l.1.pause(None);
+            until(&l.1, St::Paused)
+        };
+        let i = half(0);
+        let new = web(data.clone(), true);
+        assert!(l.1.relink(i.id, "file:///c:/x").is_err());
+        l.1.edit(|s| s.d.items[0].limit_kb = 0);
+        l.1.relink(i.id, &format!(" http://127.0.0.1:{}/novo.bin ", new.port)).unwrap();
+        let i2 = until(&l.1, St::Completed);
+        assert_eq!((i2.name, i2.file.clone()), (i.name, i.file));
+        assert!(std::fs::read(i2.file.unwrap()).unwrap() == data);
+        let asked: u64 = lock(&new.asked).iter().filter_map(|r| r.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| r.trim().split_once('-').map(|(a, b)| b.parse::<u64>().unwrap() - a.parse::<u64>().unwrap() + 1))).sum();
+        assert!(asked < data.len() as u64 - MB / 2, "{asked}");
+
+        let i = half(1);
+        let other = bytes(5 << 20);
+        let new = web(other.clone(), true);
+        l.1.edit(|s| s.d.items[1].limit_kb = 0);
+        l.1.relink(i.id, &format!("http://127.0.0.1:{}/x", new.port)).unwrap();
+        assert!(std::fs::read(until(&l.1, St::Completed).file.unwrap()).unwrap() == other);
+    }
+
+    #[test]
+    fn a_silent_connection_is_left_and_asked_again() {
+        let data = bytes(300_000);
+        let (w, l) = (web(data.clone(), false), lab("silent"));
+        w.hold.store(true, Relaxed);
+        w.drops.store(2, Relaxed); // the question about the file and the first try
+        l.1.edit(|s| s.d.items.push(item(&w)));
+        let t = Instant::now();
+        let i = until(&l.1, St::Completed);
+        assert!(t.elapsed() < Duration::from_secs(14), "it waited for the server");
+        assert_eq!(std::fs::read(i.file.unwrap()).unwrap(), data);
     }
 
     #[test]

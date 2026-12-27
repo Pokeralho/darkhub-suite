@@ -53,8 +53,16 @@ type Work = (u64, &'static str, &'static str);
 static BUSY: std::sync::Mutex<(Vec<Work>, isize)> = std::sync::Mutex::new((vec![], 0));
 
 /// Work that closing DarkHub would cut: while this value lives, closing asks first. Works with any page on screen.
-pub struct Busy(u64);
+pub struct Busy(u64, #[allow(dead_code, reason = "it works by being there")] Option<Awake>);
 impl Busy {
+    /// The same for what may take long with nobody at the PC: it does not go to sleep in the middle.
+    pub fn long(pt: &'static str, en: &'static str) -> Self {
+        Self(Self::new(pt, en).keep(), Awake::new())
+    }
+    /// Its number, without ending it.
+    fn keep(self) -> u64 {
+        std::mem::ManuallyDrop::new(self).0
+    }
     /// What would be lost, as the end of "closing now": "a instalação de um driver".
     pub fn new(pt: &'static str, en: &'static str) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -64,7 +72,29 @@ impl Busy {
         if b.1 == 0 {
             b.1 = unsafe { CreateMutexW(None, false, windows::core::w!("Global\\DarkHubNative.Busy")) }.map_or(0, |h| h.0 as isize);
         }
-        Self(n)
+        Self(n, None)
+    }
+}
+/// The PC does not go to sleep by itself while this lives; the screen still goes off. `powercfg /requests` shows it.
+struct Awake(isize);
+impl Awake {
+    fn new() -> Option<Self> {
+        use windows::Win32::System::Power::{PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest};
+        use windows::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
+        let mut why: Vec<u16> = "DarkHub\0".encode_utf16().collect();
+        let c = REASON_CONTEXT { Version: 0, Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING, Reason: REASON_CONTEXT_0 { SimpleReasonString: windows::core::PWSTR(why.as_mut_ptr()) } };
+        unsafe {
+            let h = Self(PowerCreateRequest(&c).ok()?.0 as isize);
+            PowerSetRequest(HANDLE(h.0 as *mut _), PowerRequestSystemRequired).ok()?;
+            Some(h)
+        }
+    }
+}
+impl Drop for Awake {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(HANDLE(self.0 as *mut _));
+        }
     }
 }
 impl Drop for Busy {
@@ -276,6 +306,7 @@ mod tests {
     const T: Duration = Duration::from_secs(20);
     #[test]
     fn busy_lives_as_long_as_the_work() {
+        assert!(super::Awake::new().is_some(), "long work keeps the PC awake");
         let a = Busy::new("teste a", "test a");
         let b = Busy::new("teste a", "test a");
         let n = || busy().iter().filter(|b| b.1 == "test a").count();

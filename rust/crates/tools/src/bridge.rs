@@ -70,7 +70,7 @@ pub struct Site {
     /// None: the entry was saved without `https://`.
     https: Option<bool>,
     pub host: String,
-    port: Option<u16>,
+    pub port: Option<u16>,
 }
 
 fn page(raw: &str) -> Option<Site> {

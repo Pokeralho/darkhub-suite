@@ -3,7 +3,7 @@ use crate::motion;
 use crate::theme::{self, P};
 use crate::ui::{act, chevron, icon_at, icon_lit, notice, tabs_with};
 use crate::{i18n::I18n, nav};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Layout, Margin, Mesh, Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, layers::ShapeIdx, Align, Align2, Color32, FontId, Id, Layout, Margin, Mesh, Pos2, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 
 /// The tool on screen: headers take their icon and hue from it.
 #[derive(Clone, Copy)]
@@ -227,13 +227,28 @@ pub fn page(ui: &mut Ui, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) 
     ui.add_space(10.0);
 }
 
+/// Header of a view inside a page: `page` with the way back before it. True: back.
+pub fn inner(ui: &mut Ui, back: &str, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) -> bool {
+    ui.horizontal_top(|ui| {
+        let r = ui.allocate_ui_with_layout(vec2(30.0, 52.0), Layout::left_to_right(Align::Center), |ui| crate::ui::icon_button(ui, "ArrowLeft", back).clicked()).inner;
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            page(ui, title, sub, actions);
+        });
+        r
+    }).inner
+}
+
 /// Reads the page again: the same button in the same place on every page, and F5. While it reads, the spinner is there.
 pub fn again(ui: &mut Ui, t: &I18n, busy: bool) -> bool {
     if busy {
         ui.allocate_ui_with_layout(vec2(30.0, 28.0), Layout::centered_and_justified(egui::Direction::LeftToRight), crate::ui::spinner);
         return false;
     }
-    crate::ui::icon_button(ui, "RefreshCw", t.tx("Atualizar", "Refresh")).on_hover_text("F5").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+    let clicked = crate::ui::icon_button(ui, "RefreshCw", t.tx("Atualizar", "Refresh")).on_hover_text("F5").clicked();
+    // behind a question, or turned off, the key does nothing either
+    let free = ui.is_enabled() && ui.ctx().memory(|m| m.top_modal_layer().is_none_or(|l| l == ui.layer_id()));
+    clicked || free && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
 }
 
 /// Something to open or to choose: the whole card is the button, and it lights up under the mouse.
@@ -328,9 +343,11 @@ pub fn metric(ui: &mut Ui, m: Metric) -> Response {
         let (x, w) = (r.left() + 14.0, r.width() - 28.0);
         icon_at(ui, m.icon, pos2(x + 7.0, r.top() + 20.0), 14.0, m.tint);
         let color = level_tint(m.level, m.alarm, m.tint);
+        // the letters of numbers are for numbers: a word ("Desligado", "GTX 1660", "2 h 5 min") goes in the ones of the titles
+        let word = m.value.matches(' ').count() > 1 || m.value.chars().take_while(|c| c.is_alphabetic()).count() > 2 || !m.value.contains(|c: char| c.is_ascii_digit()) && m.value.contains(char::is_alphabetic);
         let texts = [
             (text_in(ui, m.label, FontId::proportional(12.0), quiet, w - 22.0, 1), pos2(x + 22.0, r.top() + 12.0)),
-            (text_in(ui, m.value, theme::mono(19.0), P.strong, w, 1), pos2(x, r.top() + 32.0)),
+            (text_in(ui, m.value, if word { theme::display(18.0) } else { theme::mono(19.0) }, P.strong, w, 1), pos2(x, r.top() + 32.0)),
             (text_in(ui, m.detail, FontId::proportional(11.5), quiet, w, 1), pos2(x, r.top() + 60.0)),
         ];
         for (g, at) in texts {
@@ -458,7 +475,7 @@ pub fn empty(ui: &mut Ui, icon: &'static str, title: &str, text: &str, actions: 
         ui.label(RichText::new(title).font(theme::display(16.5)).color(P.strong));
         if !text.is_empty() {
             ui.scope(|ui| {
-                ui.set_max_width(ui.available_width().min(460.0));
+                ui.set_max_width(ui.available_width().min(520.0));
                 ui.add(egui::Label::new(RichText::new(text).color(P.muted)).wrap());
             });
         }
@@ -495,7 +512,8 @@ pub fn skeleton(ui: &mut Ui, size: Vec2) -> Response {
     resp
 }
 
-/// Equal cells, as many per line as fit in `min` points each. They should have a fixed height, like `tile` and `metric`.
+/// Equal cells, as many per line as fit in `min` points each. A `card` that ends its cell goes down as far as the tallest one of
+/// its line: only what is painted grows, so nothing is measured twice and nothing jumps when the content shrinks.
 pub fn grid(ui: &mut Ui, min: f32, count: usize, mut cell: impl FnMut(&mut Ui, usize)) {
     const GAP: f32 = 10.0;
     let all = ui.available_width();
@@ -504,11 +522,24 @@ pub fn grid(ui: &mut Ui, min: f32, count: usize, mut cell: impl FnMut(&mut Ui, u
     for first in (0..count).step_by(cols) {
         let at = ui.cursor().min;
         let mut tall = 0.0f32;
+        let mut feet = vec![];
+        let last = Id::unique("dh-last-card");
         for n in first..(first + cols).min(count) {
             let r = Rect::from_min_size(at + vec2((wide + GAP) * (n - first) as f32, 0.0), vec2(wide, f32::INFINITY));
             let mut c = ui.new_child(UiBuilder::new().id_salt(n).max_rect(r).layout(Layout::top_down(Align::Min)));
             cell(&mut c, n);
             tall = tall.max(c.min_rect().height());
+            feet.extend(ui.data_mut(|d| d.remove_temp::<Option<(ShapeIdx, Rect)>>(last)).flatten().filter(|f| (f.1.bottom() - c.min_rect().bottom()).abs() < 1.0));
+        }
+        for (shape, r) in feet {
+            let more = at.y + tall - r.bottom();
+            if more > 0.5 {
+                // it may be on its way in: its own points move, wherever they are now
+                ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).mutate_shape(shape, |s| if let Shape::Path(p) = &mut s.shape {
+                    let mid = p.visual_bounding_rect().center().y;
+                    p.points.iter_mut().filter(|q| q.y > mid).for_each(|q| q.y += more);
+                }));
+            }
         }
         ui.allocate_rect(Rect::from_min_size(at, vec2(all, tall)), Sense::hover());
         ui.add_space(GAP - ui.spacing().item_spacing.y);
@@ -976,6 +1007,30 @@ mod tests {
         h.get_by_label("help").click();
         h.run_steps(3);
         assert!(!h.state().on, "the words move the switch too");
+    }
+    #[test]
+    fn cards_side_by_side_end_together_and_shrink_again() {
+        let mut h = Harness::builder().with_size(vec2(700.0, 600.0)).build_ui_state(
+            |ui, lines: &mut usize| {
+                grid(ui, 300.0, 2, |ui, n| crate::ui::card(ui, |ui| for _ in 0..if n == 0 { 1 } else { *lines } {
+                    ui.label("line");
+                }));
+                ui.label("after");
+            },
+            6,
+        );
+        theme::install(&h.ctx);
+        let mut ends = vec![];
+        for lines in [6, 2, 6] {
+            *h.state_mut() = lines;
+            h.run_steps(60);
+            let cards: Vec<f32> = h.output().shapes.iter().filter_map(|s| if let Shape::Path(p) = &s.shape { Some(p.visual_bounding_rect().bottom()) } else { None }).collect();
+            assert!(cards.len() == 2 && (cards[0] - cards[1]).abs() < 1.0, "{cards:?}");
+            let after = h.get_by_label("after").rect().top();
+            assert!(after > cards[0] && after < cards[0] + 20.0, "{after} {cards:?}");
+            ends.push(after);
+        }
+        assert!(ends[1] < ends[0] - 40.0 && ends[2] == ends[0], "{ends:?}");
     }
 
     /// More parts than tabs have room for: one line in the narrowest window, nothing cut, and a line between the groups.

@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 eframe.workspace = true
-egui_extras.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,4 +19,5 @@ rfd.workspace = true
 raw-window-handle = "0.6"
 
 [dev-dependencies]
+egui_extras.workspace = true
 egui_kittest.workspace = true

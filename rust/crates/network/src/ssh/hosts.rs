@@ -142,7 +142,7 @@ impl Ssh {
     }
 
     pub(super) fn new_host(&self, v: &Vault) -> Host {
-        Host { theme_id: v.settings.terminal.default_theme_id.clone(), log_session: v.settings.terminal.log_by_default, ..Default::default() }
+        Host { log_session: v.settings.terminal.log_by_default, ..Default::default() }
     }
     /// What another program saved, shown before anything is added.
     pub(super) fn import(&mut self, ctx: &egui::Context, from: &'static str) {

@@ -1,6 +1,6 @@
 ; Installer of the Rust edition. Made by package.ps1: makensis /DVERSION=x.y.z /DSTAGE=folder /DOUT=file installer.nsi
-; What the person sees is setup\ (Rust), which carries this one at its end and runs it with /S; the pages here only show where no
-; other window can be drawn.
+; What the person sees is setup\ (Rust), which carries this one at its end and runs it with /S, also to uninstall (Remove.exe); the
+; pages here only show where no other window can be drawn.
 ; It is also the update of the Electron edition, whose updater runs it with "--updated --force-run": only the progress shows.
 Unicode true
 !include MUI2.nsh
@@ -37,13 +37,13 @@ InstallDir "$PROGRAMFILES64\DarkHub"
 !insertmacro MUI_LANGUAGE "English"
 LangString SWAP ${LANG_PORTUGUESEBR} "Trocando a versão anterior. Suas configurações e senhas ficam."
 LangString SWAP ${LANG_ENGLISH} "Replacing the previous version. Your settings and passwords stay."
-LangString BUSY ${LANG_PORTUGUESEBR} "Não foi possível trocar os arquivos do DarkHub. Feche o DarkHub e os navegadores e tente de novo."
-LangString BUSY ${LANG_ENGLISH} "The files of DarkHub could not be replaced. Close DarkHub and the browsers and try again."
+LangString BUSY ${LANG_PORTUGUESEBR} "Os arquivos do DarkHub estão em uso. Feche o DarkHub, os navegadores e os jogos e tente de novo."
+LangString BUSY ${LANG_ENGLISH} "The files of DarkHub are in use. Close DarkHub, the browsers and the games and try again."
 
 LangString WORKING ${LANG_PORTUGUESEBR} "O DarkHub está no meio de um trabalho, como uma cópia, um download ou uma instalação. Espere terminar e clique em Repetir. Nada foi alterado."
 LangString WORKING ${LANG_ENGLISH} "DarkHub is in the middle of some work, such as a copy, a download or an installation. Wait for it to end and click Retry. Nothing was changed."
-LangString KEEPS ${LANG_PORTUGUESEBR} "O DarkHub sai deste PC. Suas senhas, configurações e registros para desfazer ficam em %APPDATA%\DarkHub Native: apague essa pasta depois, se não quiser mais nada."
-LangString KEEPS ${LANG_ENGLISH} "DarkHub leaves this PC. Your passwords, settings and undo records stay in %APPDATA%\DarkHub Native: delete that folder afterwards if you want nothing kept."
+LangString KEEPS ${LANG_PORTUGUESEBR} "O DarkHub sai deste PC. Senhas, configurações e registros para desfazer ficam em %APPDATA%\DarkHub Native; quarentena e cópias da limpeza, em %ProgramData%, nas pastas DarkHub-. Recupere antes o que quiser e apague-as depois, se não quiser mais nada."
+LangString KEEPS ${LANG_ENGLISH} "DarkHub leaves this PC. Passwords, settings and undo records stay in %APPDATA%\DarkHub Native; quarantine and cleaning copies, in %ProgramData%, in the DarkHub- folders. Restore what you want first, and delete them afterwards if you want nothing kept."
 
 Var OldDir
 Var OldExe
@@ -223,7 +223,7 @@ Section
   WriteRegStr HKLM "${KEY}" "Publisher" "Pokeralho"
   WriteRegStr HKLM "${KEY}" "DisplayIcon" "$INSTDIR\DarkHub.exe"
   WriteRegStr HKLM "${KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKLM "${KEY}" "UninstallString" '"$INSTDIR\Remove.exe" --uninstall'
   WriteRegStr HKLM "${KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   ; darkhub:// links, where only administrators write: the program runs as one. The Electron edition registered it per
   ; user, and that place would win
@@ -261,8 +261,30 @@ Section Uninstall
   SetShellVarContext all
   !insertmacro WaitWork
   !insertmacro Close "$INSTDIR" 10
-  ; low latency may have been on: its temporary settings go back first. The browsers also stop calling the vault
-  nsExec::Exec /TIMEOUT=150000 '"$INSTDIR\DarkHub.exe" --give-back'
+  ; the files step aside whole before anything leaves Windows: with one in use DarkHub stays as it was, entry included
+  SetOutPath "$TEMP"
+  StrCpy $2 0
+  ${DoWhile} ${FileExists} "$INSTDIR\*.*"
+    RMDir /r "$INSTDIR.old"
+    ClearErrors
+    Rename "$INSTDIR" "$INSTDIR.old"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $2 $2 + 1
+    ${If} $2 >= 5
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDRETRY +3
+      SetErrorLevel 2
+      Abort
+      StrCpy $2 0
+    ${EndIf}
+    !insertmacro Close "$INSTDIR.old" 0
+    !insertmacro Close "$INSTDIR" 0
+    Sleep 1000
+  ${Loop}
+  ; low latency may have been on: its temporary settings go back. The browsers also stop calling the vault, which would
+  ; not come back by itself: only now, when nothing stops the removal any more
+  nsExec::Exec /TIMEOUT=150000 '"$INSTDIR.old\DarkHub.exe" --give-back'
   Pop $0
   Delete "$SMPROGRAMS\DarkHub.lnk"
   Delete "$DESKTOP\DarkHub.lnk"
@@ -275,6 +297,15 @@ Section Uninstall
   DeleteRegValue HKLM "SOFTWARE\Khronos\Vulkan\ImplicitLayers" "$PROGRAMFILES64\DarkHubVkLayer\VkLayer_KORTHOS_LowLatency.json"
   RMDir /r "$PROGRAMFILES64\DarkHubVkLayer"
   ; settings, vault and undo records in %APPDATA% stay
-  RMDir /r "$INSTDIR"
-  RMDir /r "$INSTDIR.old"
+  ${For} $2 1 20
+    RMDir /r "$INSTDIR.old"
+    ${IfNot} ${FileExists} "$INSTDIR.old\*.*"
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+  ${Next}
+  ; what Windows still holds goes when it restarts
+  ${If} ${FileExists} "$INSTDIR.old\*.*"
+    RMDir /r /REBOOTOK "$INSTDIR.old"
+  ${EndIf}
 SectionEnd

@@ -221,6 +221,8 @@ fn budget(v: &Video, seconds: f64, sound: bool, bytes: f64) -> Option<(f64, f64,
     let side = (eye * 1000.0 / fps / 0.04 / (f64::from(v.width) * f64::from(v.height)).max(1.0)).sqrt();
     Some((eye, ear, side.min(1.0), fps))
 }
+/// From HDR to the colours of a common screen. Some recorders only write the curve, and without the rest zscale refuses the video.
+const TONE: &str = "setparams=color_primaries=bt2020:colorspace=bt2020nc,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv";
 /// H.264 and AAC, which every chat plays by itself, of at most `o.limit`. Without the place and the names a phone writes in its videos.
 fn small(file: &Path, p: &Probe, o: &Options, threads: usize) -> R<Plan> {
     let (v, sound) = (p.video().ok_or("no-video")?, p.audio.first());
@@ -239,7 +241,7 @@ fn small(file: &Path, p: &Probe, o: &Options, threads: usize) -> R<Plan> {
         // of the frame as it comes, already turned: a phone video lies on its side in the file
         f.push(format!("scale=trunc(iw*{side:.4}/2)*2:trunc(ih*{side:.4}/2)*2:flags=lanczos"));
         if v.hdr {
-            f.push("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv".into());
+            f.push(TONE.into());
         }
         let speed = match o.preset.as_str() { "fast" => "veryfast", "high" => "slow", _ => "medium" };
         a.extend(["-vf", &f.join(","), "-c:v", "libx264", "-preset", speed, "-b:v", &format!("{eye:.0}k"), "-maxrate", &format!("{:.0}k", eye * 1.5), "-bufsize", &format!("{:.0}k", eye * 2.0), "-pix_fmt", "yuv420p"].map(String::from));
@@ -314,7 +316,8 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
     if to == "gif" {
         // never wider than the video, nor with more frames than it has
         let fps = if v.fps > 0.0 { v.fps.min(f64::from(o.gif_fps.max(1))) } else { f64::from(o.gif_fps.max(1)) };
-        let f = format!("fps={fps},scale='min({},iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", o.gif_width.max(16));
+        let tone = if v.hdr { format!("{TONE},format=yuv444p,") } else { String::new() };
+        let f = format!("fps={fps},scale='min({},iw)':-2:flags=lanczos,{tone}split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", o.gif_width.max(16));
         let mut a = [input, map(v.index).to_vec(), strings(["-an", "-sn", "-dn", "-vf", &f])].concat();
         if threads > 0 {
             a.extend(["-threads".into(), threads.to_string()]);
@@ -372,6 +375,7 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
     };
     let ten = v.pix.starts_with("yuv420p10") || v.pix == "p010le";
     let keep_ten = ten && ["hevc", "av1"].contains(&codec);
+    let tone = v.hdr && !keep_ten;
     // the card gives an odd side back rounded up, with a line that is not of the picture
     let decodes = !v.odd && ["h264", "hevc", "vp8", "vp9", "av1", "mpeg1video", "mpeg2video", "mpeg4", "vc1", "mjpeg"].contains(&v.codec.as_str());
     let mut add = |enc: &str, gpu: bool, accel: Option<&str>, stays: bool| {
@@ -393,6 +397,9 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
         if v.odd && scale == 0 {
             f.push("crop=trunc(iw/2)*2:trunc(ih/2)*2".into());
         }
+        if tone {
+            f.push(TONE.into());
+        }
         if !f.is_empty() {
             a.extend(["-vf".into(), f.join(",")]);
         }
@@ -408,7 +415,7 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
     if let Some(e) = card {
         if e.ends_with("_nvenc") {
             // decoded, scaled and encoded without leaving the card
-            if decodes && (["yuv420p", "yuvj420p", "nv12"].contains(&v.pix.as_str()) || keep_ten) {
+            if decodes && !tone && (["yuv420p", "yuvj420p", "nv12"].contains(&v.pix.as_str()) || keep_ten) {
                 add(e, true, Some("cuda"), true);
             }
             add(e, true, decodes.then_some("cuda"), false);
@@ -543,6 +550,11 @@ mod tests {
         assert!(say(&plan(f, &p, "alac", &o, &[]).unwrap())[0].contains("0:5 -c:v copy -disposition:v:0 attached_pic"));
         assert!(plan(f, &p, "avi", &o, &[]).unwrap().lost, "the screen says that the subtitles stayed out");
         assert_eq!(plan(f, &Probe::default(), "mp4", &o, &[]).unwrap_err(), "no-video");
+        // the colours of HDR are only left as they are where there is place for them
+        for (to, codec, tones) in [("mp4", "", false), ("mp4", "h264", true), ("avi", "", true), ("gif", "", true), ("webm", "vp9", true)] {
+            let l = say(&plan(f, &p, to, &Options { copy: false, codec: codec.into(), ..o.clone() }, &nv).unwrap());
+            assert!(l.iter().all(|a| a.contains("tonemap=hable") == tones), "{to} {codec}: {l:?}");
+        }
         // 10 MB for a minute and a half: thirty frames of a smaller picture, with the colours of a common screen
         let s = say(&plan(f, &p, "discord", &o, &nv).unwrap());
         assert!(s.len() == 1 && s[0].contains("fps=30,scale=trunc(iw*0.26") && s[0].contains("tonemap=hable") && s[0].contains("-b:v 721k") && s[0].contains("-b:a 128k -movflags +faststart -map_metadata -1"), "{s:?}");
@@ -553,6 +565,30 @@ mod tests {
         assert!(budget(&game, 0.0, true, 1e7).is_none());
         assert_eq!(progress("out_time_us=1\nspeed=1x\nprogress=continue\nout_time_us=2500000\nspeed=3.5x\nprogress=end\n"), Some((2.5, 3.5)));
         assert_eq!(progress("out_time_us=N/A\n"), None);
+    }
+    /// White paper in HDR is about 200 nits, half of the way in the file: left as it is, it would come out grey.
+    #[test]
+    fn hdr_becomes_the_colours_of_a_common_screen() {
+        let t = tool::Temp::new().unwrap();
+        let no = AtomicBool::new(false);
+        // the second one only says its curve
+        for (name, all) in [("a.mkv", true), ("b.mkv", false)] {
+            let mut a = vec!["-f", "lavfi", "-i", "color=c=0x949494:d=0.5:s=320x180:r=10", "-pix_fmt", "yuv420p10le", "-c:v", "ffv1", "-color_trc", "smpte2084"];
+            if all {
+                a.extend(["-color_primaries", "bt2020", "-colorspace", "bt2020nc"]);
+            }
+            make(&t.0, &[&a[..], &[name]].concat());
+            let f = t.0.join(name);
+            let p = probe(&f, &no).unwrap();
+            assert!(p.video().unwrap().hdr);
+            for to in ["gif", "avi", "mp4"] {
+                let o = Options { copy: false, codec: "h264".into(), encoder: "cpu".into(), ..Default::default() };
+                let out = t.0.join(format!("{name}.{to}"));
+                run(&plan(&f, &p, to, &o, &[]).unwrap(), 0.5, &out, false, &no, |_, _, _| {}).unwrap_or_else(|e| panic!("{name} {to}: {e}"));
+                let grey = look(&out, 64, &no).unwrap().1.unwrap().to_rgb8().get_pixel(20, 20).0;
+                assert!(grey.iter().all(|c| *c > 165), "{name} {to}: {grey:?}");
+            }
+        }
     }
     fn make(dir: &Path, a: &[&str]) {
         let mut c = tool::gentle(&tool::ffmpeg().unwrap());

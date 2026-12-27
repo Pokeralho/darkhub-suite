@@ -325,7 +325,7 @@ impl Engine {
         let clock = Clock::start();
         let pieces = Pieces::new(&self.temp)?;
         let (tx, rx) = channel();
-        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], room: u64::MAX, disk: 0.0, moved: 0.0, tick: 0.0 };
+        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, tick: 0.0 };
         let r = w.run();
         w.leave();
         r
@@ -377,18 +377,38 @@ impl Engine {
         Ok(to)
     }
 
+    /// The recording gets its name also when its ffmpeg failed: it is written in fragments, and what is there plays.
+    fn whole(&self, id: u64, end: R<()>, part: &Path, to: &Path, lines: Option<u32>) -> R<PathBuf> {
+        let i = ff::look(part, 0.0, 64);
+        // it may have failed before the first picture, with only the beginning of the file written
+        if !matches!(i, Ok((_, Some(_)))) {
+            end.clone()?;
+        }
+        let to = self.publish(id, part, to, &Info { seconds: 1.0, ..i?.0 }, lines)?;
+        end.map(|()| to.clone()).map_err(|Say(pt, en)| {
+            let name = name_of(&to);
+            Say(format!("A gravação parou antes da hora. {pt} O que já estava gravado ficou salvo: {name}"), format!("The recording stopped early. {en} What was recorded is saved: {name}"))
+        })
+    }
+
     /// Cuts or shrinks a clip into a new one.
     pub fn make(self: &Arc<Self>, clip: &Path, i: &Info, what: Do) {
         let (me, clip, i) = (self.clone(), clip.to_path_buf(), i.clone());
         std::thread::spawn(move || {
             let (name, dir) = (name_of(&clip), clip.parent().unwrap_or(&clip).to_path_buf());
-            let to = files::vacant(&dir, &format!("{name} {}", if matches!(what, Do::Fit { .. }) { "10 MB" } else if me.pt { "corte" } else { "cut" }));
+            let name = format!("{name} {}", if matches!(what, Do::Fit { .. }) { "10 MB" } else if me.pt { "corte" } else { "cut" });
+            let (to, half) = match files::claim(&dir, &name) {
+                Ok(l) => l,
+                Err(e) => return me.tell(Err(e.into())),
+            };
             let r = me.work(name_of(&to), true, |id, cancel| {
-                let half = files::half_of(&to);
                 trim::make(&clip, &half, &i, &what, cancel, |d| me.done(id, d))?;
                 std::fs::rename(&half, &to)?;
                 R::Ok(())
             });
+            if r.is_err() {
+                let _ = std::fs::remove_file(&half); // the name is free again
+            }
             me.look();
             match r {
                 Err(e) if e == ff::cancelled() => {}
@@ -509,7 +529,8 @@ struct Session<'a> {
     ring: Ring,
     rec: Option<Tape>,
     ears: [Option<Ear>; 2],
-    room: u64,
+    /// Bits per second at most, of the screen as it is recorded now.
+    rate: u64,
     disk: f64,
     moved: f64,
     tick: f64,
@@ -558,7 +579,7 @@ impl Session<'_> {
             }
             self.tape()?;
             let keep = if replay { f64::from(c.seconds) + 2.0 } else { 0.0 };
-            for f in self.ring.prune(keep, self.room) {
+            for f in self.ring.prune(keep, ring::room(self.rate, c.seconds)) {
                 let _ = std::fs::remove_file(f); // one still being read is erased with the folder
             }
             self.save(&c);
@@ -569,7 +590,12 @@ impl Session<'_> {
                 }
                 for d in [&*self.dir, &*c.folder] {
                     if files::free(d).is_some_and(|f| f < files::ROOM) {
-                        return Err(say!("Menos de 2 GB livres em {}: a gravação parou, e o que já estava gravado ficou salvo.", "Less than 2 GB free on {}: the recording stopped, and what was recorded is saved.", d.ancestors().last().unwrap_or(d).display()));
+                        let d = d.ancestors().last().unwrap_or(d).display();
+                        return Err(if self.rec.is_some() {
+                            say!("Menos de 2 GB livres em {}: a gravação parou, e o que já estava gravado ficou salvo.", "Less than 2 GB free on {}: the recording stopped, and what was recorded is saved.", d)
+                        } else {
+                            say!("Menos de 2 GB livres em {}: os últimos segundos foram desligados e não ficou nada guardado. Libere espaço e ligue de novo.", "Less than 2 GB free on {}: the last seconds were turned off and nothing was kept. Free some space and turn them on again.", d)
+                        });
                     }
                 }
             }
@@ -648,7 +674,7 @@ impl Session<'_> {
             lock(&self.me.s).how = Some(How { label: p.way.label(), on_card: p.way.on_card(), light: p.way.light(), gdi: self.gdi, hdr: t.hdr, size: p.out() });
             p
         };
-        self.room = plan.rate() / 8 * (u64::from(c.seconds) + 4) * 3 / 2;
+        self.rate = plan.rate();
         if let Some(t) = &mut self.rec {
             // the card grabs the whole picture without any cost; it is made smaller at the end
             t.lines = capture::height(plan.w, plan.h, c.lines).filter(|_| plan.lines.is_none());
@@ -733,9 +759,11 @@ impl Session<'_> {
             o.joiner.feed(f, self.sound(&t.tracks, o.heard, to));
             (o.heard, t.end) = (to, p.end);
             if o.joiner.dead() {
-                let r = t.out.take().expect("just used").joiner.finish(Duration::from_secs(5));
-                self.rec = Some(t);
-                return r.and(Err(say!("A gravação parou de repente.", "The recording stopped suddenly.")));
+                // `finish` names what there is and says why it ended; the last seconds go on
+                self.finish(&mut t);
+                let mut s = lock(&self.me.s);
+                (s.want, s.rec) = (None, None);
+                return Ok(());
             }
         }
         // up to the piece in which stopping was asked
@@ -764,9 +792,8 @@ impl Session<'_> {
         std::thread::spawn(move || {
             let r = me.work(name_of(&to), false, |id, _| {
                 drop(gone);
-                o.joiner.finish(Duration::from_secs(if me.closing.load(Relaxed) { 5 } else { 120 }))?;
-                let i = Info { seconds: 0.0, ..ff::look(&o.part, 0.0, 64)?.0 };
-                me.publish(id, &o.part, &to, &Info { seconds: i.seconds.max(1.0), ..i }, lines)
+                let end = o.joiner.finish(Duration::from_secs(if me.closing.load(Relaxed) { 5 } else { 120 }));
+                me.whole(id, end, &o.part, &to, lines)
             });
             me.saved(r);
         });
@@ -937,7 +964,10 @@ mod tests {
     fn wait(what: &str, e: &Engine, seconds: u64, mut f: impl FnMut(&State) -> bool) {
         let t = Instant::now();
         while !f(&lock(&e.s)) {
-            assert!(t.elapsed() < Duration::from_secs(seconds), "{what}: {:?} {:?}", lock(&e.s).phase, lock(&e.s).msg);
+            if t.elapsed() > Duration::from_secs(seconds) {
+                let why = { let s = lock(&e.s); format!("{what}: {:?} {:?} {:?}", s.phase, s.msg, s.how) };
+                panic!("{why}"); // the lock is free by now: closing needs it
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1086,6 +1116,19 @@ mod tests {
         let part = std::fs::read_dir(&v).unwrap().flatten().map(|f| f.path()).find(|p| p.extension().is_some_and(|x| x == files::PART)).unwrap();
         let mut b = std::fs::read(&part).unwrap();
         b.truncate(b.len() - 1000);
+        // its ffmpeg died and DarkHub did not: the video is there at once, and the message says both things
+        let died = t.0.join("died");
+        std::fs::create_dir(&died).unwrap();
+        std::fs::write(died.join("b.mp4.part"), &b).unwrap();
+        std::fs::write(died.join("c.mp4.part"), [7; 5000]).unwrap();
+        let why = || say!("O disco encheu.", "The disk is full.");
+        let m = e.whole(0, Err(why()), &died.join("b.mp4.part"), &died.join("b.mp4"), None).unwrap_err();
+        assert!(m.1.contains("The disk is full.") && m.1.ends_with("saved: b"), "{m:?}");
+        assert!(ff::look(&died.join("b.mp4"), 0.0, 64).unwrap().0.seconds > 2.0 && !died.join("b.mp4.part").exists());
+        assert_eq!(e.whole(0, Err(why()), &died.join("c.mp4.part"), &died.join("c.mp4"), None), Err(why()), "nothing in it: only why");
+        let moof = b.windows(4).position(|w| w == b"moof").unwrap();
+        std::fs::write(died.join("d.mp4.part"), &b[..moof - 4]).unwrap();
+        assert_eq!(e.whole(0, Err(why()), &died.join("d.mp4.part"), &died.join("d.mp4"), None), Err(why()), "not one picture");
         let at = t.0.join("after");
         std::fs::create_dir(&at).unwrap();
         std::fs::write(at.join("Game 1.2.mp4.part"), b).unwrap();
@@ -1111,7 +1154,8 @@ mod tests {
             let _end = End(e.clone());
             e.go();
             wait("pieces", &e, 90, |s| s.kept > 5.0);
-            println!("{:?} ears {:?}", lock(&e.s).how, lock(&e.s).ears);
+            let (how, ears) = { let s = lock(&e.s); (s.how.clone(), s.ears) };
+            println!("{how:?} ears {ears:?}");
             e.record();
             std::thread::sleep(Duration::from_secs(6));
             e.save();

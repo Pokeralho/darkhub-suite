@@ -181,7 +181,14 @@ mod tests {
     /// The record of what was there before, on a key of its own: no service and no real policy is touched.
     #[test]
     fn policies_come_back_even_from_a_restore_cut_in_the_middle() {
-        let root = format!(r"HKCU:\Software\DarkHubNativeTest{}wu", std::process::id());
+        struct Gone(String);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&self.0);
+            }
+        }
+        let gone = Gone(format!(r"Software\DarkHubNativeTest{}wu", std::process::id()));
+        let root = format!(r"HKCU:\{}", gone.0);
         let wu = crate::script(&["wu"], &json!({})).replace(r"HKLM:\SOFTWARE", &root) + "$DhServices = @()\n";
         assert!(!wu.contains(r"HKLM:\SOFTWARE"));
         let ps = |s: &str| dh_core::proc::ps(&format!("{wu}$a = '{root}\\Policies\\Microsoft\\Windows\\WindowsUpdate'; $b = '{root}\\Microsoft\\Windows\\CurrentVersion\\Policies\\Servicing'\n{s}"), std::time::Duration::from_secs(60)).unwrap();
@@ -192,7 +199,6 @@ mod tests {
         assert_eq!(ps(&format!("{set}\n{look}")), "0|2|True|True");
         assert_eq!(ps(&format!("{set}\n{look}")), "0|2|True|True");
         assert_eq!(ps(&format!("Restore-DhWu\n{look}")), "1||False|False");
-        ps(&format!("Remove-Item '{root}' -Recurse -Force"));
     }
     #[test]
     fn every_part_can_be_installed_by_its_kind() {

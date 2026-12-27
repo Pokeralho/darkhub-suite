@@ -60,6 +60,7 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             add(ui)
         });
         ui.painter().set(back, plate(r.response.rect, P.card, P.line));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("dh-last-card"), Some((back, r.response.rect))));
         r.inner
     })
 }
@@ -198,7 +199,8 @@ fn tab_row<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, Optio
     let id = ui.next_auto_id().with("tabs");
     let old = *current;
     ui.add_space(3.0);
-    ui.horizontal_wrapped(|ui| {
+    // the track goes 3 points past them, and so starts where the rest of the page does
+    egui::Frame::new().inner_margin(Margin::symmetric(3, 0)).show(ui, |ui| ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(4.0);
         // they sit on a track, so that a word alone also looks like something to choose
         let track = ui.painter().add(egui::Shape::Noop);
@@ -225,7 +227,7 @@ fn tab_row<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, Optio
             ui.painter().set(back, egui::epaint::RectShape::new(r, 8, P.raised, Stroke::new(1.0, P.line_strong), egui::StrokeKind::Inside));
         }
         ui.painter().set(track, egui::epaint::RectShape::new(all.expand(3.0), 11, P.bg.gamma_multiply(0.7), Stroke::new(1.0, P.line), egui::StrokeKind::Inside));
-    });
+    }));
     ui.add_space(7.0);
     let n = items.iter().position(|i| i.0 == old).unwrap_or(0);
     ui.multiply_opacity(motion::changed(&ctx, id, n));

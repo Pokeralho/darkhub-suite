@@ -1183,6 +1183,7 @@ impl Worker {
         }
         // a little early is better than one step late
         self.sample_at = t + c.settings.interval_ms as f64 / 1000.0 - 0.06;
+        dh_core::sensors::every_second();
         let snap = sensed().0.clone().unwrap_or_default();
         let g = snap.main_gpu();
         let frames = self.window.stats();
@@ -1191,7 +1192,8 @@ impl Worker {
             let nvml = self.nvml.get_or_insert_with(|| nvml_wrapper::Nvml::init().ok());
             self.nv = nvml.as_ref().zip(g).map(|(n, g)| nvidia(n, &g.name)).unwrap_or_default();
             self.ram_rate = self.ram_rate.or_else(ram_rate);
-            self.energy.push(t, gw, cw, self.nv.joules);
+            // counted with the frames above, or what one costs would be wrong
+            if matches!(self.front, Front::Game | Front::Glass) { self.energy.push(t, gw, cw, self.nv.joules) } else { self.energy.skip(self.nv.joules) }
             for (h, v) in self.history.iter_mut().zip([frames.as_ref().map(|f| f.fps as f32), g.and_then(|g| g.load), snap.cpu_load, g.and_then(|g| g.temp), snap.cpu_temp]) {
                 h.extend(v);
                 if h.len() > layout::PAST {
@@ -1384,6 +1386,7 @@ pub fn follow() {
     });
 }
 pub fn watts() -> Vec<(f64, f64)> {
+    dh_core::sensors::every_second();
     sensed().1.clone()
 }
 

@@ -356,7 +356,10 @@ fn tasks() -> windows::core::Result<Vec<Item>> {
                 }
             }
             let path = t.Path()?.to_string();
-            Ok(Some(Item { kind: Kind::Task, name: t.Name()?.to_string(), enabled: t.Enabled()?.as_bool(), off_since: None, system: path.starts_with(r"\Microsoft\"), exe: program(&command), command, machine: true, sub: "", key: path, maker: String::new() }))
+            let name = t.Name()?.to_string();
+            // ours has the account in its name
+            let (name, maker) = if name.starts_with("DarkHub Autostart") { ("DarkHub".into(), "DarkHub".into()) } else { (name, String::new()) };
+            Ok(Some(Item { kind: Kind::Task, name, enabled: t.Enabled()?.as_bool(), off_since: None, system: path.starts_with(r"\Microsoft\"), exe: program(&command), command, machine: true, sub: "", key: path, maker }))
         }
     }
     /// A task or a folder that cannot be read does not hide the others.

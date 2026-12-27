@@ -6,6 +6,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-alpha.4] - 2026-12-27
+
+### Added
+- **Optimization has its own section in the menu**: everything that weighs on games in one place, right after Home. It opens
+  with how many essential tweaks are missing and what holds the FPS of this PC back.
+- **Fine tuning** (new page): cores for each game (P-cores, the 3D V-Cache CCD or one thread per core), high priority from the
+  moment the game opens, interrupts (MSI, priority and cores), a power plan of its own shown beside yours, and the NVIDIA
+  driver profile for all games or just one. It says when your PC already does it right, and each setting goes back.
+- **Advanced tweaks** in the Optimizer, games first: windowed games and variable refresh, a clock forced by old guides, the
+  overlay limit of Windows 11 24H2, the fault tolerant heap, virtualization fully off, protections of older processors, the
+  energy saving of the wired network card, and emptying the shader caches. Each one tells its gain and its cost.
+- **Passwords**: bring them from a browser or another manager through a CSV, and each entry keeps its last 5 passwords.
+- **Saves**: the copies of games you uninstalled are listed and can still be restored.
+- **Downloads**: an expired link can be replaced without losing what was downloaded, and Windows tells you when one ends.
+- **Clips and recording**: records the screen with the sound of the PC, keeps the last seconds to save with a shortcut,
+  trims, and makes a clip fit in 10 MB. The microphone and the last seconds start off.
+- **Max FPS** (Optimization): what still holds the FPS back on this PC, read from Windows, the BIOS and the parts; what held the
+  last game back; and, for your graphics card, processor and memory, overclock in levels, from light to enthusiast,
+  and an undervolt. You check each one against your PC first. NVIDIA cards are tuned from here and go back by themselves without your
+  confirmation; the rest is done in the BIOS.
+- **Memory chips** (Max FPS, Memory): who made the chips of each module and their revision, read from the module, from the
+  part number or from the label.
+- **CL and timings** (Max FPS, Memory): each timing worked out for the speed and the chip of your memory, in the order to
+  change them, and what a CL is worth in nanoseconds.
+- **BIOS guide**: what to change and the exact path on ASUS, MSI, Gigabyte, ASRock and Biostar boards, and a button that
+  restarts the PC straight into the BIOS.
+- **Crashes**: why the PC or a game went down in the last 30 days, how sure that is and what to do, with a report to copy
+  that leaves out your name and folders.
+- **Display**: monitors in their real places, a warning when one runs below its best Hz, modes that go back by themselves
+  in 15 seconds, and six full-screen tests.
+- **Sound**: volume of each program, devices, left and right test, and a shortcut that mutes the microphone anywhere.
+- **Controllers and keyboard**: drift, dead zone, response rate, stuck or repeated keys and false double clicks.
+- **Internet drops** (Network): writes down when the internet went down, for how long and on which side it was.
+- **Playing time** (Library): each day of the last 4 weeks, the most played, and a reminder to take a break.
+- **Turn off at a set time** (Maintenance), **measure to compare** (Monitor, History) and **QR code** (Dev tools).
+- The search of the menu also finds functions, and the icon near the clock turns the overlay, DarkPacer, low latency and
+  the last seconds on and off.
+- Settings: your preferences in one file, to bring back after formatting or on another PC, with a button to reopen at once.
+- **An uninstaller drawn like DarkHub**: says what stays on the PC before it starts, shows the real progress, and says which
+  folder to delete if you want nothing kept.
+
+### Changed
+- DarkHub works less in the background: sensors slow down when nobody looks at them, SATA drives are asked once a minute, and a
+  sleeping drive is left asleep.
+- "Free memory" leaves the programs you protected, Discord, OBS and anti-cheats alone everywhere.
+- Suggested GPU overclock keeps the normal power limit, the undervolt and the memory timings are more careful, and the notes of
+  each graphics card are on the screen.
+- The tweak that keeps every core awake is no longer offered on Ryzen X3D and Ryzen 9000 processors with two CCDs,
+  which need them to rest.
+- Texts, colours, back buttons and cards look the same across the pages, and program descriptions are in the language of the app.
+- Hotkeys show what is written on your keyboard, and the two extra keys of Brazilian keyboards work.
+- **Home and Dashboard are one page**: what asks for your attention, the PC, your games and its care, with no numbers
+  shown twice. The memory in the eye opens what is using it.
+- **Real-time**: the optimizer now looks at the PC every 2 seconds. It holds back what competes for the processor and gives
+  it back afterwards, frees memory only from programs that are idle, warns of memory leaks, and shows what it did and what
+  it costs. Rules can hold back, close or protect a program.
+- DarkHub draws nothing while a full-screen game covers it, and Upscale and the DLL injector no longer list every program
+  of the PC again and again.
+- Long downloads, conversions, copies and uploads keep the PC from going to sleep half-way.
+- The same refresh button, with F5, on every page. The sites show what is happening while they load.
+- Videos: "Only a part" is under the qualities.
+- The GPU benchmark is now in Hardware.
+
+### Fixed
+- Uninstalling with a file in use stops before anything is deleted, and DarkHub stays in the list of Windows to try again.
+- Restoring a save never mixes it with the present one, and stops when the present one could not be copied first.
+- A saved GPU tune is no longer turned off by closing DarkHub or Windows in its first minute.
+- Intel Arc cards are recognised as graphics cards.
+- Text from a picture no longer loses short lines and letters close to its edge, and every page of a scanned TIFF is read.
+- The energy saving of the network card is changed without dropping the connection.
+- Clips: raising "Last seconds" keeps the whole new length, and a recording that stops by itself is kept, with the reason.
+- A microphone muted by DarkHub and unplugged is unmuted when it comes back.
+- HDR videos keep natural colours when converted, and a TIFF with several pages gives them all.
+- Downloads no longer stop when the server refuses some of the connections.
+- SFTP: files hidden by the filter are never deleted or sent.
+- Windows 10 no longer gets tweaks that only exist in Windows 11, and a stuck maintenance task can be stopped.
+- Preferences brought from another PC no longer start maintenance at once.
+- Advanced sensors keep working after the PC wakes up.
+- **Ultra Low Latency** no longer raises the priority of games with anti-cheat.
+- Security: fixing real-time protection can be undone and shows as on right away, and lists that fail to load say why and can
+  be tried again.
+- Passwords, Dev tools and Ciphers: Ctrl+Z no longer brings back what was typed for something else.
+- Playing time no longer counts the hours with the PC asleep.
+- Disk Studio no longer moves to another disk by itself when the chosen one is unplugged.
+- Network: Adapters and Tweaks no longer stay loading forever after a change.
+- Videos: a private or removed video says so. SSH: the arrow keys no longer lose the command being written.
+- Text editor: Ctrl+Z undoes a replacement. PowerShell: scripts in UTF-16 and ANSI open.
+- Disk map: the spreadsheet in Portuguese opens in columns.
+- Downloads: a connection that stays open and brings nothing is left after a minute and asked again.
+
 ## [1.0.0-alpha.3] - 2026-12-26
 
 Test version of the native edition. The Electron edition does not offer it as an update.

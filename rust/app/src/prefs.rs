@@ -31,6 +31,10 @@ impl App {
         if let Some((ok, s)) = &self.notice {
             ui::notice(ui, if *ok { P.ok } else { P.bad }, s);
             ui.add_space(6.0);
+            if self.brought && ui::act(ui, "RotateCcw", self.t.tx("Reabrir agora", "Reopen now"), true).clicked() {
+                self.reopen = true;
+                ui::quit(ui.ctx());
+            }
         }
         group(ui, self.t.tx("Como o DarkHub abre", "How DarkHub opens"), |ui| self.opening(ui));
         self.background(ui);
@@ -73,7 +77,7 @@ impl App {
         group(ui, self.t.tx("Em segundo plano", "In the background"), |ui| {
             for (i, b) in all {
                 let (name, mut on) = (nav::name(&self.t, i.id), b.on);
-                ui::setting(ui, i.icon, name, &b.line, |ui| ui::switch(ui, &mut on, name));
+                ui::setting(ui, i.icon, name, &format!("{}.", b.line.trim_end_matches('.')), |ui| ui::switch(ui, &mut on, name));
                 if on != b.on && let Some(p) = self.pages.get_mut(i.id) {
                     p.set_background(on, ui.ctx());
                 }
@@ -83,8 +87,9 @@ impl App {
 
     /// For after formatting, or a second PC.
     fn carry(&mut self, ui: &mut Ui) {
-        if let Some(said) = self.ask_carry.poll() {
-            self.notice = Some(said);
+        if let Some((brought, ok, said)) = self.ask_carry.poll() {
+            self.brought |= brought;
+            self.notice = Some((ok, said));
         }
         let (dir, t) = (settings::data_dir(), self.t.clone());
         let help = self.t.tx("Overlay, atalhos, conversor, scripts e aparência. Senhas e servidores têm o próprio backup, na página deles.", "Overlay, shortcuts, converter, scripts and looks. Passwords and servers have their own backup, on their pages.");
@@ -97,9 +102,9 @@ impl App {
                     // a preference file has some kilobytes
                     let small = std::fs::metadata(&file).is_ok_and(|m| m.len() < 16 << 20);
                     Some(match std::fs::read(&file).map(|b| if small { carry::receive(&dir, &b) } else { Ok(None) }) {
-                        Ok(Ok(Some(n))) => (true, t.tx("Preferências de {n} ferramentas prontas. Elas entram quando o DarkHub abrir de novo.", "Preferences of {n} tools ready. They come in when DarkHub opens again.").replace("{n}", &n.to_string())),
-                        Ok(Ok(None)) => (false, t.tx("Este arquivo não é de preferências do DarkHub. Nada mudou.", "This is not a file of DarkHub preferences. Nothing changed.").into()),
-                        Ok(Err(e)) | Err(e) => (false, format!("{} {e}", t.tx("Não deu para trazer. Nada mudou:", "It could not be brought. Nothing changed:"))),
+                        Ok(Ok(Some(n))) => (true, true, t.tx("Preferências de {n} ferramentas prontas. Elas entram quando o DarkHub abrir de novo.", "Preferences of {n} tools ready. They come in when DarkHub opens again.").replace("{n}", &n.to_string())),
+                        Ok(Ok(None)) => (false, false, t.tx("Este arquivo não é de preferências do DarkHub. Nada mudou.", "This is not a file of DarkHub preferences. Nothing changed.").into()),
+                        Ok(Err(e)) | Err(e) => (false, false, format!("{} {e}", t.tx("Não deu para trazer. Nada mudou:", "It could not be brought. Nothing changed:"))),
                     })
                 });
             }
@@ -108,8 +113,8 @@ impl App {
                     let file = d.set_file_name("darkhub-preferencias.json").add_filter("DarkHub", &["json"]).save_file()?;
                     settings::flush();
                     Some(match carry::pack(&dir).and_then(|(b, n)| settings::write_atomic(&file, &b).map(|()| n)) {
-                        Ok(n) => (true, t.tx("Preferências de {n} ferramentas salvas.", "Preferences of {n} tools saved.").replace("{n}", &n.to_string())),
-                        Err(e) => (false, format!("{} {e}", t.tx("Não deu para salvar:", "It could not be saved:"))),
+                        Ok(n) => (false, true, t.tx("Preferências de {n} ferramentas salvas.", "Preferences of {n} tools saved.").replace("{n}", &n.to_string())),
+                        Err(e) => (false, false, format!("{} {e}", t.tx("Não deu para salvar:", "It could not be saved:"))),
                     })
                 });
             }
@@ -153,7 +158,7 @@ impl App {
         let help = if self.autostart == Some(None) {
             self.t.tx("Não dá para ligar daqui: o DarkHub foi aberto com a senha de outra conta, e isto vale para a conta que entra no Windows.", "Not possible from here: DarkHub was opened with the password of another account, and this is for the account that signs in to Windows.")
         } else {
-            self.t.tx("Abre quieto na área de notificação, já como administrador e sem perguntas.", "Opens quietly in the notification area, already as administrator and with no questions.")
+            self.t.tx("Abre quieto perto do relógio, já como administrador e sem perguntas.", "Opens quietly near the clock, already as administrator and with no questions.")
         };
         ui::setting(ui, "Power", name, help, |ui| match self.autostart {
             None => _ = ui::spinner(ui),

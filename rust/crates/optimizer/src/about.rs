@@ -131,7 +131,7 @@ pub fn of(id: &str) -> Option<&'static About> {
         let mut all: HashMap<&str, About> = TABLE.iter().map(|&(id, area, icon, name, gain)| (id, About { area, icon, name, gain })).collect();
         // what is listed only as the whole of another tweak goes by the name of that one
         for i in &catalog().items {
-            if let [only] = i.uses.as_slice() && !all.contains_key(only.as_str()) && let Some(a) = all.get(i.id.as_str()).copied() {
+            if let Some(only) = i.is_only() && !all.contains_key(only) && let Some(a) = all.get(i.id.as_str()).copied() {
                 all.insert(only, a);
             }
         }
@@ -168,7 +168,7 @@ pub fn kind(i: &Item, t: &I18n) -> Kind {
 /// Safe, and still not for everybody: they change a habit, fix one problem or cost something.
 const TASTE: &[&str] = &[
     "optimizer:disableMouseAcceleration", "tweak:globalTimer", "tweak:fastKeyboardRepeat", "optimizer:disableVisualEffects", "tweak:svchostGrouping",
-    "tweak:disableStorageSense", "tweak:disableReservedStorage", "tweak:disableMpo", "tweak:preferIPv4", "tweak:disableTeredo", "tweak:standbyNetworkOff",
+    "tweak:disableStorageSense", "tweak:disableReservedStorage", "tweak:disableMpo", "tweak:overlayMinFps", "tweak:preferIPv4", "tweak:disableTeredo", "tweak:standbyNetworkOff",
     "tweak:disablePowerThrottling", "tweak:disableNotifications", "tweak:keepClassicOutlook", "tweak:braveDebloat", "tweak:disableFastStartup", "tweak:verboseLogon",
     "tweak:legacyBootMenu", "tweak:ntpPool", "tweak:webdavLargeFiles", "optimizer:classicContextMenu", "optimizer:taskbarTweaks", "optimizer:explorerTweaks",
     "optimizer:darkModeAndColors", "tweak:disableWidgets", "tweak:taskbarAlignLeft", "tweak:hideSearchBox", "tweak:hideTaskViewButton", "tweak:showSecondsInClock",
@@ -177,11 +177,18 @@ const TASTE: &[&str] = &[
     "tweak:scrollbarsAlwaysVisible", "tweak:disableWindowSnapping", "tweak:numLockOnStartup", "tweak:hideStartRecommended",
 ];
 
+/// The deep ones that count in games: they cost something or reach below the programs, down to what Windows does at startup.
+pub fn advanced(i: &Item) -> bool {
+    !i.action && (i.risk != Risk::Safe || i.reboot) && !crate::state::is_plan(&i.id) && of(&i.id).is_some_and(|a| ADVANCED.contains(&a.area))
+}
+/// The areas they are in, in the order of the page.
+pub const ADVANCED: [Area; 5] = [Games, Graphics, Performance, Network, Energy];
+
 /// The looks are many: the matters of taste go by where on the screen they show, first the one that does the whole place.
 pub const PLACES: [([&str; 2], &[&str]); 4] = [
     (tx("Barra de tarefas", "Taskbar"), &["optimizer:taskbarTweaks", "tweak:taskbarAlignLeft", "tweak:hideSearchBox", "tweak:hideTaskViewButton", "tweak:disableWidgets", "tweak:showSecondsInClock", "tweak:batteryPercentage"]),
     (tx("Explorador de Arquivos", "File Explorer"), &["optimizer:explorerTweaks", "tweak:explorerOpenThisPC", "tweak:explorerCompactMode", "tweak:showHiddenFiles", "tweak:hideHomeGallery", "optimizer:classicContextMenu", "tweak:addCopyMoveToContextMenu"]),
-    (tx("Cores e janelas", "Colors and windows"), &["optimizer:darkModeAndColors", "tweak:desktopIcons", "tweak:scrollbarsAlwaysVisible", "tweak:disableWindowSnapping", "tweak:disableAeroShake"]),
+    (tx("Cores e janelas", "Colours and windows"), &["optimizer:darkModeAndColors", "tweak:desktopIcons", "tweak:scrollbarsAlwaysVisible", "tweak:disableWindowSnapping", "tweak:disableAeroShake"]),
     (tx("Iniciar e login", "Start and sign-in"), &["tweak:classicStartMenu", "tweak:hideStartRecommended", "tweak:hideSettingsHome", "tweak:disableLockScreen", "tweak:disableLockscreenBlur", "tweak:numLockOnStartup"]),
 ];
 
@@ -202,7 +209,12 @@ const TABLE: &[Line] = &[
     ("tweak:fastKeyboardRepeat", Games, "Type", tx("Teclado mais rápido", "Faster keyboard"), tx("Segurar uma tecla repete na hora, no ritmo máximo", "Holding a key repeats at once, at full speed")),
     ("optimizer:timerTuning", Games, "Clock", tx("Timer constante", "Constant timer"), tx("Menos variação entre os quadros em alguns PCs", "Less variation between frames on some PCs")),
     ("optimizer:optimizeAudioLatency", Games, "Headphones", tx("Áudio com prioridade alta", "High priority audio"), tx("Vale até o som do Windows reiniciar", "Lasts until Windows audio restarts")),
+    ("tweak:windowedGames", Games, "AppWindow", tx("Jogos em janela sem atraso", "Windowed games without delay"), tx("DirectX 10 e 11 sem borda como em tela cheia; vale o G-Sync", "Borderless DirectX 10 and 11 as in full screen; G-Sync too")),
+    ("tweak:forcedClock", Games, "Clock", tx("Tirar o relógio forçado (HPET)", "Remove the forced clock (HPET)"), tx("Um guia antigo deixou este PC lendo a hora devagar", "An old guide left this PC reading the time slowly")),
+    ("tweak:disableFth", Games, "Bug", tx("Sem memória lenta após falhas", "No slow memory after crashes"), tx("Para jogo que perdeu FPS após fechar sozinho", "For a game that lost FPS after crashing")),
     ("tweak:disableVBS", Games, "ShieldAlert", tx("Sem isolamento de núcleo", "No core isolation"), tx("Até 10% mais FPS, com menos proteção", "Up to 10% more FPS, with less protection")),
+    ("tweak:hypervisorOff", Games, "Rocket", tx("Sem VBS e sem hipervisor", "No VBS and no hypervisor"), tx("Uns 5% mais FPS; sem WSL 2 e Hyper-V", "About 5% more FPS; WSL 2 and Hyper-V stop")),
+    ("tweak:cpuMitigations", Games, "ShieldAlert", tx("Sem correção de Meltdown", "No Meltdown fix"), tx("1% a 2% em CPU antiga; abre uma falha", "1% to 2% on old processors; opens a flaw")),
     ("optimizer:optimizeRAM", Performance, "MemoryStick", tx("Liberar memória", "Free up memory"), tx("Efeito de alguns minutos", "Lasts a few minutes")),
     ("tweak:fasterMenus", Performance, "MousePointerClick", tx("Menus sem atraso", "Menus without delay"), tx("Abrem na hora, e o que inicia com o Windows também", "They open at once, and so does what starts with Windows")),
     ("optimizer:disableVisualEffects", Performance, "Sparkles", tx("Menos animações", "Fewer animations"), tx("Janelas abrem e fecham sem efeito", "Windows open and close without effects")),
@@ -215,8 +227,11 @@ const TABLE: &[Line] = &[
     ("optimizer:advancedNetwork", Network, "Network", tx("Resposta rápida do TCP", "Fast TCP replies"), tx("Menos atraso nos pacotes pequenos dos jogos", "Less delay on small packets, as in online games")),
     ("tweak:preferIPv4", Network, "Globe", tx("Preferir IPv4", "Prefer IPv4"), tx("Evita espera quando o IPv6 da rede é ruim", "Avoids waits when the network's IPv6 is bad")),
     ("tweak:disableTeredo", Network, "Route", tx("Sem túnel Teredo", "No Teredo tunnel"), tx("Tira uma rede extra que confunde alguns jogos", "Removes an extra network that confuses some games")),
+    ("tweak:nicGreen", Network, "Plug", tx("Placa de rede sem economia", "Network card without power saving"), tx("Para queda ou pico de ping na rede com fio", "For drops or ping spikes on a wired network")),
     ("tweak:disableIPv6", Network, "Ban", tx("Sem IPv6", "No IPv6"), tx("Só se o provedor tiver problema com ele", "Only if your provider has trouble with it")),
     ("tweak:disableMpo", Graphics, "Layers", tx("Corrigir tela piscando (MPO)", "Fix flickering (MPO)"), tx("Para piscadas e travadinhas em janela sem borda", "For flicker and hitches in borderless windows")),
+    ("tweak:overlayMinFps", Graphics, "Monitor", tx("Corrigir travadinhas em janelas", "Fix hitches in windows"), tx("Discord ou vídeo na outra tela travam o jogo; tente antes", "Discord or video beside the game makes it hitch; try first")),
+    ("optimizer:cleanShaderCache", Graphics, "Eraser", tx("Limpar cache de shaders", "Clear the shader cache"), tx("Depois de trocar o driver; engasga nos primeiros minutos", "After a new driver; stutters in the first minutes")),
     ("tweak:nvidiaDisableDynamicPstate", Graphics, "Gauge", tx("NVIDIA no máximo o tempo todo", "NVIDIA always at full speed"), tx("Menos quedas de FPS; esquenta e gasta mais", "Fewer FPS dips; runs hotter and uses more power")),
     ("tweak:nvidiaDisableAsyncPstates", Graphics, "Activity", tx("NVIDIA: núcleo e memória juntos", "NVIDIA: core and memory together"), tx("Evita pequenos engasgos ao trocar de ritmo", "Avoids small stutters when speeds change")),
     ("tweak:amdDisableUlps", Graphics, "Power", tx("AMD sempre acordada", "AMD always awake"), tx("Corrige tela preta ao voltar da suspensão", "Fixes black screens after sleep")),

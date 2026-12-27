@@ -569,6 +569,7 @@ impl Hub {
                 use dh_optimizer::maint;
                 match id.as_str() {
                     "optimizer:cleanTemp" => _ = maint::clean_temp(),
+                    "optimizer:cleanShaderCache" => _ = maint::clean_shaders().map_err(|e| fail(id, e))?,
                     "optimizer:flushDns" => maint::flush_dns().map_err(|e| fail(id, e))?,
                     "optimizer:optimizeRAM" => _ = maint::trim_ram(0, &[]),
                     "optimizer:optimizeAudioLatency" => _ = maint::audio().map_err(|e| fail(id, e))?,

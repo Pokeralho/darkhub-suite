@@ -383,7 +383,7 @@ impl Page {
         });
         if reuse {
             self.input = text.clone();
-            if self.part != Part::Find && !MIRROR.contains(&self.encoding) {
+            if self.part != Part::Find && !(self.part == Part::Encode && MIRROR.contains(&self.encoding)) {
                 self.enc = !self.enc; // and back again
             }
             self.fresh();
@@ -476,7 +476,12 @@ impl Page {
                             ui::badge(ui, t.tx("É deste texto", "It is of this text"), P.ok);
                             ui.label(RichText::new(h.0).color(P.text));
                         }
-                        None => _ = ui::badge(ui, t.tx("Não é deste texto", "It is not of this text"), P.warn),
+                        None => {
+                            ui::badge(ui, t.tx("Não é deste texto", "It is not of this text"), P.warn);
+                            if self.input.trim().len() == 32 {
+                                ui::help(ui, t.tx("Conferido como MD5. NTLM tem a mesma forma e não é conferido aqui.", "Checked as MD5. NTLM looks the same and is not checked here."));
+                            }
+                        }
                     });
                 }
             }

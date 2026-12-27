@@ -93,19 +93,25 @@ struct Order {
 /// A file that fails does not stop the others, and no file that exists is replaced. `set`: how each one is going.
 fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
     let began = Mutex::new(vec![None; o.files.len()]);
+    let over = Mutex::new(vec![false; o.files.len()]);
     let start = |i: usize| {
         began.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(Instant::now());
         set(i, State::Working { how: String::new(), gpu: false, part: None, speed: 0.0 });
     };
     let end = |i: usize, r: R<Made>| {
         let seconds = began.lock().unwrap_or_else(|e| e.into_inner())[i].map_or(0.0, |t: Instant| t.elapsed().as_secs_f64());
+        over.lock().unwrap_or_else(|e| e.into_inner())[i] = true;
         set(i, match r {
             Ok(made) => State::Done { bytes: made.files.iter().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum(), made, seconds },
             Err(_) if cancel.load(Relaxed) => State::Cancelled,
             Err(e) => State::Failed(e),
         });
     };
-    let all = |e: String| (0..o.files.len()).for_each(|i| end(i, Err(e.clone())));
+    // what stops them all does not undo the ones that already ended
+    let all = |e: String| {
+        let left: Vec<usize> = over.lock().unwrap_or_else(|e| e.into_inner()).iter().enumerate().filter(|o| !o.1).map(|o| o.0).collect();
+        left.into_iter().for_each(|i| end(i, Err(e.clone())));
+    };
     if let Err(e) = std::fs::create_dir_all(&o.dir) {
         return all(e.to_string());
     }
@@ -118,6 +124,7 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
                 Ok(t) => t,
                 Err(e) => return all(e),
             };
+            let taken = Mutex::new(taken);
             let next = AtomicUsize::new(0);
             let n = (std::thread::available_parallelism().map_or(1, |n| n.get()) / 4).clamp(1, 4);
             std::thread::scope(|s| {
@@ -127,8 +134,7 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
                             start(f);
                             // a strange picture that breaks a decoder must not take the queue with it
                             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| img::convert(&o.files[f], &tmp.0.join(format!("{f}.{}", o.to)), &o.image, cancel))).unwrap_or_else(|_| Err("panic".into()));
-                            let r = r.and_then(|()| tool::place(&tmp.0.join(format!("{f}.{}", o.to)), &names[f]));
-                            end(f, r.map(|()| files(vec![names[f].clone()])));
+                            end(f, r.and_then(|made| put(&made, &names[f], &taken)).map(files));
                         }
                     });
                 }
@@ -178,6 +184,21 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
             (0..o.files.len()).for_each(|i| end(i, r.clone().map(|p| files(vec![p]))));
         }
     }
+}
+
+/// The finished files of one picture in their place: `name`, or `name-p001` and on for a document of several pages.
+fn put(made: &[PathBuf], name: &Path, taken: &Mutex<Vec<PathBuf>>) -> R<Vec<PathBuf>> {
+    let (dir, ext, mut v) = (name.parent().ok_or("path")?, tool::ext(name), vec![]);
+    for (n, f) in made.iter().enumerate() {
+        let to = if made.len() == 1 { name.to_path_buf() } else { tool::free_name(dir, &format!("{}-p{:03}", tool::stem(name), n + 1), &ext, &mut taken.lock().unwrap_or_else(|e| e.into_inner())) };
+        if let Err(e) = tool::place(f, &to) {
+            // half a document is not a result
+            v.iter().for_each(|p| drop(std::fs::remove_file(p)));
+            return Err(e);
+        }
+        v.push(to);
+    }
+    Ok(v)
 }
 
 // ---- archives: written here, opened by the bsdtar that comes with Windows
@@ -758,7 +779,7 @@ impl Page {
         self.cancel = Arc::default();
         let (s, c) = (self.states.clone(), self.cancel.clone());
         self.job.start(ctx, move || {
-            let _busy = proc::Busy::new("a conversão de arquivos", "the file conversion");
+            let _busy = proc::Busy::long("a conversão de arquivos", "the file conversion");
             run(&orders, &s, &c)
         });
     }
@@ -1268,6 +1289,19 @@ mod tests {
         std::fs::write(t.0.join("b"), "nothing").unwrap();
         assert_eq!((inside(&t.0.join("a")), inside(&t.0.join("b"))), (Image, Other), "by what is inside");
         assert_eq!((clock(84.2), clock(3725.0)), ("1:24".into(), "1:02:05".into()));
+    }
+    /// Every page of a scan gets its place, and none takes the one of a file that is there.
+    #[test]
+    fn a_document_of_pictures_becomes_one_file_for_each_page() {
+        let t = tool::Temp::new().unwrap();
+        let (f, out) = (t.0.join("scan.tif"), t.0.join("out"));
+        std::fs::write(&f, img::tests::scan(&[(10, 40, 0), (200, 40, 0)], true)).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("scan-p002.png"), "mine").unwrap();
+        let s = go(&order(Image, vec![f.clone(), f], &out, "png"));
+        assert!(s.iter().all(|s| matches!(s, State::Done { made, .. } if made.files.len() == 2 && made.files.iter().all(|f| f.is_file()))), "{s:?}");
+        assert_eq!(std::fs::read(out.join("scan-p002.png")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 5, "and nothing unfinished stays");
     }
     /// Which formats are offered, which one is proposed, and what each file is sent to do.
     #[test]

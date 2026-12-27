@@ -195,8 +195,8 @@ impl Page {
                 let word = match (input, d.mute) {
                     (false, false) => t.tx("Tirar o som", "Mute"),
                     (false, true) => t.tx("Devolver o som", "Unmute"),
-                    (true, false) => t.tx("Fechar o microfone", "Mute the microphone"),
-                    (true, true) => t.tx("Abrir o microfone", "Unmute the microphone"),
+                    (true, false) => t.tx("Silenciar o microfone", "Mute the microphone"),
+                    (true, true) => t.tx("Reativar o microfone", "Unmute the microphone"),
                 };
                 if mute_button(ui, if input { "Mic" } else { "Volume" }, d.mute, word) {
                     e.send(Order::Mute(d.id.clone(), !d.mute));
@@ -268,7 +268,7 @@ impl Page {
         let tint = ui::here(ui.ctx()).tint;
         let head = matches!(d.kind, Kind::Headphones | Kind::Headset) && d.format.is_none_or(|f| f.channels <= 2);
         ui.painter().rect_filled(r, 12.0, P.bg);
-        let c = r.center() + vec2(0.0, if head { 8.0 } else { 14.0 });
+        let c = r.center() + vec2(0.0, if head { 8.0 } else { 4.0 });
         let playing = self.tone.now().filter(|p| p.0 == d.id).map(|p| p.1);
         let time = ui.input(|i| i.time);
         let p = ui.painter();
@@ -279,7 +279,7 @@ impl Page {
             p.circle(c + vec2(0.0, 4.0), 36.0, P.card, Stroke::new(1.2, P.line_strong));
         } else {
             for k in 1..4 {
-                p.circle_stroke(c, 24.0 + k as f32 * 15.0, Stroke::new(1.0, P.line));
+                p.circle_stroke(c, 16.0 + k as f32 * 9.0, Stroke::new(1.0, P.line));
             }
             p.add(Shape::ellipse_filled(c, vec2(25.0, 10.0), P.raised));
             p.circle(c, 11.0, P.card, Stroke::new(1.2, P.line_strong));
@@ -292,9 +292,9 @@ impl Page {
                 // two of them are drawn wide apart, to be easy to reach
                 Some(a) => {
                     let a = (if two { a * 2.1 } else { *a }).to_radians();
-                    c + vec2(a.sin() * (r.width() * 0.36).min(150.0), -a.cos() * if a.cos() > 0.0 { 62.0 } else { 46.0 })
+                    c + vec2(a.sin() * (r.width() * 0.36).min(150.0), -a.cos() * if a.cos() > 0.0 { 52.0 } else { 36.0 })
                 }
-                None => c + vec2(-(r.width() * 0.2).min(74.0), -56.0),
+                None => c + vec2(-(r.width() * 0.09).min(37.5), -48.0), // between the left one and the middle one
             };
             let name = channel(t, *bit);
             let size = if head { vec2(30.0, 50.0) } else { vec2(30.0, 30.0) };
@@ -378,7 +378,7 @@ impl Page {
                 e.send(Order::Listen(Some((d.id.clone(), Instant::now() + TEST))));
             }
             ui::at_right(ui, |ui| match (on || self.most > 0.0, verdict) {
-                (true, Hears::Closed) => _ = ui::badge(ui, t.tx("Microfone fechado", "Microphone muted"), P.warn),
+                (true, Hears::Closed) => _ = ui::badge(ui, t.tx("Microfone mudo", "Microphone muted"), P.warn),
                 (true, Hears::Nothing) => _ = ui::badge(ui, t.tx("Fale algo", "Say something"), P.soft),
                 (true, Hears::Low) => _ = ui::badge(ui, t.tx("Baixo", "Quiet"), P.warn),
                 (true, Hears::Good) => _ = ui::badge(ui, t.tx("Bom volume", "Good volume"), P.ok),
@@ -518,6 +518,9 @@ impl dh_core::Page for Page {
     fn start(&mut self, ctx: &egui::Context) {
         self.prefs = settings::load(PREFS);
         self.arm(ctx);
+        if self.engine.is_none() && audio::owes() {
+            self.engine(ctx); // a microphone is still muted by us
+        }
     }
     fn hidden(&mut self, _: &mut Cx) {
         self.tone.stop();
@@ -532,15 +535,15 @@ impl dh_core::Page for Page {
     }
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         self.hotkey = None;
-        let ours = self.engine.as_ref()?.state().muted_by_us;
-        (!ours.is_empty()).then(|| Box::new(move || audio::give_back(&ours)) as _)
+        let s = self.engine.as_ref()?.state();
+        (!s.muted_by_us.is_empty()).then(|| Box::new(move || audio::give_back(&s.muted_by_us, &s.away)) as _)
     }
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
         let s = self.engine.as_ref()?.state();
         (!s.muted_by_us.is_empty()).then(|| (t.tx("Microfone mudo", "Microphone muted").into(), P.warn))
     }
     fn background(&self, t: &I18n) -> Option<Background> {
-        let what = t.tx("Fecha e abre o microfone em qualquer programa", "Mutes and unmutes the microphone in any program");
+        let what = t.tx("Silencia e reativa o microfone em qualquer programa", "Mutes and unmutes the microphone in any program");
         Some(Background { on: self.prefs.shortcut, line: format!("{what}: {}", self.prefs.keys) })
     }
     fn set_background(&mut self, on: bool, ctx: &egui::Context) {
@@ -558,7 +561,11 @@ impl dh_core::Page for Page {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         let e = self.engine(ui.ctx());
-        e.seen(true);
+        if e.seen(true) {
+            self.test = None; // the window was away, and the microphone was closed
+        }
+        // in silence nothing else draws, and the engine rests when nobody does
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         let s = e.state();
         ui::head(ui, t, |ui| {
             if ui::act(ui, "ExternalLink", t.tx("Som do Windows", "Windows sound"), true).clicked() {
@@ -594,11 +601,11 @@ impl dh_core::Page for Page {
         ui.add_space(6.0);
         ui::card(ui, |ui| {
             let mut on = self.prefs.shortcut;
-            ui::setting(ui, "Mic", t.tx("Microfone mudo", "Mute the microphone"), t.tx("Um atalho fecha todos os microfones, em qualquer programa ou jogo, e abre de novo.", "One shortcut mutes every microphone, in any program or game, and opens them again."), |ui| {
+            ui::setting(ui, "Mic", t.tx("Microfone mudo", "Mute the microphone"), t.tx("Um atalho silencia todos os microfones, em qualquer programa ou jogo, e depois reativa.", "One shortcut mutes every microphone, in any program or game, and brings them back."), |ui| {
                 ui::switch(ui, &mut on, t.tx("Microfone mudo por atalho", "Mute the microphone by shortcut"));
                 self.shortcut(ui, t);
                 let muted = s.devices.iter().filter(|d| d.input).find(|d| d.main || d.calls).is_some_and(|d| d.mute);
-                if s.devices.iter().any(|d| d.input) && ui::act(ui, "Mic", if muted { t.tx("Abrir", "Unmute") } else { t.tx("Fechar", "Mute") }, true).clicked() {
+                if s.devices.iter().any(|d| d.input) && ui::act(ui, "Mic", if muted { t.tx("Reativar", "Unmute") } else { t.tx("Silenciar", "Mute") }, true).clicked() {
                     e.send(Order::Silence { sign: None });
                 }
             });

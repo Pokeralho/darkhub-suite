@@ -1,4 +1,4 @@
-//! What the Optimizer can change: `catalog.json` (written by `export-catalog.mjs` from the Electron edition) plus the rows that depend on this PC.
+//! What the Optimizer can change: `catalog.json` (it came from the Electron edition and is edited by hand now) plus the rows that depend on this PC.
 use crate::engine::{Setting, Sys, Val};
 use dh_core::i18n::I18n;
 use serde::Deserialize;
@@ -44,6 +44,8 @@ pub struct Item {
     pub relogin: bool,
     /// Runs once; there is no state to read or undo.
     pub action: bool,
+    /// Takes out what somebody else left behind: where there is none of it, it does not apply.
+    pub leftover: bool,
     /// Part of other items, never listed.
     pub group: bool,
     pub live: Vec<String>,
@@ -106,11 +108,39 @@ pub struct Facts {
     pub plan: String,
     /// `Interrupt Management\MessageSignaledInterruptProperties` key of each graphics card present.
     pub msi: Vec<String>,
+    /// Name of the processor.
+    pub cpu: String,
+    /// Windows says that the processor has the Meltdown flaw.
+    pub meltdown: bool,
+}
+
+/// Ryzen of two dies where AMD has Windows rest one of them during a game: with 3D V-Cache, and all of the 9000 series.
+pub fn one_die_rests(cpu: &str) -> bool {
+    ["7900X3D", "7950X3D", "7945HX3D", "9900X", "9950X", "9900X3D", "9950X3D", "9950X3D2", "9850HX", "9955HX", "9955HX3D"].iter().any(|m| cpu.split_whitespace().any(|w| w.eq_ignore_ascii_case(m)))
+}
+
+/// What drivers call the power saving of a wired card, besides the standard `*EEE`.
+const GREEN: [&str; 2] = ["EnableGreenEthernet", "AdvancedEEE"];
+
+/// `DirectXUserGlobalSettings` with both options for games in a window; what else is there stays. The same text as when it is already so.
+fn windowed(now: &str) -> String {
+    const NAMES: [&str; 2] = ["SwapEffectUpgradeEnable", "VRROptimizeEnable"];
+    let parts = || now.split(';').map(str::trim).filter(|p| !p.is_empty());
+    let is = |p: &str, n: &str| p.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(n));
+    // the first one is what "Faster windowed games" of FPS analysis goes by
+    if parts().any(|p| is(p, NAMES[0]) && p.ends_with("=1")) {
+        return now.into();
+    }
+    parts().filter(|p| !NAMES.iter().any(|n| is(p, n))).map(String::from).chain(NAMES.iter().map(|n| format!("{n}=1"))).map(|p| p + ";").collect()
 }
 
 pub const DISPLAY_CLASS: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 /// Compatibility flags and graphics preference of each program (value name: its path).
 pub const LAYERS: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+/// Choices of Windows about games, for all of them.
+pub const GAMES_IN_WINDOWS: &str = "DirectXUserGlobalSettings";
+pub const GAME_BAR: &str = r"HKCU\Software\Microsoft\GameBar";
+pub const GAME_MODE: &str = "AutoGameModeEnabled";
 pub const GPU_PREFERENCES: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
 pub const PASSWORDLESS: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device";
 const SERVICES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services";
@@ -154,7 +184,7 @@ impl Catalog {
 
     /// The operation that shows a tweak in the list, when there is one that does exactly that.
     pub fn shown_as<'a>(&'a self, id: &'a str) -> &'a str {
-        self.items.iter().find(|i| i.uses.len() == 1 && i.uses[0] == id).map_or(id, |i| &i.id)
+        self.items.iter().find(|i| i.is_only() == Some(id)).map_or(id, |i| &i.id)
     }
 
     pub fn listed(&self) -> impl Iterator<Item = &Item> {
@@ -169,6 +199,9 @@ impl Catalog {
     /// Everything the item sets on this PC. Empty: it does not apply here.
     pub fn wants(&self, item: &Item, facts: &Facts, sys: &dyn Sys) -> Vec<Want> {
         if facts.build > 0 && (facts.build < item.min_build || item.max_build > 0 && facts.build > item.max_build) {
+            return vec![];
+        }
+        if item.dynamic == "meltdown" && !facts.meltdown {
             return vec![];
         }
         let mut out: Vec<Want> = item.uses.iter().filter_map(|u| self.get(u)).flat_map(|u| self.wants(u, facts, sys)).collect();
@@ -204,7 +237,21 @@ impl Catalog {
                     out.push(piece(&format!("eee:{g}"), "0", None));
                 }
             }
-            "cpu" if !facts.plan.is_empty() => out.extend(["CPMINCORES", "CPMAXCORES"].map(|s| piece(&format!("cpu:{}:{s}", facts.plan), "100", None))),
+            "windowed" => {
+                let on = Setting::Reg { key: GPU_PREFERENCES.into(), name: GAMES_IN_WINDOWS.into() };
+                let now = match sys.read(&[on]).remove(0) {
+                    Ok(Some(Val::Reg { kind: 1 | 2, data })) => String::from_utf16_lossy(&crate::engine::wide(&data)),
+                    _ => String::new(),
+                };
+                out.push(want(GPU_PREFERENCES.into(), GAMES_IN_WINDOWS, "REG_SZ", &windowed(&now).into(), None));
+            }
+            "green" => {
+                for g in &facts.nics {
+                    out.push(piece(&format!("eee:{g}"), "0", None));
+                    out.extend(GREEN.map(|w| piece(&format!("nic:{g}:{w}"), "0", None)));
+                }
+            }
+            "cpu" if !facts.plan.is_empty() && !one_die_rests(&facts.cpu) => out.extend(["CPMINCORES", "CPMAXCORES"].map(|s| piece(&format!("cpu:{}:{s}", facts.plan), "100", None))),
             "msi" => out.extend(facts.msi.iter().map(|k| want(k.clone(), "MSISupported", "REG_DWORD", &1.into(), Some(None)))),
             _ => {}
         }
@@ -221,6 +268,7 @@ impl Catalog {
             Setting::Piece(p) => {
                 self.items.iter().any(|i| i.pieces.iter().any(|x| x.0 == *p))
                     || p.strip_prefix("eee:").is_some_and(guid)
+                    || p.strip_prefix("nic:").and_then(|r| r.split_once(':')).is_some_and(|(g, w)| guid(g) && GREEN.contains(&w))
                     || p.strip_prefix("dns:").is_some_and(guid)
                     || p.strip_prefix("qos:DarkHub-ULLM-").is_some_and(|h| h.len() == 10 && h.bytes().all(|b| b.is_ascii_hexdigit()))
                     || p.strip_prefix("tcp:").is_some_and(|n| crate::win::TCP.iter().any(|t| t.0 == n))
@@ -235,6 +283,8 @@ impl Catalog {
                         || same(name, "Start") && same(parent, SERVICES) && i.services.iter().any(|s| same(&s.0, leaf))
                 }) || same(parent, INTERFACES) && guid(leaf) && matches!(name.as_str(), "TcpAckFrequency" | "TCPNoDelay" | "TcpDelAckTicks")
                     || (same(key, LAYERS) || same(key, GPU_PREFERENCES)) && name.to_lowercase().ends_with(".exe")
+                    || same(key, GPU_PREFERENCES) && name == GAMES_IN_WINDOWS
+                    || same(key, GAME_BAR) && name == GAME_MODE
                     || same(key, PASSWORDLESS) && name == "DevicePasswordLessBuildVersion"
                     || same(key, r"HKLM\SYSTEM\CurrentControlSet\Control") && name == "SvcHostSplitThresholdInKB"
                     || name == "MSISupported" && key.starts_with(r"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\") && key.ends_with(r"\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties")
@@ -262,6 +312,13 @@ impl Item {
     pub fn warning(&self, t: &I18n) -> String {
         self.text(t, "warning", &self.warning)
     }
+    /// The one tweak it is made of, when it does nothing else.
+    pub fn is_only(&self) -> Option<&str> {
+        match self.uses.as_slice() {
+            [one] if self.rows.is_empty() && self.pieces.is_empty() => Some(one),
+            _ => None,
+        }
+    }
     /// Applying it asks first.
     pub fn asks(&self, t: &I18n) -> bool {
         self.risk == Risk::Advanced || self.security || !self.warning(t).is_empty()
@@ -284,12 +341,12 @@ mod tests {
         let map = ids(&std::fs::read_to_string(root().join("docs/map/CATALOG.md")).unwrap());
         let ours: HashSet<String> = catalog().items.iter().map(|i| i.id.clone()).filter(|i| i != "group:hags-off").collect();
         assert_eq!(map.difference(&ours).collect::<Vec<_>>(), Vec::<&String>::new());
-        assert_eq!(ours.len(), 133);
+        assert_eq!(ours.len(), 133 + 8, "and the ones that are new here");
         let id = regex::Regex::new(r"\bid: '((?:tweak|group|optimizer):[A-Za-z0-9]+)'").unwrap();
         for f in ["DeepTweaksEngine.js", "MoreTweaks.js", "SystemOptimizerService.js"] {
             let js = std::fs::read_to_string(root().join("electron/services/optimizer").join(f)).unwrap();
             let missing: Vec<_> = id.captures_iter(&js).map(|c| c[1].to_string()).filter(|i| !ours.contains(i)).collect();
-            assert!(missing.is_empty(), "{f}: {missing:?} (run export-catalog.mjs)");
+            assert!(missing.is_empty(), "{f}: {missing:?}");
         }
     }
 
@@ -313,6 +370,30 @@ mod tests {
         assert!(c.recommended().len() > 3 && c.recommended().iter().all(|i| !c.get(i).unwrap().asks(&I18n::new(Lang::En))));
     }
 
+    /// The same text as `with` in the FPS analysis (crates/hardware/src/fps.rs), or the two would take each other for a change by hand.
+    #[test]
+    fn both_places_write_the_same_about_windowed_games() {
+        assert_eq!(windowed("VRROptimizeEnable=0;AutoHDREnable=1;"), "AutoHDREnable=1;SwapEffectUpgradeEnable=1;VRROptimizeEnable=1;");
+        assert_eq!(windowed(""), "SwapEffectUpgradeEnable=1;VRROptimizeEnable=1;");
+        for on in ["SwapEffectUpgradeEnable=1;VRROptimizeEnable=1;AutoHDREnable=0;", "SwapEffectUpgradeEnable=1;"] {
+            assert_eq!(windowed(on), on);
+        }
+        let Val::Reg { kind, data } = data("REG_SZ", &"a=1;".into()) else { panic!() };
+        assert_eq!((kind, data), (1, "a=1;\0".encode_utf16().flat_map(u16::to_le_bytes).collect()));
+    }
+
+    #[test]
+    fn the_processor_decides_what_is_offered() {
+        use crate::engine::tests::Fake;
+        let f = Fake::new(26100);
+        let wants = |id: &str, facts: &Facts| catalog().wants(catalog().get(id).unwrap(), facts, &f).len();
+        let with = |cpu: &str, meltdown| Facts { cpu: cpu.into(), meltdown, ..f.facts.clone() };
+        for (cpu, n) in [("AMD Ryzen 9 7950X3D 16-Core Processor", 0), ("AMD Ryzen 9 9955HX3D 16-Core Processor", 0), ("AMD Ryzen 9 9950X 16-Core Processor", 0), ("AMD Ryzen 7 9800X3D 8-Core Processor", 2), ("AMD Ryzen 9 7950X 16-Core Processor", 2)] {
+            assert_eq!(wants("optimizer:cpuUnpark", &with(cpu, false)), n, "{cpu}");
+        }
+        assert_eq!((wants("tweak:cpuMitigations", &with("", false)), wants("tweak:cpuMitigations", &with("", true))), (0, 2));
+    }
+
     #[test]
     fn a_forged_journal_cannot_reach_other_settings() {
         let reg = |k: &str, n: &str| Setting::Reg { key: k.into(), name: n.into() };
@@ -324,5 +405,7 @@ mod tests {
         assert!(!c.may_touch(&reg(&format!(r"{INTERFACES}\..\x"), "TCPNoDelay")));
         assert!(!c.may_touch(&Setting::Piece("service:EventLog".into())) && c.may_touch(&Setting::Piece("service:WSearch".into())));
         assert!(!c.may_touch(&Setting::Piece("cpu:x:CPMINCORES".into())));
+        let nic = |w: &str| Setting::Piece(format!("nic:{{11111111-2222-3333-4444-555555555555}}:{w}"));
+        assert!(c.may_touch(&nic("EnableGreenEthernet")) && !c.may_touch(&nic("NetworkAddress")));
     }
 }

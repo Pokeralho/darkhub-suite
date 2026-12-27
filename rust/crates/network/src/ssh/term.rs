@@ -556,6 +556,8 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
                         if let Some((l, c)) = v.found {
                             v.sel = Some(((l, c), (l, c + q.chars().count() as u16 - 1)));
                             v.back = len.saturating_sub(l.saturating_sub(usize::from(rows) / 2)).min(len);
+                        } else {
+                            v.sel = None; // what is marked is not what was asked for now
                         }
                     }
                     if go {
@@ -563,6 +565,9 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
                     }
                     close = dh_core::ui::icon_button(ui, "X", t.t("ssh.close")).clicked() || e.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
                 });
+                if !q.is_empty() && v.found.is_none() {
+                    ui.label(egui::RichText::new(t.tx("Nada encontrado", "Nothing found")).size(12.0).color(dh_core::theme::P.bad));
+                }
             });
         });
         v.find = (!close).then_some(q);

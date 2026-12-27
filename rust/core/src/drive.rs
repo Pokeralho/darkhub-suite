@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Power::GetDevicePowerState;
 use windows::core::HSTRING;
 
 /// What a partition is for.
@@ -336,6 +337,12 @@ impl Device {
     fn drive(n: u32) -> Option<Self> {
         Self::open(&format!(r"\\.\PhysicalDrive{n}"))
     }
+    /// Is it awake? Asking this wakes nothing.
+    fn on(&self) -> bool {
+        let mut on = windows::core::BOOL(1);
+        // SAFETY: a plain call on a handle that is open; what gives no answer counts as awake
+        !unsafe { GetDevicePowerState(self.0, &mut on) }.as_bool() || on.as_bool()
+    }
     /// The answer, as long as it is. `room` is the most that can come.
     fn ask(&self, code: u32, question: &[u8], room: usize) -> Option<Vec<u8>> {
         let mut b = vec![0u8; room];
@@ -490,6 +497,12 @@ struct Known {
     id: String,
     limits: Option<(Option<f32>, Option<f32>)>,
     no: [u8; 3],
+    /// What it said last, and when.
+    said: Option<(Instant, Drive)>,
+}
+/// Does what was said `age` ago still do? A drive that sleeps is not asked: it would wake up.
+fn enough(age: Option<Duration>, every: Duration, on: bool, now: bool) -> bool {
+    !on || !now && age.is_some_and(|a| a < every)
 }
 impl Known {
     fn ask<T>(&mut self, n: usize, f: impl FnOnce() -> Option<T>) -> Option<T> {
@@ -503,9 +516,12 @@ impl Drive {
     fn id(&self) -> String {
         format!("{}|{}|{:?}", self.model, self.serial, self.size)
     }
-    /// What it is and how it is divided. Without media it has no size, and is not a drive.
-    fn read(n: u32) -> Option<Self> {
+    /// What it is and how it is divided. Without media it has no size, and is not a drive. `was`: the last time.
+    fn read(n: u32, was: &[Self]) -> Option<Self> {
         let h = Device::drive(n)?;
+        if !h.on() && let Some(d) = was.iter().find(|d| d.number == n) {
+            return Some(d.clone()); // asleep, and nothing changes on it
+        }
         let size = h.ask(GEOMETRY, &[], 256).filter(|b| b.len() >= 32).map(|b| num(&b, 24, 8)).filter(|s| *s > 0)?;
         let mut d = Drive { number: n, size: Some(size), ..Default::default() };
         if let Some(b) = h.property(0) {
@@ -521,12 +537,23 @@ impl Drive {
         }
         Some(d)
     }
-    fn examine(&mut self, k: &mut Known) {
+    /// `now`: also what was asked a moment ago.
+    fn examine(&mut self, k: &mut Known, now: bool) {
         self.asked = true;
         if k.id != self.id() {
             *k = Known { id: self.id(), ..Default::default() };
         }
         let Some(h) = Device::drive(self.number) else { return };
+        // only the log of an NVMe drive is free: a SATA one stops its work to answer
+        let every = if self.bus == "NVMe" || k.limits.is_some() { Duration::ZERO } else { SATA };
+        let on = h.on();
+        if enough(k.said.as_ref().map(|s| s.0.elapsed()), every, on, now) {
+            if let Some((_, d)) = &k.said {
+                (self.used, self.smart, self.warm, self.hot) = (d.used, d.smart.clone(), d.warm, d.hot);
+                (self.temp, self.temps) = if on { (d.temp, d.temps.clone()) } else { (None, vec![]) };
+            }
+            return;
+        }
         // behind a RAID controller it may be either
         if matches!(self.bus, "NVMe" | "RAID" | "") && let Some((temp, temps, used, smart)) = k.ask(0, || nvme_log(&h.nvme(50, 2, 2, 512)?)) {
             (self.temp, self.temps, self.used, self.smart) = (Some(temp), temps, Some(used), Some(smart));
@@ -543,6 +570,9 @@ impl Drive {
         if self.warm.zip(self.hot).is_some_and(|(w, h)| w >= h) {
             self.warm = None;
         }
+        if self.temp.is_some() || self.smart.is_some() {
+            k.said = Some((Instant::now(), self.clone()));
+        }
     }
 }
 
@@ -552,10 +582,10 @@ fn volumes() -> Vec<Volume> {
     l
 }
 /// The disk of Windows first, then by number: every page shows them in this order.
-fn list(volumes: &[Volume]) -> Vec<Drive> {
+fn list(volumes: &[Volume], was: &[Drive]) -> Vec<Drive> {
     let places = places(volumes);
     let windows = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).map(|c| c.to_ascii_uppercase());
-    let mut l: Vec<Drive> = (0..32).filter_map(Drive::read).map(|mut d| {
+    let mut l: Vec<Drive> = (0..32).filter_map(|n| Drive::read(n, was)).map(|mut d| {
         // a stick without a table is one volume from its first sector
         if d.parts.is_empty() && places.iter().any(|x| x.2.contains(&(d.number, 0))) {
             d.parts = vec![Part { size: d.size.unwrap_or(0), role: Role::Basic, ..Default::default() }];
@@ -569,14 +599,16 @@ fn list(volumes: &[Volume]) -> Vec<Drive> {
 
 /// Every drive now, with its health. It may take a while: for threads that can wait; pages have `Snapshot::drives`.
 pub fn drives() -> Vec<Drive> {
-    let mut l = list(&volumes());
-    l.iter_mut().for_each(|d| d.examine(&mut Known::default()));
+    let mut l = list(&volumes(), &[]);
+    l.iter_mut().for_each(|d| d.examine(&mut Known::default(), true));
     l
 }
 
 // ---------------------------------------------------------------- following them
 
 const EVERY: Duration = Duration::from_secs(5);
+/// How often a drive that is not NVMe is asked how it is.
+const SATA: Duration = Duration::from_secs(60);
 /// An older reading of heat is not the present.
 const FRESH: Duration = Duration::from_secs(10);
 
@@ -601,24 +633,27 @@ impl Watch {
         let weak = Arc::downgrade(&seen);
         std::thread::Builder::new().name("drives".into()).spawn(move || {
             let put = |f: &dyn Fn(&mut Seen)| weak.upgrade().map(|s| f(&mut s.lock().unwrap_or_else(|e| e.into_inner()))).is_some();
-            let (mut known, words, mut first) = (HashMap::<u32, Known>::new(), Words::default(), true);
+            let (mut known, words, mut first, mut now) = (HashMap::<u32, Known>::new(), Words::default(), true, false);
+            let mut l: Vec<Drive> = vec![];
             loop {
                 let volumes = volumes();
                 put(&|s| s.volumes = volumes.clone());
-                let mut l = list(&volumes);
+                l = list(&volumes, &l);
                 if std::mem::take(&mut first) {
                     put(&|s| s.drives = l.clone()); // a disk that has to wake up does not hold back the others
                 }
                 known.retain(|n, _| l.iter().any(|d| d.number == *n));
                 for d in &mut l {
-                    d.examine(known.entry(d.number).or_default());
+                    d.examine(known.entry(d.number).or_default(), now);
                 }
                 words.add(&mut l);
                 if !put(&|s| (s.drives, s.at) = (l.clone(), Some(Instant::now()))) {
                     return;
                 }
                 let t = Instant::now();
-                while t.elapsed() < EVERY && !AGAIN.swap(false, Relaxed) {
+                now = false;
+                while t.elapsed() < EVERY && !now {
+                    now = AGAIN.swap(false, Relaxed);
                     std::thread::sleep(Duration::from_millis(100));
                     if weak.strong_count() == 0 {
                         return;
@@ -743,6 +778,14 @@ mod tests {
         Drive { bus: "SATA", ssd: Some(ssd), temp, smart: Some(smart), ..Default::default() }
     }
 
+    #[test]
+    fn a_sata_drive_is_asked_once_a_minute_and_never_asleep() {
+        let ask = |age: Option<u64>, every, on, now| !enough(age.map(Duration::from_secs), every, on, now);
+        assert_eq!([None, Some(5), Some(59), Some(60)].map(|a| ask(a, SATA, true, false)), [true, false, false, true]);
+        assert!(ask(Some(5), SATA, true, true), "who asks for a new reading gets it");
+        assert!(ask(Some(5), Duration::ZERO, true, false), "an NVMe drive is always asked");
+        assert!([None, Some(5), Some(600)].iter().all(|a| !ask(*a, SATA, false, true)), "nothing wakes it up");
+    }
     #[test]
     fn a_healthy_nvme_drive() {
         let d = nvme(&kingston());

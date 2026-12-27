@@ -169,7 +169,7 @@ pub fn parts() -> Result<Vec<Card>, String> {
 
 fn cards(v: &Value) -> Vec<Card> {
     let x = crate::text;
-    let mut l = vec![Card { icon: "Cpu", kind: ("Placa-mãe", "Motherboard"), name: x(&v["board"], "name").into(), detail: x(&v["board"], "maker").into(), links: board_links(x(&v["board"], "maker")) }];
+    let mut l = vec![Card { icon: "Board", kind: ("Placa-mãe", "Motherboard"), name: x(&v["board"], "name").into(), detail: x(&v["board"], "maker").into(), links: board_links(x(&v["board"], "maker")) }];
     for m in crate::list(&v["ram"]) {
         let gb = m["size"].as_u64().unwrap_or(0) >> 30;
         let mhz = m["mhz"].as_u64().map_or(String::new(), |h| format!(" {h} MT/s"));

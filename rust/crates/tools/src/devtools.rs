@@ -463,8 +463,9 @@ fn find(pattern: &str, text: &str, flags: [bool; 4]) -> Matches {
 
 fn diff(old: &str, new: &str) -> Diff {
     // past the deadline it is less minimal, never wrong
-    let d = similar::TextDiff::configure().timeout(std::time::Duration::from_millis(400)).diff_lines(old, new);
-    d.iter_all_changes().map(|c| (c.tag(), c.value().trim_end_matches(['\n', '\r']).to_string())).collect()
+    let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect()); // how a line ends is not a change
+    let d = similar::TextDiff::configure().timeout(std::time::Duration::from_millis(400)).diff_slices(&old, &new);
+    d.iter_all_changes().map(|c| (c.tag(), c.value().to_string())).collect()
 }
 
 fn color32(c: Rgba) -> egui::Color32 {
@@ -850,7 +851,7 @@ impl Page {
                     value(ui, t, name, &v, 54.0);
                 }
                 ui.add_space(4.0);
-                if field(ui, t.tx("Colar uma cor", "Paste a color"), &mut self.typed, 13.0) && let Some(c) = convert::color(&self.typed) {
+                if field(ui, t.tx("Colar uma cor", "Paste a colour"), &mut self.typed, 13.0) && let Some(c) = convert::color(&self.typed) {
                     let typed = std::mem::take(&mut self.typed);
                     self.set_color(c);
                     self.typed = typed;
@@ -1487,8 +1488,10 @@ mod tests {
     #[test]
     fn text_tools() {
         use similar::ChangeTag::{Delete, Equal, Insert};
-        assert_eq!(diff("a\nb\nc", "a\nx\nc\r\n").iter().map(|x| (x.0, x.1.as_str())).collect::<Vec<_>>()[..3], [(Equal, "a"), (Delete, "b"), (Delete, "c")]);
-        assert!(diff("a\nb", "a\nc\n").iter().any(|x| x.0 == Insert));
+        let all = |a, b| diff(a, b).into_iter().map(|x| (x.0, x.1)).collect::<Vec<_>>();
+        let is = |t, s: &str| (t, s.to_string());
+        assert_eq!(all("a\nb\nc", "a\nx\nc\r\n"), [is(Equal, "a"), is(Delete, "b"), is(Insert, "x"), is(Equal, "c")]);
+        assert_eq!(all("a\nb", "a\nb\nc"), [is(Equal, "a"), is(Equal, "b"), is(Insert, "c")]);
         let l = lorem(2, 3);
         assert!(l.starts_with("Lorem ipsum ") && l.split("\n\n").count() == 2 && l.matches('.').count() == 6);
         assert!((entropy("aA1!") - 4.0 * 95f64.log2()).abs() < 1e-9 && entropy("") == 0.0);

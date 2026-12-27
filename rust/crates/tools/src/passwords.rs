@@ -1,5 +1,6 @@
 //! The password vault: its lock, how it is made, the list with the entry beside it, the warnings, the browser and the copies.
 use crate::bridge::{self, Bridge, Client, Question, Reg, Registry, free, lock};
+use crate::csv;
 use crate::vault::{self, Draft, Entry, Fail, Renewed, Secret, Vault, With};
 use dh_core::i18n::{I18n, Lang};
 use dh_core::theme::{self, P};
@@ -30,6 +31,9 @@ impl Default for Prefs {
     }
 }
 
+/// The copy buttons of the previous passwords.
+const OLD: [&str; vault::PREVIOUS] = ["old1", "old2", "old3", "old4", "old5"];
+
 /// `Shared::open`.
 const CLOSED: u8 = 0;
 const OPEN: u8 = 1;
@@ -52,9 +56,21 @@ struct Shared {
     form: Mutex<Option<Form>>,
     /// The same, but taken after the vault.
     list: Mutex<List>,
+    /// Why what was being typed could not be kept when the vault locked, until it is said.
+    lost: Mutex<Option<Fail>>,
 }
 /// The entry being edited (None: a new one) and what was typed.
 type Form = (Option<String>, Draft);
+
+/// Nothing is lost without this form: it is empty, or says what the vault has.
+fn untouched(v: &Vault, (id, d): &Form) -> bool {
+    let old = id.as_ref().and_then(|i| v.get(i));
+    let kept = |e: &Entry| (d.password.is_empty() && old.is_some() || d.password == e.password) && (&d.site, &d.username, &d.notes, &d.totp) == (&e.site, &e.username, &e.notes, &e.totp);
+    match old {
+        Some(e) => kept(e),
+        None => [&d.site, &d.username, &*d.password, &*d.notes, &*d.totp].iter().all(|s| s.is_empty()) || v.entries().iter().any(kept),
+    }
+}
 
 /// SHA-256 of the Electron vault whose entries are already here.
 const SEEN: &str = "electron-vault.sha256";
@@ -116,16 +132,12 @@ impl Shared {
         let mut form = lock(&self.form);
         let mut v = lock(&self.vault);
         let was = v.unlocked();
-        if let Some((id, d)) = form.take().filter(|_| was) {
-            let new = id.as_ref().and_then(|i| v.get(i)).is_none();
-            let kept = |e: &Entry| (d.password.is_empty() && !new || d.password == e.password) && (&d.site, &d.username, &d.notes, &d.totp) == (&e.site, &e.username, &e.notes, &e.totp);
-            let empty = [&d.site, &d.username, &*d.password, &*d.notes, &*d.totp].iter().all(|s| s.is_empty());
+        if let Some(f) = form.take().filter(|_| was) {
             // saved an instant ago, or nothing was typed
-            let same = match id.as_ref().and_then(|i| v.get(i)) {
-                Some(e) => kept(e),
-                None => empty || v.entries().iter().any(kept),
-            };
-            let _ = v.keep_draft((!same).then_some((id, d))); // a copied password was already kept when it was copied
+            let same = untouched(&v, &f);
+            if let Err(e) = v.keep_draft((!same).then_some(f)) && !same {
+                *lock(&self.lost) = Some(e);
+            }
         }
         v.lock();
         *lock(&self.list) = List::default();
@@ -186,6 +198,17 @@ impl List {
 fn name_of(site: &str) -> String {
     bridge::entry_site(site).map_or_else(|| site.trim().to_string(), |s| s.host.trim_start_matches("www.").to_string())
 }
+/// What the vault does not have, each once. Another page of the same site is the same site.
+fn news(have: &[Entry], mut all: Vec<Draft>) -> Vec<Draft> {
+    let place = |s: &str| bridge::entry_site(s).map_or_else(|| (s.trim().to_lowercase(), None), |x| (x.host.trim_start_matches("www.").to_string(), x.port));
+    let new: Vec<bool> = {
+        let mut seen: std::collections::HashSet<_> = have.iter().map(|e| (place(&e.site), e.username.trim(), e.password.as_str())).collect();
+        all.iter().map(|d| seen.insert((place(&d.site), d.username.trim(), d.password.as_str()))).collect()
+    };
+    let mut new = new.into_iter();
+    all.retain(|_| new.next() == Some(true));
+    all
+}
 /// Every site has its letter and its hue, and `mail.exemplo.com` has those of `exemplo.com`.
 fn letter_of(name: &str) -> (String, Color32) {
     let brand = bridge::registrable(name).unwrap_or(name);
@@ -219,8 +242,17 @@ enum Done {
     Removed,
     /// The vault of the other PC, still in a file apart.
     Received(PathBuf),
+    Csv(Csv),
 }
 type Answer = Result<Done, String>;
+
+/// A list of passwords in a CSV: what is new in it, how many are here already and how many cannot come.
+struct Csv {
+    file: PathBuf,
+    new: Vec<Draft>,
+    same: usize,
+    bad: usize,
+}
 
 /// What `Page::job` is doing, where the page shows it.
 #[derive(Clone, Copy, PartialEq)]
@@ -250,6 +282,7 @@ enum Window {
 enum Asked {
     Delete(String),
     Import(PathBuf),
+    Csv(Csv),
     Replace(&'static str),
     Revoke(String),
 }
@@ -266,6 +299,7 @@ pub struct Page {
     stop: Arc<AtomicBool>,
     looking: ui::Job<Answer>,
     pick: ui::Ask<PathBuf>,
+    pick_csv: ui::Ask<PathBuf>,
     save_as: ui::Ask<PathBuf>,
     found: Option<bool>,
     notice: Option<(bool, String, Instant)>,
@@ -340,6 +374,12 @@ fn why(t: &I18n, e: &Fail) -> String {
         Fail::Gone => t.tx("Esta senha não está mais no cofre. Salve de novo para guardar como nova.", "This password is not in the vault any more. Save again to keep it as a new one.").into(),
         Fail::Io(e) => e.clone(),
     }
+}
+fn lost(t: &I18n, e: &Fail) -> String {
+    format!("{} {}", t.tx("O que você estava digitando não pôde ser guardado quando o cofre trancou:", "What you were typing could not be kept when the vault locked:"), why(t, e))
+}
+fn delete_it(t: &I18n, f: &std::path::Path) -> String {
+    format!("{} {}", t.tx("Depois apague este arquivo, porque nele as senhas estão sem proteção:", "Then delete this file, because the passwords in it have no protection:"), f.display())
 }
 /// The day, or the day and the hour, as written here.
 fn day(t: &I18n, ms: i64, hour: bool) -> String {
@@ -511,10 +551,11 @@ impl Page {
             old_waits: AtomicBool::new(false),
             form: Mutex::new(None),
             list: Mutex::default(),
+            lost: Mutex::default(),
         };
         Self {
             dir, copy, shared: Arc::new(shared), bridge: None, job: ui::Job::default(), doing: Doing::Other, trip: ui::Job::default(), stop: Arc::default(), looking: ui::Job::default(),
-            pick: ui::Ask::default(), save_as: ui::Ask::default(), found: None, notice: None,
+            pick: ui::Ask::default(), pick_csv: ui::Ask::default(), save_as: ui::Ask::default(), found: None, notice: None,
             master: Secret::default(), again: Secret::default(), old_master: Secret::default(), typed_words: Secret::default(), code: Secret::default(),
             see: None, fresh: true, words: None, new: false, back: false, by_words: false, dial: 0.0, outside: false, part: Part::List, wish: None, turn: 0, chosen: None, writing: false, made: false,
             len: 20, sets: [true; 4], query: String::new(), shown: None, copied: None, window: None, asked: None, browsers: None, link: (false, vec![]), sent: None, was_open: false,
@@ -627,6 +668,10 @@ impl Page {
                     } else if n > 0 {
                         self.say(true, format!("{n} {}", t.tx("itens vieram do cofre do DarkHub anterior.", "items came from the previous DarkHub's vault.")));
                     }
+                    let e = lock(&self.shared.lost).take();
+                    if let Some(e) = e {
+                        self.say(false, lost(t, &e));
+                    }
                 }
                 Done::Saved(id) => {
                     (self.chosen, self.writing) = (Some(id), false);
@@ -637,6 +682,9 @@ impl Page {
                     self.found = Some(self.found == Some(true) || self.dir.join("vault.dhv").exists());
                 }
                 Done::Browsers(b) => self.browsers = Some(b),
+                Done::Csv(_) if self.shared.open.load(Relaxed) != OPEN => {} // it locked meanwhile
+                Done::Csv(c) if c.new.is_empty() => self.say(true, format!("{} {}: {}. {}: {}.\n{}", t.tx("Nada novo neste arquivo.", "Nothing new in this file."), t.tx("Já no cofre", "Already in the vault"), c.same, t.tx("Sem senha ou sem site", "Without a password or a site"), c.bad, delete_it(t, &c.file))),
+                Done::Csv(c) => self.asked = Some(Asked::Csv(c)),
             },
             Ok(Err(e)) => self.say(false, e),
             Err(()) => self.say(false, t.tx("A operação parou no meio. Tente de novo.", "The operation stopped halfway. Try again.")),
@@ -725,6 +773,24 @@ impl Page {
 
     fn ask_file(&mut self, ctx: &egui::Context) {
         self.pick.open(ctx, |d| d.add_filter("DarkHub Vault", &["dhv", "json"]).add_filter("*.*", &["*"]).pick_file());
+    }
+    fn ask_csv(&mut self, ctx: &egui::Context) {
+        self.pick_csv.open(ctx, |d| d.add_filter("CSV", &["csv", "txt"]).add_filter("*.*", &["*"]).pick_file());
+    }
+    /// Only reads it: what comes is asked first.
+    fn read_csv(&mut self, ctx: &egui::Context, t: &I18n, file: PathBuf) {
+        self.vault_job(ctx, t, Doing::Other, move |s, t| {
+            let other = || Fail::Io(t.tx("Este arquivo não é uma lista de senhas em CSV, ou está cortado. Ele precisa ter as colunas de site, usuário e senha.", "This file is not a CSV list of passwords, or it is cut short. It needs the columns of site, user and password.").into());
+            if std::fs::metadata(&file)?.len() > csv::MAX_FILE {
+                return Err(other());
+            }
+            let b = Zeroizing::new(std::fs::read(&file)?);
+            let (all, bad) = std::str::from_utf8(&b).ok().and_then(csv::read).ok_or_else(other)?;
+            let v = lock(&s.vault);
+            let n = all.len();
+            let new = news(v.entries(), all);
+            Ok(Done::Csv(Csv { file, same: n - new.len(), new, bad }))
+        });
     }
     /// The copies DarkHub kept by itself; also for a vault that is damaged or missing.
     fn ask_copies(&mut self, ctx: &egui::Context, t: &I18n) {
@@ -860,6 +926,7 @@ impl Page {
         let size = motion::to(&ctx, Id::unique("vault-lock"), (room - below).clamp(112.0, 230.0), motion::SLOW);
         ui.add_space(((room - below - size) * 0.4).max(0.0));
         let typed = if self.by_words { self.typed_words.split_whitespace().count() } else { self.master.chars().count() };
+        let gone = lock(&self.shared.lost).as_ref().map(|e| lost(t, e));
         let mut with = None;
         ui.vertical_centered(|ui| {
             dial(ui, size, &mut self.dial, typed, opening);
@@ -911,6 +978,7 @@ impl Page {
                     Some((n, w)) => (format!("{} {n}: \"{w}\" {}", t.tx("Confira a palavra", "Check word"), t.tx("não é uma das que o DarkHub usa.", "is not one that DarkHub uses.")), P.warn),
                     None => (String::new(), P.muted),
                 },
+                None if gone.is_some() => (gone.unwrap_or_default(), P.bad),
                 None if self.shared.auto.load(Relaxed) => (t.tx("Ele se trancou sozinho.", "It locked itself.").into(), P.soft),
                 None => (String::new(), P.muted),
             };
@@ -1001,13 +1069,18 @@ impl Page {
         }
     }
 
-    /// The form, with the entry `id` or a new one. One that is still open comes first: nothing typed is thrown away.
-    fn write(&mut self, id: Option<&str>) {
-        let Some(mut form) = free(&self.shared.form) else { return };
-        if form.is_none() {
+    /// The form, with the entry `id` or a new one. Another that has something typed comes first: nothing is thrown away.
+    fn write(&mut self, t: &I18n, id: Option<&str>) {
+        let shared = self.shared.clone();
+        let Some(mut form) = free(&shared.form) else { return };
+        let Some(v) = free(&shared.vault) else { return };
+        let other = form.as_ref().filter(|f| f.0.as_deref() != id).map(|f| untouched(&v, f));
+        if other == Some(false) {
+            self.say(false, t.tx("Há uma senha não salva. Salve ou cancele antes de abrir outra.", "There is a password that is not saved. Save it or cancel before opening another."));
+        } else if form.is_none() || other.is_some() {
             *form = match id {
                 None => Some((None, Draft::default())),
-                Some(id) => free(&self.shared.vault).and_then(|v| v.get(id).map(|e| (Some(e.id.clone()), Draft { site: e.site.clone(), username: e.username.clone(), password: Secret::default(), notes: e.notes.clone(), totp: e.totp.clone() }))),
+                Some(id) => v.get(id).map(|e| (Some(e.id.clone()), Draft { site: e.site.clone(), username: e.username.clone(), password: Secret::default(), notes: e.notes.clone(), totp: e.totp.clone() })),
             };
             (self.made, self.see, self.fresh) = (false, None, id.is_none());
             self.turn += 1;
@@ -1020,13 +1093,16 @@ impl Page {
         let draft = free(&self.shared.form).map(|f| f.as_ref().map(|(id, d)| (id.is_some(), d.site.trim().to_string())));
         let typing = !matches!(draft, Some(None));
         if list.all.is_empty() && !typing {
-            let (mut new, mut import) = (false, false);
-            ui::empty(ui, "KeyRound", t.tx("O cofre está vazio", "The vault is empty"), t.tx("Guarde a primeira senha, ou traga um cofre que você já tem.", "Keep your first password, or bring a vault that you already have."), |ui| {
+            let (mut new, mut import, mut csv) = (false, false, false);
+            ui::empty(ui, "KeyRound", t.tx("O cofre está vazio", "The vault is empty"), t.tx("Guarde a primeira senha, ou traga as que você já tem no navegador, em outro programa ou em um cofre do DarkHub.", "Keep your first password, or bring the ones you already have in the browser, in another program or in a DarkHub vault."), |ui| {
                 new = ui::go(ui, "Plus", t.tx("Guardar uma senha", "Keep a password"), true).clicked();
+                csv = ui::act(ui, "FileText", t.tx("Trazer de um CSV", "Bring from a CSV"), !self.job.running()).clicked();
                 import = ui::act(ui, "Upload", t.t("passwords.import"), true).clicked();
             });
             if new {
-                self.write(None);
+                self.write(t, None);
+            } else if csv {
+                self.ask_csv(ui.ctx());
             } else if import {
                 self.ask_file(ui.ctx());
             }
@@ -1130,24 +1206,17 @@ impl Page {
                 }
             }, |ui| _ = ui.add(egui::Label::new(RichText::new(&e.username).size(14.0).color(P.text)).truncate()));
         }
-        let wide = (ui.available_width() - 190.0).max(120.0);
-        let tall = if shown { cut(ui, &e.password, 15.0, wide).size().y + 38.0 } else { 0.0 };
-        part(ui, tall.max(58.0), t.t("passwords.password"), |ui| {
-            if self.copy_button(ui, "pass", t.t("passwords.copyPassword"), true) {
-                copy = Some(("pass", e.password.clone()));
-            }
-            if ui::icon_button(ui, if shown { "EyeOff" } else { "Eye" }, t.t(if shown { "passwords.hide" } else { "passwords.reveal" })).clicked() {
-                self.shown = (!shown).then(|| (e.id.clone(), Instant::now()));
-            }
-        }, |ui| {
-            if shown {
-                ui.ctx().request_repaint_after(Duration::from_secs(1)); // it hides itself
-                ui.label(cut(ui, &e.password, 15.0, wide));
-            } else {
-                // always as many: the length is part of the secret
-                ui.label(RichText::new("••••••••••••").font(theme::mono(15.0)).color(P.soft));
-            }
-        });
+        if self.secret(ui, t, t.t("passwords.password"), &e.id, "pass", &e.password) {
+            copy = Some(("pass", e.password.clone()));
+        }
+        if !e.previous.is_empty() {
+            ui::fold(format!("{} ({})", t.tx("Senhas anteriores", "Previous passwords"), e.previous.len())).id_salt(("previous", &e.id)).show(ui, |ui| for (n, ((p, at), key)) in e.previous.iter().zip(OLD).enumerate() {
+                let label = format!("{} {}", t.tx("Trocada em", "Replaced on"), day(t, *at, true));
+                if ui.push_id(n, |ui| self.secret(ui, t, &label, &format!("{} {key}", e.id), key, p)).inner {
+                    copy = Some((key, p.clone()));
+                }
+            });
+        }
         if !e.totp.is_empty() {
             let now = chrono::Utc::now();
             if let Some((code, left, all)) = vault::totp(&e.totp, now.timestamp() as u64) {
@@ -1193,11 +1262,34 @@ impl Page {
         }
         drop(v);
         if edit {
-            self.write(Some(&r.id));
+            self.write(t, Some(&r.id));
         }
         if let Some((key, s)) = copy {
             self.copied(t, key, &s);
         }
+    }
+
+    /// A password, hidden until it is asked for: `id` is its name in `shown` and `key` its copy button. True: copy it.
+    fn secret(&mut self, ui: &mut Ui, t: &I18n, label: &str, id: &str, key: &'static str, s: &str) -> bool {
+        let (shown, main) = (self.shown.as_ref().is_some_and(|s| s.0 == id), key == "pass");
+        let wide = (ui.available_width() - 190.0).max(120.0);
+        let tall = if shown { cut(ui, s, 15.0, wide).size().y + 38.0 } else { 0.0 };
+        let mut copy = false;
+        part(ui, tall.max(58.0), label, |ui| {
+            copy = self.copy_button(ui, key, t.t(if main { "passwords.copyPassword" } else { "passwords.copy" }), main);
+            if ui::icon_button(ui, if shown { "EyeOff" } else { "Eye" }, t.t(if shown { "passwords.hide" } else { "passwords.reveal" })).clicked() {
+                self.shown = (!shown).then(|| (id.to_string(), Instant::now()));
+            }
+        }, |ui| {
+            if shown {
+                ui.ctx().request_repaint_after(Duration::from_secs(1)); // it hides itself
+                ui.label(cut(ui, s, 15.0, wide));
+            } else {
+                // always as many: the length is part of the secret
+                ui.label(RichText::new("••••••••••••").font(theme::mono(15.0)).color(P.soft));
+            }
+        });
+        copy
     }
 
     fn entry_form(&mut self, ui: &mut Ui, t: &I18n, bottom: f32) {
@@ -1212,7 +1304,8 @@ impl Page {
             ui.horizontal(|ui| {
                 ui::glyph(ui, if id.is_some() { "Edit3" } else { "Plus" }, ui::here(ui.ctx()).tint, 40.0);
                 ui.add_space(4.0);
-                ui.label(RichText::new(if id.is_some() { t.tx("Editar senha", "Edit password") } else { t.tx("Nova senha", "New password") }).font(theme::display(18.0)).color(P.strong));
+                let title = if id.is_some() { format!("{} {}", t.tx("Editar senha de", "Edit password of"), name_of(&d.site)) } else { t.tx("Nova senha", "New password").into() };
+                ui.add(egui::Label::new(RichText::new(title).font(theme::display(18.0)).color(P.strong)).truncate());
             });
             ui.add_space(6.0);
             ui.columns(2, |c| {
@@ -1310,7 +1403,8 @@ impl Page {
                 let d = Draft { site: d.site.trim().into(), ..d };
                 let id = match id.filter(|id| v.get(id).is_some()) {
                     Some(id) => v.update(&id, d).map(|()| id),
-                    // also when the entry was deleted meanwhile
+                    // the entry was deleted meanwhile, and its password with it
+                    None if d.password.is_empty() => Err(Fail::Io(t.tx("Esta senha foi excluída. Digite a senha para guardar de novo.", "This password was deleted. Type the password to keep it again.").into())),
                     None => v.add(d).map(|()| v.entries().last().map(|e| e.id.clone()).unwrap_or_default()),
                 }.map_err(|e| failed(t, e))?; // what was typed stays
                 let _ = v.keep_draft(None); // if it stays, it is only offered again
@@ -1396,7 +1490,7 @@ impl Page {
         }
         if let Some((id, change)) = go {
             if change {
-                self.write(Some(&id));
+                self.write(t, Some(&id));
             }
             (self.chosen, self.part, self.query) = (Some(id), Part::List, String::new());
         }
@@ -1540,7 +1634,7 @@ impl Page {
                     }
                 });
                 card(ui, t.tx("O que abre o cofre", "What opens the vault"), &mut |ui, _| {
-                    if ui::setting(ui, "KeyRound", t.t("passwords.masterPassword"), t.tx("Trocar também cria palavras de recuperação novas.", "Changing it also makes new recovery words."), |ui| ui::act(ui, "Edit3", t.tx("Trocar", "Change"), idle).clicked()) {
+                    if ui::setting(ui, "KeyRound", t.t("passwords.masterPassword"), t.tx("Trocar também cria palavras de recuperação novas e apaga as cópias antigas deste cofre.", "Changing it also makes new recovery words and deletes the old copies of this vault."), |ui| ui::act(ui, "Edit3", t.tx("Trocar", "Change"), idle).clicked()) {
                         act = Some(|me, _, _| (me.window, me.notice, me.fresh) = (Some(Window::Master), None, true));
                     }
                     if ui::setting(ui, "List", t.t("passwords.recoveryTitle"), t.tx("As atuais param de funcionar.", "The current ones stop working."), |ui| ui::act(ui, "RotateCcw", t.tx("Gerar novas", "Make new ones"), idle).clicked()) {
@@ -1554,6 +1648,9 @@ impl Page {
                     }
                     if ui::setting(ui, "Upload", t.t("passwords.import"), t.tx("Toma o lugar deste cofre, que fica guardado.", "It takes the place of this vault, which is kept."), |ui| ui::act(ui, "FolderOpen", t.tx("Escolher", "Choose"), idle).clicked()) {
                         act = Some(|me, ctx, _| me.ask_file(ctx));
+                    }
+                    if ui::setting(ui, "FileText", t.tx("Trazer de um CSV", "Bring from a CSV"), t.tx("O que o navegador, Bitwarden, 1Password ou KeePass exporta.", "What the browser, Bitwarden, 1Password or KeePass exports."), |ui| ui::act(ui, "FolderOpen", t.tx("Escolher", "Choose"), idle).clicked()) {
+                        act = Some(|me, ctx, _| me.ask_csv(ctx));
                     }
                     if ui::setting(ui, "History", t.tx("Cópias guardadas", "Kept copies"), t.tx("O DarkHub faz uma antes de cada troca.", "DarkHub makes one before each replacement."), |ui| ui::act(ui, "RotateCcw", t.tx("Restaurar", "Restore"), idle).clicked()) {
                         act = Some(Self::ask_copies);
@@ -1615,7 +1712,7 @@ impl Page {
             let wide = match w { Window::Master => 660.0, Window::Copies(_) => 560.0, _ => 460.0 };
             ui.set_width((ctx.content_rect().width() - 100.0).min(wide));
             let (icon, title, text) = match &w {
-                Window::Master => ("KeyRound", t.tx("Trocar a senha mestra", "Change the master password"), t.tx("A atual e as palavras de recuperação de hoje param de funcionar.", "The current one and today's recovery words stop working.")),
+                Window::Master => ("KeyRound", t.tx("Trocar a senha mestra", "Change the master password"), t.tx("A atual e as palavras de recuperação de hoje param de funcionar, e as cópias antigas deste cofre são apagadas.", "The current one and today's recovery words stop working, and the old copies of this vault are deleted.")),
                 Window::Words => ("List", t.tx("Gerar palavras de recuperação novas", "Make new recovery words"), t.tx("As atuais param de funcionar e as cópias antigas deste cofre são apagadas. A senha mestra continua a mesma.", "The current ones stop working and the old copies of this vault are deleted. The master password stays the same.")),
                 Window::Receive => ("Laptop", t.tx("Receber de outro PC", "Receive from another PC"), t.tx("No outro PC: Senhas, Segurança, Gerar código.", "On the other PC: Passwords, Security, Create code.")),
                 Window::Copies(_) => ("History", t.tx("Cópias guardadas", "Kept copies"), t.tx("Cada uma abre com a senha mestra daquele dia.", "Each one opens with the master password of that day.")),
@@ -1672,6 +1769,7 @@ impl Page {
                     let name = c.path.file_name().unwrap_or_default().to_string_lossy();
                     let why = match &*name {
                         n if n.contains("bak-pre-import") => t.tx("Antes de importar outro cofre", "Before importing another vault"),
+                        n if n.contains("bak-pre-csv") => t.tx("Antes de trazer senhas de um CSV", "Before bringing passwords from a CSV"),
                         n if n.contains("bak-pre-merge") => t.tx("Antes de juntar senhas", "Before merging passwords"),
                         _ => t.tx("Antes de atualizar a proteção", "Before upgrading the protection"),
                     };
@@ -1710,6 +1808,11 @@ impl Page {
                 (t.tx("Excluir esta senha?", "Delete this password?"), if r.user.is_empty() { format!("{}\n{}", r.name, t.tx("Não dá para desfazer.", "This cannot be undone.")) } else { t.t("passwords.confirmDelete").replace("{site}", &r.name).replace("{user}", &r.user) }, t.t("passwords.delete"))
             }
             Asked::Import(f) => (t.t("passwords.import"), format!("{}\n{}", f.display(), t.tx("Este arquivo toma o lugar do cofre desta edição. O cofre atual, se houver, fica guardado como cópia na mesma pasta.", "This file takes the place of this edition's vault. The current vault, if any, is kept as a copy in the same folder.")), t.tx("Importar", "Import")),
+            Asked::Csv(c) => {
+                let counts = [(t.tx("Novas", "New"), c.new.len()), (t.tx("Já no cofre, não se repetem", "Already in the vault, not repeated"), c.same), (t.tx("Sem senha ou sem site, ficam de fora", "Without a password or a site, left out"), c.bad)];
+                let counts: String = counts.iter().map(|(name, n)| format!("{name}: {n}\n")).collect();
+                (t.tx("Trazer estas senhas?", "Bring these passwords?"), format!("{counts}\n{}", delete_it(t, &c.file)), t.tx("Trazer", "Bring"))
+            }
             Asked::Replace(_) => (t.t("vaultx.register"), t.tx("Este navegador hoje fala com outra edição do DarkHub. Ao registrar, a extensão passa a falar com esta. Se você remover o registro aqui, o anterior volta.", "This browser now talks to another DarkHub edition. After registering, the extension talks to this one. If you remove the registration here, the previous one comes back.").into(), t.t("vaultx.register")),
             Asked::Revoke(_) => (t.t("vaultx.revoke"), t.tx("Este navegador deixa de receber logins e precisa ser pareado de novo.", "This browser stops getting logins and must be paired again.").into(), t.t("vaultx.revoke")),
         };
@@ -1722,7 +1825,19 @@ impl Page {
             }
             Some(true) => match a {
                 Asked::Delete(id) => self.vault_job(ctx, t, Doing::Other, move |s, t| {
-                    lock(&s.vault).remove(&id).map(|()| Done::Nothing).map_err(|e| Fail::Io(format!("{} {}", t.t("passwords.errDelete"), why(t, &e))))
+                    let (mut form, mut v) = (lock(&s.form), lock(&s.vault));
+                    let idle = form.as_ref().is_some_and(|f| f.0.as_ref() == Some(&id) && untouched(&v, f));
+                    v.remove(&id).map_err(|e| Fail::Io(format!("{} {}", t.t("passwords.errDelete"), why(t, &e))))?;
+                    if idle {
+                        *form = None; // it has nothing else
+                        let _ = v.keep_draft(None); // if it stays, it is only offered again
+                    }
+                    Ok(Done::Nothing)
+                }),
+                Asked::Csv(c) => self.vault_job(ctx, t, Doing::Other, move |s, t| {
+                    let n = c.new.len();
+                    lock(&s.vault).add_all(c.new)?;
+                    Ok(Done::Said(format!("{}: {n}. {}", t.tx("Senhas trazidas", "Passwords brought"), delete_it(t, &c.file))))
                 }),
                 Asked::Import(f) => self.import(ctx, t, f),
                 Asked::Replace(b) => self.register(ctx, t, b, true),
@@ -1818,6 +1933,9 @@ impl dh_core::Page for Page {
         if let Some(f) = self.pick.poll() {
             self.asked = Some(Asked::Import(f));
         }
+        if !self.job.running() && let Some(f) = self.pick_csv.poll() {
+            self.read_csv(&ctx, t, f);
+        }
         if !self.job.running() && let Some(f) = self.save_as.poll() {
             self.vault_job(&ctx, t, Doing::Other, move |s, t| {
                 lock(&s.vault).export(&f)?;
@@ -1840,6 +1958,7 @@ impl dh_core::Page for Page {
                 self.forget();
                 self.code = code;
                 self.window.take_if(|w| matches!(w, Window::Master | Window::Words));
+                self.asked.take_if(|a| matches!(a, Asked::Csv(_))); // it holds passwords
             }
         } else {
             self.was_open = true;
@@ -1866,7 +1985,7 @@ impl dh_core::Page for Page {
                     });
                 }
                 if open == OPEN && !(self.part == Part::List && self.writing) && ui::act(ui, "Plus", t.tx("Nova senha", "New password"), true).clicked() {
-                    self.write(None);
+                    self.write(t, None);
                 }
             } else if open == CLOSED && !words && known {
                 let (icon, name) = if self.outside { ("ArrowLeft", t.tx("Voltar ao cofre", "Back to the vault")) } else { ("Globe", t.tx("Navegador", "Browser")) };
@@ -2151,6 +2270,21 @@ mod tests {
         h.step();
         h.step();
         assert_eq!(*lock(&COPY), "segredo-inventado");
+        // the password it had before is there too, hidden
+        for p in ["nova-inventada", "segredo-inventado"] {
+            let mut v = lock(&h.state().shared.vault);
+            let id = v.entries()[0].id.clone();
+            v.set_password(&id, p.to_string().into()).unwrap();
+        }
+        wait(&mut h, "Previous passwords (1)");
+        h.get_by_label("Previous passwords (1)").click();
+        wait(&mut h, "Copy");
+        assert!(h.query_by_label("nova-inventada").is_none());
+        h.get_by_label("Reveal").click();
+        wait(&mut h, "nova-inventada");
+        h.get_by_label("Copy").click();
+        h.run_steps(2);
+        assert_eq!(*lock(&COPY), "nova-inventada");
         // another account with the same password is a warning in both
         h.get_by_label("New password").click();
         wait(&mut h, "Site / App");
@@ -2215,6 +2349,62 @@ mod tests {
         h.state_mut().import(&ctx, &I18n::new(Lang::En), junk);
         wait(&mut h, "This file is not a DarkHub vault or is damaged.");
         assert!(lock(&h.state().shared.vault).unlocked() && lock(&h.state().shared.form).is_some());
+    }
+    /// A vault with these entries (site, user, password), open in a page.
+    fn page_with(d: &Dir, all: &[(&str, &str, &str)]) -> Page {
+        let p = Page::at(d.0.clone(), d.0.join("none"), |_| true);
+        {
+            let mut v = lock(&p.shared.vault);
+            Vault::create(&v.path, "senha inventada 1").unwrap();
+            let o = vault::open_file(&v.path, &With::Master("senha inventada 1".to_string().into())).unwrap();
+            v.enter(o).unwrap();
+            for (site, user, pass) in all {
+                v.add(Draft { site: (*site).into(), username: (*user).into(), password: pass.to_string().into(), ..Default::default() }).unwrap();
+            }
+        }
+        p.shared.opened();
+        p
+    }
+    #[test]
+    fn editing_opens_the_entry_that_was_asked_for() {
+        let d = Dir::new("edit");
+        let mut p = page_with(&d, &[("a.com", "", "1"), ("b.com", "", "2")]);
+        let t = I18n::new(Lang::En);
+        let ids: Vec<String> = lock(&p.shared.vault).entries().iter().map(|e| e.id.clone()).collect();
+        let site = |p: &Page| lock(&p.shared.form).as_ref().map(|f| f.1.site.clone()).unwrap();
+        p.write(&t, Some(&ids[0]));
+        p.write(&t, Some(&ids[1])); // the first one had nothing typed
+        assert!(site(&p) == "b.com" && p.notice.is_none());
+        lock(&p.shared.form).as_mut().unwrap().1.notes = "digitado".to_string().into();
+        p.write(&t, Some(&ids[0]));
+        assert!(site(&p) == "b.com" && p.writing && p.notice.as_ref().is_some_and(|n| !n.0));
+        // the disk refuses it when the vault locks: that is said
+        let path = lock(&p.shared.vault).path.clone();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(path).unwrap();
+        assert!(p.shared.lock_vault() && lock(&p.shared.lost).is_some());
+        drop(held);
+    }
+    #[test]
+    fn a_csv_brings_only_what_is_new() {
+        let d = Dir::new("csv");
+        let mut p = page_with(&d, &[("exemplo.com", "ana", "1")]);
+        let (ctx, t) = (egui::Context::default(), I18n::new(Lang::En));
+        let f = d.0.join("senhas.csv");
+        std::fs::write(&f, "name,url,username,password\n,https://www.exemplo.com/entrar,ana,1\n,https://exemplo.com,ana,2\n,https://exemplo.com/x,ana,2\n,http://10.0.0.1:81,ana,2\n,https://y.com,ana,\n").unwrap();
+        let done = |p: &mut Page| loop {
+            if let Some(r) = p.job.poll() {
+                return p.receive(&ctx, r, &t);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        p.read_csv(&ctx, &t, f.clone());
+        done(&mut p);
+        assert!(matches!(&p.asked, Some(Asked::Csv(c)) if (c.new.len(), c.same, c.bad) == (2, 2, 1)));
+        assert_eq!(lock(&p.shared.vault).entries().len(), 1);
+        std::fs::write(&f, "isto,nao\n1,2").unwrap();
+        p.read_csv(&ctx, &t, f);
+        done(&mut p);
+        assert!(p.notice.as_ref().is_some_and(|n| !n.0 && n.1.contains("CSV")));
     }
     #[test]
     fn the_list_says_what_is_known_of_each_entry() {

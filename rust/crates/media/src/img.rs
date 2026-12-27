@@ -2,7 +2,7 @@
 use crate::heif::{self, Codec, Plane, Turn};
 use crate::tool::{self, ext};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, RgbaImage};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -341,7 +341,85 @@ fn frames(file: &Path) -> R<Vec<(DynamicImage, u32)>> {
     Ok(v)
 }
 
-pub fn convert(file: &Path, out: &Path, o: &Options, cancel: &AtomicBool) -> R<()> {
+/// A number of a TIFF, which says itself in which order its bytes are.
+fn number(b: &[u8], at: u64, len: usize) -> Option<u64> {
+    let v = b.get(usize::try_from(at).ok()?..)?.get(..len)?;
+    let add = |a: u64, x: &u8| a << 8 | u64::from(*x);
+    Some(if b.starts_with(b"II") { v.iter().rev().fold(0, add) } else { v.iter().fold(0, add) })
+}
+/// Where each page of a TIFF begins. A small copy of the picture and a mask are in the same list, and are not pages.
+fn pages(b: &[u8]) -> Vec<u64> {
+    let (word, count, entry) = match (b.get(..2), number(b, 2, 2)) {
+        (Some(b"II" | b"MM"), Some(42)) => (4, 2, 12),
+        (Some(b"II" | b"MM"), Some(43)) => (8, 8, 20),
+        _ => return vec![],
+    };
+    let (mut v, mut seen, mut first) = (vec![], vec![], 0);
+    let mut next = number(b, word, word as usize);
+    // a damaged file may go around in circles
+    while let Some(p) = next.filter(|p| *p != 0 && seen.len() < 10_000 && !seen.contains(p)) {
+        seen.push(p);
+        let Some(n) = number(b, p, count as usize) else { break };
+        let list = p.saturating_add(count);
+        let tag = |want: u64| {
+            let e = (0..n.min(1000)).map(|i| list.saturating_add(i * entry)).find(|e| number(b, *e, 2) == Some(want))?;
+            number(b, e + 4 + word, match number(b, e + 2, 2)? { 3 => 2, 4 => 4, _ => return None })
+        };
+        let wide = tag(256).unwrap_or(0);
+        if tag(254).unwrap_or(0) & 5 == 0 && wide * 4 > first {
+            first = first.max(if v.is_empty() { wide } else { 0 });
+            v.push(p);
+        }
+        next = number(b, list.saturating_add(n.saturating_mul(entry)), word as usize);
+    }
+    v
+}
+/// A TIFF of several pages: what is in the file, and where each page begins.
+pub fn scanned(file: &Path) -> Option<(Vec<u8>, Vec<u64>)> {
+    if !matches!(ext(file).as_str(), "tif" | "tiff") {
+        return None;
+    }
+    let b = std::fs::read(file).ok()?;
+    let all = pages(&b);
+    (all.len() > 1).then_some((b, all))
+}
+/// The page that begins at `at`, read as if it were the first.
+pub fn page(b: &mut [u8], at: u64, cancel: &AtomicBool) -> R<DynamicImage> {
+    let word = if number(b, 2, 2) == Some(43) { 8 } else { 4 };
+    let little = b.starts_with(b"II");
+    for (i, x) in b[word..word * 2].iter_mut().enumerate() {
+        *x = (at >> (8 * if little { i } else { word - 1 - i })) as u8;
+    }
+    load(b).or_else(|first| {
+        let t = tool::Temp::new()?;
+        let f = t.0.join("page.tif");
+        std::fs::write(&f, &*b).map_err(|e| e.to_string())?;
+        by_ffmpeg(&f, "tif", cancel).map_err(|_| first)
+    })
+}
+fn each_page(file: &Path, mut b: Vec<u8>, all: &[u64], out: &Path, o: &Options, cancel: &AtomicBool) -> R<Vec<PathBuf>> {
+    let (to, mut made) = (ext(out), vec![]);
+    for (n, at) in all.iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let i = page(&mut b, *at, cancel).map_err(|e| format!("p{}: {e}", n + 1))?;
+        let p = out.with_file_name(format!("{}-p{:03}.{to}", tool::stem(out), n + 1));
+        encode(&fit(i, (o.width, o.height))?, &p, &to, o, cancel)?;
+        metadata(file, &p, o, cancel)?;
+        made.push(p);
+    }
+    Ok(made)
+}
+
+/// Gives what it made: `out`, or one file beside it for each page of a TIFF that has several.
+pub fn convert(file: &Path, out: &Path, o: &Options, cancel: &AtomicBool) -> R<Vec<PathBuf>> {
+    if let Some((b, all)) = scanned(file) {
+        return each_page(file, b, &all, out, o, cancel);
+    }
+    one(file, out, o, cancel).map(|()| vec![out.to_path_buf()])
+}
+fn one(file: &Path, out: &Path, o: &Options, cancel: &AtomicBool) -> R<()> {
     let size = (o.width, o.height);
     let to = ext(out);
     if to == "gif" || to == "webp" {
@@ -539,7 +617,7 @@ fn icon(i: &DynamicImage, cursor: bool) -> R<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::tool::Temp;
     use image::Rgba;
@@ -630,6 +708,44 @@ mod tests {
         convert(&webp, &back, &Options::default(), &no()).unwrap();
         let f = frames(&back).unwrap();
         assert_eq!((f.len(), f[0].0.width(), f.iter().map(|x| x.1).sum::<u32>()), (5, 32, 1000));
+    }
+
+    /// Pages of 40 x 30 in one grey each, with what a scanner writes; `kind` 1 is a small copy.
+    pub fn scan(pages: &[(u8, u32, u32)], little: bool) -> Vec<u8> {
+        let n = |v: u32, len: usize| { let b = v.to_be_bytes()[4 - len..].to_vec(); if little { b.into_iter().rev().collect() } else { b } };
+        let mut b = [if little { b"II".to_vec() } else { b"MM".to_vec() }, n(42, 2), n(8, 4)].concat();
+        for (i, (grey, wide, kind)) in pages.iter().enumerate() {
+            let tags = [(254, *kind), (256, *wide), (257, 30), (258, 8), (259, 1), (262, 1), (273, b.len() as u32 + 2 + 10 * 12 + 4), (277, 1), (278, 30), (279, wide * 30)];
+            b.extend(n(10, 2));
+            for (t, v) in tags {
+                b.extend([n(t, 2), n(4, 2), n(1, 4), n(v, 4)].concat());
+            }
+            let end = b.len() as u32 + 4 + wide * 30;
+            b.extend(n(if i + 1 < pages.len() { end } else { 0 }, 4));
+            b.extend(vec![*grey; (wide * 30) as usize]);
+        }
+        b
+    }
+    #[test]
+    fn every_page_of_a_scan() {
+        let t = Temp::new().unwrap();
+        for little in [true, false] {
+            let f = t.0.join(format!("scan {little}.tif"));
+            std::fs::write(&f, scan(&[(10, 40, 0), (90, 8, 1), (200, 40, 0), (90, 8, 0), (120, 44, 2)], little)).unwrap();
+            let made = convert(&f, &t.0.join(format!("0{little}.png")), &Options::default(), &no()).unwrap();
+            assert_eq!(made.len(), 3, "the small copies are not pages: {made:?}");
+            for (p, grey) in made.iter().zip([10, 200, 120]) {
+                near(&open(p, (0, 0), &no()).unwrap(), 20, 15, [grey; 3], 1);
+            }
+            std::fs::write(&f, scan(&[(10, 40, 0), (90, 8, 1)], little)).unwrap();
+            let out = t.0.join(format!("1{little}.webp"));
+            assert_eq!(convert(&f, &out, &Options::default(), &no()).unwrap(), std::slice::from_ref(&out));
+        }
+        // damaged: in circles, cut short, or something else
+        let mut b = scan(&[(10, 40, 0)], true);
+        b[8 + 2 + 120] = 8;
+        assert_eq!(pages(&b), [8]);
+        assert!(pages(&b[..9]).is_empty() && pages(b"II*").is_empty() && pages(b"\x89PNG").is_empty() && pages(&[]).is_empty());
     }
 
     /// Photos that cannot be generated here: DARKHUB_SAMPLES is a folder with sample.heic, sample.nef...

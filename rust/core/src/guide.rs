@@ -83,7 +83,7 @@ mod tests {
     }
     #[test]
     fn every_tool_of_the_menu_is_explained() {
-        let menu: Vec<_> = crate::nav::SECTIONS.iter().flat_map(|s| s.items).map(|i| i.id).filter(|i| !matches!(*i, "home" | "guide")).collect();
+        let menu: Vec<_> = crate::nav::SECTIONS.iter().flat_map(|s| s.items).map(|i| i.id).filter(|i| *i != "guide").collect();
         let mut l: Vec<_> = all().map(|t| t.id).collect();
         assert_eq!(menu.iter().filter(|i| !l.contains(i)).collect::<Vec<_>>(), [&""; 0], "not explained");
         l.retain(|i| !menu.contains(i) && *i != "settings");

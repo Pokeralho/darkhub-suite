@@ -335,14 +335,16 @@ fn write_deny(p: &str, dir: bool, to: &str) -> Result<(), String> {
 
 // ---- boot settings
 
-/// `name   value` lines of `bcdedit /enum`; the yes and no of Portuguese Windows become the English ones.
+/// Yes and no as `bcdedit` writes them in each language of Windows.
+const YES: &str = "yes|sim|sí|si|sì|oui|ja|да|так|tak|evet|ano|áno|igen|kyllä|ναι|da|jah|jā|taip|نعم|כן|ใช่|是|はい|예";
+const NO: &str = "no|não|nao|non|nein|nee|nej|nei|нет|ні|не|nie|hayır|ne|nem|ei|όχι|nu|nē|لا|לא|ไม่ใช่|不是|否|いいえ|아니요|아니오";
+
+/// `name   value` lines of `bcdedit /enum`; the yes and no of the other languages become the English ones.
 fn bcd_value(out: &str, element: &str) -> String {
     let v = out.lines().filter_map(|l| l.trim().split_once(char::is_whitespace)).find(|(n, _)| n.eq_ignore_ascii_case(element)).map_or("", |(_, v)| v.trim());
-    match v.to_lowercase().as_str() {
-        "yes" | "sim" => "Yes".into(),
-        "no" | "não" | "nao" => "No".into(),
-        _ => v.into(),
-    }
+    let (low, v) = (v.to_lowercase(), v.to_string());
+    let is = |list: &str| list.split('|').any(|w| w == low);
+    if is(YES) { "Yes".into() } else if is(NO) { "No".into() } else { v }
 }
 
 // ---- network cards
@@ -558,6 +560,10 @@ pub fn read_piece(p: &str) -> Read {
         ("tcp", n) => Ok(tcp_values(&tool("netsh.exe", &["int", "tcp", "show", "global"])?).ok_or("unexpected answer from netsh")?.remove(n).map(Val::Text)),
         ("qos", n) => some(proc::ps(&format!("(Get-NetQosPolicy -Name {} -ErrorAction SilentlyContinue).AppPathName", proc::ps_quote(n)), LIMIT)?.trim().into()),
         ("eee", g) => Ok(nic_key(g).and_then(|k| text(&k, "*EEE")).map(Val::Text)),
+        ("nic", rest) => {
+            let (g, word) = rest.split_once(':').ok_or("unknown setting")?;
+            Ok(nic_key(g).and_then(|k| text(&k, word)).map(Val::Text))
+        }
         _ => Err("unknown setting".into()),
     }
 }
@@ -585,7 +591,12 @@ fn write_piece(p: &str, to: &str) -> Result<(), String> {
         }
         ("deny", f) => write_deny(f, false, to),
         ("denydir", f) => write_deny(f, true, to),
-        ("eee", g) if to.parse::<u32>().is_ok() => proc::ps(&format!("$ErrorActionPreference='Stop';Get-NetAdapter | Where-Object InterfaceGuid -eq {} | Get-NetAdapterAdvancedProperty -AllProperties | Where-Object RegistryKeyword -eq '*EEE' | Set-NetAdapterAdvancedProperty -RegistryValue {}", proc::ps_quote(g), proc::ps_quote(to)), LIMIT).map(drop),
+        // the card keeps its connection and takes both at the next start
+        ("eee", g) if to.parse::<u32>().is_ok() => proc::ps(&format!("$ErrorActionPreference='Stop';Get-NetAdapter | Where-Object InterfaceGuid -eq {} | Get-NetAdapterAdvancedProperty -AllProperties | Where-Object RegistryKeyword -eq '*EEE' | Set-NetAdapterAdvancedProperty -RegistryValue {} -NoRestart", proc::ps_quote(g), proc::ps_quote(to)), LIMIT).map(drop),
+        ("nic", rest) if to.parse::<u32>().is_ok() => {
+            let (g, word) = rest.split_once(':').ok_or("unknown setting")?;
+            proc::ps(&format!("$ErrorActionPreference='Stop';Get-NetAdapter | Where-Object InterfaceGuid -eq {} | Get-NetAdapterAdvancedProperty -AllProperties | Where-Object RegistryKeyword -eq {} | Set-NetAdapterAdvancedProperty -RegistryValue {} -NoRestart", proc::ps_quote(g), proc::ps_quote(word), proc::ps_quote(to)), LIMIT).map(drop)
+        }
         ("dns", g) => write_dns(g, to),
         ("tcp", n) if word(to) => {
             tool("netsh.exe", &["int", "tcp", "set", "global", &format!("{n}={to}")])?;
@@ -680,7 +691,8 @@ impl Sys for Win {
             .filter(|k| text(k, "ClassGUID").is_some_and(|g| g.eq_ignore_ascii_case(class)) && split_key(&format!(r"{k}\Control")).is_some_and(|p| reg::key_exists(&p) == Ok(true)))
             .map(|k| format!(r"{k}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"))
             .collect();
-        Facts { build: windows_build(), ram_kb, gpus, nics: nics(), plan: active_plan().map_or(String::new(), |g| guid_text(&g)), msi }
+        let cpu = text(r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default();
+        Facts { build: windows_build(), ram_kb, gpus, nics: nics(), plan: active_plan().map_or(String::new(), |g| guid_text(&g)), msi, cpu, meltdown: meltdown() }
     }
 }
 
@@ -700,8 +712,19 @@ pub fn apply_mouse(mut v: [i32; 3]) -> Result<(), String> {
     if live == v { Ok(()) } else { Err("Windows did not keep the mouse setting".into()) }
 }
 
+/// Does Windows say that this processor needs the fix for Meltdown? False too when it cannot tell.
+fn meltdown() -> bool {
+    // SystemKernelVaShadowInformation: the bits Microsoft's own SpeculationControl script reads
+    const CLASS: u32 = 196;
+    const REQUIRED_AND_KNOWN: u32 = 0x10 | 0x20;
+    let (mut flags, mut wrote) = (0, 0);
+    let r = unsafe { NtQuerySystemInformation(CLASS, &mut flags, 4, &mut wrote) };
+    r >= 0 && flags & REQUIRED_AND_KNOWN == REQUIRED_AND_KNOWN
+}
+
 #[link(name = "ntdll")]
 unsafe extern "system" {
+    fn NtQuerySystemInformation(class: u32, out: *mut u32, size: u32, wrote: *mut u32) -> i32;
     fn NtSetTimerResolution(wanted: u32, set: u8, current: *mut u32) -> i32;
     fn NtQueryTimerResolution(coarse: *mut u32, fine: *mut u32, current: *mut u32) -> i32;
 }
@@ -785,6 +808,9 @@ mod tests {
     fn parsers() {
         let pt = "Carregador de Inicialização do Windows\r\n-----\r\nidentifier              {current}\r\ndisabledynamictick      Sim\r\nbootmenupolicy          Standard\r\n";
         assert_eq!((bcd_value(pt, "disabledynamictick"), bcd_value(pt, "bootmenupolicy"), bcd_value(pt, "useplatformtick")), ("Yes".into(), "Standard".into(), String::new()));
+        for (yes, no) in [("Ja", "Nein"), ("Sí", "No"), ("Oui", "Non"), ("Да", "Нет"), ("Evet", "Hayır"), ("はい", "いいえ"), ("Tak", "Nie")] {
+            assert_eq!([yes, no].map(|w| bcd_value(&format!("useplatformclock        {w}\r\n"), "useplatformclock")), ["Yes", "No"]);
+        }
         assert_eq!((expand("%SystemRoot%\\x%"), expand("a%nope%b")), (format!("{}\\x%", std::env::var("SystemRoot").unwrap()), "a%nope%b".into()));
         assert!(denied("D:AI(D;;0x116;;;WD)(A;ID;FA;;;SY)") && !denied("D:(A;;FA;;;WD)(D;;FA;;;BA)"));
         let tcp = "Parametros\n---\nEstado de RSS : enabled\nNivel : normal\nProvedor : cubic\nECN : disabled\nCarimbos RFC 1323 : allowed\nRTO : 1000\nRSC : enabled\nNon Sack : disabled\nSYN : 4\nFast Open : enabled\n";

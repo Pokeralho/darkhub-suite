@@ -17,6 +17,8 @@ pub const MIN_MASTER: usize = 8;
 /// Below this `strength` a password is called weak.
 pub const WEAK: u32 = 40;
 const BACKUPS: usize = 5;
+/// How many previous passwords an entry keeps.
+pub const PREVIOUS: usize = 5;
 /// Same work as OWASP's 2^17/8/1, in 64 MiB, which the older Electron versions still open.
 const KDF: (u64, u32, u32) = (65536, 8, 2);
 const MAX_FILE: u64 = 64 << 20;
@@ -50,6 +52,8 @@ pub struct Entry {
     pub notes: Secret,
     /// Only this edition shows it; the Electron one keeps it when it saves.
     pub totp: Secret,
+    /// The passwords it had and when each was replaced, newest first.
+    pub previous: Vec<(Secret, i64)>,
     /// Dates and whatever another version stores.
     rest: Map<String, Value>,
 }
@@ -58,13 +62,45 @@ impl Entry {
     fn read(v: Value) -> Option<Self> {
         let Value::Object(mut m) = v else { return None };
         let mut s = |k: &str| if let Some(Value::String(s)) = m.shift_remove(k) { s } else { String::new() };
-        let e = Self { id: s("id"), site: s("site"), username: s("username"), password: s("password").into(), notes: s("notes").into(), totp: s("totp").into(), rest: Map::new() };
-        Some(Self { rest: m, ..e })
+        let e = Self { id: s("id"), site: s("site"), username: s("username"), password: s("password").into(), notes: s("notes").into(), totp: s("totp").into(), previous: vec![], rest: Map::new() };
+        let previous = match m.shift_remove("previousPasswords") {
+            Some(Value::Array(a)) => a.into_iter().filter_map(|mut v| {
+                let Value::String(p) = v["password"].take() else { return None };
+                Some((p.into(), v["replacedAt"].as_i64().unwrap_or(0)))
+            }).collect(),
+            _ => vec![],
+        };
+        Some(Self { previous, rest: m, ..e })
     }
     /// When it was last changed, or made: milliseconds since 1970, 0 when nobody wrote it down.
     pub fn when(&self) -> i64 {
         self.rest.get("updatedAt").or(self.rest.get("createdAt")).and_then(Value::as_i64).unwrap_or(0)
     }
+    /// A new password; the one it had is kept.
+    fn renew(&mut self, new: Secret) {
+        if new != self.password {
+            let old = std::mem::replace(&mut self.password, new);
+            self.remember([(old, now())]);
+        }
+    }
+    fn remember(&mut self, old: impl IntoIterator<Item = (Secret, i64)>) {
+        let now = &self.password;
+        self.previous.retain(|x| x.0 != *now); // it is in use again
+        for (p, at) in old {
+            if !p.is_empty() && p != self.password && !self.previous.iter().any(|x| x.0 == p) {
+                self.previous.push((p, at));
+            }
+        }
+        self.previous.sort_by_key(|x| std::cmp::Reverse(x.1));
+        self.previous.truncate(PREVIOUS);
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Old<'a> {
+    password: &'a str,
+    replaced_at: i64,
 }
 
 /// Written from borrowed text, so no copy of a password is left behind in a `Value`.
@@ -76,6 +112,9 @@ impl Serialize for Entry {
         }
         if !self.totp.is_empty() {
             m.serialize_entry("totp", self.totp.as_str())?;
+        }
+        if !self.previous.is_empty() {
+            m.serialize_entry("previousPasswords", &self.previous.iter().map(|x| Old { password: &x.0, replaced_at: x.1 }).collect::<Vec<_>>())?;
         }
         for (k, v) in &self.rest {
             m.serialize_entry(k, v)?;
@@ -151,6 +190,11 @@ pub struct Vault {
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+fn made(d: Draft) -> Entry {
+    let rest = Map::from_iter([("createdAt".into(), now().into()), ("updatedAt".into(), now().into())]);
+    Entry { id: crate::devtools::uuid(None), site: d.site, username: d.username, password: d.password, notes: d.notes, totp: d.totp, previous: vec![], rest }
 }
 
 fn random(n: usize) -> Vec<u8> {
@@ -257,7 +301,7 @@ pub fn odd_word(typed: &str) -> Option<(usize, &str)> {
 
 fn seal_data(o: &Open) -> Value {
     // sized ahead: a buffer that grows leaves its old copy, with passwords, in memory
-    let size: usize = o.entries.iter().chain(&o.draft).map(|e| 400 + 2 * (e.site.len() + e.username.len() + e.password.len() + e.notes.len() + e.totp.len())).sum();
+    let size: usize = o.entries.iter().chain(&o.draft).map(|e| 400 + 2 * (e.site.len() + e.username.len() + e.password.len() + e.notes.len() + e.totp.len()) + e.previous.iter().map(|x| 60 + 2 * x.0.len()).sum::<usize>()).sum();
     let mut b = Zeroizing::new(Vec::with_capacity(size + 1024));
     serde_json::to_writer(&mut *b, &Data(o)).expect("text and numbers always serialize");
     json!({ "cipher": seal(&o.key, &b) })
@@ -424,8 +468,15 @@ impl Vault {
     }
 
     pub fn add(&mut self, d: Draft) -> R<()> {
-        let rest = Map::from_iter([("createdAt".into(), now().into()), ("updatedAt".into(), now().into())]);
-        self.change(|e| e.push(Entry { id: crate::devtools::uuid(None), site: d.site, username: d.username, password: d.password, notes: d.notes, totp: d.totp, rest }))
+        self.change(|e| e.push(made(d)))
+    }
+    /// What came from another program, all at once.
+    pub fn add_all(&mut self, all: Vec<Draft>) -> R<()> {
+        if !self.unlocked() {
+            return Err(Fail::Locked);
+        }
+        self.backup("pre-csv")?;
+        self.change(|e| e.extend(all.into_iter().map(made)))
     }
 
     pub fn update(&mut self, id: &str, d: Draft) -> R<()> {
@@ -435,13 +486,13 @@ impl Vault {
             e.notes = d.notes;
             e.totp = d.totp;
             if !d.password.is_empty() {
-                e.password = d.password;
+                e.renew(d.password);
             }
         })
     }
 
     pub fn set_password(&mut self, id: &str, password: Secret) -> R<()> {
-        self.edit(id, |e| e.password = password)
+        self.edit(id, |e| e.renew(password))
     }
 
     fn edit(&mut self, id: &str, f: impl FnOnce(&mut Entry)) -> R<()> {
@@ -466,7 +517,7 @@ impl Vault {
         if d.is_none() && o.draft.is_none() {
             return Ok(());
         }
-        let d = d.map(|(id, d)| Entry { id: id.unwrap_or_default(), site: d.site, username: d.username, password: d.password, notes: d.notes, totp: d.totp, rest: Map::new() });
+        let d = d.map(|(id, d)| Entry { id: id.unwrap_or_default(), site: d.site, username: d.username, password: d.password, notes: d.notes, totp: d.totp, previous: vec![], rest: Map::new() });
         let before = std::mem::replace(&mut o.draft, d);
         let r = self.change(|_| {});
         if let (Err(_), Some(o)) = (&r, &mut self.open) {
@@ -570,6 +621,10 @@ impl Vault {
                             if o.totp.is_empty() {
                                 o.totp = std::mem::take(&mut e.totp);
                             }
+                            // the password that leaves is one of the previous ones too
+                            let mut old = std::mem::take(&mut e.previous);
+                            old.push((std::mem::take(&mut e.password), now()));
+                            o.remember(old);
                             *e = o;
                         }
                         None => all.push(o),
@@ -733,6 +788,36 @@ pub mod tests {
         assert_eq!(v.entries()[0].rest["future"]["n"].to_string(), "12345678901");
         assert!(v.backups().is_empty());
         assert!(!std::fs::read_to_string(&v.path).unwrap().contains("novo"));
+    }
+    #[test]
+    fn the_previous_passwords_are_kept() {
+        let d = Dir::new("previous");
+        let mut v = fixture(&d, "vault-strong.json");
+        let old = d.0.join("old.dhv");
+        std::fs::copy(&v.path, &old).unwrap();
+        open(&mut v, master(PW)).unwrap();
+        let (id, first) = (v.entries()[0].id.clone(), v.entries()[0].password.to_string());
+        let kept = |v: &Vault| v.get(&id).unwrap().previous.iter().map(|x| x.0.to_string()).collect::<Vec<_>>();
+        v.set_password(&id, "p1".to_string().into()).unwrap();
+        v.set_password(&id, "p1".to_string().into()).unwrap();
+        v.update(&id, Draft { site: "a".into(), ..Default::default() }).unwrap(); // the password stays
+        v.lock();
+        open(&mut v, master(PW)).unwrap();
+        assert!(kept(&v) == [first.clone()] && v.get(&id).unwrap().previous[0].1 > 0);
+        // a newer one from another copy takes the place of this one, and nothing is forgotten
+        let mut other = Vault::new(old.clone());
+        open(&mut other, master(PW)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        other.set_password(&id, "de-la".to_string().into()).unwrap();
+        assert_eq!(v.merge(open_file(&old, &master(PW)).unwrap()), Ok(1));
+        assert!(v.get(&id).unwrap().password.as_str() == "de-la" && kept(&v).len() == 2 && kept(&v).contains(&"p1".to_string()) && kept(&v).contains(&first));
+        for n in 0..9 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            v.set_password(&id, format!("n{n}").into()).unwrap();
+        }
+        assert_eq!(kept(&v), ["n7", "n6", "n5", "n4", "n3"]);
+        v.add_all(vec![Draft { site: "b".into(), password: "x".to_string().into(), ..Default::default() }; 2]).unwrap();
+        assert!(v.entries().len() == 4 && v.backups().iter().any(|c| c.path.to_string_lossy().contains("pre-csv")));
     }
     #[test]
     fn old_protection_is_upgraded_with_a_backup() {

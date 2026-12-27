@@ -125,6 +125,73 @@ fn vm_realtime() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Programs that take all of the processor and most of the memory, started by nobody that is still there.
+#[test]
+#[ignore = "changes Windows: only in the test VM"]
+fn vm_optimizer() {
+    use crate::{memory, pulse};
+    sys::only_in_vm();
+    let busy = std::path::Path::new(r"C:\dh\dh-busy.exe");
+    // left by a run that failed
+    let _ = std::process::Command::new("taskkill").args(["/f", "/im", "dh-busy.exe"]).output();
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::copy(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", busy).unwrap();
+    // the agent of the machine is a scheduled task: what it opens comes with low priority already
+    let open = |script: &str| {
+        std::process::Command::new("cmd").args(["/c", "start", "/b", "/normal", busy.to_str().unwrap(), "-NoProfile", "-Command", script]).status().unwrap();
+    };
+    let close = || drop(std::process::Command::new("taskkill").args(["/f", "/im", "dh-busy.exe"]).output());
+    let mine = || pulse::look(&mut vec![]).unwrap().procs.into_iter().filter(|p| p.name == "dh-busy.exe").collect::<Vec<_>>();
+    let e = &*realtime::ENGINE;
+    let said = |kind: &str| e.log.lock().unwrap().iter().filter(|x| x.kind == kind && x.at > crate::now() - 300_000).map(|x| format!("{:?}", x.vars)).collect::<Vec<_>>();
+    let wait = |what: &str, secs: u64, ok: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !ok() && t.elapsed() < Duration::from_secs(secs) { std::thread::sleep(Duration::from_millis(500)) }
+        println!("{what}: {} after {:?}", ok(), t.elapsed());
+        assert!(ok(), "{what}");
+    };
+    println!("{:?} {:?} {:?} {:?}", memory::available(), memory::lists(), memory::promised(), memory::front());
+    assert!(memory::lists().is_some(), "an administrator may read the lists");
+    e.start(&eframe::egui::Context::default());
+    e.set(|c| { c.optimizer = Default::default(); c.optimizer.enabled = true; c.optimizer.memory_threshold_pct = 40 });
+    let class = |p: &pulse::Seen| ps(&format!("(Get-Process -Id {}).PriorityClass", p.pid));
+    // the processor
+    (0..std::thread::available_parallelism().unwrap().get()).for_each(|_| open("while(1){}"));
+    for _ in 0..5 {
+        e.follow();
+        std::thread::sleep(Duration::from_secs(4));
+        let l = e.live.lock().unwrap().as_ref().map(|l| (l.cpu, l.held, l.playing, l.heavy.iter().map(|h| format!("{} {:?}", h.name, h.state)).collect::<Vec<_>>()));
+        println!("{:?} {:?} {:?}", mine().iter().map(|p| (p.pid, p.parent, p.time)).collect::<Vec<_>>(), memory::front(), l);
+    }
+    wait("held", 60, &|| !said("hog").is_empty());
+    println!("{:?} {:?}", said("hog"), mine().iter().map(class).collect::<Vec<_>>());
+    let l = mine();
+    std::process::Command::new("taskkill").args(["/f", "/pid", &l[0].pid.to_string()]).output().unwrap();
+    l[1..].iter().for_each(|p| drop(ps(&format!("(Get-Process -Id {}).ProcessorAffinity = 1", p.pid)))); // room for all
+    e.follow();
+    wait("let go when it eases", 90, &|| { e.follow(); e.live.lock().unwrap().as_ref().is_some_and(|l| l.held == 0) });
+    println!("{:?}", mine().iter().map(class).collect::<Vec<_>>());
+    close();
+    // the memory
+    let (free, all) = memory::available().unwrap();
+    let each = (free.saturating_sub(all * 3 / 10) >> 20) / 2;
+    (0..2).for_each(|_| open(&format!("$a = New-Object byte[] {each}MB; for ($i = 0; $i -lt $a.Length; $i += 4096) {{ $a[$i] = 1 }}; Start-Sleep 900")));
+    wait("freed", 240, &|| !said("trim").is_empty());
+    println!("{:?} {:?} -> {:?}", said("trim"), free, memory::available());
+    close();
+    println!("cache {:?} -> {:?} {:?}", memory::lists(), memory::empty_cache(u64::MAX), memory::lists());
+    // a program with a rule, and all of it back at the end
+    e.set(|c| c.optimizer.rules = vec![realtime::Rule { name: "dh-busy.exe".into(), action: "lower".into() }]);
+    open("Start-Sleep 900");
+    wait("by a rule", 20, &|| !said("lowered").is_empty());
+    println!("{:?}", mine().iter().map(class).collect::<Vec<_>>());
+    e.end();
+    println!("{:?}", mine().iter().map(class).collect::<Vec<_>>());
+    assert!(mine().iter().all(|p| format!("{:?}", class(p)).contains("Normal") && !format!("{:?}", class(p)).contains("Below")));
+    close();
+    e.set(|c| c.optimizer = Default::default());
+}
+
 #[test]
 #[ignore = "changes Windows: only in the test VM"]
 fn vm_maintenance_and_power() {

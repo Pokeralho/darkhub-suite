@@ -1124,8 +1124,8 @@ impl Bill {
             ("Cpu", P.sky, "CPU".into(), show(p.cpu, 0, " W"), None),
             ("Zap", P.peach, format!("{}*", t.t("pwr.dc")), show(p.dc, 0, " W"), None),
             ("Zap", P.corona, format!("{}*", t.t(if p.calibrated { "pwr.acCal" } else { "pwr.ac" })), show(p.ac, 0, " W"), None),
-            ("Gauge", P.teal, format!("{}*", t.t("pwr.psuLoad")), show(p.load, 0, " %"), share(p.load)),
-            ("Gauge", P.lime, format!("{}*", t.t("pwr.psuEff")), show(p.efficiency, 1, " %"), share(p.efficiency)),
+            ("Gauge", P.teal, format!("{}*", t.t("pwr.psuLoad")), show(p.load, 0, "%"), share(p.load)),
+            ("Gauge", P.lime, format!("{}*", t.t("pwr.psuEff")), show(p.efficiency, 1, "%"), share(p.efficiency)),
         ];
         ui::spans(ui, 150.0, 6, &[(1, 88.0); 6], |ui, i| {
             let (icon, tint, label, value, level) = &tiles[i];
@@ -1158,12 +1158,13 @@ impl Bill {
             egui::Grid::new("supply").num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
                 let mut row = |k: &str, v: &mut f64, r, unit: &str, d: usize| {
                     let l = ui.label(t.t(k));
-                    ui.add(digits(t, v, d).range(r).suffix(unit)).labelled_by(l.id);
+                    let (unit, money) = unit.strip_prefix("R$").map_or((unit, false), |u| (u, true));
+                    ui.add(digits(t, v, d).range(r).prefix(if money { "R$ " } else { "" }).min_decimals(if money { 2 } else { 0 }).suffix(unit)).labelled_by(l.id);
                     ui.end_row();
                 };
                 row("pwr.psuWatts", &mut s.psu_watts, 100.0..=3000.0, " W", 0);
                 row("pwr.extraWatts", &mut s.extra_watts, 0.0..=1000.0, " W", 0);
-                row("pwr.tariff", &mut s.tariff, 0.0..=100.0, " R$/kWh", 4);
+                row("pwr.tariff", &mut s.tariff, 0.0..=100.0, "R$/kWh", 4);
                 row("pwr.hoursPerDay", &mut s.hours_per_day, 0.25..=24.0, " h", 2);
                 ui.label(t.t("pwr.psuRating"));
                 ui.horizontal_wrapped(|ui| {
@@ -1178,7 +1179,7 @@ impl Bill {
                     let own = s.psu_rating == "custom";
                     let mut curve = s.curve();
                     for (v, at) in curve.iter_mut().zip([10, 20, 50, 100]) {
-                        ui.add_enabled(own, digits(t, v, 2).range(50.0..=99.9).suffix(" %").prefix(format!("{at}%: ")));
+                        ui.add_enabled(own, digits(t, v, 2).range(50.0..=99.9).suffix("%").prefix(format!("{at}%: ")));
                     }
                     if own {
                         s.psu_custom = curve;
@@ -1295,7 +1296,7 @@ impl Bill {
             ui.label(format!("{}: {} W", t.t("pwr.cal.measured"), t.num(now, 0)));
             match steady {
                 Ok(_) => ui.colored_label(P.ok, t.t("pwr.cal.stable")),
-                Err(s) => ui.colored_label(P.warn, format!("{} ({} %)", t.t("pwr.cal.varying"), t.num(s * 100.0, 0))),
+                Err(s) => ui.colored_label(P.warn, format!("{} ({}%)", t.t("pwr.cal.varying"), t.num(s * 100.0, 0))),
             };
         });
         for i in 0..2 {
@@ -1348,7 +1349,7 @@ impl Bill {
         match &self.fit {
             Some(Err(e)) => ui::notice(ui, P.bad, t.t(&format!("pwr.cal.err.{e}"))),
             Some(Ok(f)) => {
-                ui::facts(ui, "fit", &[(t.t("pwr.cal.hidden").into(), format!("{} W", t.num(f.extra, 0))), (t.t("pwr.cal.effIdle").into(), format!("{} %", t.num(f.at[0], 1))), (t.t("pwr.cal.effLoad").into(), format!("{} %", t.num(f.at[1], 1))), (t.t("pwr.cal.scale").into(), t.num(f.scale, 3))]);
+                ui::facts(ui, "fit", &[(t.t("pwr.cal.hidden").into(), format!("{} W", t.num(f.extra, 0))), (t.t("pwr.cal.effIdle").into(), format!("{}%", t.num(f.at[0], 1))), (t.t("pwr.cal.effLoad").into(), format!("{}%", t.num(f.at[1], 1))), (t.t("pwr.cal.scale").into(), t.num(f.scale, 3))]);
                 ui::help(ui, t.t("pwr.cal.limits"));
                 if ui::primary(ui, t.t("pwr.cal.save"), true).clicked() {
                     c.power.power_cal = c.power.hardware(gpu, cpu).map(|hw_id| Calibration { at: fsx::now_ms(), hw_id, extra_w: f.extra, eff_scale: f.scale });

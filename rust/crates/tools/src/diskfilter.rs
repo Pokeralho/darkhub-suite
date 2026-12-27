@@ -179,7 +179,7 @@ impl Filter {
             return Some(What::Name(if c.contains(['*', '?']) { c.into() } else { format!("*{c}*") })); // a word is part of the name
         }
         let op = r.chars().next()?;
-        let r = r[1..].trim();
+        let r = &r[1..].trim().replace(',', "."); // 1,5gb
         let at = r.find(|x: char| !x.is_ascii_digit() && x != '.').unwrap_or(r.len());
         let (n, unit) = (r[..at].parse::<f64>().ok()?, r[at..].trim());
         let size = match unit { "" | "b" => 0, "k" | "kb" => 1, "m" | "mb" => 2, "g" | "gb" => 3, "t" | "tb" => 4, _ => -1 };
@@ -270,12 +270,12 @@ mod tests {
             v.join(" ")
         };
         for (q, want) in [
-            ("", "Movie.MKV a.iso b.txt"), ("*.ISO", "a.iso"), ("?.*", "a.iso b.txt"), ("|*.iso", "Movie.MKV b.txt"), (">1gb", "Movie.MKV a.iso"), (">1gb;<3gb", "a.iso"), ("=10", "b.txt"), ("m<1day", "b.txt"), ("c<3h", "b.txt"), ("a > 1year", "Movie.MKV"), (">1week;<3gb", "a.iso"),
+            ("", "Movie.MKV a.iso b.txt"), ("*.ISO", "a.iso"), ("?.*", "a.iso b.txt"), ("|*.iso", "Movie.MKV b.txt"), (">1gb", "Movie.MKV a.iso"), (">1gb;<3gb", "a.iso"), (">2,5gb", "Movie.MKV"), (">1.5gb;<2,5gb", "a.iso"), ("=10", "b.txt"), ("m<1day", "b.txt"), ("c<3h", "b.txt"), ("a > 1year", "Movie.MKV"), (">1week;<3gb", "a.iso"),
             ("\\temp", "a.iso b.txt"), ("\\old temp", "a.iso b.txt"), ("\\temp*", ""), ("\\stuff", "Movie.MKV a.iso b.txt"), ("|\\temp", "Movie.MKV"), (":red", "a.iso b.txt"), (":tag:b+y", ""), (":class:video", "Movie.MKV"), (":class:other", ""), (":attr:h", "b.txt"), (":attr:-h+a", "a.iso"), (":attr:r", "Movie.MKV"), ("mask", ""), ("a.iso", "a.iso"), ("iso", "a.iso"), ("movie", "Movie.MKV"), ("m<1dia", "b.txt"), ("m > 2 meses", "Movie.MKV a.iso"), ("é", ""),
         ] {
             assert_eq!(got(q), want, "{q}");
         }
-        for q in [">x", ":class:nope", ":attr:z", ":purple", "\\", "m<5", "<<5mb", ">5parsecs"] {
+        for q in [">x", ":class:nope", ":attr:z", ":purple", "\\", "m<5", "<<5mb", ">5parsecs", ">1,2,3gb"] {
             assert!(Filter::parse(q, &t).is_err(), "{q}");
         }
         let v = Filter::parse(">1gb;<3gb", &t).unwrap().apply(&root, now, &tags);

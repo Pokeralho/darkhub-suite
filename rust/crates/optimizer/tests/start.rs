@@ -4,13 +4,10 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn opens_and_closes_without_changing_anything() {
-    let dir = std::env::temp_dir().join(format!("dh-start-{}", std::process::id()));
-    let data = dir.join("DarkHub Native");
+    let data = dh_core::settings::data_dir(); // of this test alone
     std::fs::create_dir_all(&data).unwrap();
     // a shortcut nobody uses; the panel stays off
     std::fs::write(data.join("latency.json"), r#"{"imported": true, "hotkey": "Ctrl+Alt+Shift+F23"}"#).unwrap();
-    // SAFETY: the only test of this process, before any thread starts
-    unsafe { std::env::set_var("APPDATA", &dir) };
     let ctx = eframe::egui::Context::default();
     let mut pages = dh_optimizer::pages();
     assert_eq!(pages.iter().map(|p| p.0).collect::<Vec<_>>(), ["optimizer", "ultra-latency"]);
@@ -30,5 +27,4 @@ fn opens_and_closes_without_changing_anything() {
     close.into_iter().for_each(|c| c.1());
     assert!(t.elapsed() < Duration::from_millis(2900), "closing waits for the answer, not for the limit");
     assert!(!data.join("optimizer-journal.json").exists() && data.join("optimizer-journal.lock").exists());
-    let _ = std::fs::remove_dir_all(&dir); // the lock stays open until the process ends
 }

@@ -146,16 +146,35 @@ fn html_encode(s: &str) -> String {
         c => format!("&#{};", c as u32),
     }).collect()
 }
+/// The names of the letters from U+00A0 to U+00FF, in order.
+const LATIN: [&str; 96] = [
+    "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf", "laquo", "not", "shy", "reg", "macr",
+    "deg", "plusmn", "sup2", "sup3", "acute", "micro", "para", "middot", "cedil", "sup1", "ordm", "raquo", "frac14", "frac12", "frac34", "iquest",
+    "Agrave", "Aacute", "Acirc", "Atilde", "Auml", "Aring", "AElig", "Ccedil", "Egrave", "Eacute", "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml",
+    "ETH", "Ntilde", "Ograve", "Oacute", "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc", "Uuml", "Yacute", "THORN", "szlig",
+    "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml",
+    "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash", "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml",
+];
+const SIGNS: [(&str, char); 39] = [
+    ("OElig", '\u{152}'), ("oelig", '\u{153}'), ("Scaron", '\u{160}'), ("scaron", '\u{161}'), ("Yuml", '\u{178}'), ("fnof", '\u{192}'), ("circ", '\u{2c6}'), ("tilde", '\u{2dc}'),
+    ("ensp", '\u{2002}'), ("emsp", '\u{2003}'), ("thinsp", '\u{2009}'), ("zwnj", '\u{200c}'), ("zwj", '\u{200d}'), ("ndash", '\u{2013}'), ("mdash", '\u{2014}'), ("lsquo", '\u{2018}'),
+    ("rsquo", '\u{2019}'), ("sbquo", '\u{201a}'), ("ldquo", '\u{201c}'), ("rdquo", '\u{201d}'), ("bdquo", '\u{201e}'), ("dagger", '\u{2020}'), ("Dagger", '\u{2021}'), ("bull", '\u{2022}'),
+    ("hellip", '\u{2026}'), ("permil", '\u{2030}'), ("lsaquo", '\u{2039}'), ("rsaquo", '\u{203a}'), ("euro", '\u{20ac}'), ("trade", '\u{2122}'), ("larr", '\u{2190}'), ("uarr", '\u{2191}'),
+    ("rarr", '\u{2192}'), ("darr", '\u{2193}'), ("minus", '\u{2212}'), ("infin", '\u{221e}'), ("ne", '\u{2260}'), ("le", '\u{2264}'), ("ge", '\u{2265}'),
+];
 /// What is not a known entity stays as it is.
 fn html_decode(s: &str) -> String {
     let entity = |n: &str| -> Option<char> {
-        Some(match n {
+        // `&Eacute;` and `&eacute;` are two letters
+        if let Some(c) = LATIN.iter().position(|x| *x == n).and_then(|i| char::from_u32(160 + i as u32)).or_else(|| SIGNS.iter().find(|x| x.0 == n).map(|x| x.1)) {
+            return Some(c);
+        }
+        Some(match n.to_ascii_lowercase().as_str() {
             "amp" => '&',
             "lt" => '<',
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            "nbsp" => '\u{a0}',
             n => {
                 let d = n.strip_prefix('#')?;
                 char::from_u32(d.strip_prefix('x').map_or_else(|| d.parse(), |h| u32::from_str_radix(h, 16)).ok()?)?
@@ -166,7 +185,7 @@ fn html_decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i + 1..];
-        match rest.split_once(';').and_then(|(n, after)| Some((entity(&n.to_ascii_lowercase())?, after))) {
+        match rest.split_once(';').and_then(|(n, after)| Some((entity(n)?, after))) {
             Some((c, after)) => {
                 out.push(c);
                 rest = after;
@@ -440,7 +459,7 @@ pub fn identify(s: &str) -> Vec<Guess> {
         (b64, Mode("base64")),
         (!b64 && s.len() >= 8 && is("^[A-Za-z0-9_-]+$"), Mode("base64url")),
         (is("%[0-9A-Fa-f]{2}"), Mode("url")),
-        (is("(?i)&(#[0-9]+|#x[0-9a-f]+|[a-z]+);"), Mode("html")),
+        (is("(?i)&(#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]*);"), Mode("html")),
     ].into_iter().filter(|x| x.0).map(|x| x.1).collect()
 }
 
@@ -497,6 +516,11 @@ pub fn published(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn html_names_are_read_as_written() {
+        assert_eq!(html_decode("a&ccedil;&atilde;o &Eacute;&eacute;&nbsp;&AMP;&#X41; &yuml;&frac12; 5&euro;&hellip; &EACUTE;"), "ação Éé\u{a0}&A ÿ½ 5€… &EACUTE;");
+        assert!(identify("1&frac12;").contains(&Guess::Mode("html")));
+    }
     #[test]
     fn every_text_mode_goes_and_comes_back() {
         for m in ["base64", "base64url", "base32", "base58", "hex", "binary", "url", "html", "rot13", "rot47", "atbash", "caesar", "vigenere", "xor"] {

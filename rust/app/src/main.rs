@@ -53,9 +53,10 @@ fn main() -> eframe::Result {
             }
             return Ok(());
         }
-        if !shell::first_copy(software, link.as_deref()) {
+        if !shell::first_copy(software || args.iter().any(|a| a == shell::AGAIN), link.as_deref()) {
             return Ok(());
         }
+        // only now: a copy that was closing wrote its preferences until it ended
         carry::apply(&dh_core::settings::data_dir());
         // where no program of the person can leave a file, and a folder that the installer never has to rename
         if let Some(root) = std::env::var_os("SystemRoot") {

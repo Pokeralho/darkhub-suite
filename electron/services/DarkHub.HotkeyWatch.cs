@@ -70,6 +70,9 @@ namespace DarkHub
                 case "]": return 0xDD;
                 case "\\": return 0xDC;
                 case "`": return 0xC0;
+                // keys that only the Brazilian (ABNT2) keyboard has
+                case "ABNT/": return 0xC1;
+                case "NUM.": return 0xC2;
             }
             return 0;
         }

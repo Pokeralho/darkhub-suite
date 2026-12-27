@@ -439,7 +439,13 @@ impl Ssh {
         let ask = s.confirm_close;
         self.sessions().for_each(|p| p.s.keep.set(ask));
         self.tunnels.values().for_each(|r| r.keep.set(ask));
-        self.change(move |v| { v.settings.terminal = s; Ok(()) }, |_, _| {});
+        let old = self.env().vault().settings.terminal.default_theme_id.clone();
+        if old != s.default_theme_id {
+            // the terminals that are open have a copy of their server
+            let open = self.tabs.iter_mut().filter_map(|t| if let Tab::Term(t) = t { Some(&mut t.panes) } else { None }).flatten();
+            open.filter_map(|p| p.s.host.as_mut()).filter(|h| h.theme_id == old).for_each(|h| h.theme_id.clear());
+        }
+        self.change(move |v| { v.set_terminal(s); Ok(()) }, |_, _| {});
     }
 
     /// What is open, always in the same place at the top. The first one is what is saved.

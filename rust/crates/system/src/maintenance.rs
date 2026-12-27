@@ -10,7 +10,7 @@ use eframe::egui::{self, FontId, RichText, Sense, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const IDS: [&str; 4] = ["cleanTemp", "securityLists", "clamav", "wingetUpdates"];
@@ -164,6 +164,12 @@ struct State {
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static RUNNING: Mutex<Option<&'static str>> = Mutex::new(None);
+/// The person does not want to wait for the one that is running.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// The ones that stop when asked; the others take seconds.
+fn stops(id: &str) -> bool {
+    matches!(id, "clamav" | "wingetUpdates")
+}
 
 /// The first time it reads the disk: a page asks `ready`.
 fn state() -> MutexGuard<'static, State> {
@@ -201,7 +207,7 @@ pub fn work(id: &str, p: &Plan) -> Result<([u64; 2], String), String> {
     match id {
         "cleanTemp" => {
             let f = temp::clean(temp::updates().is_some()).ok_or("busy")?;
-            temp::count(2); // what is left, for the dashboard
+            temp::count(2); // what is left, for the home page
             Ok(([f.files, f.bytes], String::new()))
         }
         "securityLists" => {
@@ -212,9 +218,9 @@ pub fn work(id: &str, p: &Plan) -> Result<([u64; 2], String), String> {
             if !clam::installed() {
                 return Ok(([0, 0], "none".into()));
             }
-            clam::update(&AtomicBool::new(false), |_| {}).map(|()| ([1, 0], String::new()))
+            clam::update(&STOP, |_| {}).map(|()| ([1, 0], String::new()))
         }
-        _ if p.options.install => winget::update_all(&AtomicBool::new(false), &mut |_| {}).and_then(|(ok, left)| if ok == 0 && left > 0 { Err(format!("none-updated:{left}")) } else { Ok(([(ok + left) as u64, ok as u64], "installed".into())) }),
+        _ if p.options.install => winget::update_all(&STOP, &mut |_| {}).and_then(|(ok, left)| if ok == 0 && left > 0 { Err(format!("none-updated:{left}")) } else { Ok(([(ok + left) as u64, ok as u64], "installed".into())) }),
         _ => winget::updates().map(|l| ([l.len() as u64, 0], l.iter().take(20).map(|u| u.name.as_str()).collect::<Vec<_>>().join(", "))),
     }
 }
@@ -227,6 +233,7 @@ fn run(id: &'static str, manual: bool) -> bool {
             return false;
         }
         *r = Some(id);
+        STOP.store(false, Relaxed);
     }
     let plan = state().tasks.get(id).cloned().unwrap_or_default();
     let at = crate::now();
@@ -234,8 +241,8 @@ fn run(id: &'static str, manual: bool) -> bool {
     let mut s = state();
     if let Some(p) = s.tasks.get_mut(id) {
         p.last_attempt_at = Some(at);
-        if r.is_ok() {
-            // only a success moves the plan forward
+        if r.is_ok() || r.as_ref().is_err_and(|e| e == "cancelled") {
+            // a failure does not move the plan forward; what the person stopped does not come back in an hour
             (p.last_run_at, p.failures) = (Some(at), 0);
         } else {
             p.failures += 1;
@@ -280,7 +287,7 @@ fn day(t: &I18n, at: i64, now: i64) -> String {
     format!("{d} {} {}", t.t("maint.at"), a.format("%H:%M"))
 }
 
-/// What comes next in a few words, for the dashboard. `None` in front: not read yet; inside: nothing is scheduled.
+/// What comes next in a few words, for the home page. `None` in front: not read yet; inside: nothing is scheduled.
 pub fn coming(t: &I18n) -> Option<Option<String>> {
     let (s, now) = (ready()?, crate::now());
     Some(next(&s, now).map(|(_, at)| if at > now { day(t, at, now) } else { t.tx("quando o PC estiver livre", "when the PC is free").into() }))
@@ -494,6 +501,9 @@ impl Page {
                 ui::switch(ui, &mut n.enabled, &name);
                 ui.add_space(6.0);
                 if running == Some(id) {
+                    if stops(id) && ui::act(ui, "StopFill", t.tx("Parar", "Stop"), !STOP.load(Relaxed)).clicked() {
+                        STOP.store(true, Relaxed);
+                    }
                     ui::spinner(ui);
                 } else {
                     let r = ui::act(ui, "Play", t.t("maint.runNow"), running.is_none()).on_disabled_hover_text(t.tx("Espere: outra tarefa está rodando", "Wait: another task is running"));
@@ -511,7 +521,7 @@ impl Page {
                 ui::tip(ui, t.t(&about));
             });
             let done = match (last, p.last_run_at) {
-                (Some(e), _) if e.ok => Some((mark(e).0, mark(e).1, format!("{}: {}", look::ago(t, e.at), summary(t, e)))),
+                (Some(e), _) if e.ok || e.error == "cancelled" => Some((mark(e).0, mark(e).1, format!("{}: {}", look::ago(t, e.at), summary(t, e)))),
                 (Some(e), _) => Some((mark(e).0, mark(e).1, format!("{} {}: {}", t.tx("Falhou", "Failed"), look::ago(t, e.at), summary(t, e)))),
                 (None, Some(d)) => Some(("Check", P.ok, look::ago(t, d))),
                 _ => None,

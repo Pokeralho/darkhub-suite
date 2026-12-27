@@ -361,8 +361,10 @@ pub fn known() -> Vec<Found> {
     let mut v = stores();
     known_before(&mut v, &saved());
     for g in crate::library::all().games {
-        if !v.iter().any(|f| fsx::key(&f.dir) == fsx::key(g.dir()) || fsx::inside(Path::new(&g.exe_path), &f.dir)) {
-            v.push(Found { name: g.name.clone(), app_id: g.steam_app_id.clone(), dir: g.dir(), exe: Some(g.exe_path.into()), ..Default::default() });
+        // its program may be deep inside: the places of its saves count from the top
+        let dir = crate::optiscaler::root_of(&g.dir());
+        if !v.iter().any(|f| fsx::key(&f.dir) == fsx::key(&dir) || fsx::inside(Path::new(&g.exe_path), &f.dir)) {
+            v.push(Found { name: g.name.clone(), app_id: g.steam_app_id.clone(), dir, exe: Some(g.exe_path.into()), ..Default::default() });
         }
     }
     v

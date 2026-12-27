@@ -10,7 +10,7 @@ name = "DarkHub"
 path = "src/main.rs"
 
 [features]
-default = ["dh_optimizer", "dh_system", "dh_hardware", "dh_network", "dh_games", "dh_media", "dh_tools", "dh_devices", "dh_clips"]
+default = ["dh_optimizer", "dh_system", "dh_hardware", "dh_network", "dh_games", "dh_media", "dh_tools", "dh_devices", "dh_clips", "dh_tuning"]
 
 [dependencies]
 dh_core.workspace = true
@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 dh_optimizer = { workspace = true, optional = true }
 dh_system = { workspace = true, optional = true }
+dh_tuning = { workspace = true, optional = true }
 dh_network = { workspace = true, optional = true }
 dh_games = { workspace = true, optional = true }
 dh_hardware = { workspace = true, optional = true }

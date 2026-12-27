@@ -11,7 +11,12 @@
 // (memory modules, read once) are omitted when absent; inside them a field the card/driver does not report is omitted
 // too, never written as zero, and a rail the card does not sense has no entry.
 // Usage: DarkHub.HwSensors.exe --probe-rails   prints the raw NVAPI power-channel table once (read-only diagnostic)
-// Usage: DarkHub.HwSensors.exe [intervalMs]   (stdin closing ends the process)
+// Usage: DarkHub.HwSensors.exe --memory        prints one JSON line with what the SPD of each memory module says about its
+//   chips, and ends: {"type":"spd","pawnio":<bool>,"admin":<bool>,"modules":[{"at":80,"kind":"DDR4","part":"...","dram":"...",
+//   "id":"80CE","gb":8,"stepping":0}]}. Read-only: nothing is ever written to a module.
+// Usage: DarkHub.HwSensors.exe [intervalMs [lean]]   (stdin closing ends the process; a line with a number on it is a new
+//   interval). "lean" is for the native edition, which reads NVML, SMBIOS and the drives itself: no "nvml", no "smbios", a SATA
+//   drive is asked once a minute, and one that sleeps is left asleep and out of "hw" until it wakes up.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -21,6 +26,9 @@ using System.Text;
 using System.Threading;
 using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32;
+using RAMSPDToolkit.I2CSMBus;
+using RAMSPDToolkit.SPD;
+using RAMSPDToolkit.SPD.Interop.Shared;
 
 namespace DarkHub.Native
 {
@@ -486,8 +494,33 @@ namespace DarkHub.Native
                 return k != null;
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll")] private static extern bool GetDevicePowerState(IntPtr handle, out bool on);
+
+        private static bool lean;
+        private static readonly Dictionary<string, DateTime> asked = new Dictionary<string, DateTime>();
+
+        private static bool Asleep(string drive)
+        {
+            IntPtr h = CreateFileW(@"\\.\PhysicalDrive" + drive, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return false;
+            bool on;
+            bool said = GetDevicePowerState(h, out on);
+            CloseHandle(h);
+            return said && !on;
+        }
+
         private static void Dump(StringBuilder sb, IHardware hw, ref bool first, bool slowTick)
         {
+            if (lean && hw.HardwareType == HardwareType.Storage)
+            {
+                string id = hw.Identifier.ToString(); // "/nvme/0", "/ssd/1", "/hdd/2": the number is the one of Windows
+                if (Asleep(id.Substring(id.LastIndexOf('/') + 1))) return;
+                DateTime at;
+                if (!slowTick || (!id.StartsWith("/nvme") && asked.TryGetValue(id, out at) && DateTime.UtcNow - at < TimeSpan.FromMinutes(1))) slowTick = false;
+                else asked[id] = DateTime.UtcNow;
+            }
             // Disks (SMART) and memory modules change slowly: refreshed every 5th sample, last values reused between.
             bool slow = hw.HardwareType == HardwareType.Storage || hw.HardwareType == HardwareType.Memory;
             if (!slow || slowTick) hw.Update();
@@ -552,8 +585,61 @@ namespace DarkHub.Native
             catch { return null; }
         }
 
+        // Gigabits of one die, by the low bits of byte 4 of the SPD (JEDEC 21-C annex L for DDR4, JESD400-5 for DDR5).
+        private static readonly double[] Ddr4Gb = { 0.25, 0.5, 1, 2, 4, 8, 16, 32, 12, 24 };
+        private static readonly double[] Ddr5Gb = { 0, 4, 8, 12, 16, 24, 32, 48, 64 };
+
+        // LHM opens PawnIO and the SMBus (the same way it reads the temperature of the modules); this only asks for more bytes.
+        private static int Memory()
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+            var sb = new StringBuilder("{\"type\":\"spd\"");
+            sb.Append(",\"pawnio\":").Append(PawnIoInstalled() ? "true" : "false").Append(",\"admin\":").Append(IsAdmin() ? "true" : "false").Append(",\"modules\":[");
+            // the firmware says which kind it is: a module is never asked in the way of the other kind
+            string kind = ReadSmbios() ?? "";
+            bool five = kind.Contains("\"DDR5\"");
+            if (!five && !kind.Contains("\"DDR4\"")) { Console.WriteLine(sb.Append("]}").ToString()); return 0; }
+            var computer = new Computer { IsMemoryEnabled = true };
+            try
+            {
+                computer.Open();
+                if (SMBusManager.RegisteredSMBuses.Count == 0) SMBusManager.DetectSMBuses();
+                bool first = true;
+                foreach (SMBusInterface bus in SMBusManager.RegisteredSMBuses)
+                    for (byte at = 0x50; at <= 0x57; at++)
+                    {
+                        try
+                        {
+                            var d = new SPDDetector(bus, at, five ? SPDMemoryType.SPD_DDR5_SDRAM : SPDMemoryType.SPD_DDR4_SDRAM);
+                            if (!d.IsValid || d.Accessor == null) continue;
+                            SPDAccessor a = d.Accessor;
+                            string part = (a.ModulePartNumber() ?? "").Trim('\0', ' ');
+                            double[] table = five ? Ddr5Gb : Ddr4Gb;
+                            int density = a.At(4) & (five ? 0x1F : 0x0F);
+                            // both from the block of the maker: DDR4 bytes 350 to 352, DDR5 bytes 552 to 554
+                            byte bank = a.DRAMManufacturerContinuationCode(), id = a.DRAMManufacturerIDCode();
+                            byte stepping = a.At((ushort)(five ? 554 : 352));
+                            sb.Append(first ? "" : ",").Append("{\"at\":").Append(at).Append(",\"kind\":\"").Append(five ? "DDR5" : "DDR4").Append("\",\"part\":");
+                            first = false;
+                            Esc(sb, part);
+                            sb.Append(",\"dram\":");
+                            Esc(sb, a.GetDRAMManufacturerString());
+                            sb.Append(",\"id\":\"").Append(bank.ToString("X2")).Append(id.ToString("X2")).Append('"');
+                            if (density < table.Length && table[density] > 0) sb.Append(",\"gb\":").Append(table[density].ToString(CultureInfo.InvariantCulture));
+                            sb.Append(",\"stepping\":").Append(stepping).Append('}');
+                        }
+                        catch (Exception ex) { Console.Error.WriteLine("0x" + at.ToString("X2") + ": " + ex.GetType().Name); }
+                    }
+            }
+            catch (Exception ex) { Console.Error.WriteLine("memory: " + ex.GetType().Name + " " + ex.Message); }
+            finally { try { computer.Close(); } catch { } }
+            Console.WriteLine(sb.Append("]}").ToString());
+            return 0;
+        }
+
         public static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--memory") return Memory();
             if (args.Length > 0 && args[0] == "--probe-rails")
             {
                 // read-only diagnostic of the NVIDIA per-connector power query; no LHM, no loop
@@ -565,15 +651,28 @@ namespace DarkHub.Native
             int interval = 1000;
             if (args.Length > 0) int.TryParse(args[0], out interval);
             interval = Math.Max(250, Math.Min(10000, interval));
+            lean = args.Length > 1 && args[1] == "lean";
             Console.OutputEncoding = new UTF8Encoding(false);
 
             // The parent closing our stdin (or dying) ends the loop: no orphaned sensor process.
             // EOF only signals the main loop, which then calls computer.Close() (releases the global SMBus/ISA/PCI
             // mutexes and the driver). The hard exit is a last resort if Close() hangs.
             var stdinClosed = new ManualResetEvent(false);
+            var paced = new AutoResetEvent(false);
             var stdinWatcher = new Thread(() =>
             {
-                try { Console.In.ReadToEnd(); } catch { }
+                try
+                {
+                    string line;
+                    while ((line = Console.In.ReadLine()) != null)
+                    {
+                        int ms;
+                        if (!int.TryParse(line, out ms)) continue;
+                        interval = Math.Max(250, Math.Min(10000, ms));
+                        paced.Set();
+                    }
+                }
+                catch { }
                 stdinClosed.Set();
                 Thread.Sleep(15000);
                 Environment.Exit(0);
@@ -594,13 +693,13 @@ namespace DarkHub.Native
 
             bool pawnio = PawnIoInstalled();
             bool admin = IsAdmin();
-            var nvml = new Nvml();
+            var nvml = lean ? null : new Nvml();
             // the NVAPI rail query only ever runs when LHM found an NVIDIA GPU
             bool hasNvidia = false;
             foreach (IHardware h in computer.Hardware) if (h.HardwareType == HardwareType.GpuNvidia) hasNvidia = true;
             NvRails rails = null;
             if (hasNvidia) { try { rails = new NvRails(); } catch { rails = null; } }
-            string smbios = ReadSmbios();
+            string smbios = lean ? null : ReadSmbios();
             var sb = new StringBuilder(32 * 1024);
             var stdout = Console.Out;
             long tick = 0;
@@ -618,7 +717,7 @@ namespace DarkHub.Native
                     try { Dump(sb, hw, ref first, slowTick); } catch { }
                 }
                 sb.Append(']');
-                if (nvml.Ok) { sb.Append(",\"nvml\":"); try { nvml.Dump(sb); } catch { sb.Append("[]"); } }
+                if (nvml != null && nvml.Ok) { sb.Append(",\"nvml\":"); try { nvml.Dump(sb); } catch { sb.Append("[]"); } }
                 if (rails != null && rails.Present)
                 {
                     var rb = new StringBuilder();
@@ -628,7 +727,7 @@ namespace DarkHub.Native
                 sb.Append('}');
                 try { stdout.WriteLine(sb.ToString()); stdout.Flush(); }
                 catch (IOException) { break; }
-                if (stdinClosed.WaitOne(interval)) break;
+                if (WaitHandle.WaitAny(new WaitHandle[] { stdinClosed, paced }, interval) == 0) break;
             }
             }
             finally

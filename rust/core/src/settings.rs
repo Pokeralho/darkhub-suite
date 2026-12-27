@@ -29,7 +29,23 @@ impl Default for Settings {
     }
 }
 
+/// A test leaves the files of the person alone: cargo runs it from `out` (`deps` in older ones). The ones for the VM work on a whole DarkHub.
+#[cfg(debug_assertions)]
+static TEST: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+    let exe = std::env::current_exe().ok()?;
+    if !["deps", "out"].iter().any(|d| exe.parent().is_some_and(|p| p.ends_with(d))) || std::path::Path::new(r"C:\dh\vm-ok").exists() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join("DarkHub-tests").join(exe.file_stem()?);
+    let _ = std::fs::remove_dir_all(&dir); // of the last time
+    Some(dir)
+});
+
 pub fn data_dir() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(d) = &*TEST {
+        return d.clone();
+    }
     std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("DarkHub Native")
 }
 

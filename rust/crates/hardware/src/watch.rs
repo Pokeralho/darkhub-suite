@@ -163,12 +163,15 @@ pub fn start() {
         }
         crate::stress::current(|x| {
             if let Some(x) = x {
-                x.watch(snap.cpu_temp, snap.cpu_clock_max.or(snap.cpu_clock), snap.advanced.as_ref().and_then(|a| a.cpu_limit));
+                x.watch(snap.cpu_temp, snap.cpu_clock_max.or(snap.cpu_clock), crate::stress::stop_at(snap.advanced.as_ref().and_then(|a| a.cpu_limit), &snap.cpu_name).0);
             }
         });
         if let Some(table) = with(|s| s.recording.as_ref().map(|r| r.table.clone())) {
             let wrote = table.lock().unwrap_or_else(|e| e.into_inner()).write(snap, chrono::Local::now().naive_local());
             with(|s| s.wrote(&table, wrote));
+        }
+        if with(|s| s.quiet()) && !crate::stress::current(|x| x.as_mut().is_some_and(|x| x.running())) {
+            dh_core::sensors::may_rest();
         }
         // the names are made before the lock is taken: there are hundreds of them
         let (all, heats) = (flat(snap), snap.heats());
@@ -216,6 +219,10 @@ fn message(Seen { kind, name, value, limit, own }: &Seen, english: bool) -> (&'s
 }
 
 impl State {
+    /// Nothing here needs a reading every second.
+    fn quiet(&self) -> bool {
+        self.recording.is_none() && self.session.is_none() && !self.alerts.as_ref().is_some_and(|a| a.on)
+    }
     pub fn alerts(&self) -> Alerts {
         self.alerts.clone().unwrap_or_default()
     }
@@ -303,6 +310,18 @@ mod tests {
     use super::*;
     use dh_core::sensors::lhm::{Advanced, Hardware, Reading};
 
+    #[test]
+    fn readings_may_slow_down_only_with_nothing_going_on() {
+        let alerts = |on| Some(Alerts { on, ..Default::default() });
+        assert!(State::default().quiet() && State { alerts: alerts(false), ..Default::default() }.quiet());
+        assert!(!State { alerts: alerts(true), ..Default::default() }.quiet());
+        assert!(!State { session: Some(Default::default()), ..Default::default() }.quiet());
+        let mut s = State::default();
+        s.start_recording("nothing is written before a reading".into(), true);
+        assert!(!s.quiet());
+        s.stop_recording();
+        assert!(s.quiet());
+    }
     #[test]
     fn alerts_wait_rearm_and_repeat() {
         let x = |kind, name: &str, value, limit, own| Seen { kind, name: name.into(), value, limit, own };

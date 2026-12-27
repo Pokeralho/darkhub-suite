@@ -1,4 +1,4 @@
-//! One background thread reads everything once a second. What the hardware does not report is `None`, never 0.
+//! One background thread reads everything once a second, or less often while nobody looks (`pace`). What the hardware does not report is `None`, never 0.
 pub mod lhm;
 pub use crate::drive::{Drive, State};
 use crate::drive;
@@ -272,6 +272,7 @@ pub struct Sensors {
     /// The one that reads, to wake it up; a picture that stands still has none.
     thread: Option<std::thread::Thread>,
     listing: Arc<AtomicBool>,
+    unseen: Arc<AtomicBool>,
 }
 
 type Observer = Box<dyn FnMut(&Snapshot) + Send>;
@@ -280,11 +281,30 @@ static OBSERVERS: Mutex<Vec<Observer>> = Mutex::new(Vec::new());
 pub fn observe(f: impl FnMut(&Snapshot) + Send + 'static) {
     OBSERVERS.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(f));
 }
+static EASY: AtomicBool = AtomicBool::new(false);
+static NEEDED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Said on every sample by the one who follows the readings with the window closed (alerts, recordings, the stress test) while
+/// it has nothing going on. Without this word they come every second, also with nobody looking.
+pub fn may_rest() {
+    EASY.store(true, Relaxed);
+}
+/// Whatever is on the screen: said at least every two seconds by an overlay or a measurement, for as long as it reads.
+pub fn every_second() {
+    *NEEDED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+/// Between two readings. Not longer than what `History::series` takes for a gap.
+fn pace(rest: bool, battery: bool) -> Duration {
+    Duration::from_secs(match (rest, battery) {
+        (false, _) => 1,
+        (true, false) => 3,
+        (true, true) => 5,
+    })
+}
 
 impl Sensors {
     pub fn start(repaint: impl Fn() + Send + 'static) -> Self {
         let mut s = Self { advanced: lhm::Client::start(), ..Self::still(Default::default(), Default::default()) };
-        let (shared, want, advanced, start, listing) = (s.shared.clone(), s.want_procs.clone(), s.advanced.clone(), s.birth, s.listing.clone());
+        let (shared, want, advanced, start, listing, unseen) = (s.shared.clone(), s.want_procs.clone(), s.advanced.clone(), s.birth, s.listing.clone(), s.unseen.clone());
         let thread = std::thread::Builder::new().name("sensors".into()).spawn(move || {
             let mut r = Reader::new();
             let mut left = 0; // one slow frame must not empty the list
@@ -308,7 +328,11 @@ impl Sensors {
                     g.0 = snap;
                 }
                 repaint();
-                std::thread::park_timeout(Duration::from_millis(if soon { 250 } else { 1000 }).saturating_sub(t.elapsed()));
+                let needed = NEEDED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_millis(2500));
+                let rest = EASY.swap(false, Relaxed) && !needed && unseen.load(Relaxed) && left == 0;
+                let next = pace(rest, rest && crate::sys::in_use().battery);
+                advanced.pace(next);
+                std::thread::park_timeout(if soon { Duration::from_millis(250) } else { next }.saturating_sub(t.elapsed()));
             }
         }).expect("the sensor thread starts");
         s.thread = Some(thread.thread().clone());
@@ -317,11 +341,17 @@ impl Sensors {
     /// A picture that stands still, for tests of pages.
     pub fn still(snap: Snapshot, history: History) -> Self {
         let advanced = lhm::Client::still(snap.advanced.is_some());
-        Self { shared: Arc::new(Mutex::new((snap, history))), want_procs: Default::default(), advanced, birth: Instant::now(), thread: None, listing: Default::default() }
+        Self { shared: Arc::new(Mutex::new((snap, history))), want_procs: Default::default(), advanced, birth: Instant::now(), thread: None, listing: Default::default(), unseen: Default::default() }
     }
     /// Asks for the processes: called in every frame that shows them. The first time the answer comes at once.
     pub fn list_procs(&self) {
         if !self.want_procs.swap(true, Relaxed) && !self.listing.load(Relaxed) && let Some(t) = &self.thread {
+            t.unpark();
+        }
+    }
+    /// Whether no part of DarkHub is on the screen. Back on it, the first reading comes at once.
+    pub fn unseen(&self, on: bool) {
+        if self.unseen.swap(on, Relaxed) && !on && let Some(t) = &self.thread {
             t.unpark();
         }
     }
@@ -700,6 +730,23 @@ fn parse_engine(name: &str) -> Option<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readings_slow_down_only_when_nobody_needs_them() {
+        assert_eq!([(false, false), (false, true), (true, false), (true, true)].map(|(rest, battery)| pace(rest, battery).as_secs()), [1, 1, 3, 5]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        observe(|_| may_rest());
+        let s = Sensors::start(move || _ = tx.send(Instant::now()));
+        s.unseen(true);
+        let mut last = rx.recv().unwrap();
+        // the first ones come fast, and another test may take the word
+        let slow = (0..15).any(|_| {
+            let at = rx.recv_timeout(Duration::from_secs(60)).expect("a reading");
+            at.duration_since(std::mem::replace(&mut last, at)) > Duration::from_millis(2500)
+        });
+        assert!(slow, "nobody looks and nobody needs them");
+        s.unseen(false);
+        rx.recv_timeout(Duration::from_millis(2500)).expect("back on the screen, at once");
+    }
     #[test]
     fn a_page_that_fails_does_not_stop_the_readings() {
         let (tx, rx) = std::sync::mpsc::channel();

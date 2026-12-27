@@ -237,7 +237,7 @@ pub fn change(env: &Env, ids: &[String], apply: bool, security: bool, l: &crate:
 const DEFENDER: &str = "sec.defender.realtimeOff";
 
 /// The module only puts back the values it changed itself. Where the image already came with Defender switched off that brings
-/// nothing back, so the undo ends with the same `restore` as the dashboard and the optimizer.
+/// nothing back, so the undo ends with the same `restore` as the home page and the optimizer.
 fn with_defender(mut v: Value, r: Result<bool, String>) -> Summary {
     for k in ["results", "changes", "items"] {
         match v.get_mut(k) {
@@ -549,16 +549,9 @@ impl Page {
             let on = rows().filter(|r| r.in_use()).count();
             let sub = format!("{} · {on} {}", many(rows().count(), t.tx("1 ajuste", "1 change"), t.tx("{n} ajustes", "{n} changes")), t.tx("em uso", "in use"));
             let (icon, tint) = area_look(c);
-            let mut back = false;
-            ui.horizontal(|ui| {
-                ui.set_min_height(48.0);
-                ui::at_right(ui, |ui| self.all(ui, t, &rows().collect::<Vec<_>>(), false, &mut ask));
-                back = ui::icon_button(ui, "ArrowLeft", t.tx("Voltar às áreas", "Back to the areas")).clicked();
-                ui::glyph(ui, icon, tint, 40.0);
-                ui.add_space(4.0);
-                ui::lines(ui, t.t(&format!("darkos.cat.{c}")), &sub);
-            });
-            if back {
+            let here = ui::here(ui.ctx());
+            ui::set_here(ui.ctx(), ui::Here { icon, tint, ..here });
+            if ui::inner(ui, t.tx("Voltar às áreas", "Back to the areas"), t.t(&format!("darkos.cat.{c}")), &sub, |ui| self.all(ui, t, &rows().collect::<Vec<_>>(), false, &mut ask)) {
                 return self.go(ui, Tab::Changes);
             }
             list(ui, t, rows(), ready, &mut ask);
@@ -634,7 +627,9 @@ impl Page {
                 ui.horizontal(|ui| {
                     let weak = r.security && icon == "Plus"; // undoing it makes this PC safer
                     ui::icon(ui, if weak { "ShieldAlert" } else { icon }, 14.0, if weak { P.warn } else { color });
-                    ui.add(egui::Label::new(RichText::new(&r.text).size(12.5).color(P.soft)).truncate()).on_hover_text(&r.text);
+                    // the first sentence says what it does; the reasons are under the pointer
+                    let what = r.text.split_once(". ").map_or(r.text.trim_end_matches('.'), |s| s.0);
+                    ui.add(egui::Label::new(RichText::new(what).size(12.5).color(P.soft)).truncate()).on_hover_text(&r.text);
                 });
             }));
         });
@@ -925,8 +920,8 @@ impl Page {
         let t = cx.t;
         let s = cx.sensors.snapshot();
         let pct = |v: Option<f32>| v.map_or("--".into(), |v| format!("{}%", t.num(f64::from(v), 0)));
-        let v = [pct(s.cpu_load), pct(s.ram_pct()), if s.procs.is_empty() { "--".into() } else { s.procs.len().to_string() }, format!("{}h {:02}min", s.uptime / 3600, s.uptime / 60 % 60)];
-        let l = [("Cpu", P.sky, "darkos.sys.live.cpu", s.cpu_load), ("MemoryStick", P.teal, "darkos.sys.live.mem", s.ram_pct()), ("Activity", P.peach, "darkos.sys.live.processes", None), ("Clock", P.lime, "darkos.sys.live.uptime", None)];
+        let v = [pct(s.cpu_load), pct(s.ram_pct()), if s.procs.is_empty() { "--".into() } else { s.procs.len().to_string() }, format!("{} h {} min", s.uptime / 3600, s.uptime / 60 % 60)];
+        let l = [("Cpu", theme::part::cpu(), "darkos.sys.live.cpu", s.cpu_load), ("MemoryStick", theme::part::ram(), "darkos.sys.live.mem", s.ram_pct()), ("Activity", P.rose, "darkos.sys.live.processes", None), ("Clock", P.lime, "darkos.sys.live.uptime", None)];
         ui::grid(ui, 180.0, 4, |ui, n| {
             let (icon, tint, label, level) = l[n];
             ui::metric(ui, Metric { icon, tint, label: t.t(label), value: &v[n], detail: "", level: level.map(|l| l / 100.0), alarm: n == 1, link: false });

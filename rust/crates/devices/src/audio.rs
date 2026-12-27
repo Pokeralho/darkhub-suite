@@ -6,7 +6,7 @@ use dh_core::{settings, sys};
 use eframe::egui::{Context, ViewportId};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -84,6 +84,8 @@ pub struct State {
     /// Which order failed, and what Windows said.
     pub failed: Option<(u64, String)>,
     pub muted_by_us: Vec<String>,
+    /// Unplugged while they were muted by us: they open when they come back.
+    pub away: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -105,13 +107,46 @@ pub enum Order {
 #[serde(default)]
 pub struct Record {
     pub muted: Vec<String>,
+    pub away: Vec<String>,
 }
 const RECORD: &str = "sound-muted.json";
+/// Something is still muted by us, from the last time.
+pub fn owes() -> bool {
+    settings::load::<Record>(RECORD) != Record::default()
+}
+/// What stays of `ours` after opening them. `open`: whether Windows did it, `None` for one that is not plugged in.
+fn after(ours: &[String], open: impl Fn(&String) -> Option<bool>) -> Record {
+    let mut r = Record::default();
+    for id in ours {
+        match open(id) {
+            Some(true) => {}
+            Some(false) => r.muted.push(id.clone()),
+            None => r.away.push(id.clone()),
+        }
+    }
+    r
+}
 
 struct Shared {
     state: Mutex<State>,
-    /// The page is on screen.
-    seen: AtomicBool,
+    born: Instant,
+    /// When the page was drawn last, in ms after `born`; 0: another page is open.
+    seen: AtomicU64,
+}
+impl Shared {
+    fn new(state: State) -> Self {
+        Self { state: Mutex::new(state), born: Instant::now(), seen: AtomicU64::new(0) }
+    }
+    fn now(&self) -> u64 {
+        self.born.elapsed().as_millis() as u64 + 1
+    }
+    /// A window that is minimised or behind a game says nothing: it only stops drawing.
+    fn watched(&self) -> bool {
+        self.fresh(self.seen.load(Relaxed))
+    }
+    fn fresh(&self, mark: u64) -> bool {
+        mark != 0 && self.now().saturating_sub(mark) < 2500
+    }
 }
 pub struct Engine {
     shared: Arc<Shared>,
@@ -123,8 +158,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Engine {
     pub fn start(ctx: &Context) -> Arc<Self> {
         sys::keep_com();
-        let shared = Arc::new(Shared { state: Default::default(), seen: AtomicBool::new(false) });
-        lock(&shared.state).muted_by_us = settings::load::<Record>(RECORD).muted;
+        let r = settings::load::<Record>(RECORD);
+        let shared = Arc::new(Shared::new(State { muted_by_us: r.muted, away: r.away, ..Default::default() }));
         let (tx, rx) = channel();
         let (s, ctx) = (shared.clone(), ctx.clone());
         std::thread::spawn(move || run(&s, &rx, &ctx));
@@ -137,10 +172,15 @@ impl Engine {
         let _ = l.1.send((l.0, o));
         l.0
     }
-    pub fn seen(&self, on: bool) {
-        if self.shared.seen.swap(on, Relaxed) != on {
+    /// In each picture of the page, and once when it is left. `true`: it had changed, and no microphone is heard any more.
+    pub fn seen(&self, on: bool) -> bool {
+        let s = &self.shared;
+        let was = s.seen.swap(if on { s.now() } else { 0 }, Relaxed);
+        let new = s.fresh(was) != on;
+        if new {
             self.send(Order::Listen(None)); // wakes it, and no microphone stays open behind a hidden page
         }
+        new
     }
     pub fn state(&self) -> State {
         lock(&self.shared.state).clone()
@@ -148,7 +188,7 @@ impl Engine {
     /// With nothing behind, to try the drawing.
     #[cfg(any(test, debug_assertions))]
     pub fn deaf(state: State) -> Arc<Self> {
-        Arc::new(Self { shared: Arc::new(Shared { state: Mutex::new(state), seen: AtomicBool::new(false) }), orders: Mutex::new((0, channel().0)) })
+        Arc::new(Self { shared: Arc::new(Shared::new(state)), orders: Mutex::new((0, channel().0)) })
     }
 }
 
@@ -183,13 +223,15 @@ struct Open {
 }
 const LOOK: Duration = Duration::from_millis(1500);
 const FRAME: Duration = Duration::from_millis(33);
+/// How often one that was unplugged is looked for, with the page closed.
+const BACK: Duration = Duration::from_secs(5);
 
 fn run(s: &Shared, rx: &Receiver<(u64, Order)>, ctx: &Context) {
     let mut o = Open::default();
     let mut look = Instant::now();
     let mut until: Option<Instant> = None;
     loop {
-        let seen = s.seen.load(Relaxed);
+        let seen = s.watched();
         let first = if seen {
             match rx.recv_timeout(FRAME) {
                 Ok(x) => Some(x),
@@ -198,9 +240,14 @@ fn run(s: &Shared, rx: &Receiver<(u64, Order)>, ctx: &Context) {
             }
         } else {
             o = Open { names: std::mem::take(&mut o.names), ..Default::default() }; // nothing of Windows is held for nobody
-            match rx.recv() {
+            let away = !lock(&s.state).away.is_empty();
+            match if away { rx.recv_timeout(BACK) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
                 Ok(x) => Some(x),
-                Err(_) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    come_back(s);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         };
         let mut again = false;
@@ -217,7 +264,7 @@ fn run(s: &Shared, rx: &Receiver<(u64, Order)>, ctx: &Context) {
                         Err(e) => failed = Some((n, e.message())),
                     }
                 }
-                again |= s.seen.load(Relaxed);
+                again |= s.watched();
                 continue;
             }
             if let Err(e) = carry_out(&mut o, &order, s) {
@@ -230,6 +277,7 @@ fn run(s: &Shared, rx: &Receiver<(u64, Order)>, ctx: &Context) {
         }
         if again || seen && Instant::now() >= look {
             look = Instant::now() + LOOK;
+            come_back(s);
             let read = read(&mut o);
             let mut l = lock(&s.state);
             match read {
@@ -237,21 +285,22 @@ fn run(s: &Shared, rx: &Receiver<(u64, Order)>, ctx: &Context) {
                 Err(e) => failed = failed.or(Some((0, e.message()))),
             }
         }
-        let mut l = lock(&s.state);
-        let was = (l.devices.clone(), l.programs.clone());
+        // Windows is asked without the lock, which every page takes for the badge: a device that hangs would freeze the window
+        let mut new = lock(&s.state).clone();
         if seen {
-            let ear = o.ear.as_ref().map(|e| e.0.clone());
-            levels(&o, &mut l, ear.as_deref());
+            levels(&o, &mut new, o.ear.as_ref().map(|e| e.0.as_str()));
         }
         if let Some((_, e)) = &mut o.ear {
             e.throw_away();
         }
+        let mut l = lock(&s.state);
         l.done = done.unwrap_or(l.done);
         if done.is_some() || failed.is_some() {
             l.failed = failed;
         }
         // in silence nothing moves, and nothing is drawn
-        let news = again || done.is_some() || was != (l.devices.clone(), l.programs.clone());
+        let news = again || done.is_some() || l.devices != new.devices || l.programs != new.programs;
+        (l.devices, l.programs) = (new.devices, new.programs);
         drop(l);
         if news {
             ctx.request_repaint_of(ViewportId::ROOT);
@@ -501,7 +550,7 @@ fn carry_out(o: &mut Open, order: &Order, s: &Shared) -> windows::core::Result<(
             Order::Mute(id, on) => {
                 o.volumes.get(id).ok_or_else(gone)?.SetMute(*on, std::ptr::null())?;
                 if !*on {
-                    remember(s, |r| r.retain(|x| x != id)); // the person opened it: it is no longer ours to open
+                    remember(s, |r| r.muted.retain(|x| x != id)); // the person opened it: it is no longer ours to open
                 }
             }
             Order::ProgramVolume(k, v) => {
@@ -521,7 +570,10 @@ fn carry_out(o: &mut Open, order: &Order, s: &Shared) -> windows::core::Result<(
                 let (on, which) = silence(&d, &ours);
                 if on {
                     // written before: if the program ends here, the next start knows what to open
-                    remember(s, |r| r.extend(which.iter().filter(|w| !ours.contains(w)).cloned()));
+                    remember(s, |r| {
+                        let away = std::mem::take(&mut r.away);
+                        r.muted.extend(which.iter().filter(|w| !ours.contains(w)).cloned().chain(away));
+                    });
                 }
                 let mut bad = None;
                 for id in &which {
@@ -530,7 +582,12 @@ fn carry_out(o: &mut Open, order: &Order, s: &Shared) -> windows::core::Result<(
                     }
                 }
                 if !on {
-                    remember(s, Vec::clear);
+                    // one that does not answer was unplugged in this very moment, and is still muted
+                    let left = after(&ours, |id| o.volumes.get(id).and_then(|v| v.GetMute().ok()).map(|m| !m.as_bool()));
+                    remember(s, |r| {
+                        r.muted = left.muted;
+                        r.away.extend(left.away);
+                    });
                 }
                 if let Some(lang) = sign {
                     // what Windows says now, not what was asked
@@ -546,23 +603,45 @@ fn carry_out(o: &mut Open, order: &Order, s: &Shared) -> windows::core::Result<(
     }
     Ok(())
 }
-fn remember(s: &Shared, f: impl FnOnce(&mut Vec<String>)) {
-    let mut l = lock(&s.state);
-    let was = l.muted_by_us.clone();
-    f(&mut l.muted_by_us);
-    if was != l.muted_by_us {
-        let _ = settings::save(RECORD, &Record { muted: l.muted_by_us.clone() });
+/// Only this thread changes the list, so it is written without the lock.
+fn remember(s: &Shared, f: impl FnOnce(&mut Record)) {
+    let was = { let l = lock(&s.state); Record { muted: l.muted_by_us.clone(), away: l.away.clone() } };
+    let mut r = was.clone();
+    f(&mut r);
+    if was != r {
+        { let mut l = lock(&s.state); (l.muted_by_us, l.away) = (r.muted.clone(), r.away.clone()); }
+        let _ = settings::save(RECORD, &r);
     }
 }
+/// Opens the ones that were unplugged while muted and are here again.
+fn come_back(s: &Shared) {
+    let away = lock(&s.state).away.clone();
+    if away.is_empty() {
+        return;
+    }
+    let open = |id: &String| -> windows::core::Result<()> {
+        // SAFETY: a name that Windows gave, and interfaces that end here
+        unsafe {
+            let d = all()?.GetDevice(&HSTRING::from(id))?;
+            if d.GetState()? != DEVICE_STATE_ACTIVE {
+                return Err(windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED));
+            }
+            d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?.SetMute(false, std::ptr::null())
+        }
+    };
+    let left: Vec<String> = away.into_iter().filter(|id| open(id).is_err()).collect();
+    remember(s, |r| r.away = left);
+}
 /// The microphones that the shortcut muted are opened again: without DarkHub there would be no shortcut to do it.
-pub fn give_back(ours: &[String]) {
+pub fn give_back(ours: &[String], away: &[String]) {
     sys::keep_com();
     let mut o = Open::default();
     if read(&mut o).is_err() {
         return;
     }
-    let left: Vec<String> = ours.iter().filter(|id| o.volumes.get(*id).is_some_and(|v| unsafe { v.SetMute(false, std::ptr::null()) }.is_err())).cloned().collect();
-    let _ = settings::save(RECORD, &Record { muted: left });
+    let mut left = after(ours, |id| o.volumes.get(id).map(|v| unsafe { v.SetMute(false, std::ptr::null()) }.is_ok()));
+    left.away.extend_from_slice(away);
+    let _ = settings::save(RECORD, &left);
 }
 
 // ---- hearing how loud a microphone is
@@ -732,6 +811,32 @@ pub mod tests {
         assert_eq!(silence(&l, &[]), (false, s(&["mic"])));
         assert!(silence(&l[..1], &[]).1.is_empty(), "no microphone, nothing to change");
     }
+    /// One that is unplugged is not forgotten, and one that Windows refused stays ours.
+    #[test]
+    fn what_is_still_owed() {
+        let s = |l: &[&str]| l.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let r = after(&s(&["here", "gone", "stuck"]), |id| match id.as_str() { "here" => Some(true), "stuck" => Some(false), _ => None });
+        assert_eq!((r.muted, r.away), (s(&["stuck"]), s(&["gone"])));
+        assert_eq!(serde_json::from_str::<Record>(r#"{"muted":["a"]}"#).unwrap(), Record { muted: s(&["a"]), away: vec![] }, "the file of before");
+    }
+    /// Minimised or behind a game nobody says that the page is gone: it only stops drawing.
+    #[test]
+    fn it_rests_when_nobody_draws() {
+        let (tx, rx) = channel();
+        let mut shared = Shared::new(State::default());
+        shared.born = Instant::now() - Duration::from_secs(10);
+        let e = Engine { shared: Arc::new(shared), orders: Mutex::new((0, tx)) };
+        let woke = || rx.try_iter().count();
+        assert!(!e.shared.watched());
+        assert!(e.seen(true) && !e.seen(true));
+        assert!(e.shared.watched() && woke() == 1, "one call for many pictures");
+        e.shared.seen.store(e.shared.now() - 3000, Relaxed);
+        assert!(!e.shared.watched());
+        assert!(e.seen(true), "the test of the microphone ended meanwhile");
+        assert!(e.shared.watched() && woke() == 1, "back on the screen: it is woken");
+        e.seen(false);
+        assert!(!e.shared.watched() && woke() == 1);
+    }
     #[test]
     fn formats_and_places() {
         // 24 bits in 32, 7.1, as Windows keeps it
@@ -810,7 +915,7 @@ pub mod tests {
             assert!(!find(&s, &mic.id).mute && s.muted_by_us.is_empty());
             // the end of the program with it muted
             let s = run(Order::Silence { sign: None });
-            give_back(&s.muted_by_us);
+            give_back(&s.muted_by_us, &s.away);
             assert!(!find(&run(Order::Listen(None)), &mic.id).mute);
             assert!(settings::load::<Record>(RECORD).muted.is_empty());
         }

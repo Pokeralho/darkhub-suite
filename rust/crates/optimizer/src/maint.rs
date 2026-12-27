@@ -50,14 +50,17 @@ pub struct Trim {
     pub after: u64,
 }
 
+/// The programs that must keep their memory (the padlocks of Real time, games, anti-cheat): `dh_system` knows them.
+pub static SPARED: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
 /// Asks Windows to take back idle pages of ordinary programs using at least `min` bytes. They come back when used.
 pub fn trim_ram(min: u64, keep: &[u32]) -> Trim {
+    let spared = |n: &str| SPARED.get().is_some_and(|f| f(n));
     let mut s = sysinfo::System::new();
     s.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_memory());
     let mut t = Trim { done: 0, refused: 0, before: free_ram(), after: 0 };
     for (pid, p) in s.processes() {
         let pid = pid.as_u32();
-        if pid <= 4 || pid == std::process::id() || keep.contains(&pid) || p.memory() < min || critical(&p.name().to_string_lossy()) {
+        if pid <= 4 || pid == std::process::id() || keep.contains(&pid) || p.memory() < min || critical(&p.name().to_string_lossy()) || spared(&p.name().to_string_lossy()) {
             continue;
         }
         let ok = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA).is_ok_and(|h| unsafe { EmptyWorkingSet(h.0) }.is_ok());
@@ -85,16 +88,19 @@ fn protected(name: &str) -> bool {
 /// Empties a folder. Links are left alone (they can point anywhere), and so is what was made or changed after `newest`:
 /// an installer may be using it, and what it unpacks keeps old dates of change.
 pub fn clean_dir(dir: &Path, newest: SystemTime, out: &mut Cleaned) {
+    sweep(dir, newest, protected, out);
+}
+fn sweep(dir: &Path, newest: SystemTime, spare: fn(&str) -> bool, out: &mut Cleaned) {
     use std::os::windows::fs::MetadataExt;
     let old = |m: &std::fs::Metadata| [m.modified(), m.created()].into_iter().all(|t| t.is_ok_and(|t| t < newest));
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         let Ok(m) = p.symlink_metadata() else { continue };
         const REPARSE: u32 = 0x400;
-        if m.file_attributes() & REPARSE != 0 || protected(&e.file_name().to_string_lossy()) {
+        if m.file_attributes() & REPARSE != 0 || spare(&e.file_name().to_string_lossy()) {
             out.kept += 1;
         } else if m.is_dir() {
-            clean_dir(&p, newest, out);
+            sweep(&p, newest, spare, out);
             // fails while something is left in it; a folder just made by a running program stays
             if old(&m) {
                 let _ = std::fs::remove_dir(&p);
@@ -131,6 +137,35 @@ pub fn clean_temp() -> Cleaned {
         clean_dir(&d, newest, &mut out);
     }
     out
+}
+
+/// Where Windows and the drivers keep compiled shaders, below `Local` and `LocalLow` of the user.
+const SHADERS: [&str; 11] = [
+    r"Local\D3DSCache", r"Local\NVIDIA\DXCache", r"Local\NVIDIA\GLCache", r"LocalLow\NVIDIA\DXCache", r"LocalLow\NVIDIA\PerDriverVersion\DXCache", r"LocalLow\NVIDIA\PerDriverVersion\GLCache",
+    r"Local\AMD\DxCache", r"Local\AMD\DxcCache", r"Local\AMD\VkCache", r"Local\AMD\GLCache", r"LocalLow\Intel\ShaderCache",
+];
+
+/// Empties the shader caches; games and drivers fill them again. What a running program holds stays.
+pub fn clean_shaders() -> Result<Cleaned, String> {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or("LOCALAPPDATA")?;
+    shaders_in(local.parent().ok_or("LOCALAPPDATA")?)
+}
+fn shaders_in(app_data: &Path) -> Result<Cleaned, String> {
+    use std::os::windows::fs::MetadataExt;
+    let newest = SystemTime::now() + Duration::from_secs(24 * 3600); // all of it
+    let mut out = Cleaned::default();
+    for s in SHADERS {
+        let mut d = app_data.to_path_buf();
+        // a folder moved to another drive by a link is somebody's choice: left alone
+        let real = s.split('\\').all(|part| {
+            d.push(part);
+            d.symlink_metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+        });
+        if real {
+            sweep(&d, newest, |_| false, &mut out);
+        }
+    }
+    if out.files == 0 && out.kept > 0 { Err("the shader cache is in use".into()) } else { Ok(out) }
 }
 
 pub fn flush_dns() -> Result<(), String> {
@@ -227,6 +262,29 @@ mod tests {
         drop(busy);
         assert_eq!(c, Cleaned { files: 2, bytes: 105, kept: 3 });
         assert!(outside.join("keep").is_file() && t.join("NVCache/z").is_file() && !t.join("a").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_shader_caches_are_emptied() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("dh-shaders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (a, b, other) = (d.join(r"Local\D3DSCache\1f"), d.join(r"LocalLow\NVIDIA\PerDriverVersion\DXCache"), d.join(r"Local\NVIDIA\Other"));
+        for p in [&a, &b, &other] {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join("x"), [0; 9]).unwrap();
+        }
+        // a cache that a link sends elsewhere
+        std::fs::create_dir_all(d.join(r"Local\AMD")).unwrap();
+        assert!(proc::hidden("cmd").args(["/c", "mklink", "/J"]).arg(d.join(r"Local\AMD\DxCache")).arg(&other).output().unwrap().status.success());
+        let busy = std::fs::OpenOptions::new().read(true).share_mode(0).open(b.join("x")).unwrap();
+        assert_eq!(shaders_in(&d), Ok(Cleaned { files: 1, bytes: 9, kept: 1 }));
+        assert!(shaders_in(&d).is_err(), "all that is left is in use");
+        drop(busy);
+        assert_eq!(shaders_in(&d).map(|c| c.files), Ok(1));
+        assert_eq!(shaders_in(&d), Ok(Cleaned::default()));
+        assert!(other.join("x").is_file());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

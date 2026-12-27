@@ -13,8 +13,8 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// A table that only draws the visible rows. `cell` gives the text and its colour.
-pub fn grid(ui: &mut Ui, id: &str, head: &[&str], widths: &[f32], rows: usize, height: f32, cell: impl Fn(usize, usize) -> (String, Color32)) {
+/// A table that only draws the visible rows. `cell` gives the text and its colour, `copy` is the word of the right click.
+fn grid(ui: &mut Ui, copy: &str, id: &str, head: &[&str], widths: &[f32], rows: usize, height: f32, cell: impl Fn(usize, usize) -> (String, Color32)) {
     egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
         let mut b = TableBuilder::new(ui).id_salt(id).striped(true).resizable(true).max_scroll_height(height).auto_shrink([false, true]);
         for w in widths {
@@ -30,7 +30,7 @@ pub fn grid(ui: &mut Ui, id: &str, head: &[&str], widths: &[f32], rows: usize, h
                 r.col(|ui| {
                     let (s, color) = cell(i, c);
                     let l = ui.add(egui::Label::new(RichText::new(&s).size(12.5).color(color)).truncate());
-                    l.context_menu(|ui| if ui.button("Copiar / Copy").clicked() {
+                    l.context_menu(|ui| if ui.button(copy).clicked() {
                         ui.ctx().copy_text(s.clone());
                         ui.close();
                     });
@@ -401,7 +401,7 @@ impl Page {
             }
         });
         if let Some(p) = read {
-            self.read_job.start(ui.ctx(), move || std::fs::read_to_string(&p).map_err(|e| e.to_string()));
+            self.read_job.start(ui.ctx(), move || script_text(&p));
         }
         if run.is_some() && !self.task.running() {
             self.ask = run;
@@ -674,7 +674,7 @@ impl Page {
         let widths: Vec<f32> = cols.iter().map(|c| self.visible.iter().take(60).map(|i| self.rows[*i].get(*c).map_or(0, |v| pstools::cell(v).chars().count())).max().unwrap_or(0).max(c.len() + 2) as f32 * 7.2 + 12.0).map(|w| w.clamp(60.0, 420.0)).collect();
         // down to the end of the window
         let tall = (ui.clip_rect().bottom() - ui.cursor().top() - 60.0).max(300.0);
-        ui::card(ui, |ui| grid(ui, &x.id, &head, &widths, self.visible.len(), tall, |i, c| {
+        ui::card(ui, |ui| grid(ui, t.t("psx.result.copy"), &x.id, &head, &widths, self.visible.len(), tall, |i, c| {
             let v = self.rows[self.visible[i]].get(cols[c]).cloned().unwrap_or_default();
             let bad = cols[c] == "Result" && v == "Failed" || cols[c] == "Health" && v != "Healthy";
             (pstools::cell(&v), if bad { P.bad } else { P.text })
@@ -815,7 +815,7 @@ impl Page {
             ui::empty(ui, "Globe", t.tx("Nenhum endereço aqui", "No address here"), t.t("psx.hosts.empty"), |_| {});
         } else {
             let l = &h.entries;
-            ui::card(ui, |ui| grid(ui, "hosts", &["IP", t.t("psx.hosts.names")], &[160.0, 600.0], l.len(), tall, |i, c| (if c == 0 { l[i].0.clone() } else { l[i].1.clone() }, P.text)));
+            ui::card(ui, |ui| grid(ui, t.t("psx.result.copy"), "hosts", &["IP", t.t("psx.hosts.names")], &[160.0, 600.0], l.len(), tall, |i, c| (if c == 0 { l[i].0.clone() } else { l[i].1.clone() }, P.text)));
         }
         let edited = h.text != h.saved;
         if let Some(Ok(r)) = self.backup_job.poll() {

@@ -1,4 +1,4 @@
-//! The parts of the PC on their cards. The home page and the dashboard show the same ones, so the words and the numbers are here once.
+//! The parts of the PC on their cards. More than one page shows the same ones, so the words and the numbers are here once.
 use crate::drive::State;
 use crate::i18n::I18n;
 use crate::kit::Dial;
