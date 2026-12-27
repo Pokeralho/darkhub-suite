@@ -1,6 +1,6 @@
 //! Scheduled maintenance: tasks that run by themselves while DarkHub is open.
 use crate::security::look::{self, Known};
-use crate::{clam, feeds, temp, winget};
+use crate::{clam, feeds, temp, turnoff, winget};
 use chrono::{Datelike, Duration as Days, Local, NaiveTime, TimeZone, Timelike};
 use dh_core::i18n::I18n;
 use dh_core::sys::{Use, in_use};
@@ -360,6 +360,9 @@ pub struct Page {
     /// Does DarkHub start with Windows? `None` inside: could not be read.
     auto: Known<Option<bool>>,
     set_auto: ui::Job<Result<(), String>>,
+    turnoff: turnoff::Card,
+    /// The part that another page asked for: brought into sight once.
+    want: Option<String>,
     msg: crate::Msg,
 }
 
@@ -587,6 +590,7 @@ impl dh_core::Page for Page {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             read();
+            turnoff::read();
             std::thread::sleep(std::time::Duration::from_secs(120));
             // since when each due task is waiting for the PC to be free
             let mut waiting = std::collections::HashMap::new();
@@ -632,7 +636,15 @@ impl dh_core::Page for Page {
         save(&s);
     }
 
+    /// "turnoff", "history" or a task of `IDS`.
+    fn open_tab(&mut self, tab: &str) {
+        self.want = (!tab.is_empty()).then(|| tab.into());
+    }
+
     fn badge(&self, t: &I18n) -> Option<(String, egui::Color32)> {
+        if let Some(b) = turnoff::badge(t) {
+            return Some(b);
+        }
         if RUNNING.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
             return Some((t.tx("Rodando agora", "Running now").into(), P.ok));
         }
@@ -641,13 +653,14 @@ impl dh_core::Page for Page {
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        ui::head(ui, t, |ui| drop(ui::tip(ui, &format!("{}\n\n{}", t.t("maint.subtitle"), t.t("maint.tray")))));
+        ui::head(ui, t, |_| {});
         look::said(ui, t, &mut self.msg);
         let Some((tasks, history, last)) = ready().map(|s| (s.tasks.clone(), s.history.iter().take(20).cloned().collect::<Vec<_>>(), IDS.map(|id| s.history.iter().find(|e| e.id == id).cloned()))) else {
             if !std::mem::replace(&mut self.reading, true) {
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
                     read();
+                    turnoff::read();
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 });
             }
@@ -668,8 +681,15 @@ impl dh_core::Page for Page {
         ui.add_space(4.0);
         self.awake(ui, t);
         ui.add_space(4.0);
+        let want = self.want.take();
+        let part = |ui: &mut Ui, id: &str, add: &mut dyn FnMut(&mut Ui)| {
+            let r = ui.scope(add).response.rect;
+            if want.as_deref() == Some(id) {
+                ui.scroll_to_rect(r, Some(egui::Align::Center));
+            }
+        };
         for (id, last) in IDS.into_iter().zip(&last) {
-            self.task(ui, t, id, &tasks[id], running, last.as_ref());
+            part(ui, id, &mut |ui| self.task(ui, t, id, &tasks[id], running, last.as_ref()));
         }
         ui::card(ui, |ui| {
             ui::setting(ui, "Archive", t.t("maint.task.saves"), t.tx("Fica na página dos saves, jogo por jogo", "It is on the page of the saves, game by game"), |ui| {
@@ -678,9 +698,10 @@ impl dh_core::Page for Page {
                 }
             });
         });
+        part(ui, "turnoff", &mut |ui| self.turnoff.show(ui, t));
         ui.add_space(10.0);
         if !history.is_empty() {
-            Self::past(ui, t, &history);
+            part(ui, "history", &mut |ui| Self::past(ui, t, &history));
         }
         if running.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));

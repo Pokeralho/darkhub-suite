@@ -380,8 +380,12 @@ impl Ssh {
                             ui.add_space(2.0);
                             ui::setting(ui, "Power", t.t("ssh.tun.autoStart"), "", |ui| ui::switch(ui, &mut x.auto_start, t.t("ssh.tun.autoStart")));
                         }
-                        Form::Name(package, n, _) => {
-                            title(ui, "FolderPlus", t.t(if *package { "ssh.snip.newPackage" } else { "ssh.group.new" }));
+                        Form::Name(package, n, id) => {
+                            match (id.is_empty(), *package) {
+                                (true, p) => title(ui, "FolderPlus", t.t(if p { "ssh.snip.newPackage" } else { "ssh.group.new" })),
+                                (_, true) => title(ui, "Edit3", t.tx("Renomear pacote", "Rename package")),
+                                _ => title(ui, "Edit3", t.tx("Renomear grupo", "Rename group")),
+                            }
                             let r = field(ui, t.t("ssh.host.label"), n);
                             if fresh {
                                 r.request_focus();

@@ -109,10 +109,12 @@ pub struct Page {
     file: Option<File>,
     pick: ui::Ask<PathBuf>,
     copied: Option<(Id, Instant)>,
+    /// Goes up when the page is left: the fields are new ones, so Ctrl+Z does not bring back what was in them.
+    visit: u32,
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { part: Part::Find, encoding: "base64", cipher: "aes-gcm", enc: true, input: String::new(), key: Zeroizing::default(), see: false, job: ui::Job::default(), asked: None, out: None, guess: 0, other: String::new(), file: None, pick: ui::Ask::default(), copied: None }
+        Self { part: Part::Find, encoding: "base64", cipher: "aes-gcm", enc: true, input: String::new(), key: Zeroizing::default(), see: false, job: ui::Job::default(), asked: None, out: None, guess: 0, other: String::new(), file: None, pick: ui::Ask::default(), copied: None, visit: 0 }
     }
 }
 
@@ -195,7 +197,7 @@ impl Page {
     // ---- left ----
 
     fn left(&mut self, ui: &mut Ui, t: &I18n) {
-        let (id, mut paste) = (Id::unique("dec-in"), false);
+        let (id, mut paste) = (Id::unique(("dec-in", self.visit)), false);
         ui.horizontal(|ui| {
             ui.set_height(32.0);
             ui::at_right(ui, |ui| {
@@ -592,7 +594,7 @@ fn output(ui: &mut Ui, name: &str, text: &str, tall: f32) {
 
 impl dh_core::Page for Page {
     fn hidden(&mut self, _: &mut Cx) {
-        *self = Self { part: self.part, encoding: self.encoding, cipher: self.cipher, enc: self.enc, ..Self::default() }; // a pasted secret does not stay behind
+        *self = Self { part: self.part, encoding: self.encoding, cipher: self.cipher, enc: self.enc, visit: self.visit + 1, ..Self::default() }; // a pasted secret does not stay behind
     }
     fn open_tab(&mut self, name: &str) {
         let of = |all: &[&'static str]| all.iter().copied().find(|m| *m == name);
@@ -650,7 +652,7 @@ impl dh_core::Page for Page {
         for (n, x) in [all.left(), all.right() - half].into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(x, all.top()), vec2(half, tall));
             ui.painter().add(ui::plate(r, P.card, P.line));
-            let mut c = ui.new_child(UiBuilder::new().id_salt(("dec-half", n)).max_rect(r.shrink(16.0)).layout(Layout::top_down(Align::Min)));
+            let mut c = ui.new_child(UiBuilder::new().id_salt(("dec-half", n, self.visit)).max_rect(r.shrink(16.0)).layout(Layout::top_down(Align::Min)));
             if n == 0 { self.left(&mut c, t) } else { self.right(&mut c, t) }
         }
         ui.allocate_rect(all, egui::Sense::hover());
@@ -690,7 +692,7 @@ mod tests {
         h.get_by_label("Paste").click();
         h.run_steps(5);
         assert_eq!(h.state().input, "o que estava aqui"); // the clipboard may have nothing
-        assert!(h.ctx.memory(|m| m.has_focus(Id::unique("dec-in"))));
+        assert!(h.ctx.memory(|m| m.has_focus(Id::unique(("dec-in", 0u32)))));
         h.event(egui::Event::Paste("T2zDoSwgbXVuZG8h".into()));
         wait(&mut h, &|p| matches!(&p.out, Some(Out::Found(v, _)) if v[..] == [(Guess::Mode("base64"), Some(Ok("Olá, mundo!".into())))]));
         // Caesar without a shift tries them all, and the one that is clicked becomes the key
@@ -704,10 +706,17 @@ mod tests {
         h.state_mut().other = "MD5 5F4DCC3B5AA765D61D8327DEB882CF99".into();
         h.state_mut().input = "password".into();
         wait(&mut h, &|p| matches!(&p.out, Some(Out::Hashes(_))));
-        h.step();
+        h.run_steps(8); // long enough for Ctrl+Z to remember it
         h.get_by_label("The same as MD5");
         let sensors = Sensors::start(|| {});
         dh_core::Page::hidden(h.state_mut(), &mut Cx { t: &I18n::new(dh_core::i18n::Lang::En), sensors: &sensors, go: &mut None });
         assert!(h.state().input.is_empty() && h.state().other.is_empty() && h.state().out.is_none() && h.state().part == Part::Hash);
+        // Ctrl+Z does not bring it back either
+        let visit = h.state().visit;
+        h.ctx.memory_mut(|m| m.request_focus(Id::unique(("dec-in", visit))));
+        h.run_steps(8);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert_eq!(h.state().input, "");
     }
 }

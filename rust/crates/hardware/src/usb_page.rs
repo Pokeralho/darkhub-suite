@@ -606,10 +606,7 @@ impl dh_core::Page for Page {
         self.arrived(&ctx, t);
         let mut again = false;
         ui::head(ui, t, |ui| {
-            again = ui::act(ui, "RefreshCw", t.t("usbx.refresh"), !self.load.running()).clicked();
-            if !self.todo.is_empty() {
-                ui::spinner(ui);
-            }
+            again = ui::again(ui, t, self.load.running() || !self.todo.is_empty());
         });
         if again {
             self.said = None;

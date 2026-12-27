@@ -56,6 +56,9 @@ pub struct Options {
     pub from: String,
     #[serde(skip)]
     pub to: String,
+    /// Length of the whole video; 0 = unknown.
+    #[serde(skip)]
+    pub seconds: f64,
     #[serde(skip)]
     pub items: String,
 }
@@ -66,7 +69,7 @@ impl Default for Options {
             dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads"),
             audio: false, sound: "mp3".into(), height: 1080, container: "mp4".into(), codec: "best".into(), cover: true, tags: true, subtitles: false, auto_subtitles: false, languages: "pt.*,en.*".into(), chapters: "embed".into(),
             sponsor: vec![], sponsor_mark: false, rate: s(), skip_done: false, cover_file: false, description: false, client: s(), interval: 0, cookies_browser: None, cookies_file: None,
-            playlist: false, format: s(), from: s(), to: s(), items: s(),
+            playlist: false, format: s(), from: s(), to: s(), seconds: 0.0, items: s(),
         }
     }
 }
@@ -102,6 +105,37 @@ pub fn parse_time(s: &str) -> Option<f64> {
     regex::Regex::new(r"^((\d{1,2}:)?\d{1,2}:\d{2}(\.\d+)?|\d+(\.\d+)?)$").unwrap().is_match(s.trim()).then(|| s.trim().split(':').fold(0.0, |a, p| a * 60.0 + p.parse::<f64>().unwrap_or(0.0)))
 }
 
+/// Why the part that was typed cannot be downloaded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trim {
+    Text,
+    Order,
+    /// It begins after the video ends.
+    Past,
+}
+/// The part of the video that was asked for: from where, and to where when it is not the end. `None`: all of it.
+pub fn piece(o: &Options) -> Result<Option<(f64, Option<f64>)>, Trim> {
+    let read = |s: &str| if s.trim().is_empty() { Ok(None) } else { parse_time(s).map(Some).ok_or(Trim::Text) };
+    let (from, to) = (read(&o.from)?, read(&o.to)?);
+    if from.is_none() && to.is_none() {
+        return Ok(None);
+    }
+    let from = from.unwrap_or(0.0);
+    if to.is_some_and(|t| t <= from) {
+        return Err(Trim::Order);
+    }
+    if o.seconds > 0.0 && from >= o.seconds {
+        return Err(Trim::Past);
+    }
+    Ok(Some((from, to)))
+}
+/// How long that part is, when it is known.
+pub fn piece_length(o: &Options) -> Option<f64> {
+    let (from, to) = piece(o).ok()??;
+    let end = if o.seconds > 0.0 { o.seconds } else { f64::INFINITY };
+    Some(to.unwrap_or(f64::INFINITY).min(end) - from).filter(|l| l.is_finite())
+}
+
 fn connection(o: &Options) -> Vec<String> {
     let mut a: Vec<String> = ["--ignore-config", "--encoding", "utf-8"].map(Into::into).into();
     if let Some(n) = node() {
@@ -130,14 +164,10 @@ pub fn download_args(url: &str, o: &Options, archive: &Path) -> R<Vec<String>> {
     let (sound, container) = (one_of(&AUDIO, &o.sound), one_of(&CONTAINERS, &o.container));
     let mut a = connection(o);
     let mut add = |x: &[&str]| a.extend(x.iter().map(|s| s.to_string()));
-    let (from, to) = (parse_time(&o.from), parse_time(&o.to));
     // a typo must not download the whole video
-    if (from.is_none() && !o.from.trim().is_empty()) || (to.is_none() && !o.to.trim().is_empty()) || to.is_some_and(|t| t <= from.unwrap_or(0.0)) {
-        return fail("bad-trim", "");
-    }
-    let trim = from.is_some() || to.is_some();
+    let Ok(trim) = piece(o) else { return fail("bad-trim", "") };
     let clock = |s: f64| format!("{}m{:02}s", s as u64 / 60, s % 60.0);
-    let cut = if trim { format!(" ({}-{})", clock(from.unwrap_or(0.0)), to.map_or(String::new(), clock)) } else { String::new() };
+    let cut = trim.map_or(String::new(), |(from, to)| format!(" ({}-{})", clock(from), to.map_or(String::new(), clock)));
     // what differs is part of the name, or yt-dlp takes one for the other and downloads nothing: 720p and 1080p, two parts
     // of a video, two videos with the same title (in a playlist the number does it)
     let res = if o.audio { "" } else { "%(height& [{}p]| [video])s" };
@@ -223,7 +253,7 @@ pub fn download_args(url: &str, o: &Options, archive: &Path) -> R<Vec<String>> {
         add(&["--sleep-interval", &n, "--max-sleep-interval", &n]);
     }
     // a part is not the whole: it neither counts as downloaded nor is skipped for it
-    if o.skip_done && !trim {
+    if o.skip_done && trim.is_none() {
         add(&["--download-archive", &archive.display().to_string()]);
     }
     if o.description {
@@ -232,8 +262,9 @@ pub fn download_args(url: &str, o: &Options, archive: &Path) -> R<Vec<String>> {
     if o.cover_file {
         add(&["--write-thumbnail", "--convert-thumbnails", "jpg"]);
     }
-    if trim {
-        add(&["--download-sections", &format!("*{}-{}", from.unwrap_or(0.0), to.map_or("inf".into(), |t| t.to_string())), "--force-keyframes-at-cuts"]);
+    if let Some((from, to)) = trim {
+        // ffmpeg downloads a part, and only says how far it is when asked to
+        add(&["--download-sections", &format!("*{from}-{}", to.map_or("inf".into(), |t| t.to_string())), "--force-keyframes-at-cuts", "--downloader-args", "ffmpeg:-progress pipe:1"]);
     }
     add(&["--", url]);
     Ok(a)
@@ -257,11 +288,14 @@ pub struct Parser {
     pub there: usize,
     pub now: Progress,
     saw_video: bool,
+    /// Seconds of the part that was asked for, and how many of them are done.
+    cut: Option<f64>,
+    cut_done: f64,
 }
 
 impl Default for Parser {
     fn default() -> Self {
-        Self { files: vec![], there: 0, now: Progress { stage: "preparing", item: 1, items: 1, ..Default::default() }, saw_video: false }
+        Self { files: vec![], there: 0, now: Progress { stage: "preparing", item: 1, items: 1, ..Default::default() }, saw_video: false, cut: None, cut_done: 0.0 }
     }
 }
 
@@ -274,6 +308,14 @@ impl Parser {
         let line = line.trim();
         if let Some(f) = line.strip_prefix("DHF|") {
             self.files.push(f.into());
+        } else if let (Some(all), Some(v)) = (self.cut, line.strip_prefix("out_time_us=")) {
+            let Ok(us) = v.trim().parse::<f64>() else { return };
+            self.cut_done = (us / 1e6).clamp(0.0, all);
+            self.at("file", self.cut_done / all * 96.0);
+        } else if let (Some(all), Some(v)) = (self.cut, line.strip_prefix("speed=")) {
+            // how many seconds of video come in one second
+            let rate = v.trim().trim_end_matches('x').parse::<f64>().ok().filter(|r| *r > 0.0);
+            (self.now.speed, self.now.eta) = (None, rate.map(|r| (all - self.cut_done) / r));
         } else if let Some(r) = line.strip_prefix("[download] Downloading item ") {
             let mut n = r.split(" of ").filter_map(|x| x.trim().parse().ok());
             if let (Some(i), Some(of)) = (n.next(), n.next()) {
@@ -315,10 +357,10 @@ pub fn classify(stderr: &str) -> Fail {
         ("age", r"(?i)confirm your age|age.restricted|inappropriate for some users"),
         ("bot", r"(?i)not a bot|sign in to confirm"),
         ("rate-limit", r"(?i)HTTP Error 429|too many requests|rate.?limit"),
-        ("private", r"(?i)private video|members.only|join this channel|login required|requires? (purchase|payment)|premium"),
+        ("private", r"(?i)private video|video is private|members.only|join this channel|login required|requires? (purchase|payment)|premium"),
         ("geo", r"(?i)not (made this video )?available in your (country|location)|geo.?restrict"),
         ("live", r"(?i)live event will begin|premieres in|is not currently live"),
-        ("unavailable", r"(?i)video unavailable|has been removed|no longer available|does not exist|HTTP Error 404|HTTP Error 410|account .* terminated"),
+        ("unavailable", r"(?i)video (is )?(unavailable|not available)|has been removed|no longer available|does not exist|HTTP Error 404|HTTP Error 410|account .* terminated"),
         ("drm", r"DRM"),
         ("unsupported", r"(?i)unsupported url|no video formats found|no suitable extractor"),
         ("format", r"(?i)requested format is not available"),
@@ -484,7 +526,7 @@ pub fn download(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool, progr
     // the same video as MP3 is another download: one list for each kind
     let args = download_args(url, o, &tools.join(if o.audio { "done-audio.txt" } else { "done-video.txt" }))?;
     let exe = engine(tools, false, cancel)?;
-    let mut p = Parser::default();
+    let mut p = Parser { cut: piece_length(o).filter(|l| *l > 0.0), ..Default::default() };
     let r = run(&exe, &args, Duration::from_secs(300), cancel, |l| {
         p.push(&l);
         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p.now.clone();
@@ -571,9 +613,30 @@ mod tests {
         assert_eq!((i.max_height, i.formats[0].text.as_str(), i.picture_url.as_str()), (1080, "mp4 · avc1 · 1920x1080 · 30 fps", "https://a/m"));
     }
     #[test]
+    fn a_part_of_the_video() {
+        let o = |from: &str, to: &str| Options { from: from.into(), to: to.into(), seconds: 100.0, ..opts() };
+        assert_eq!((piece(&o("", " ")), piece(&o("1:10", "")), piece(&o("", "0:30"))), (Ok(None), Ok(Some((70.0, None))), Ok(Some((0.0, Some(30.0))))));
+        assert_eq!((piece(&o("1:1x", "")), piece(&o("50", "40")), piece(&o("1:40", ""))), (Err(Trim::Text), Err(Trim::Order), Err(Trim::Past)));
+        // to the end, past the end, and with a length that the site does not tell
+        assert_eq!([piece_length(&o("1:10", "")), piece_length(&o("1:10", "5:00")), piece_length(&o("", ""))], [Some(30.0), Some(30.0), None]);
+        assert_eq!([piece_length(&Options { seconds: 0.0, ..o("10", "") }), piece_length(&Options { seconds: 0.0, ..o("10", "15") })], [None, Some(5.0)]);
+        // what ffmpeg says while it cuts
+        let mut p = Parser { cut: Some(60.0), ..Default::default() };
+        for l in ["[download] Destination: a.mp4", "out_time_us=N/A", "speed=N/A", "frame=20", "out_time_us=30000000", "out_time=00:00:30.000000", "speed= 4.0x", "progress=continue"] {
+            p.push(l);
+        }
+        assert_eq!((p.now.stage, p.now.percent, p.now.eta), ("file", 48.0, Some(7.5)));
+        let mut p = Parser::default();
+        p.push("out_time_us=30000000");
+        assert_eq!(p.now.percent, 0.0);
+    }
+    #[test]
     fn errors_and_sums() {
         assert_eq!(classify("WARNING: x\nERROR: [youtube] a: Sign in to confirm you're not a bot").code, "bot");
         assert_eq!(classify("ERROR: Unsupported URL: x").code, "unsupported");
+        for (s, code) in [("This video is unavailable", "unavailable"), ("Video unavailable. This video is private", "private"), ("This video is not available", "unavailable"), ("The uploader has not made this video available in your country", "geo"), ("Requested format is not available. Use --list-formats", "format")] {
+            assert_eq!(classify(&format!("ERROR: [youtube] a: {s}")).code, code, "{s}");
+        }
         let h = "a".repeat(64);
         assert_eq!(parse_sums(&format!("{h}  yt-dlp\n{h} *yt-dlp.exe"), "yt-dlp.exe"), Some(h));
         assert_eq!(parse_sums("abc  yt-dlp.exe", "yt-dlp.exe"), None);

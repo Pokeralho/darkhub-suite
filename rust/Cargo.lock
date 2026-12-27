@@ -1398,7 +1398,9 @@ name = "darkhub"
 version = "1.0.0-alpha.3"
 dependencies = [
  "chrono",
+ "dh_clips",
  "dh_core",
+ "dh_devices",
  "dh_games",
  "dh_hardware",
  "dh_media",
@@ -1602,6 +1604,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dh_clips"
+version = "1.0.0-alpha.3"
+dependencies = [
+ "chrono",
+ "dh_core",
+ "eframe",
+ "egui_extras",
+ "egui_kittest",
+ "getrandom 0.3.4",
+ "image",
+ "regex",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "dh_core"
 version = "1.0.0-alpha.3"
 dependencies = [
@@ -1617,6 +1636,20 @@ dependencies = [
  "sha2 0.10.9",
  "sysinfo",
  "ureq",
+ "windows 0.62.2",
+ "winreg",
+]
+
+[[package]]
+name = "dh_devices"
+version = "1.0.0-alpha.3"
+dependencies = [
+ "dh_core",
+ "eframe",
+ "egui_extras",
+ "egui_kittest",
+ "serde",
+ "serde_json",
  "windows 0.62.2",
  "winreg",
 ]
@@ -1802,8 +1835,10 @@ dependencies = [
  "fancy-regex 0.22.0",
  "getrandom 0.3.4",
  "hmac 0.12.1",
+ "image",
  "md-5",
  "pbkdf2 0.12.2",
+ "qrcode",
  "regex",
  "rfd",
  "ripemd",

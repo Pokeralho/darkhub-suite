@@ -157,6 +157,19 @@ fn here(at: &str, pt: &str, en: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(at).map_or(String::new(), |d| d.with_timezone(&chrono::Local).format(f).to_string())
 }
 
+/// Something is coming: the same drawing, with its light going around. Still where the person asked for no motion.
+pub fn eclipse_waits(ui: &Ui, c: egui::Pos2, r: f32, icon: &'static str, tint: Color32) {
+    let p = ui.painter();
+    let at = if motion::flows(ui.ctx()) { (ui.input(|i| i.time) * 2.2 % std::f64::consts::TAU) as f32 } else { -2.3 };
+    ui::engraving(p, c, r * 1.04, r * 1.9, 110, tint.gamma_multiply(0.8), |q| 0.12 + 0.88 * (0.5 + 0.5 * ((q - c).angle() - at).cos()).powi(3));
+    p.circle_filled(c, r, P.bg);
+    ui::crescent(p, c, r, r * 0.12, at, tint);
+    ui::icon_at(ui, icon, c, (r * 0.78).round(), P.strong);
+    if motion::flows(ui.ctx()) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
+}
+
 /// The drawing of an empty page: rays around a dark disc with what the page is about.
 pub fn eclipse(ui: &Ui, c: egui::Pos2, r: f32, icon: &'static str, tint: Color32) {
     let p = ui.painter();

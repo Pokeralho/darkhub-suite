@@ -1604,7 +1604,7 @@ mod tests {
     #[test]
     fn which_programs_are_games() {
         let shelf = Shelf { dirs: vec![(r"E:\Jogos\Celeste".into(), "Celeste".into())], exes: vec![(r"c:\baixados\doom.exe".into(), "DOOM".into())] };
-        let open = crate::launch::Playing { name: "Meu jogo".into(), dir: r"D:\x\meu".into(), since: Instant::now(), id: String::new(), waiting: false };
+        let open = crate::launch::Playing { name: "Meu jogo".into(), dir: r"D:\x\meu".into(), count: Default::default(), id: String::new(), waiting: false };
         let s = Settings { never: vec!["Skip.exe".into()], ..Default::default() };
         let g = |p: &str| game(Path::new(p), &s, &shelf, Some(&open));
         for (path, name) in [

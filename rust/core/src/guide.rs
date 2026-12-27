@@ -1,5 +1,6 @@
 //! What every tool does, in the words of who uses it: the pages of the guide and the first opening read from here.
 use crate::i18n::I18n;
+use crate::nav::plain;
 
 mod games;
 mod hardware;
@@ -49,6 +50,23 @@ pub fn all() -> impl Iterator<Item = &'static Tool> {
 pub fn tools() -> impl Iterator<Item = &'static Tool> {
     all().filter(|t| t.id != "settings")
 }
+/// The functions that have all these words, at most `most`: the ones with them in the name come first.
+pub fn search(t: &I18n, query: &str, most: usize) -> Vec<(&'static Tool, &'static Part)> {
+    let query = plain(query);
+    let words: Vec<&str> = query.split_whitespace().filter(|w| w.len() > 2).collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut l: Vec<_> = all().flat_map(|x| x.parts.iter().map(move |p| (x, p))).filter_map(|(x, p)| {
+        let name = plain(p.name.of(t));
+        let all = format!("{name} {} {}", plain(p.text.of(t)), plain(crate::nav::name(t, x.id)));
+        let begins = |s: &str| words.iter().all(|w| s.split(|c: char| !c.is_alphanumeric()).any(|k| k.starts_with(w)));
+        begins(&all).then(|| (!begins(&name), x, p))
+    }).collect();
+    l.sort_by_key(|x| x.0);
+    l.truncate(most);
+    l.into_iter().map(|x| (x.1, x.2)).collect()
+}
 pub fn find(id: &str) -> Option<&'static Tool> {
     all().find(|t| t.id == id)
 }
@@ -56,6 +74,13 @@ pub fn find(id: &str) -> Option<&'static Tool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_function_is_found_by_its_words() {
+        let t = I18n::new(crate::i18n::Lang::Pt);
+        let l = search(&t, "partição", 6);
+        assert!(!l.is_empty() && l.len() <= 6 && l.iter().any(|(x, _)| x.id == "disk-rescue"));
+        assert!(search(&t, "a", 6).is_empty() && search(&t, "zzzz", 6).is_empty());
+    }
     #[test]
     fn every_tool_of_the_menu_is_explained() {
         let menu: Vec<_> = crate::nav::SECTIONS.iter().flat_map(|s| s.items).map(|i| i.id).filter(|i| !matches!(*i, "home" | "guide")).collect();

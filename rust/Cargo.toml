@@ -16,6 +16,8 @@ dh_network = { path = "crates/network" }
 dh_games = { path = "crates/games" }
 dh_media = { path = "crates/media" }
 dh_tools = { path = "crates/tools" }
+dh_devices = { path = "crates/devices" }
+dh_clips = { path = "crates/clips" }
 darkhub_cleaner = { path = "../native_cleaner" }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 egui_extras = { version = "0.38", features = ["svg", "image"] }

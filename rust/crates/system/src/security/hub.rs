@@ -151,9 +151,7 @@ impl Page {
     pub(super) fn hub(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         ui::head(ui, t, |ui| {
-            if self.seen.reading() || self.hard.reading() {
-                ui::spinner(ui);
-            } else if ui::icon_button(ui, "RefreshCw", t.t("secx.refresh")).clicked() {
+            if ui::again(ui, t, self.seen.reading() || self.hard.reading()) {
                 self.seen.again();
                 self.hard.again();
             }

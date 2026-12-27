@@ -2,7 +2,7 @@
 use dh_core::i18n::I18n;
 use dh_core::{autostart, proc, window};
 use eframe::egui;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
@@ -141,6 +141,11 @@ fn is_package(id: &str) -> bool {
 #[derive(Clone, Copy)]
 pub struct Window(isize);
 
+/// `front` hides `own` whole. Its shadow border counts as part of a window, so only what covers a whole screen is sure.
+fn hides(front: [i32; 4], screen: [i32; 4], own: [i32; 4]) -> bool {
+    let holds = |a: [i32; 4], b: [i32; 4]| a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3];
+    holds(front, screen) && holds(screen, own)
+}
 impl Window {
     pub fn of(cc: &eframe::CreationContext) -> Option<Self> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -161,6 +166,24 @@ impl Window {
     }
     pub fn visible(self) -> bool {
         unsafe { IsWindowVisible(HWND(self.0 as *mut _)).as_bool() }
+    }
+    /// The window in front, of another program, hides all of this one: a game in full screen. Nothing needs to be drawn.
+    pub fn covered(self) -> bool {
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, WS_EX_LAYERED};
+        unsafe {
+            let (own, front) = (HWND(self.0 as *mut _), GetForegroundWindow());
+            let mut pid = 0;
+            GetWindowThreadProcessId(front, Some(&mut pid));
+            // a layered window can be seen through
+            if front.is_invalid() || pid == std::process::id() || !IsWindowVisible(front).as_bool() || IsIconic(front).as_bool() || GetWindowLongW(front, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 != 0 {
+                return false;
+            }
+            let (mut a, mut b, mut m) = (Default::default(), Default::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+            let known = GetWindowRect(own, &mut a).is_ok() && GetWindowRect(front, &mut b).is_ok() && GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &mut m).as_bool();
+            let r = |r: windows::Win32::Foundation::RECT| [r.left, r.top, r.right, r.bottom];
+            known && hides(r(b), r(m.rcMonitor), r(a))
+        }
     }
     pub fn place(self) -> Option<([i32; 4], bool)> {
         window::place(self.0)
@@ -254,13 +277,19 @@ pub fn slow_log() -> std::path::PathBuf {
 }
 /// Asks the window twice a second if it is there, and writes down when it takes long to answer: what the person feels as
 /// a frozen app, with the page that did it. Settings shows how many there were.
-pub fn watch_stops(w: Window) {
+///
+/// The same thread sees when another window hides this one, which then draws nothing until it is back.
+pub fn watch_stops(w: Window, ctx: egui::Context) {
     use windows::Win32::UI::WindowsAndMessaging::{SMTO_NORMAL, SendMessageTimeoutW, WM_NULL};
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
             let h = HWND(w.0 as *mut _);
-            if !w.visible() || unsafe { IsIconic(h) }.as_bool() {
+            let covered = w.covered();
+            if eframe::COVERED.swap(covered, Relaxed) && !covered {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            if covered || !w.visible() || unsafe { IsIconic(h) }.as_bool() {
                 continue;
             }
             let t = std::time::Instant::now();
@@ -298,11 +327,13 @@ fn add_line(f: &std::path::Path, line: &str) {
 pub struct Tray {
     icon: TrayIcon,
     open: MenuItem,
-    overlay: CheckMenuItem,
+    switches: Vec<(&'static str, CheckMenuItem)>,
     quit: MenuItem,
 }
-/// The overlay was clicked in the menu near the clock.
-pub static OVERLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What a page keeps working that is worth turning on and off without the window.
+const SWITCHES: [&str; 4] = ["overlay", "darkpacer", "ultra-latency", "clips"];
+/// The ones clicked in the menu near the clock.
+pub static FLIPPED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
 impl Tray {
     /// Did Windows take the icon? One that is there can be changed. It does not, for a while, when Explorer is too busy;
     /// the icon asks again by itself when the taskbar is made again.
@@ -310,14 +341,18 @@ impl Tray {
         self.icon.set_tooltip(Some("DarkHub")).is_ok()
     }
     /// The mark follows what really is, also when it was not possible.
-    pub fn overlay(&self, on: bool) {
-        if self.overlay.is_checked() != on {
-            self.overlay.set_checked(on);
+    pub fn follow(&self, now: impl Fn(&str) -> Option<bool>) {
+        for (id, item) in &self.switches {
+            if let Some(on) = now(id).filter(|on| *on != item.is_checked()) {
+                item.set_checked(on);
+            }
         }
     }
     pub fn texts(&self, t: &I18n) {
         self.open.set_text(t.tx("Abrir DarkHub", "Open DarkHub"));
-        self.overlay.set_text(t.tx("Overlay nos jogos", "Overlay in games"));
+        for (id, item) in &self.switches {
+            item.set_text(dh_core::nav::name(t, id));
+        }
         self.quit.set_text(t.tx("Sair", "Quit"));
     }
 }
@@ -362,17 +397,23 @@ pub fn tray(ctx: &egui::Context, w: Window, t: &I18n, hidden: bool) -> Option<Tr
     }
     let img = image::load_from_memory(include_bytes!("../../../build/icon.png")).ok()?.resize(32, 32, image::imageops::FilterType::Lanczos3).into_rgba8();
     let menu = Menu::new();
-    let (open, overlay, quit_item) = (MenuItem::new("", true, None), CheckMenuItem::new("", true, false, None), MenuItem::new("", true, None));
-    menu.append_items(&[&open, &overlay, &quit_item]).ok()?;
-    let (quit, over) = (quit_item.id().clone(), overlay.id().clone());
+    let (open, quit_item) = (MenuItem::new("", true, None), MenuItem::new("", true, None));
+    let switches = SWITCHES.map(|id| (id, CheckMenuItem::new("", true, false, None)));
+    let lines = [PredefinedMenuItem::separator(), PredefinedMenuItem::separator()];
+    menu.append_items(&[&open, &lines[0]]).ok()?;
+    for (_, item) in &switches {
+        menu.append(item).ok()?;
+    }
+    menu.append_items(&[&lines[1], &quit_item]).ok()?;
+    let (quit, ids) = (quit_item.id().clone(), switches.each_ref().map(|(id, item)| (*id, item.id().clone())));
     let c = ctx.clone();
     let shows = open.id().clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
         if e.id == shows {
             w.show();
         }
-        if e.id == over {
-            OVERLAY.store(true, Relaxed);
+        if let Some((id, _)) = ids.iter().find(|x| x.1 == e.id) {
+            FLIPPED.lock().unwrap_or_else(|e| e.into_inner()).push(id);
         }
         if e.id == quit {
             dh_core::ui::quit(&c);
@@ -388,7 +429,7 @@ pub fn tray(ctx: &egui::Context, w: Window, t: &I18n, hidden: bool) -> Option<Tr
     }));
     let img = Icon::from_rgba(img.into_raw(), 32, 32).ok()?;
     let icon = TrayIconBuilder::new().with_tooltip("DarkHub").with_icon(img).with_menu(Box::new(menu)).with_menu_on_left_click(false).build().ok()?;
-    let tray = Tray { icon, open, overlay, quit: quit_item };
+    let tray = Tray { icon, open, switches: switches.into(), quit: quit_item };
     for _ in 0..if hidden { 10 } else { 0 } {
         if tray.there() {
             break;
@@ -450,6 +491,13 @@ pub fn log_crashes() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_window_over_the_whole_screen_hides_this_one() {
+        let screen = [0, 0, 1920, 1080];
+        assert!(super::hides(screen, screen, [100, 100, 900, 700]) && super::hides([-8, -8, 1928, 1088], screen, screen));
+        assert!(!super::hides([0, 0, 1919, 1080], screen, [100, 100, 900, 700]), "a window that leaves a line in sight");
+        assert!(!super::hides(screen, screen, [1800, 100, 2600, 700]), "part of this one is on the other screen");
+    }
     #[test]
     fn the_last_language_of_the_electron_edition() {
         let d = std::env::temp_dir().join(format!("dh-lang-{}", std::process::id()));

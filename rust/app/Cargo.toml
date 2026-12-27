@@ -10,7 +10,7 @@ name = "DarkHub"
 path = "src/main.rs"
 
 [features]
-default = ["dh_optimizer", "dh_system", "dh_hardware", "dh_network", "dh_games", "dh_media", "dh_tools"]
+default = ["dh_optimizer", "dh_system", "dh_hardware", "dh_network", "dh_games", "dh_media", "dh_tools", "dh_devices", "dh_clips"]
 
 [dependencies]
 dh_core.workspace = true
@@ -25,6 +25,8 @@ dh_games = { workspace = true, optional = true }
 dh_hardware = { workspace = true, optional = true }
 dh_media = { workspace = true, optional = true }
 dh_tools = { workspace = true, optional = true }
+dh_devices = { workspace = true, optional = true }
+dh_clips = { workspace = true, optional = true }
 chrono.workspace = true
 image.workspace = true
 winreg.workspace = true

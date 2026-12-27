@@ -44,6 +44,8 @@ pub(super) struct Term {
     /// Commands sent from the box, only in memory: they may contain passwords.
     pub past: Vec<String>,
     pub at: Option<usize>,
+    /// What was being written when the arrows left it.
+    pub draft: String,
     pub snippets: bool,
 }
 pub(super) enum Tab {
@@ -303,7 +305,7 @@ impl Ssh {
         self.reveal = true;
     }
     pub(super) fn term_tab(&mut self, s: Session) {
-        self.tab(Tab::Term(Term { panes: vec![Pane { s, v: View::default(), id: next_id() }], focus: 0, stacked: false, all: false, line: String::new(), past: vec![], at: None, snippets: false }));
+        self.tab(Tab::Term(Term { panes: vec![Pane { s, v: View::default(), id: next_id() }], focus: 0, stacked: false, all: false, line: String::new(), past: vec![], at: None, draft: String::new(), snippets: false }));
     }
     pub(super) fn files_tab(&mut self, f: Files) {
         self.tab(Tab::Files(Box::new(f)));

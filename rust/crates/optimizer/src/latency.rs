@@ -524,13 +524,18 @@ fn run(rx: &mpsc::Receiver<Order>) {
             // only this thread changes the steps; the page reads them on every frame and must not wait for the work
             let waiting = lock(&g.state).steps.iter().position(|s| s.0 == "processPriorityHigh" && s.1 == Step::Waiting);
             if let Some(at) = waiting {
-                let step = match apps::set_priority(*pid, name, HIGH_PRIORITY_CLASS) {
-                    Ok(was) => {
-                        let _ = dh_core::settings::save(BOOSTED, &Boosted::Some((*pid, name.clone(), was.0)));
-                        n.boosted = Some((*pid, name.clone(), was));
-                        Step::Ok
+                // an anti-cheat may take a changed priority for tampering, as in the library of games
+                let step = if Path::new(&c.game).parent().is_some_and(crate::anticheat::near) {
+                    Step::Limited("anticheat")
+                } else {
+                    match apps::set_priority(*pid, name, HIGH_PRIORITY_CLASS) {
+                        Ok(was) => {
+                            let _ = dh_core::settings::save(BOOSTED, &Boosted::Some((*pid, name.clone(), was.0)));
+                            n.boosted = Some((*pid, name.clone(), was));
+                            Step::Ok
+                        }
+                        Err(e) => Step::Failed(e),
                     }
-                    Err(e) => Step::Failed(e),
                 };
                 lock(&g.state).steps[at].1 = step;
             }

@@ -20,6 +20,21 @@ enum Do {
     Gone,
 }
 
+/// The arrows in the command box: 1 to an older command, -1 to a newer one, and below the newest what was being written.
+fn recall(past: &[String], at: &mut Option<usize>, line: &mut String, draft: &mut String, step: i32) {
+    let next = match (*at, step) {
+        (None, 1) if !past.is_empty() => {
+            *draft = std::mem::take(line);
+            Some(past.len() - 1)
+        }
+        (Some(a), 1) => Some(a.saturating_sub(1)),
+        (Some(a), -1) => Some(a + 1).filter(|a| *a < past.len()),
+        _ => return,
+    };
+    *line = next.map_or_else(|| std::mem::take(draft), |a| past[a].clone());
+    *at = next;
+}
+
 impl Ssh {
     /// Sends typed bytes to the pane, or to all of them when broadcasting.
     fn type_in(x: &Term, pane: usize, b: &[u8]) {
@@ -284,12 +299,7 @@ impl Ssh {
                 if e.has_focus() && x.line.is_empty() && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
                     Self::type_in(x, x.focus, &[3]);
                 }
-                if step != 0 && !x.past.is_empty() {
-                    let last = x.past.len() as i32 - 1;
-                    let at = x.at.map_or(if step > 0 { last } else { last + 1 }, |a| a as i32 - step);
-                    x.at = (0..=last).contains(&at.max(0)).then_some(at.max(0) as usize);
-                    x.line = x.at.map(|a| x.past[a].clone()).unwrap_or_default();
-                }
+                recall(&x.past, &mut x.at, &mut x.line, &mut x.draft, step);
                 if send {
                     let line = std::mem::take(&mut x.line);
                     if !line.trim().is_empty() && x.past.last() != Some(&line) {
@@ -447,4 +457,20 @@ fn over(ui: &mut Ui, t: &I18n, p: &Pane, r: Rect) -> Option<Do> {
     let text = e.as_ref().map_or(t.t("ssh.term.closed"), |e| e.of(t));
     u.add(egui::Label::new(RichText::new(text).color(P.text)).truncate()).on_hover_text(text);
     d
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_arrows_bring_commands_and_give_the_line_back() {
+        let past = ["ls", "top"].map(String::from);
+        let (mut at, mut line, mut draft) = (None, "apt upd".to_string(), String::new());
+        let mut go = |step| {
+            super::recall(&past, &mut at, &mut line, &mut draft, step);
+            line.clone()
+        };
+        assert_eq!([-1, 1, 1, 1, -1, -1, -1].map(&mut go), ["apt upd", "top", "ls", "ls", "top", "apt upd", "apt upd"]);
+        super::recall(&[], &mut None, &mut line, &mut draft, 1);
+        assert_eq!(line, "apt upd");
+    }
 }

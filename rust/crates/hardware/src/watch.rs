@@ -128,6 +128,9 @@ pub struct State {
     watcher: Watcher,
     pub recording: Option<Recording>,
     pub last_file: Option<PathBuf>,
+    /// The measurement that is being made, and the ones that were kept, newest first.
+    pub session: Option<crate::session::Going>,
+    pub sessions: Vec<crate::session::Session>,
     pub error: Option<String>,
     /// Lowest and highest of every advanced sensor since the app opened or the user reset them.
     pub extremes: HashMap<String, (f32, f32)>,
@@ -151,8 +154,8 @@ pub fn heat_id(h: &Heat) -> String {
 
 /// Called once when the app opens. Also watches the stress test, which must stop when hot with any page open.
 pub fn start() {
-    let a = Alerts::load();
-    with(|s| s.alerts = Some(a));
+    let (a, kept) = (Alerts::load(), crate::session::load());
+    with(|s| (s.alerts, s.sessions) = (Some(a), kept));
     let began = Instant::now();
     dh_core::sensors::observe(move |snap| {
         if !snap.ready {
@@ -170,6 +173,9 @@ pub fn start() {
         // the names are made before the lock is taken: there are hundreds of them
         let (all, heats) = (flat(snap), snap.heats());
         let fired = with(|s| {
+            if let Some(g) = &mut s.session {
+                g.add(snap.row());
+            }
             s.dpcs.push_back((Instant::now(), snap.dpcs));
             if s.dpcs.len() > 64 {
                 s.dpcs.pop_front();
@@ -251,13 +257,7 @@ impl Table {
             return Ok(false);
         }
         let sep = if self.english { "," } else { ";" };
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        // Excel in Portuguese expects ; and a decimal comma
-        let num = |v: Option<f32>| v.map_or(String::new(), |v| {
-            let n = format!("{:.3}", v);
-            let n = n.trim_end_matches('0').trim_end_matches('.');
-            if self.english { n.into() } else { n.replace('.', ",") }
-        });
+        let num = |v| number(v, self.english);
         let readings = flat(s);
         let mut line = String::new();
         if self.columns.is_none() {
@@ -273,6 +273,19 @@ impl Table {
         self.out.iter_mut().try_for_each(|f| f.write_all(line.as_bytes()))?;
         Ok(true)
     }
+}
+
+/// A text in a cell of a spreadsheet.
+pub fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+/// A number in one: Excel in Portuguese expects ; between the cells and a decimal comma.
+pub fn number(v: Option<f32>, english: bool) -> String {
+    v.map_or(String::new(), |v| {
+        let n = format!("{v:.3}");
+        let n = n.trim_end_matches('0').trim_end_matches('.');
+        if english { n.into() } else { n.replace('.', ",") }
+    })
 }
 
 /// Every advanced sensor as `part | type | name`; repeated names get a number.

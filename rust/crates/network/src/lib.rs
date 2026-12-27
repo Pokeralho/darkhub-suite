@@ -3,6 +3,7 @@ use dh_core::{Page, i18n::I18n, i18n::Lang};
 
 mod bits;
 mod downloads;
+mod drops;
 mod hotkey;
 mod hub;
 mod kakugan;

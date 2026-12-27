@@ -79,6 +79,7 @@ pub struct Page {
     minutes: u32,
     past: Option<Past>,
     saving: Ask<std::path::PathBuf>,
+    measure: crate::session::Panel,
     // the rest
     /// The parts of "all sensors" that a click opened or closed.
     open: HashMap<usize, bool>,
@@ -101,7 +102,7 @@ fn ghz(t: &I18n, v: Option<f32>) -> String {
 fn rate(t: &I18n, v: Option<f64>) -> String {
     v.map_or("--".into(), |v| format!("{}/s", t.bytes(v)))
 }
-fn say(t: &I18n, m: Metric, v: Option<f32>) -> String {
+pub fn say(t: &I18n, m: Metric, v: Option<f32>) -> String {
     match m.unit() {
         "B/s" => rate(t, v.map(f64::from)),
         _ if m == Metric::CpuClock => ghz(t, v),
@@ -121,7 +122,7 @@ fn least(m: Metric) -> Option<f32> {
     }
 }
 /// The icon and the colour of the part that a reading belongs to.
-fn look(m: Metric) -> (&'static str, Color32) {
+pub fn look(m: Metric) -> (&'static str, Color32) {
     match m {
         Metric::CpuLoad => ("Cpu", part::cpu()),
         Metric::GpuLoad => ("Gpu", part::gpu()),
@@ -441,6 +442,10 @@ impl dh_core::Page for Page {
         }
     }
 
+    /// A measurement that is being made ends here and is kept.
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        Some(Box::new(|| _ = crate::session::stop()))
+    }
     fn hidden(&mut self, cx: &mut Cx) {
         cx.sensors.want_procs.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1188,6 +1193,7 @@ impl Page {
         let x = cx.sensors;
         self.alerts(ui, t, s, x);
         self.recording(ui, t);
+        self.measure.show(ui, t);
         ui.horizontal(|ui| {
             ui::at_right(ui, |ui| for m in [60, 15, 5] {
                 ui::choice(ui, &mut self.minutes, m, format!("{m} min"));

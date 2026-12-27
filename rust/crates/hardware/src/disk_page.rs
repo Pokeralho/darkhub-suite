@@ -41,11 +41,11 @@ impl View {
             View::Home => ("HardDrive", "Disk Studio", ""),
             View::Surface => ("Gauge", t.tx("Testar superfície", "Test the surface"), t.tx("Procura áreas lentas ou com defeito", "Looks for slow or bad areas")),
             View::Carve => ("LifeBuoy", t.tx("Recuperar arquivos", "Recover files"), t.tx("Encontra fotos, vídeos e documentos apagados", "Finds deleted photos, videos and documents")),
-            View::Image => ("Disc", t.tx("Criar imagem", "Create an image"), t.tx("Copia o disco inteiro para um arquivo", "Copies the whole disk to a file")),
+            View::Image => ("Disc", t.tx("Criar imagem", "Create an image"), t.tx("Copia o disco, ou uma partição, para um arquivo", "Copies the disk, or a partition, to a file")),
             View::Health => ("Activity", t.tx("Saúde completa", "Complete health"), t.tx("Tudo o que o disco informa", "Everything the drive reports")),
             View::Sectors => ("Code", t.tx("Ver setores", "See sectors"), t.tx("O conteúdo bruto, em hexadecimal", "The raw content, in hexadecimal")),
             View::Parts => ("SlidersHorizontal", t.tx("Particionar", "Partition"), t.tx("Cria, apaga, formata e redimensiona", "Creates, deletes, formats and resizes")),
-            View::Clone => ("Copy", t.tx("Clonar disco", "Clone a disk"), t.tx("Copia um disco inteiro para outro", "Copies a whole disk to another one")),
+            View::Clone => ("Copy", t.tx("Clonar disco", "Clone a disk"), t.tx("Copia um disco, ou uma partição, para outro", "Copies a disk, or a partition, to another one")),
             View::Restore => ("Upload", t.tx("Restaurar imagem", "Restore an image"), t.tx("Grava um arquivo de imagem no disco", "Writes the file of an image to the disk")),
             View::Repair => ("Wrench", t.tx("Reparar tabela", "Repair the table"), t.tx("Partições perdidas, backup e inicialização", "Lost partitions, backup and startup")),
             View::Editor => ("Edit3", t.tx("Editar setores", "Edit sectors"), t.tx("Muda bytes, com revisão e backup", "Changes bytes, with review and backup")),
@@ -249,7 +249,9 @@ fn count(t: &I18n, n: u64, one: &str, many: &str) -> String {
 /// Why the engine refused, in the user's language.
 pub fn error_text(t: &I18n, v: &Value) -> String {
     match s(&v["code"]) {
-        "access_denied" => t.tx("O Windows negou o acesso direto a este disco.", "Windows denied direct access to this disk.").into(),
+        "access_denied" => t.tx("O Windows não deixou abrir este disco. Quase sempre outro programa está com ele: feche máquinas virtuais, backups e outros particionadores e tente de novo. O antivírus também pode bloquear.", "Windows did not let this disk be opened. Almost always another program holds it: close virtual machines, backups and other partition programs and try again. The antivirus may block it too.").into(),
+        "in_use" => t.tx("Outro programa está usando este disco. Feche o que estiver aberto nele e tente de novo.", "Another program is using this disk. Close what is open on it and try again.").into(),
+        "not_ready" => t.tx("O disco não está pronto. Se for um leitor de cartões, coloque o cartão; se for um disco externo, reconecte.", "The disk is not ready. If it is a card reader, insert the card; if it is an external disk, connect it again.").into(),
         "disk_mismatch" => t.t("rescue.err.disk_mismatch").into(),
         "efi_disk" => t.t("rescue.err.efi_disk").into(),
         "efi_unknown" => t.t("rescue.err.efi_unknown").into(),
@@ -260,7 +262,7 @@ pub fn error_text(t: &I18n, v: &Value) -> String {
         "backup_failed" => t.t("rescue.part.err.backup_failed").into(),
         "not_found" => t.tx("O disco, a pasta ou o arquivo não foi encontrado. Ele pode ter sido desconectado ou movido.", "The disk, folder or file was not found. It may have been disconnected or moved.").into(),
         "bad_target" => t.tx("Escolha um disco da lista ou um arquivo de imagem.", "Pick a disk from the list or an image file.").into(),
-        "disk_changed" => t.tx("Este número agora é de outro disco, ou o disco foi trocado. Nada foi gravado. Clique em Recarregar e escolha de novo.", "This number now belongs to another disk, or the disk was swapped. Nothing was written. Click Reload and choose again.").into(),
+        "disk_changed" => t.tx("Este número agora é de outro disco, ou o disco foi trocado. Nada foi gravado. Atualize a lista (F5) e escolha de novo.", "This number now belongs to another disk, or the disk was swapped. Nothing was written. Refresh the list (F5) and choose again.").into(),
         "plan_changed" => t.tx("O disco mudou depois da revisão. Nada foi gravado. Revise de novo.", "The disk changed after the review. Nothing was written. Review it again.").into(),
         "device_gone" => t.tx("O disco foi desconectado ou parou de responder, e a operação parou.", "The disk was disconnected or stopped answering, and the operation stopped.").into(),
         "gpt_valid" => t.tx("Este disco tem uma tabela GPT íntegra. Um MBR novo esconderia as partições dela, então o DarkHub não o grava.", "This disk has an intact GPT. A new MBR would hide its partitions, so DarkHub does not write one.").into(),
@@ -561,6 +563,10 @@ impl Page {
             if gone {
                 self.lost = arr(&old.unwrap_or_default()["drives"]).iter().find(|d| drive_target(d) == self.target).map(|d| plain(d).model).unwrap_or_default();
             }
+            // the tool was open for that disk: it does not go on with another one
+            if gone && !self.cloner.job.running() {
+                self.view = View::Home;
+            }
             let now = if gone { String::new() } else { self.target.clone() };
             self.choose(ctx, now);
         } else if self.info.is_none() && self.info_error.is_none() && !self.info_job.running() {
@@ -578,7 +584,7 @@ impl Page {
     fn home(&mut self, ui: &mut Ui, cx: &Cx, cards: &[Drive], me: Option<usize>) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
         ui::head(ui, t, |ui| {
-            if ui::act(ui, "RefreshCw", t.t("rescue.reload"), !self.info_job.running() && !self.drives_job.running()).clicked() {
+            if ui::again(ui, t, self.info_job.running() || self.drives_job.running()) {
                 self.reload(&ctx);
             }
             if ui::act(ui, "Disc", t.t("rescue.openImage"), !self.ask.running() && self.editor.edit.is_none()).clicked() {
@@ -767,7 +773,7 @@ impl Page {
                     self.inspect(&ctx);
                 }
                 ui::icon(ui, "AlertCircle", 15.0, P.warn);
-                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(P.soft)).truncate());
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(P.soft)).wrap()); // what to do about it is at the end
             }
             _ => {
                 ui::spinner(ui);
@@ -796,7 +802,7 @@ impl Page {
                 ui::icon(ui, "Lock", 16.0, P.muted);
                 ui.add_space(2.0);
                 let known = cards.iter().all(|d| why(d) == Some(No::Windows));
-                ui.add(egui::Label::new(RichText::new(if known { t.tx("Os discos deste PC ligam o Windows, então aqui o DarkHub só os lê. Conecte outro disco para clonar, restaurar ou particionar.", "The disks of this PC start Windows, so here DarkHub only reads them. Connect another disk to clone, restore or partition.") } else { t.tx("Sem saber qual é o disco do Windows, o DarkHub não grava em nenhum. Recarregue para tentar de novo.", "Without knowing which disk holds Windows, DarkHub writes to none. Reload to try again.") }).size(12.5).color(P.soft)).wrap());
+                ui.add(egui::Label::new(RichText::new(if known { t.tx("Os discos deste PC ligam o Windows, então aqui o DarkHub só os lê. Conecte outro disco para clonar, restaurar ou particionar.", "The disks of this PC start Windows, so here DarkHub only reads them. Connect another disk to clone, restore or partition.") } else { t.tx("Sem saber qual é o disco do Windows, o DarkHub não grava em nenhum. Atualize (F5) para tentar de novo.", "Without knowing which disk holds Windows, DarkHub writes to none. Refresh (F5) to try again.") }).size(12.5).color(P.soft)).wrap());
             });
         } else {
             group(ui, "Edit3", t.tx("Mudam o disco", "These change the disk"));
@@ -831,11 +837,14 @@ impl Page {
     fn tool(&mut self, ui: &mut Ui, cx: &Cx, cards: &[Drive], me: Option<usize>, v: View) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
         let (icon, name, about) = v.about(t);
-        let mut to = None;
+        let (mut to, mut again) = (None, false);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 52.0), Layout::left_to_right(Align::Center), |ui| {
             if !v.copies() {
                 let free = self.editor.edit.is_none();
-                to = ui::at_right(ui, |ui| ui.add_enabled_ui(free, |ui| chooser(ui, t, "disk", cards, me, vec2(330.0, 50.0), |d| if v == View::Editor { no_write(self.drives.as_ref(), &self.target_of(d)) } else { None })).inner);
+                to = ui::at_right(ui, |ui| ui.add_enabled_ui(free, |ui| {
+                    again = ui::again(ui, t, self.info_job.running() || self.drives_job.running()) && free;
+                    chooser(ui, t, "disk", cards, me, vec2(330.0, 50.0), |d| if v == View::Editor { no_write(self.drives.as_ref(), &self.target_of(d)) } else { None })
+                }).inner);
             }
             if ui::act(ui, "ChevronLeft", t.tx("Voltar", "Back"), true).clicked() {
                 self.view = View::Home;
@@ -851,6 +860,9 @@ impl Page {
             });
         });
         ui.add_space(8.0);
+        if again {
+            self.reload(&ctx);
+        }
         if let Some(i) = to.filter(|i| Some(*i) != me) {
             let to = self.target_of(&cards[i]);
             self.choose(&ctx, to);

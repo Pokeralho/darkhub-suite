@@ -1,5 +1,8 @@
 //! Dashboard, DarkOS, maintenance, real time, security, post-install and PowerShell tools. See rust/PORTING.md.
 mod clam;
+mod crashes;
+mod crashes_page;
+mod crashes_words;
 mod darkos;
 mod darkos_page;
 mod dashboard;
@@ -27,6 +30,7 @@ mod setup;
 mod setup_page;
 mod stage;
 mod temp;
+mod turnoff;
 #[cfg(test)]
 mod vm;
 mod wifi;
@@ -47,6 +51,7 @@ pub fn pages() -> Vec<(&'static str, Box<dyn Page>)> {
         ("dashboard", Box::new(dashboard::Page::default())),
         ("darkos", Box::new(darkos_page::Page::default())),
         ("maintenance", Box::new(maintenance::Page::default())),
+        ("crashes", Box::new(crashes_page::Page::default())),
         ("realtime", Box::new(realtime_page::Page::default())),
         ("security", Box::new(security::Page::default())),
         ("setuphub", Box::new(setup_page::Page::default())),
@@ -344,7 +349,8 @@ mod tests {
         for (id, tabs) in [
             ("dashboard", &[""] as &[&str]),
             ("darkos", &["", "system", "changes", "profiles", "recovery", "snapshots", "failures", "diagnostics"]),
-            ("maintenance", &[""]),
+            ("maintenance", &["", "turnoff", "wingetUpdates", "history"]),
+            ("crashes", &["pc", "programs", "files"]),
             ("realtime", &["", "optimizer", "quarantine", "activity"]),
             ("security", &["", "lists", "hardening", "processes", "links", "network", "tracking", "rules"]),
             ("setuphub", &["", "drivers", "components"]),

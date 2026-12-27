@@ -35,6 +35,8 @@ ripemd = "0.1"
 url = "2"
 fancy-regex = "0.22.0"
 similar = "3.3.0"
+image.workspace = true
+qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 egui_kittest.workspace = true

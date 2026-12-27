@@ -1178,9 +1178,7 @@ impl dh_core::Page for Page {
         let module = !matches!(self.state.env, Some(Err(_)));
         let on = self.state.env().map_or_else(sys::is_darkos, |e| e.darkos);
         let sub = if module { nav::about(t, "darkos") } else { t.tx("O que ele é, como instalar e o que funciona sem ele", "What it is, how to install it and what works without it") };
-        ui::page(ui, nav::name(t, "darkos"), sub, |ui| if self.job.running() {
-            ui::spinner(ui).on_hover_text(t.t("darkos.loading"));
-        } else if ui::icon_button(ui, "RefreshCw", t.t("darkos.refresh")).clicked() {
+        ui::page(ui, nav::name(t, "darkos"), sub, |ui| if ui::again(ui, t, self.job.running()) {
             self.stale = true;
         });
         if module {

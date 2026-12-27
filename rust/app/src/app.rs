@@ -5,7 +5,7 @@ use dh_core::i18n::I18n;
 use dh_core::sensors::Sensors;
 use dh_core::settings::{self, Settings};
 use dh_core::theme::{self, P};
-use dh_core::{Cx, Page, eclipse, nav, ui};
+use dh_core::{Cx, Page, eclipse, guide, nav, ui};
 use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -100,6 +100,10 @@ fn pages() -> Pages {
     all.extend(dh_media::pages());
     #[cfg(feature = "dh_tools")]
     all.extend(dh_tools::pages());
+    #[cfg(feature = "dh_devices")]
+    all.extend(dh_devices::pages());
+    #[cfg(feature = "dh_clips")]
+    all.extend(dh_clips::pages());
     all.insert("guide", Box::new(guide_page::Page::default()));
     all.into_iter().map(|(id, page)| (id, Box::new(Safe { page, stopped: Cell::new(false) }) as Box<dyn Page>)).collect()
 }
@@ -173,6 +177,8 @@ pub struct App {
     keep_import: ui::Job<Result<usize, String>>,
     ask_import: ui::Ask<Result<Vec<u8>, String>>,
     ask_model: ui::Ask<Result<(), String>>,
+    /// Preferences saved for another PC or brought from one: what to say.
+    ask_carry: ui::Ask<(bool, String)>,
     /// Ctrl+K opened the icon-only menu for a search.
     peek: bool,
     /// DarkHub stopped by itself last time.
@@ -260,7 +266,7 @@ impl App {
             }
             if let Some(w) = window {
                 shell::listen(w, &cc.egui_ctx);
-                shell::watch_stops(w);
+                shell::watch_stops(w, cc.egui_ctx.clone());
                 let ctx = cc.egui_ctx.clone();
                 let _ = nav::ON_CALL.set(Box::new(move || {
                     w.show();
@@ -283,7 +289,7 @@ impl App {
             #[cfg(debug_assertions)]
             film,
             intro,
-            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
+            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
     fn ask_to_leave(&mut self, ctx: &egui::Context) {
@@ -457,7 +463,7 @@ impl App {
 
     /// The tools of the section, or what was found.
     fn column(&mut self, ui: &mut Ui) {
-        let (mut go, mut pin) = (None, None);
+        let (mut go, mut pin, mut tab, mut part) = (None, None, "", None);
         let r = ui::search(ui, &mut self.query, self.t.t("nav.search"), ui.available_width());
         if self.query.is_empty() {
             ui.painter().text(pos2(r.rect.right() - 10.0, r.rect.center().y), egui::Align2::RIGHT_CENTER, "Ctrl K", theme::mono(10.0), P.muted);
@@ -473,7 +479,8 @@ impl App {
         let found = nav::find_tools(&self.t, &self.query);
         // what Enter opens
         let best = found.first().copied().or_else(|| nav::extra(&self.t, &self.query).first().map(|x| x.id)).filter(|_| searching);
-        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if entered {
             go = best;
         }
         ui.add_space(8.0);
@@ -554,6 +561,24 @@ impl App {
                     go = Some("settings");
                 }
             }
+            // what a tool does is found too, and opens in its place
+            let parts = if searching { guide::search(&self.t, &self.query, 6) } else { vec![] };
+            if !parts.is_empty() {
+                any = true;
+                ui.add_space(8.0);
+                head(ui, self.t.tx("Funções", "Functions"));
+            }
+            for (x, p) in parts {
+                let enter = best.is_none() && part.is_none();
+                let icon = nav::find(x.id).map_or("Settings", |i| i.icon);
+                let r = menu_item(ui, &Row { name: p.name.of(&self.t), icon, tint: hue(x.id), on: false, enter, about: &format!("{}: {}", nav::name(&self.t, x.id), p.text.of(&self.t)), state: None, pin: None }).0;
+                if enter {
+                    part = Some((x.id, p.tab)); // the first one: Enter opens it when no tool fits
+                }
+                if r.clicked() || enter && entered {
+                    (go, tab) = (Some(x.id), p.tab);
+                }
+            }
             if !any {
                 ui::help(ui, self.t.t("nav.searchEmpty"));
             }
@@ -566,6 +591,9 @@ impl App {
             self.pin(id);
         }
         if let Some(id) = go {
+            if !tab.is_empty() {
+                nav::set_tab(id, tab);
+            }
             self.open(id);
         }
     }
@@ -871,14 +899,16 @@ impl eframe::App for App {
 
     /// Here and not in `ui`, which a window minimised or in the notification area does not get.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        let overlay = |p: &Pages, t: &I18n| p.get("overlay").and_then(|p| p.background(t)).map(|b| b.on);
-        if shell::OVERLAY.swap(false, std::sync::atomic::Ordering::Relaxed)
-            && let (Some(on), Some(p)) = (overlay(&self.pages, &self.t), self.pages.get_mut("overlay"))
-        {
-            p.set_background(!on, ctx);
+        for id in std::mem::take(&mut *shell::FLIPPED.lock().unwrap_or_else(|e| e.into_inner())) {
+            if let Some(p) = self.pages.get_mut(id)
+                && let Some(b) = p.background(&self.t)
+            {
+                p.set_background(!b.on, ctx);
+            }
         }
-        if let (Some(tray), Some(on)) = (&self.tray, overlay(&self.pages, &self.t)) {
-            tray.overlay(on);
+        if let Some(tray) = &self.tray {
+            // also when it was not possible: the mark in the menu follows what really is
+            tray.follow(|id| Some(self.pages.get(id).and_then(|p| p.background(&self.t)).is_some_and(|b| b.on)));
         }
         if !ctx.input(|i| i.viewport().close_requested()) {
             if ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {

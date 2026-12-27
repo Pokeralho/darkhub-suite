@@ -591,10 +591,12 @@ impl Engine {
             if !enabled && !w.manual {
                 return false;
             }
-            let Ok(m) = std::fs::metadata(p) else { return false };
-            if !m.is_file() {
+            let Some(m) = std::fs::metadata(p).ok().filter(|m| m.is_file()) else {
+                if w.manual {
+                    out.push((p.clone(), true)); // who asked for it hears that it could not be read
+                }
                 return false;
-            }
+            };
             let now = (m.len(), m.modified().ok());
             if now != (w.size, w.time) {
                 (w.size, w.time, w.since) = (now.0, now.1, Instant::now());
@@ -805,7 +807,7 @@ mod tests {
         let f = std::env::temp_dir().join(format!("dh-settled-{}.bin", std::process::id()));
         std::fs::write(&f, "x").unwrap();
         e.check(vec![f.clone(), "C:\\dh-does-not-exist.bin".into()]);
-        assert!(e.settled(false).is_empty(), "first the size, then the file");
+        assert_eq!(e.settled(false), [("C:\\dh-does-not-exist.bin".into(), true)], "first the size, then the file; what is gone is told at once");
         assert_eq!(e.settled(false), [(f.clone(), true)]);
         assert!(e.settled(false).is_empty() && lock(&e.pending).is_empty());
         std::fs::remove_file(f).unwrap();

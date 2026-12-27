@@ -861,7 +861,13 @@ impl Page {
         }
         let past = self.engine.past();
         if past.is_empty() {
-            ui::card(ui, |ui| ui::empty(ui, "History", t.tx("Nenhuma sessão ainda", "No sessions yet"), t.tx("Jogue com o overlay ligado. Quando o jogo fechar, o resumo dele fica aqui: FPS, quedas e engasgos.", "Play with the overlay on. When the game closes, its summary stays here: FPS, drops and stutters."), |_| {}));
+            let on = c.settings.on;
+            let text = if on { t.tx("O overlay está ligado. Quando o próximo jogo fechar, o resumo dele fica aqui: FPS, quedas e engasgos.", "The overlay is on. When the next game closes, its summary stays here: FPS, drops and stutters.") } else { t.tx("Com o overlay ligado, cada jogo que fecha deixa um resumo aqui: FPS, quedas e engasgos.", "With the overlay on, each game that closes leaves a summary here: FPS, drops and stutters.") };
+            ui::card(ui, |ui| ui::empty(ui, "History", t.tx("Nenhuma sessão ainda", "No sessions yet"), text, |ui| {
+                if !on && ui::act(ui, "Power", t.tx("Ligar overlay", "Turn on overlay"), true).clicked() {
+                    c.settings.on = true;
+                }
+            }));
         }
         let mut gone = None;
         for (i, p) in past.iter().enumerate() {

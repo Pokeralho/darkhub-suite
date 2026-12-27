@@ -763,7 +763,7 @@ impl OptimizerPage {
     fn notices(&mut self, ui: &mut Ui, t: &I18n) {
         if self.load.died() {
             ui::notice(ui, P.bad, t.tx("Não deu para ler tudo o que está ligado neste Windows. O que aparece aqui pode estar incompleto.", "Not everything that is on in this Windows could be read. What shows here may be incomplete."));
-            if ui::act(ui, "RefreshCw", t.tx("Ler de novo", "Read again"), true).clicked() {
+            if ui::act(ui, "RefreshCw", t.tx("Tentar de novo", "Try again"), true).clicked() {
                 self.read(&ui.ctx().clone());
             }
         }
@@ -1426,6 +1426,10 @@ impl OptimizerPage {
             if let Some(yes) = ui::confirm(ctx, t, "optimizer-leave", q, t.tx("Salve o que estiver aberto antes: os programas vão fechar.", "Save what is open first: the programs will close."), go) {
                 self.leave = None;
                 if yes {
+                    // a shutdown set for later would make Windows refuse this one
+                    if restart {
+                        let _ = proc::hidden(win::system32("shutdown.exe")).arg("/a").status();
+                    }
                     let mut c = proc::hidden(win::system32("shutdown.exe"));
                     if restart { c.args(["/r", "/t", "0"]) } else { c.arg("/l") };
                     let _ = c.spawn();

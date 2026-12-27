@@ -110,6 +110,32 @@ pub static TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        id: "crashes",
+        what: tx(
+            "Junta o que o Windows anotou quando algo deu errado (telas azuis, desligamentos de repente, erros de disco e de vídeo, programas que fecharam) e conta em palavras simples o que houve, a causa e o que fazer.",
+            "Gathers what Windows wrote down when something went wrong (blue screens, sudden shutdowns, disk and graphics errors, programs that closed) and tells in plain words what happened, the cause and what to do.",
+        ),
+        when: tx(
+            "O PC deu tela azul, desligou do nada ou um jogo fecha sozinho.",
+            "The PC had a blue screen, went off out of nowhere or a game closes by itself.",
+        ),
+        safe: tx(
+            "A página só lê; nada é mudado nem enviado. Um código diz o sintoma e nem sempre o culpado: por isso cada causa vem com o quanto ela é certa.",
+            "The page only reads; nothing is changed or sent. A code tells the symptom and not always the culprit: that is why each cause comes with how sure it is.",
+        ),
+        parts: &[
+            p(tx("Resumo", "Summary"), tx("No alto, se houve algo grave e qual a causa mais provável da última vez.", "At the top, whether something serious happened and the most likely cause of the last time."), "pc"),
+            p(tx("Copiar relatório", "Copy report"), tx("Copia um texto com as peças do PC e os códigos, para um fórum ou suporte, sem o seu nome nem as suas pastas.", "Copies a text with the parts of the PC and the codes, for a forum or support, without your name or your folders."), "pc"),
+            p(tx("Os 30 dias", "The 30 days"), tx("Um quadro por dia, com um ícone para cada tipo de problema. Clique em um dia para ver só o que houve nele.", "One square per day, with an icon for each kind of problem. Click a day to see only what happened in it."), "pc"),
+            p(tx("Windows e peças", "Windows and hardware"), tx("Telas azuis, desligamentos de repente, erros de disco, de memória e do driver de vídeo. O que se repete vira um cartão só.", "Blue screens, sudden shutdowns, errors of disk, memory and the graphics driver. What repeats becomes a single card."), "pc"),
+            p(tx("Programas e jogos", "Programs and games"), tx("O que fechou sozinho ou parou de responder, quantas vezes, e se a culpa parece do programa, do vídeo ou de um overlay.", "What closed by itself or stopped answering, how many times, and whether the program, the graphics or an overlay seems to blame."), "programs"),
+            p(tx("Causa", "Cause"), tx("Certo, Provável, Pode ser ou Sem pista: o quanto o registro do Windows permite afirmar.", "Certain, Likely, Maybe or No clue: how much the record of Windows allows to say."), "pc"),
+            p(tx("O que fazer", "What to do"), tx("O primeiro passo que costuma resolver, com o botão que abre a página certa: drivers, discos, temperaturas ou reparo.", "The first step that usually solves it, with the button that opens the right page: drivers, drives, temperatures or repair."), "pc"),
+            p(tx("Testar a memória", "Test the memory"), tx("Abre o Diagnóstico de Memória do Windows, que pergunta quando reiniciar. O teste roda antes de o Windows abrir.", "Opens the Windows Memory Diagnostic, which asks when to restart. The test runs before Windows opens."), "pc"),
+            p(tx("Arquivos de erro", "Crash files"), tx("Os arquivos que o Windows guarda de cada tela azul, com tamanho e data. Clique para mostrar na pasta; eles são apagados na página Limpeza.", "The files that Windows keeps of each blue screen, with size and date. Click to show one in its folder; they are deleted in the Cleaner page."), "files"),
+        ],
+    },
+    Tool {
         id: "security",
         what: tx(
             "Mostra quatro camadas de proteção, contra sites, endereços e arquivos perigosos e nas defesas do próprio Windows, e se cada uma funciona de verdade agora. Também confere links, programas abertos e conexões.",
@@ -183,15 +209,16 @@ pub static TOOLS: &[Tool] = &[
         ),
         parts: &[
             p(tx("Próximos dias", "Next days"), tx("Um calendário de sete dias mostra o que vai rodar e a que horas.", "A calendar of seven days shows what will run and at what time."), ""),
-            p(tx("Limpar arquivos temporários", "Clean temporary files"), tx("Apaga das pastas temporárias o que tem mais de 24 horas; arquivos em uso e de uma atualização pendente ficam.", "Deletes from the temporary folders what is over 24 hours old; files in use and of a pending update stay."), ""),
-            p(tx("Atualizar listas de segurança", "Update security lists"), tx("Baixa de novo as listas ligadas na página Segurança, para reconhecer ameaças mais novas.", "Downloads again the lists turned on in the Security page, to recognise newer threats."), ""),
-            p(tx("Atualizar assinaturas do ClamAV", "Update ClamAV signatures"), tx("Mantém em dia o antivírus livre da página Tempo real; se ele não estiver instalado, a tarefa não faz nada.", "Keeps the free antivirus of the Real-time page up to date; if it is not installed, the task does nothing."), ""),
-            p(tx("Atualizações de programas (winget)", "Program updates (winget)"), tx("Vê quais programas têm versão nova; só instala se você marcar \"Instalar automaticamente\", e aí aceita os termos por você.", "Sees which programs have a new version; it only installs if you tick \"Install automatically\", and then accepts the terms for you."), ""),
+            p(tx("Limpar arquivos temporários", "Clean temporary files"), tx("Apaga das pastas temporárias o que tem mais de 24 horas; arquivos em uso e de uma atualização pendente ficam.", "Deletes from the temporary folders what is over 24 hours old; files in use and of a pending update stay."), "cleanTemp"),
+            p(tx("Atualizar listas de segurança", "Update security lists"), tx("Baixa de novo as listas ligadas na página Segurança, para reconhecer ameaças mais novas.", "Downloads again the lists turned on in the Security page, to recognise newer threats."), "securityLists"),
+            p(tx("Atualizar assinaturas do ClamAV", "Update ClamAV signatures"), tx("Mantém em dia o antivírus livre da página Tempo real; se ele não estiver instalado, a tarefa não faz nada.", "Keeps the free antivirus of the Real-time page up to date; if it is not installed, the task does nothing."), "clamav"),
+            p(tx("Atualizações de programas (winget)", "Program updates (winget)"), tx("Vê quais programas têm versão nova; só instala se você marcar \"Instalar automaticamente\", e aí aceita os termos por você.", "Sees which programs have a new version; it only installs if you tick \"Install automatically\", and then accepts the terms for you."), "wingetUpdates"),
             p(tx("Dia e hora", "Day and time"), tx("Em cada tarefa ligada, escolhe todo dia, toda semana ou todo mês, com o dia e o horário.", "In each task that is on, picks every day, every week or every month, with the day and the time."), ""),
             p(tx("Rodar agora", "Run now"), tx("Faz a tarefa na hora, mesmo desligada, e mostra o resultado; uma de cada vez.", "Does the task right away, even when it is off, and shows the result; one at a time."), ""),
             p(tx("Iniciar com o Windows", "Start with Windows"), tx("Faz o DarkHub abrir junto com o Windows, para nenhuma tarefa esperar você abrir o programa.", "Makes DarkHub open together with Windows, so that no task waits for you to open the program."), ""),
             p(tx("Backup dos saves dos jogos", "Back up game saves"), tx("Leva à página dos saves, onde o backup automático é escolhido jogo por jogo.", "Leads to the page of the saves, where the automatic backup is chosen game by game."), ""),
-            p(tx("Histórico", "History"), tx("O que cada tarefa fez nas últimas vezes: quanto liberou, o que atualizou ou por que falhou.", "What each task did the last times: how much it freed, what it updated or why it failed."), ""),
+            p(tx("Desligar na hora marcada", "Turn off at a set time"), tx("Desliga, reinicia ou suspende o PC daqui a uns minutos ou em uma hora certa, com contagem e Cancelar. Na hora, os programas fecham sem perguntar.", "Turns off, restarts or sleeps the PC after some minutes or at a set time, with a countdown and Cancel. When it comes, programs close without asking."), "turnoff"),
+            p(tx("Histórico", "History"), tx("O que cada tarefa fez nas últimas vezes: quanto liberou, o que atualizou ou por que falhou.", "What each task did the last times: how much it freed, what it updated or why it failed."), "history"),
         ],
     },
     Tool {

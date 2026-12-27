@@ -4,6 +4,7 @@
 use crate::fsx::{self, Fail, Handle, Res, fail};
 use crate::library::Game;
 use crate::say::{fill, settle};
+use crate::watch::Watch;
 use crate::{art, covers, upscale};
 use dh_core::i18n::I18n;
 use dh_core::theme::P;
@@ -13,7 +14,6 @@ use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Ui, vec2
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const REFUSED: [&str; 40] = [
     "system", "idle", "registry", "memory compression", "secure system", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "lsaiso", "svchost", "fontdrvhost", "dwm", "msmpeng", "nissrv",
@@ -185,8 +185,7 @@ type Chosen = (Option<(u32, String)>, Option<PathBuf>);
 #[derive(Default)]
 pub struct Page {
     list: Option<Vec<Prog>>,
-    load: Job<Vec<Prog>>,
-    next: f64,
+    watch: Watch<Vec<Prog>>,
     /// The mouse is over the list.
     over: bool,
     query: String,
@@ -268,6 +267,9 @@ fn goes(t: &I18n, dll: &Path, program: &str) -> String {
 }
 
 impl dh_core::Page for Page {
+    fn hidden(&mut self, _: &mut Cx) {
+        self.watch = Watch::default();
+    }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         self.arrived(ui, t);
@@ -302,20 +304,15 @@ impl Page {
         (self.pid.map(|p| (p, self.name.clone())), self.dll.clone())
     }
     fn arrived(&mut self, ui: &Ui, t: &I18n) {
-        let (ctx, time) = (ui.ctx(), ui.input(|i| i.time));
-        if let Some(r) = self.load.poll() {
-            let new = r.unwrap_or_default();
+        let ctx = ui.ctx();
+        if let Some(new) = self.watch.poll() {
             self.list = Some(match &self.list {
                 Some(old) if self.over => still(old, new),
                 _ => new,
             });
             self.find();
         }
-        if time >= self.next && !self.load.running() {
-            self.next = time + 3.0;
-            self.load.start(ctx, programs);
-        }
-        ctx.request_repaint_after(Duration::from_secs(3));
+        self.watch.keep(ctx, programs);
         if self.pairs.is_none() && !self.read.running() {
             self.read.start(ctx, || settings::load("injector"));
         }
@@ -514,6 +511,7 @@ fn step(ui: &mut Ui, n: usize, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     // `inject` itself is never called here: see rust/PORTING.md
     #[test]
     fn protected_targets_are_refused() {
@@ -552,7 +550,7 @@ mod tests {
         let game = Prog { pid: u32::MAX - 4, name: "game.exe".into(), title: "My game".into(), file: r"C:\nowhere\game.exe".into(), ..Default::default() };
         let helper = Prog { pid: u32::MAX - 8, name: "helper.exe".into(), file: r"C:\nowhere\helper.exe".into(), ..Default::default() };
         let pairs = vec![Pair { program: "game.exe".into(), dll: r"C:\nowhere\mod.dll".into() }];
-        let mut h = crate::testing::harness(Page { list: Some(vec![game, helper]), next: f64::MAX, pairs: Some(pairs), ..Default::default() });
+        let mut h = crate::testing::harness(Page { list: Some(vec![game, helper]), watch: Watch::off(), pairs: Some(pairs), ..Default::default() });
         h.run_steps(2);
         h.get_by_label("Escolha um programa aberto e a DLL.");
         h.get_by_label("Sem janela (1)");
@@ -583,7 +581,7 @@ mod tests {
     fn the_programs_answer_to_the_mouse() {
         use egui_kittest::kittest::Queryable;
         let p = Prog { pid: u32::MAX - 4, name: "game.exe".into(), title: "My game".into(), ..Default::default() };
-        let mut h = crate::testing::harness(Page { list: Some(vec![p]), next: f64::MAX, pairs: Some(vec![]), ..Default::default() });
+        let mut h = crate::testing::harness(Page { list: Some(vec![p]), watch: Watch::off(), pairs: Some(vec![]), ..Default::default() });
         h.run_steps(3);
         let r = h.get_by_role_and_label(egui::Role::Button, "My game. game.exe").rect();
         // what is painted under the whole line
@@ -600,7 +598,7 @@ mod tests {
     fn what_was_loaded_is_told_and_not_what_was_chosen_since() {
         use egui_kittest::kittest::Queryable;
         let sent = Pair { program: "one.exe".into(), dll: r"C:\nowhere\one.dll".into() };
-        let mut h = crate::testing::harness(Page { list: Some(vec![]), next: f64::MAX, pairs: Some(vec![]), sent: sent.clone(), name: "two.exe".into(), dll: Some(r"C:\nowhere\two.dll".into()), ..Default::default() });
+        let mut h = crate::testing::harness(Page { list: Some(vec![]), watch: Watch::off(), pairs: Some(vec![]), sent: sent.clone(), name: "two.exe".into(), dll: Some(r"C:\nowhere\two.dll".into()), ..Default::default() });
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let ctx = h.ctx.clone();
         h.state_mut().work.start(&ctx, move || {
@@ -630,7 +628,7 @@ mod tests {
                 Err(String::new())
             }
         }
-        let mut h = crate::testing::harness(Page { list: Some(vec![]), next: f64::MAX, pairs: Some(vec![]), ..Default::default() });
+        let mut h = crate::testing::harness(Page { list: Some(vec![]), watch: Watch::off(), pairs: Some(vec![]), ..Default::default() });
         h.run_steps(2);
         h.input_mut().dropped_files.push(std::sync::Arc::new(File));
         h.run_steps(2);

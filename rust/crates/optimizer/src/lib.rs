@@ -1,5 +1,6 @@
 //! Optimizer and Ultra Low Latency.
 mod about;
+pub mod anticheat;
 pub mod apps;
 pub mod catalog;
 pub mod defender;

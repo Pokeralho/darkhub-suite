@@ -5,7 +5,7 @@ use crate::launch::Playing;
 use crate::library::{self, Game, Library, Opti};
 use crate::optiscaler::{self, Choice, Gpu};
 use crate::say::{Say, settle};
-use crate::{art, discover, saves};
+use crate::{art, discover, playtime, saves};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Ask, Job, Metric};
@@ -13,6 +13,7 @@ use dh_core::work::Stream;
 use dh_core::{Cx, motion, nav, settings};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the person asked for, with the id of the game.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,11 +191,10 @@ pub fn controls(ui: &mut Ui, t: &I18n, g: &Game, open: Option<&Playing>) -> Opti
             }
         }
         Some(p) => {
-            let now = p.since.elapsed();
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
             let (r, _) = ui.allocate_exact_size(vec2(10.0, 42.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 4.0, P.ok);
-            ui.label(RichText::new(t.tx("Aberto há {n}", "Open for {n}").replace("{n}", &time(t, now.as_secs()))).font(theme::medium(14.0)).color(P.strong));
+            ui.label(RichText::new(t.tx("Aberto há {n}", "Open for {n}").replace("{n}", &time(t, p.count.seconds()))).font(theme::medium(14.0)).color(P.strong));
             if ui::act(ui, "StopFill", t.tx("Encerrar acompanhamento", "Stop following"), true).on_hover_text(t.tx("Use se o jogo já fechou e um launcher ficou aberto. Guarda o tempo até aqui e desfaz a preparação do Windows; nenhum programa é fechado.", "Use this if the game already closed and a launcher stayed open. Saves the time so far and undoes the Windows preparation; no program is closed.")).clicked() {
                 ask = Some(Do::Leave);
             }
@@ -337,6 +337,7 @@ pub struct Page {
     write: Job<Res<Game>>,
     sent: Option<Game>,
     pick: Ask<(Field, PathBuf)>,
+    days: playtime::Kept,
     say: Say,
 }
 #[derive(Clone, Copy)]
@@ -365,7 +366,7 @@ pub fn write(g: Game) -> Res<Game> {
 
 impl Page {
     pub fn new(g: &Game) -> Self {
-        Self { id: g.id.clone(), was: g.clone(), now: g.clone(), tags: g.tags.join(", "), typing: false, facts: Default::default(), look: Default::default(), looked: false, write: Default::default(), sent: None, pick: Default::default(), say: Default::default() }
+        Self { id: g.id.clone(), was: g.clone(), now: g.clone(), tags: g.tags.join(", "), typing: false, facts: Default::default(), look: Default::default(), looked: false, write: Default::default(), sent: None, pick: Default::default(), days: Default::default(), say: Default::default() }
     }
     /// Another page comes. What is typed is written now, and a tool opened from here may change the game meanwhile.
     pub fn leave(&mut self) {
@@ -426,7 +427,7 @@ impl Page {
     }
 
     /// `news`: how what was asked of the library went, such as opening this game.
-    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx, l: &Library, open: Option<&Playing>, news: &Say) -> Option<Do> {
+    pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx, l: &Arc<Library>, open: Option<&Playing>, news: &Say) -> Option<Do> {
         let t = cx.t;
         self.follow(t, l);
         // read again: what was known stays until all of it is
@@ -449,6 +450,7 @@ impl Page {
         news.show(ui);
         self.say.show(ui);
         self.numbers(ui, t, &mut ask);
+        playtime::game(ui, t, self.days.get(l, open, Some(&self.id)));
         ui.add_space(14.0);
         ui::section(ui, t.tx("O DarkHub neste jogo", "DarkHub in this game"));
         self.tools(ui, cx);

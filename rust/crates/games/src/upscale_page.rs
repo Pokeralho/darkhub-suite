@@ -5,6 +5,7 @@ use crate::library::{self, Game};
 use crate::optiscaler::{self, Analysis, Backup, Choice, Gpu, LOADERS};
 use crate::say::{fill, settle};
 use crate::upscale::{self, Event, Get, Kind, Look, Report, State, Step, Store, Want, name_of};
+use crate::watch::Watch;
 use crate::{covers, discover, dlss};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
@@ -101,9 +102,9 @@ pub struct Page {
     scan: Job<Option<Fail>>,
     /// The list was looked after since the page opened.
     kept: bool,
-    open: Job<BTreeSet<String>>,
+    watch: Watch<BTreeSet<String>>,
+    /// The games that are running, by key.
     opened: BTreeSet<String>,
-    next: f64,
     job: Stream<Msg>,
     stop: Arc<AtomicBool>,
     doing: Option<Doing>,
@@ -322,6 +323,7 @@ impl dh_core::Page for Page {
     }
     fn hidden(&mut self, _: &mut Cx) {
         self.kept = false;
+        self.watch = Watch::default();
         // the next visit starts with what there is to do, and without the news of this one
         self.order.clear();
         self.said = None;
@@ -346,7 +348,7 @@ impl dh_core::Page for Page {
             ui::grid(ui, 420.0, 2, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), 285.0)));
             return;
         };
-        self.look_after(ui.ctx(), &s, ui.input(|i| i.time));
+        self.look_after(ui.ctx(), &s);
         self.find_wanted(ui.ctx(), t, &s);
         let mut act = None;
         match self.sheet.take() {
@@ -387,7 +389,7 @@ impl Page {
     fn arrived(&mut self, ui: &Ui, t: &I18n) {
         let crash = || settle::<()>(Err(())).unwrap_err().text(t);
         self.load.poll();
-        if let Some(Ok(o)) = self.open.poll() {
+        if let Some(o) = self.watch.poll() {
             self.opened = o;
         }
         if let Some(r) = self.scan.poll() {
@@ -471,22 +473,17 @@ impl Page {
     }
     fn ended(&mut self) {
         self.doing = None;
-        self.next = 0.0;
+        self.watch.again();
     }
     /// The list is read again when the page opens after a while, and asks for versions once a day.
-    fn look_after(&mut self, ctx: &egui::Context, s: &Arc<Store>, time: f64) {
+    fn look_after(&mut self, ctx: &egui::Context, s: &Arc<Store>) {
         // a game without an answer: DarkHub was closed in the middle of a reading
         let old = !(0..5 * 60_000).contains(&(fsx::now_ms() - s.at)) || s.games.iter().any(|l| l.at == 0);
         if !std::mem::replace(&mut self.kept, true) && old {
             self.sort = s.at == 0;
             self.refresh(ctx, false);
         }
-        if time >= self.next && !self.open.running() && !s.games.is_empty() {
-            self.next = time + 3.0;
-            let s = s.clone();
-            self.open.start(ctx, move || upscale::open(&s.games));
-        }
-        ctx.request_repaint_after(Duration::from_secs(3));
+        self.watch.keep(ctx, || upscale::now().map(|s| upscale::open(&s.games)).unwrap_or_default());
     }
     /// `ask`: also for the newest versions, whenever the last answer was.
     fn refresh(&mut self, ctx: &egui::Context, ask: bool) {
@@ -496,6 +493,7 @@ impl Page {
         self.fails.clear(); // of files that are looked at again
         let c = ctx.clone();
         self.scan.start(ctx, move || {
+            dh_core::work::quiet();
             let told = || c.request_repaint_of(egui::ViewportId::ROOT);
             upscale::scan(&told);
             if ask || upscale::load().known.due(fsx::now_ms()) { upscale::check_now().filter(|_| ask) } else { None }
@@ -808,7 +806,7 @@ impl Page {
 
     fn header(&mut self, ui: &mut Ui, t: &I18n, s: &Store, with: &[(String, &Look)]) {
         let (reading, idle, wait) = (self.reading(), self.idle(), self.wait(t));
-        let (mut all, mut again, mut add) = (false, idle && ui.input(|i| i.key_pressed(Key::F5)), 0);
+        let (mut all, mut again, mut add) = (false, false, 0);
         let versions = s.known.dlss.at.min(s.known.opti.at);
         // a game that is open stays out, and that is said before the click
         let (busy, todo): (Vec<_>, Vec<_>) = with.iter().filter(|l| s.waiting.contains(&l.0)).partition(|l| self.opened.contains(&l.0));
@@ -838,6 +836,7 @@ impl Page {
                 }
                 all = ui::go(ui, "Download", &format!("{} {}", t.tx("Atualizar", "Update"), games_word(t, todo.len())), idle).on_hover_text(tip.join("\n")).on_disabled_hover_text(wait).clicked();
             }
+            again = ui::again(ui, t, reading || !idle);
             // the empty page has these two as its own buttons
             if reading || !s.games.is_empty() {
                 let r = ui::act(ui, "Plus", t.tx("Adicionar jogo", "Add a game"), idle).on_disabled_hover_text(wait);
@@ -849,13 +848,6 @@ impl Page {
                         add = 2;
                     }
                 });
-            }
-            if reading {
-                ui::spinner(ui).on_hover_text(t.tx("Lendo os jogos", "Reading the games"));
-                ui.add_space(6.0);
-            } else if idle {
-                let tip = format!("{}\n{}: {}\n{}: {}", t.tx("Procurar de novo (F5)", "Look again (F5)"), t.tx("Jogos lidos", "Games read"), ago(t, s.at), t.tx("Versões vistas", "Versions seen"), ago(t, versions));
-                again |= ui::icon_button(ui, "RefreshCw", t.tx("Procurar de novo", "Look again")).on_hover_text(tip).clicked();
             }
         });
         if again {
@@ -1617,7 +1609,7 @@ mod tests {
         let bare = Look { name: "Bare".into(), parts: vec![], ..one(99) };
         let _one = only(store((0..=MANY).map(one).chain([bare]).collect()));
         // `kept` and `next`: nothing is read again in this test
-        let mut h = harness(Page { kept: true, next: f64::MAX, query: "bar".into(), ..Default::default() });
+        let mut h = harness(Page { kept: true, watch: Watch::off(), query: "bar".into(), ..Default::default() });
         h.run_steps(3);
         h.get_by_label("Bare");
         assert!(h.query_by_label_contains("Game 1").is_none() && h.query_by_label("Nenhum jogo assim").is_none());
@@ -1646,8 +1638,8 @@ mod tests {
         let d = temp("page-open");
         let l = game(&d, "Mine", [310, 2, 1, 0]);
         let _one = only(store(vec![l.clone()]));
-        // `next`: nothing is looked at again in this test
-        let mut h = harness(Page { opened: [l.key()].into(), next: f64::MAX, ..Default::default() });
+        // `watch`: what is really open on this PC stays out of this test
+        let mut h = harness(Page { opened: [l.key()].into(), watch: Watch::off(), ..Default::default() });
         h.run_steps(2);
         h.get_by_label("Mine. Aberto. DLSS 310.2.1 para 310.9.16");
         assert!(h.query_by_label_contains("Mine está aberto: feche-o para atualizar.").is_some() && h.query_by_label_contains("Atualizar 1 jogo").is_none());
@@ -1662,7 +1654,7 @@ mod tests {
         let l = Look { name: "New".into(), dir: r"C:\nowhere\New".into(), ..Default::default() };
         let _one = only(store(vec![l]));
         // `kept`: the list is not read again in this test
-        let mut h = harness(Page { kept: true, next: f64::MAX, wanted: Some(("new".into(), true)), ..Default::default() });
+        let mut h = harness(Page { kept: true, watch: Watch::off(), wanted: Some(("new".into(), true)), ..Default::default() });
         h.run_steps(3);
         h.get_by_label("Lendo");
         assert!(h.query_by_label_contains("em dia").is_none() && h.query_by_label_contains("32 bits").is_none());
@@ -1753,7 +1745,9 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Nenhum jogo encontrado");
         h.get_by_label("Escolher o programa do jogo");
-        assert!(h.query_by_label_contains("Atualizar").is_none());
+        // nothing to update ("Atualizar 2 jogos"), but the page can be read again
+        h.get_by_label("Atualizar");
+        assert!(h.query_by_label_contains("Atualizar ").is_none());
     }
 
     #[test]

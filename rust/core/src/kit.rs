@@ -227,6 +227,15 @@ pub fn page(ui: &mut Ui, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) 
     ui.add_space(10.0);
 }
 
+/// Reads the page again: the same button in the same place on every page, and F5. While it reads, the spinner is there.
+pub fn again(ui: &mut Ui, t: &I18n, busy: bool) -> bool {
+    if busy {
+        ui.allocate_ui_with_layout(vec2(30.0, 28.0), Layout::centered_and_justified(egui::Direction::LeftToRight), crate::ui::spinner);
+        return false;
+    }
+    crate::ui::icon_button(ui, "RefreshCw", t.tx("Atualizar", "Refresh")).on_hover_text("F5").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+}
+
 /// Something to open or to choose: the whole card is the button, and it lights up under the mouse.
 pub fn tile(ui: &mut Ui, icon: &'static str, tint: Color32, title: &str, line: &str, badge: Option<(&str, Color32)>) -> Response {
     motion::staged(ui, |ui| {

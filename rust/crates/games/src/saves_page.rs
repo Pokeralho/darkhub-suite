@@ -336,13 +336,11 @@ impl Page {
             if ui::go(ui, "Archive", t.tx("Guardar todos agora", "Back up all now"), idle && self.rows.iter().any(|r| can(r))).clicked() {
                 self.everything(&ctx, s);
             }
+            if ui::again(ui, t, self.scan.running() || !idle) {
+                (self.scanned, self.force) = (false, true);
+            }
             if ui::act(ui, "FolderPlus", t.tx("Adicionar jogo", "Add a game"), true).clicked() {
                 self.adding = Some(String::new());
-            }
-            if self.scan.running() || !idle {
-                ui::spinner(ui);
-            } else if ui::icon_button(ui, "RefreshCw", t.tx("Procurar saves de novo e atualizar a lista de jogos", "Look for saves again and update the list of games")).clicked() {
-                (self.scanned, self.force) = (false, true);
             }
         });
         self.say.show(ui);

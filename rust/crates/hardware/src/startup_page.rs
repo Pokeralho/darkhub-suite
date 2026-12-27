@@ -426,10 +426,7 @@ impl dh_core::Page for Page {
         }
         let mut again = false;
         ui::head(ui, t, |ui| {
-            again = ui::act(ui, "RefreshCw", t.t("boot.refresh"), !self.look.running()).clicked();
-            if self.look.running() && self.items.iter().all(Option::is_some) {
-                ui::spinner(ui);
-            }
+            again = ui::again(ui, t, self.look.running());
         });
         if again {
             self.error = None;

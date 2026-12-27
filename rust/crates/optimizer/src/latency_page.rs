@@ -44,7 +44,7 @@ pub struct LatencyPage {
 fn part(id: &str) -> (&'static str, [[&'static str; 2]; 3]) {
     match id {
         "powerPlanHigh" => ("Zap", [tx("Energia no máximo", "Full power"), tx("O processador não desacelera", "The processor does not slow down"), tx("Se o seu plano de energia já for de alto desempenho, ele fica como está.", "If your power plan is already a high performance one, it stays as it is.")]),
-        "processPriorityHigh" => ("Rocket", [tx("Jogo na frente", "Game first"), tx("Primeiro na fila do processador", "First in line for the processor"), tx("Prioridade alta quando o jogo abre. Ao desligar, volta à de antes.", "High priority when the game opens. It goes back to the old one when turned off.")]),
+        "processPriorityHigh" => ("Rocket", [tx("Jogo na frente", "Game first"), tx("Primeiro na fila do processador", "First in line for the processor"), tx("Prioridade alta quando o jogo abre, menos nos que têm anti-cheat. Ao desligar, volta à de antes.", "High priority when the game opens, except in those with an anti-cheat. It goes back to the old one when turned off.")]),
         "disableMouseAcceleration" => ("Mouse", [tx("Mouse direto", "Direct mouse"), tx("O ponteiro segue a sua mão", "The pointer follows your hand"), tx("Sem a aceleração do Windows, a mesma distância na mesa dá sempre a mesma na tela.", "Without the acceleration of Windows, the same distance on the desk is always the same on the screen.")]),
         "timerResolution05" => ("Timer", [tx("Timer em 0,5 ms", "0.5 ms timer"), tx("Esperas mais curtas", "Shorter waits"), tx("O Windows 11 dá este timer só a quem pede. Para valer no jogo, ligue Timer global no Otimizador, em Jogos.", "Windows 11 gives this timer only to who asks. For the game to get it, turn on Global timer in the Optimizer, under Games.")]),
         "disableFullscreenOptimizations" => ("Expand", [tx("Tela cheia exclusiva", "Exclusive fullscreen"), tx("Em jogos que ainda têm esse modo", "In games that still have that mode"), tx("Tira as otimizações de tela cheia do Windows, só para o jogo escolhido.", "Takes away the fullscreen optimizations of Windows, only for the chosen game.")]),
@@ -64,6 +64,7 @@ fn name(id: &str, t: &I18n) -> &'static str {
 fn step(t: &I18n, s: &Step) -> (Color32, &'static str, String) {
     match s {
         Step::Ok => (P.ok, t.tx("Ligado", "On"), String::new()),
+        Step::Limited("anticheat") => (P.soft, t.tx("Este jogo tem anti-cheat", "This game has an anti-cheat"), t.tx("Mudar a prioridade dele por fora pode parecer trapaça. O DarkHub não mexe nela; o resto vale.", "Changing its priority from outside may look like cheating. DarkHub leaves it alone; the rest applies.").into()),
         Step::Limited(_) => (P.warn, t.tx("Só para o DarkHub", "Only for DarkHub"), { let [.., more] = part("timerResolution05").1; t.tx(more[0], more[1]).into() }),
         Step::Waiting => (P.soft, t.tx("Espera o jogo abrir", "Waits for the game to open"), String::new()),
         Step::NeedsGame => (P.warn, t.tx("Escolha o jogo aqui embaixo", "Choose the game below"), String::new()),

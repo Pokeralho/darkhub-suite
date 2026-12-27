@@ -98,7 +98,7 @@ pub fn key(p: impl AsRef<Path>) -> String {
 pub fn inside(child: &Path, parent: &Path) -> bool {
     use std::path::Component::*;
     let (c, p) = (key(child), key(parent));
-    !child.components().any(|x| matches!(x, ParentDir | CurDir)) && child.is_absolute() && c.len() > p.len() + 1 && c.starts_with(&p) && c.as_bytes()[p.len()] == b'\\'
+    !p.is_empty() && !child.components().any(|x| matches!(x, ParentDir | CurDir)) && child.is_absolute() && c.len() > p.len() + 1 && c.starts_with(&p) && c.as_bytes()[p.len()] == b'\\'
 }
 
 /// A link or junction: never walked into. Files of OneDrive carry the same attribute as links but are the real thing.
@@ -402,6 +402,8 @@ mod tests {
         assert!(older("3.7.10", "3.10") && !older("310.2.1.0", "310.2.1") && older("1", "1.0.1"));
         let p = Path::new(r"C:\Games\X");
         assert!(inside(Path::new(r"c:\games\x\a.dll"), p));
+        // a folder that is not known holds nothing, also when the file is on the network
+        assert!(!inside(Path::new(r"\\server\saves\a"), Path::new("")));
         assert!(!inside(Path::new(r"C:\Games\X"), p) && !inside(Path::new(r"C:\Games\XY\a"), p) && !inside(Path::new(r"C:\Games\X\..\Y"), p) && !inside(Path::new("a"), p));
     }
     #[test]

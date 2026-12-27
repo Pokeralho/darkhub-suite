@@ -1,6 +1,6 @@
 //! The settings page.
 use crate::app::App;
-use crate::{shell, update};
+use crate::{carry, shell, update};
 use dh_core::i18n::Lang;
 use dh_core::{nav, settings};
 use dh_core::theme::P;
@@ -35,6 +35,7 @@ impl App {
         group(ui, self.t.tx("Como o DarkHub abre", "How DarkHub opens"), |ui| self.opening(ui));
         self.background(ui);
         group(ui, self.t.tx("Idioma", "Language"), |ui| self.language(ui));
+        group(ui, self.t.tx("Levar para outro PC", "Take to another PC"), |ui| self.carry(ui));
         group(ui, self.t.tx("Sobre", "About"), |ui| {
             let version = format!("DarkHub {}", env!("CARGO_PKG_VERSION"));
             ui::setting(ui, "DarkHubMark", &version, self.t.tx("Ele procura uma versão nova sozinho e avisa.", "It looks for a new version by itself and tells you."), |ui| {
@@ -76,6 +77,41 @@ impl App {
                 if on != b.on && let Some(p) = self.pages.get_mut(i.id) {
                     p.set_background(on, ui.ctx());
                 }
+            }
+        });
+    }
+
+    /// For after formatting, or a second PC.
+    fn carry(&mut self, ui: &mut Ui) {
+        if let Some(said) = self.ask_carry.poll() {
+            self.notice = Some(said);
+        }
+        let (dir, t) = (settings::data_dir(), self.t.clone());
+        let help = self.t.tx("Overlay, atalhos, conversor, scripts e aparência. Senhas e servidores têm o próprio backup, na página deles.", "Overlay, shortcuts, converter, scripts and looks. Passwords and servers have their own backup, on their pages.");
+        ui::setting(ui, "Laptop", self.t.tx("Suas preferências em um arquivo", "Your preferences in one file"), help, |ui| {
+            let free = !self.ask_carry.running();
+            if ui::act(ui, "Upload", self.t.tx("Trazer", "Bring"), free).clicked() {
+                let (dir, t) = (dir.clone(), t.clone());
+                self.ask_carry.open(ui.ctx(), move |d| {
+                    let file = d.add_filter("DarkHub", &["json"]).pick_file()?;
+                    // a preference file has some kilobytes
+                    let small = std::fs::metadata(&file).is_ok_and(|m| m.len() < 16 << 20);
+                    Some(match std::fs::read(&file).map(|b| if small { carry::receive(&dir, &b) } else { Ok(None) }) {
+                        Ok(Ok(Some(n))) => (true, t.tx("Preferências de {n} ferramentas prontas. Elas entram quando o DarkHub abrir de novo.", "Preferences of {n} tools ready. They come in when DarkHub opens again.").replace("{n}", &n.to_string())),
+                        Ok(Ok(None)) => (false, t.tx("Este arquivo não é de preferências do DarkHub. Nada mudou.", "This is not a file of DarkHub preferences. Nothing changed.").into()),
+                        Ok(Err(e)) | Err(e) => (false, format!("{} {e}", t.tx("Não deu para trazer. Nada mudou:", "It could not be brought. Nothing changed:"))),
+                    })
+                });
+            }
+            if ui::act(ui, "Save", self.t.tx("Salvar", "Save"), free).clicked() {
+                self.ask_carry.open(ui.ctx(), move |d| {
+                    let file = d.set_file_name("darkhub-preferencias.json").add_filter("DarkHub", &["json"]).save_file()?;
+                    settings::flush();
+                    Some(match carry::pack(&dir).and_then(|(b, n)| settings::write_atomic(&file, &b).map(|()| n)) {
+                        Ok(n) => (true, t.tx("Preferências de {n} ferramentas salvas.", "Preferences of {n} tools saved.").replace("{n}", &n.to_string())),
+                        Err(e) => (false, format!("{} {e}", t.tx("Não deu para salvar:", "It could not be saved:"))),
+                    })
+                });
             }
         });
     }

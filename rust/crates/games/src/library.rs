@@ -103,7 +103,11 @@ pub struct Library {
     pub scanned: bool,
     /// Start of the last session added.
     pub counted: i64,
+    /// When each game was open, the oldest first: what DarkHub followed itself, never what the stores say.
+    pub sessions: Vec<Session>,
 }
+/// Years of playing every day, and still a small file.
+const SESSIONS: usize = 3000;
 
 /// The time of the open game, in a file of its own until the game closes.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -113,6 +117,9 @@ pub struct Session {
     /// Milliseconds since 1970. No two sessions have the same.
     pub start: i64,
     pub seconds: u64,
+    /// Start and seconds of each stretch, when the PC slept in the middle. Only until it is counted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<(i64, u64)>,
 }
 
 pub fn new_id() -> String {
@@ -311,12 +318,18 @@ impl Library {
             g.playtime_seconds += s.seconds;
             g.last_played_at = g.last_played_at.max(s.start);
             g.is_new = false;
+            self.sessions.extend(crate::playtime::stretches(s));
+            let old = self.sessions.len().saturating_sub(SESSIONS);
+            self.sessions.drain(..old);
         }
     }
     /// Takes a game out. One of a store would come back by itself, so it is only hidden; one added by hand is erased.
     pub fn remove(&mut self, id: &str) {
         match self.games.iter().position(|g| g.id == id) {
-            Some(i) if self.games[i].store.is_empty() => _ = self.games.remove(i),
+            Some(i) if self.games[i].store.is_empty() => {
+                self.games.remove(i);
+                self.sessions.retain(|s| s.game != id);
+            }
             Some(i) => self.games[i].hidden = true,
             None => {}
         }
@@ -553,13 +566,23 @@ mod tests {
     fn a_session_counts_once() {
         let mut l = Library::default();
         l.add_new(vec![game("A")]);
-        let s = Session { game: l.games[0].id.clone(), start: 5000, seconds: 90 };
+        let s = Session { game: l.games[0].id.clone(), start: 5000, seconds: 90, ..Default::default() };
         l.count(&s);
         l.count(&s); // DarkHub closed between saving the library and erasing the file
         assert_eq!((l.games[0].playtime_seconds, l.games[0].play_count, l.games[0].last_played_at), (90, 1, 5000));
         l.count(&Session { start: 9000, ..s });
-        l.count(&Session { game: "erased".into(), start: 9500, seconds: 1 });
+        l.count(&Session { game: "erased".into(), start: 9500, seconds: 1, ..Default::default() });
         assert_eq!((l.games[0].playtime_seconds, l.games[0].play_count, l.games[0].last_played_at), (180, 2, 9000));
+        // the PC slept in the middle: one session, on the two days it was played. One that lasted nothing leaves no mark
+        l.count(&Session { game: l.games[0].id.clone(), start: 20_000, seconds: 70, parts: vec![(20_000, 60), (90_000_000, 10), (95_000_000, 0)] });
+        assert_eq!(l.sessions.iter().map(|s| (s.start, s.seconds, s.parts.len())).collect::<Vec<_>>(), [(5000, 90, 0), (9000, 90, 0), (20_000, 60, 0), (90_000_000, 10, 0)]);
+        assert_eq!((l.games[0].playtime_seconds, l.games[0].play_count), (250, 3));
+        // the file does not grow for ever: the oldest go
+        (0..SESSIONS as i64).for_each(|n| l.count(&Session { game: l.games[0].id.clone(), start: 100_000_000 + n, seconds: 1, ..Default::default() }));
+        assert_eq!((l.sessions.len(), l.sessions[0].start), (SESSIONS, 100_000_000));
+        // erased with the game, as the question says
+        l.remove(&l.games[0].id.clone());
+        assert!(l.games.is_empty() && l.sessions.is_empty());
     }
     #[test]
     fn one_switch_for_the_options_of_windows() {

@@ -7,6 +7,7 @@ use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::{Cx, motion, settings, ui};
 use eframe::egui::{self, RichText, Sense, Ui, vec2};
+use zeroize::Zeroize;
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -139,6 +140,26 @@ fn lorem(paragraphs: usize, sentences: usize) -> String {
     (0..paragraphs).map(|p| (0..sentences).map(|i| sentence(p + i == 0)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n\n")
 }
 
+/// The squares of a QR code with its margin, one point each: what is drawn, copied and saved is made out of it. None: too much text.
+fn qr(text: &str) -> Option<egui::ColorImage> {
+    use qrcode::{Color, EcLevel, QrCode};
+    // half of the redundancy goes before the text is refused
+    let q = QrCode::new(text).or_else(|_| QrCode::with_error_correction_level(text, EcLevel::L)).ok()?;
+    let (n, dots) = (q.width(), q.to_colors());
+    let side = n + 8; // readers want four squares of margin
+    let dark = |x: usize, y: usize| (4..n + 4).contains(&x) && (4..n + 4).contains(&y) && dots[(y - 4) * n + x - 4] == Color::Dark;
+    Some(egui::ColorImage::new([side, side], (0..side * side).map(|i| if dark(i % side, i / side) { egui::Color32::BLACK } else { egui::Color32::WHITE }).collect()))
+}
+/// The same with every square as many points wide as it takes to be a good picture.
+fn enlarged(q: &egui::ColorImage) -> egui::ColorImage {
+    let (side, by) = (q.resolution()[0], 1024usize.div_ceil(q.resolution()[0]));
+    egui::ColorImage::new([side * by; 2], (0..side * by * side * by).map(|i| q.pixels()[i / (side * by) / by * side + i % (side * by) / by]).collect())
+}
+fn save_qr(q: &egui::ColorImage, to: &std::path::Path) -> Result<(), String> {
+    let grey: Vec<u8> = q.pixels().iter().map(|p| p.r()).collect();
+    image::save_buffer_with_format(to, &grey, q.resolution()[0] as u32, q.resolution()[1] as u32, image::ColorType::L8, image::ImageFormat::Png).map_err(|e| e.to_string())
+}
+
 /// Bits if every character were random: length x log2 of the kinds used.
 fn entropy(p: &str) -> f64 {
     let has = |f: fn(char) -> bool| p.chars().any(f);
@@ -180,6 +201,7 @@ const TOOLS: [(&str, &[Tool]); 3] = [
         ("diff", "FileDiff", ("O que mudou entre dois textos", "What changed between two texts")),
         ("regex", "Search", ("Testa a expressão enquanto digita", "Tries the pattern as you type")),
         ("lorem", "Type", ("Texto para preencher espaço", "Text to fill space")),
+        ("qr", "QrCode", ("Link ou texto para ler com o celular", "A link or text to read with a phone")),
     ]),
     ("dev", &[
         ("jwt", "Key", ("O que há dentro do token", "What is inside the token")),
@@ -195,6 +217,7 @@ fn tool_name(t: &I18n, id: &str) -> String {
     match id {
         "bases" => t.t("devx.cat.bases").into(),
         "timestamp" => t.tx("Data e timestamp", "Date and timestamp").into(),
+        "qr" => "QR Code".into(),
         _ => t.t(&format!("devx.tool.{id}")).into(),
     }
 }
@@ -287,6 +310,11 @@ pub struct Page {
     pattern: String,
     flags: [bool; 4],
     token: String,
+    /// Goes up when the page is left: a field with a secret is a new one afterwards, without what Ctrl+Z remembers of the old.
+    visit: u32,
+    qr: Memo<String, Option<(egui::ColorImage, egui::TextureHandle)>>,
+    qr_file: ui::Ask<Result<std::path::PathBuf, String>>,
+    qr_said: Option<Result<std::path::PathBuf, String>>,
     cron: String,
     ids: (&'static str, usize, String),
     ulid: String,
@@ -309,7 +337,7 @@ impl Default for Page {
         Self {
             tool: "", paste: String::new(), cat: "length", units: ("km", "mi"), value: s("1"), bases: ["255", "FF", "11111111", "377"].map(s), time: [now.to_string(), convert::iso(now * 1000).unwrap_or_default()], millis: false, three: ["100", "50", "80"].map(s), inverse: false,
             hsv: [45.0, 0.13, 0.94], alpha: 1.0, typed: String::new(), second: s("#101010"), saved: vec![], dropper: ui::Job::default(), forget: false, note: None,
-            input: String::new(), compact: false, encoding: "base64", decode: false, key: String::new(), old: String::new(), new: String::new(), pattern: String::new(), flags: [false; 4], token: String::new(), cron: s("*/15 9-18 * * 1-5"),
+            input: String::new(), compact: false, encoding: "base64", decode: false, key: String::new(), old: String::new(), new: String::new(), pattern: String::new(), flags: [false; 4], token: String::new(), visit: 0, qr: Memo::default(), qr_file: ui::Ask::default(), qr_said: None, cron: s("*/15 9-18 * * 1-5"),
             ids: ("UUID v4", 5, String::new()), ulid: String::new(), len: 20, sets: [true; 4], password: String::new(), lorem: (3, 5, String::new()), tidy: Memo::default(), hashed: Memo::default(), diffed: Memo::default(), matched: Memo::default(), runs: Memo::default(),
         }
     }
@@ -572,7 +600,7 @@ impl Page {
                 } else {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(t.tx("Usar este texto em", "Use this text in")).color(P.muted));
-                        for id in ["encode", "hash", "json", "regex", "diff"] {
+                        for id in ["encode", "hash", "json", "regex", "diff", "qr"] {
                             let icon = tools().find(|x| x.0 == id).map_or("Code", |x| x.1);
                             if ui::act(ui, icon, &tool_name(t, id), true).clicked() {
                                 self.take(id, "");
@@ -1114,6 +1142,64 @@ impl Page {
         });
     }
 
+    fn qr(&mut self, ui: &mut Ui, t: &I18n) {
+        if let Some(r) = self.qr_file.poll() {
+            self.qr_said = Some(r);
+        }
+        let (tall, ctx) = (room(ui, 0.0), ui.ctx().clone());
+        ui.columns(2, |ui| {
+            pane(&mut ui[0], t.tx("Texto ou link", "Text or link"), |_| {}, |ui| area(ui, t.tx("Texto ou link", "Text or link"), &mut self.input, "https://", tall));
+            let typed = !self.input.trim().is_empty();
+            let made = self.qr.get(if typed { self.input.clone() } else { String::new() }, |s| {
+                let q = (!s.is_empty()).then(|| qr(s)).flatten()?;
+                let drawn = ctx.load_texture("qr", q.clone(), egui::TextureOptions::NEAREST);
+                Some((q, drawn))
+            });
+            let (mut save, mut copied) = (false, false);
+            let id = egui::Id::unique("qr-copied");
+            pane(&mut ui[1], "QR Code", |ui| if made.is_some() {
+                save = ui::act(ui, "Download", t.tx("Salvar PNG", "Save PNG"), !self.qr_file.running()).clicked();
+                let on = just(ui, id, false);
+                copied = ui::act(ui, if on { "Check" } else { "Image" }, if on { t.tx("Copiado", "Copied") } else { t.tx("Copiar imagem", "Copy picture") }, true).clicked();
+            }, |ui| {
+                match made {
+                    Some((q, drawn)) => {
+                        let wide = ui.available_width();
+                        // whole points for each square: a thin one would be read wrong
+                        let ppp = ctx.pixels_per_point();
+                        let side = ((wide.min(tall) * ppp / q.resolution()[0] as f32).floor().max(1.0) * q.resolution()[0] as f32 / ppp).min(wide);
+                        ui.vertical_centered(|ui| {
+                            let (r, resp) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "QR Code"));
+                            ui.painter().image(drawn.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        });
+                    }
+                    None if typed => ui::notice(ui, P.bad, t.tx("Este texto não cabe em um QR Code: o máximo é perto de 2.900 letras.", "This text does not fit in a QR code: the most is about 2,900 letters.")),
+                    None => note(ui, t.tx("Escreva ao lado e aponte a câmera do celular para o código.", "Write beside it and point the camera of a phone at the code.")),
+                }
+                match &self.qr_said {
+                    Some(Ok(f)) => if ui::act(ui, "FolderOpen", t.tx("Mostrar o arquivo salvo", "Show the saved file"), true).clicked() {
+                        dh_core::sys::show_in_folder(f);
+                    },
+                    Some(Err(e)) => ui::notice(ui, P.bad, e),
+                    None => {}
+                }
+            });
+            let Some((q, _)) = made.as_ref().filter(|_| save || copied) else { return };
+            let big = enlarged(q);
+            if copied {
+                ctx.copy_image(big);
+                just(&ui[1], id, true);
+            } else {
+                self.qr_said = None;
+                self.qr_file.open(&ctx, move |d| {
+                    let to = d.add_filter("PNG", &["png"]).set_file_name("qrcode.png").save_file()?;
+                    Some(save_qr(&big, &to).map(|()| to))
+                });
+            }
+        });
+    }
+
     fn cron(&mut self, ui: &mut Ui, t: &I18n) {
         let now = chrono::Local::now().naive_local();
         ui.columns(2, |ui| {
@@ -1298,8 +1384,14 @@ impl dh_core::Page for Page {
             self.open(x.0);
         }
     }
+    /// What may be a secret does not wait here for whoever opens the page next, nor does what was made out of it.
     fn hidden(&mut self, _: &mut Cx) {
         self.password.clear();
+        for s in [&mut self.token, &mut self.key] {
+            s.zeroize();
+        }
+        self.hashed = Memo::default();
+        self.visit += 1;
     }
 
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -1329,7 +1421,8 @@ impl dh_core::Page for Page {
             }
         });
         ui.add_space(6.0);
-        ui.push_id(now.0, |ui| match now.0 {
+        let secret = matches!(now.0, "jwt" | "hash" | "password");
+        ui.push_id((now.0, if secret { self.visit } else { 0 }), |ui| match now.0 {
             "color" => self.color(ui, t),
             "bases" => self.bases(ui, t),
             "timestamp" => self.timestamp(ui, t),
@@ -1341,6 +1434,7 @@ impl dh_core::Page for Page {
             "regex" => self.regex(ui, t),
             "jwt" => self.jwt(ui, t),
             "cron" => self.cron(ui, t),
+            "qr" => self.qr(ui, t),
             "ids" => self.ids(ui, t),
             "password" => self.password(ui, t),
             "lorem" => self.lorem(ui, t),
@@ -1423,6 +1517,58 @@ mod tests {
         let mut p = Page { paste: "a%20b".into(), ..Default::default() };
         p.take("encode", "url");
         assert!(p.decode && p.encoding == "url" && p.input == "a%20b");
+    }
+
+    #[test]
+    fn a_qr_code_that_a_phone_reads() {
+        let q = qr("https://darkhub.example").unwrap();
+        let (n, dark) = (q.resolution()[0], |x: usize, y: usize| q.pixels()[y * q.resolution()[0] + x] == egui::Color32::BLACK);
+        assert!(n == q.resolution()[1] && (n - 8) % 4 == 1, "a side of 17 + 4 x version");
+        assert!((0..n).all(|i| (0..4).all(|m| !dark(i, m) && !dark(m, i) && !dark(i, n - 1 - m))), "a white margin of four");
+        assert!((0..7).all(|i| dark(4 + i, 4) && dark(4, 4 + i) && dark(n - 5 - i, 4)), "the squares of three corners");
+        let big = enlarged(&q);
+        let by = big.resolution()[0] / n;
+        assert!(big.resolution()[0] >= 1024 && big.pixels()[(5 * by - 1) * big.resolution()[0] + 5 * by - 1] == egui::Color32::BLACK && big.pixels()[4 * by - 1] == egui::Color32::WHITE);
+        let f = std::env::temp_dir().join(format!("dh-qr-{}.png", std::process::id()));
+        save_qr(&big, &f).unwrap();
+        let read = image::open(&f).unwrap().to_luma8();
+        std::fs::remove_file(&f).unwrap();
+        assert!(read.pixels().zip(big.pixels()).all(|(a, b)| a.0[0] == b.r()));
+        assert!(qr(&"a".repeat(2_900)).is_some() && qr(&"a".repeat(3_000)).is_none());
+    }
+    /// What may be a secret goes when the page is left, also out of what Ctrl+Z remembers.
+    #[test]
+    fn secrets_do_not_wait_for_the_next_person() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let sensors = dh_core::sensors::Sensors::start(|| {});
+        let t = I18n::new(dh_core::i18n::Lang::En);
+        let label = t.t("devx.jwtToken").to_string();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1100.0, 900.0)).build_ui_state(move |ui, p: &mut Page| {
+            if ui.ctx().cumulative_frame_nr() == 0 {
+                egui_extras::install_image_loaders(ui.ctx());
+                theme::install(ui.ctx());
+            }
+            if p.paste == "leave" {
+                p.paste.clear();
+                dh_core::Page::hidden(p, &mut Cx { t: &t, sensors: &sensors, go: &mut None });
+            }
+            dh_core::Page::show(p, ui, &mut Cx { t: &t, sensors: &sensors, go: &mut None });
+        }, Page { tool: "jwt", key: "k".into(), ..Default::default() });
+        h.run_steps(2);
+        let field = |h: &egui_kittest::Harness<'_, Page>| h.get_all_by_label(&label).find(|n| n.accesskit_node().is_text_input()).unwrap().focus();
+        field(&h);
+        h.run_steps(2);
+        h.event(egui::Event::Text("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.x".into()));
+        h.run_steps(8);
+        assert!(!h.state().token.is_empty());
+        h.state_mut().paste = "leave".into();
+        h.run_steps(2);
+        assert!(h.state().token.is_empty() && h.state().key.is_empty());
+        field(&h);
+        h.run_steps(8);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert_eq!(h.state().token, "");
     }
 
     /// Every tool, with its example values, draws in both languages.

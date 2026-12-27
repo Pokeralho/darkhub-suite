@@ -516,9 +516,10 @@ impl Page {
                 let r = ui::combo("hub-sort").selected_text(t.t(now)).show_ui(ui, |ui| all.iter().for_each(|a| _ = ui::choice(ui, &mut self.sort, a.0.into(), t.t(a.1))));
                 crate::named(&r.response, t.tx("Ordem", "Order"));
                 again |= was != self.sort;
-                if again {
-                    self.find(ui, false);
-                }
+            }
+            // also while the first answer is on its way: it would come for everything
+            if again && !matches!(self.online, Some(Err(_))) {
+                self.find(ui, false);
             }
             if self.search.running() {
                 ui::spinner(ui);
@@ -1202,7 +1203,7 @@ impl dh_core::Page for Page {
                     let r = ui::search(ui, &mut self.q, t.t("hub.searchLabel"), 220.0);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         self.due = Some(0.0);
-                    } else if r.changed() && matches!(self.online, Some(Ok(_))) {
+                    } else if r.changed() && !matches!(self.online, Some(Err(_))) {
                         self.due = Some(ui.input(|i| i.time) + 0.5);
                     }
                 }

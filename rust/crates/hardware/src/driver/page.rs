@@ -584,11 +584,12 @@ impl dh_core::Page for Page {
                 if ui::act(ui, "X", t.tx("Parar", "Stop"), true).clicked() {
                     self.stop();
                 }
-            } else if ui::act(ui, "RefreshCw", t.tx("Verificar agora", "Check now"), !busy).clicked() {
-                todo = Some(Act::Look(false));
-            }
-            if looking || busy {
                 ui::spinner(ui);
+            } else if ui::again(ui, t, busy) && self.window.is_none() {
+                todo = Some(Act::Look(false)); // F5 does not start it behind a window
+                if self.tab == Tab::Camera {
+                    self.camera.again(&ctx);
+                }
             }
         });
         if self.s.reboot && !busy {

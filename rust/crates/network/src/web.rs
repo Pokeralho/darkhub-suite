@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{ContainsFullScreenElementChangedEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler};
+use webview2_com::{ContainsFullScreenElementChangedEventHandler, DOMContentLoadedEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -121,6 +121,8 @@ pub fn sweep(now: Instant) {
 #[derive(Default)]
 struct State {
     loading: Cell<bool>,
+    /// When the text of the page was all there: its pictures may still be coming.
+    drawn: Cell<Option<Instant>>,
     failed: RefCell<Option<String>>,
     full: Cell<bool>,
 }
@@ -179,6 +181,12 @@ impl Web {
                 Ok(())
             }));
             let (c, st) = (ctx.clone(), s.clone());
+            let drawn = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                st.drawn.set(Some(Instant::now()));
+                c.request_repaint();
+                Ok(())
+            }));
+            let (c, st) = (ctx.clone(), s.clone());
             let full = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |v, _| {
                 let mut on = Default::default();
                 if let Some(v) = v {
@@ -205,6 +213,7 @@ impl Web {
             }));
             unsafe {
                 core.add_NavigationCompleted(&done, &mut t)?;
+                core.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(&drawn, &mut t)?;
                 core.add_ContainsFullScreenElementChanged(&full, &mut t)?;
                 core.add_FrameNavigationStarting(&frame, &mut t)?;
                 // without this, WebView2 asks by itself whether to open the program of an unknown scheme
@@ -221,11 +230,16 @@ impl Web {
     pub fn loading(&self) -> bool {
         self.s.loading.get()
     }
+    /// It has something to look at, also when it is not all there. A page that a script draws needs a moment after its text.
+    pub fn drawn(&self) -> bool {
+        self.s.drawn.get().is_some_and(|t| t.elapsed() > Duration::from_millis(900))
+    }
     pub fn failed(&self) -> Option<String> {
         self.s.failed.borrow().clone()
     }
     pub fn load(&self, url: &str) {
         self.s.failed.take();
+        self.s.drawn.set(None);
         self.s.loading.set(true);
         _ = self.view.load_url(url);
     }
@@ -246,6 +260,7 @@ impl Web {
     }
     pub fn reload(&self) {
         self.s.failed.take();
+        self.s.drawn.set(None);
         self.s.loading.set(true);
         _ = self.view.reload(); // a browser that died shows as a failed page
     }

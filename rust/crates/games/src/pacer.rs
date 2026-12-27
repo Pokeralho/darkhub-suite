@@ -366,7 +366,7 @@ impl dh_core::Page for Page {
             let e = &overlay::ENGINE;
             let mut over = e.on();
             let name = t.tx("Mostrar no jogo", "Show in the game");
-            ui::setting(ui, "Overlay", name, t.tx("O overlay ganha a linha do limite e marca de vermelho os quadros que passam dela.", "The overlay gets the line of the limit and marks in red the frames that miss it."), |ui| {
+            ui::setting(ui, "Overlay", name, t.tx("O overlay marca de vermelho os quadros que passam do limite.", "The overlay marks in red the frames that miss the limit."), |ui| {
                 if ui.add_enabled_ui(e.config().is_some(), |ui| ui::switch(ui, &mut over, name)).inner.clicked() {
                     e.change(|c| c.settings.on = over);
                 }
@@ -435,7 +435,7 @@ impl Page {
             }
         }
         let name = t.tx("Jogo", "Game");
-        ui::setting(ui, "Gamepad2", name, t.tx("Nenhum outro programa é tocado. Se o seu jogo fica em outra pasta, adicione-o à Biblioteca.", "No other program is touched. If your game is in another folder, add it to the Library."), |ui| {
+        ui::setting(ui, "Gamepad2", name, t.tx("Falta algum? Adicione-o à Biblioteca.", "Is one missing? Add it to the Library."), |ui| {
             let auto = t.tx("Todos da biblioteca e das lojas", "All of the library and stores");
             let text = if c.game.is_empty() { auto } else { self.games.iter().find(|g| g.exe_path == c.game).map_or(c.game.as_str(), |g| &g.name) }.to_string();
             let r = ui::combo("pacer-game").width(270.0).truncate().selected_text(&text).show_ui(ui, |ui| {
@@ -468,7 +468,10 @@ impl Page {
             self.layer = None;
         }
         ui::fold(format!("{} ({})", t.t("lowlatency.title"), t.t("lowlatency.badge"))).show(ui, |ui| {
-            ui::help(ui, t.t("lowlatency.desc"));
+            ui.horizontal(|ui| {
+                ui::help(ui, t.tx("Resposta mais rápida em jogos Vulkan, com placas AMD e Intel.", "Faster response in Vulkan games, with AMD and Intel cards."));
+                ui::tip(ui, &["lowlatency.desc", "lowlatency.noteVulkanOnly", "lowlatency.noteRestart", "lowlatency.noteCredits"].map(|k| t.t(k)).join("\n\n"));
+            });
             let gpus = cx.sensors.snapshot().gpus;
             ui.label(format!("{} {}", t.t("lowlatency.gpu"), if gpus.is_empty() { t.t("lowlatency.gpuUnknown").into() } else { gpus.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(", ") }));
             // the driver of these cards already has Reflex
@@ -488,9 +491,7 @@ impl Page {
                 self.left = false;
                 self.change.start(ui.ctx(), move || layer::apply(m));
             }
-            for k in ["noteVulkanOnly", "noteRestart", "noteAntiCheat", "noteCredits"] {
-                ui::help(ui, t.t(&format!("lowlatency.{k}")));
-            }
+            ui::help(ui, t.t("lowlatency.noteAntiCheat"));
         });
     }
 }
@@ -533,9 +534,11 @@ fn limit(ui: &mut Ui, t: &I18n, c: &mut Config) {
     {
         let ui = &mut child;
         ui.spacing_mut().item_spacing.y = 9.0;
-        ui::section(ui, t.t("framepacer.fpsTargetTitle"));
-        let frame = c.target().map(|v| fill(t.tx("Um quadro a cada {n}. ", "One frame every {n}. "), &[("n", &ms(t, v))])).unwrap_or_default();
-        ui::help(ui, &(frame + if c.fps == 0 { t.tx("O DarkPacer só mede.", "DarkPacer only measures.") } else { t.t("framepacer.fpsTargetDesc") }));
+        ui.horizontal(|ui| {
+            ui::section(ui, t.t("framepacer.fpsTargetTitle"));
+            ui::tip(ui, t.t("framepacer.fpsTargetDesc"));
+        });
+        ui::help(ui, &c.target().map_or_else(|| t.tx("O DarkPacer só mede.", "DarkPacer only measures.").into(), |v| fill(t.tx("Um quadro a cada {n}", "One frame every {n}"), &[("n", &ms(t, v))])));
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 58.0).max(80.0);
             let s = ui.add(egui::Slider::new(&mut c.fps, 0..=360).update_while_editing(false).clamping(egui::SliderClamping::Never)).on_hover_text(t.tx("0 deixa sem limite; o menor limite é 20. Digite o número para passar de 360.", "0 means no limit; the lowest limit is 20. Type the number to go over 360."));
@@ -551,7 +554,7 @@ fn limit(ui: &mut Ui, t: &I18n, c: &mut Config) {
         // beside what turns it on: who plays online has to know it before
         ui.horizontal_top(|ui| {
             ui::icon(ui, "AlertTriangle", 14.0, P.soft);
-            ui.vertical(|ui| ui::help(ui, t.tx("Ligado, o DarkPacer carrega um componente dentro do jogo. Jogos com anti-cheat conhecido são recusados; mesmo assim, não o use em jogos online competitivos.", "While on, DarkPacer loads a component inside the game. Games with a known anti-cheat are refused; even so, do not use it in competitive online games.")));
+            ui.vertical(|ui| ui::help(ui, t.tx("Entra no jogo para segurar o FPS. Recusa os que têm anti-cheat conhecido; mesmo assim, não use em jogos online competitivos.", "It enters the game to hold the FPS. It refuses the ones with a known anti-cheat; even so, do not use it in competitive online games.")));
         });
     }
 }
@@ -562,31 +565,52 @@ fn modes(ui: &mut Ui, t: &I18n, c: &mut Config, m: &Metrics) {
         let (k, icon) = MODES[i];
         let (on, name) = (c.mode == k, t.t(&format!("framepacer.mode.{k}.title")).to_string());
         let wide = ui.available_width();
-        let about = |k: &str| ui::text_in(ui, t.t(&format!("framepacer.mode.{k}.desc")), egui::FontId::proportional(12.0), P.muted, wide - 118.0, 9);
-        // both as tall as the longer text asks for: what it costs is said at its end
-        let tall = MODES.iter().map(|m| about(m.0).size().y + 46.0).fold(104.0, f32::max);
-        let (a, b) = (ui::text_in(ui, &name, theme::semibold(14.0), P.strong, wide - 118.0, 1), about(k));
-        let (r, resp) = ui.allocate_exact_size(vec2(wide, tall), Sense::click());
+        let about = match k {
+            "flatline" => t.tx("O movimento mais regular", "The steadiest motion"),
+            _ if c.fps == 0 => t.tx("Só tem efeito com um limite de FPS", "Only has an effect with an FPS limit"),
+            _ => t.tx("O mouse e o teclado respondem antes", "The mouse and the keyboard answer sooner"),
+        };
+        let (a, b) = (ui::text_in(ui, &name, theme::semibold(14.0), P.strong, wide - 96.0, 1), ui::text_in(ui, about, egui::FontId::proportional(12.0), P.muted, wide - 96.0, 1));
+        let (r, resp) = ui.allocate_exact_size(vec2(wide, 128.0), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, &name));
         let hot = ui::surface(ui, r, &resp, if on { P.corona } else { tint }, on);
-        ui::glyph_at(ui, icon, tint, Rect::from_center_size(pos2(r.left() + 40.0, r.center().y), Vec2::splat(46.0)), hot);
-        let left = r.left() + 78.0;
-        let top = r.center().y - (a.size().y + 3.0 + b.size().y) / 2.0;
+        let line = r.top() + 38.0;
+        ui::glyph_at(ui, icon, tint, Rect::from_center_size(pos2(r.left() + 38.0, line), Vec2::splat(42.0)), hot);
+        let left = r.left() + 74.0;
+        let top = line - (a.size().y + 3.0 + b.size().y) / 2.0;
         let y = top + a.size().y + 3.0;
         ui.painter().galley(pos2(left, top), a, P.strong);
         ui.painter().galley(pos2(left, y), b, P.muted);
+        order(ui, Rect::from_min_max(pos2(r.left() + 20.0, r.bottom() - 48.0), pos2(r.right() - 46.0, r.bottom() - 14.0)), k == "flatline");
         let v = motion::on(ui.ctx(), resp.id.with("on"), on, motion::BASE);
         if v > 0.0 {
             let at = pos2(r.right() - 22.0, r.bottom() - 22.0);
             ui.painter().circle_filled(at, 9.0 * v, P.corona);
             ui::icon_at(ui, "Check", at, 11.0 * v, P.ink);
         }
-        if resp.clicked() {
+        let drawing = t.tx("No desenho, cada traço vai do seu comando até o quadro aparecer na tela.", "In the drawing, each stroke goes from your input to the frame on the screen.");
+        if resp.on_hover_text(format!("{}\n\n{drawing}", t.t(&format!("framepacer.mode.{k}.desc")))).clicked() {
             c.mode = k.into();
         }
     });
     if c.mode == "reflex" && m.inject_status == "ok:x86" {
         ui::notice(ui, P.warn, t.t("framepacer.mode.reflex32"));
+    }
+}
+/// What a mode does: frames on the screen (dots) and how long before each one the mouse was read (its stroke). The ticks
+/// are the exact times: held frames land on them, the others come a little before or after, but soon after the mouse.
+fn order(ui: &Ui, r: Rect, even: bool) {
+    const FRAMES: usize = 7;
+    let (p, step) = (ui.painter(), r.width() / FRAMES as f32);
+    let y = r.top() + r.height() * 0.4;
+    p.hline(r.x_range(), r.bottom(), Stroke::new(1.0, P.line));
+    for i in 0..FRAMES {
+        let x = r.left() + step * (i as f32 + 0.86);
+        p.vline(x, r.bottom() - 6.0..=r.bottom(), Stroke::new(1.0, P.line_strong));
+        let (late, long) = if even { (0.0, 0.72) } else { ([0.04, -0.07, 0.06, -0.03, 0.08, -0.06, 0.02][i], 0.28) };
+        let at = pos2(x + step * late, y);
+        p.hline(at.x - step * long..=at.x, y, Stroke::new(2.0, P.corona.gamma_multiply(0.45)));
+        p.circle_filled(at, 3.5, P.corona);
     }
 }
 /// How even the frames of the game come out. While it is off, what it does, as a picture.

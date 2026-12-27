@@ -190,6 +190,8 @@ struct Kept {
     /// Left out of the score.
     accepted: Vec<Item>,
     firewall: Option<[bool; 3]>,
+    /// It was paused, and only that: with services or policies in the way too, the antivirus has the record.
+    realtime: bool,
     uac: Option<u32>,
     trackers: bool,
 }
@@ -227,7 +229,12 @@ fn fix(i: Item) -> Result<bool, String> {
             })?;
             Ok(false)
         }
-        Item::Antivirus | Item::RealTime => defender::restore(),
+        Item::Antivirus => defender::restore(),
+        Item::RealTime => {
+            let r = defender::restore()?;
+            keep(|k| k.realtime = !defender::restored())?;
+            Ok(r)
+        }
         Item::Uac => {
             let was = dh_optimizer::win::dword(UAC, "EnableLUA").ok_or("")?;
             keep(|k| k.uac = k.uac.or(Some(was)))?;
@@ -248,7 +255,7 @@ fn undoable(k: &Kept, i: Item) -> bool {
     match i {
         Item::Firewall => k.firewall.is_some(),
         Item::Antivirus => defender::restored(),
-        Item::RealTime => false, // goes with the antivirus
+        Item::RealTime => k.realtime && !defender::restored(),
         Item::Uac => k.uac.is_some(),
         Item::Trackers => k.trackers,
     }
@@ -263,7 +270,11 @@ fn undo(i: Item) -> Result<bool, String> {
             set_firewall(k.firewall.ok_or("no-snapshot")?)?;
             keep(|k| k.firewall = None)?;
         }
-        Item::Antivirus | Item::RealTime => defender::undo()?,
+        Item::Antivirus => defender::undo()?,
+        Item::RealTime => {
+            defender::pause()?;
+            keep(|k| k.realtime = false)?;
+        }
         Item::Uac => {
             set_uac(k.uac.ok_or("no-snapshot")?)?;
             keep(|k| k.uac = None)?;
@@ -470,11 +481,8 @@ impl Score {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 76.0), Layout::left_to_right(Align::Center), |ui| {
                 ui::at_right(ui, |ui| {
                     close = ui::icon_button(ui, "X", t.tx("Fechar", "Close")).clicked();
-                    if ui::icon_button(ui, "RefreshCw", t.tx("Ler de novo", "Read again")).clicked() && !self.act.running() {
+                    if ui::again(ui, t, self.job.running()) && !self.act.running() {
                         self.read(&ctx);
-                    }
-                    if self.job.running() {
-                        ui::spinner(ui);
                     }
                 });
                 ui::ring(ui, 76.0, value, tint, t.tx("Segurança", "Security"), &value.map_or("--".into(), |v| format!("{:.0}", v * 100.0)));
@@ -597,7 +605,7 @@ impl Score {
         }
         let tip = match i {
             Item::Antivirus => t.tx("Liga de novo os serviços do Microsoft Defender e tira as políticas que o seguram. Começa depois de reiniciar, e dá para desfazer.", "Switches the services of Microsoft Defender on again and takes out the policies that hold it. It starts after a restart, and can be undone."),
-            Item::RealTime => t.tx("Liga de novo a verificação do Microsoft Defender.", "Switches the checks of Microsoft Defender on again."),
+            Item::RealTime => t.tx("Liga de novo a verificação do Microsoft Defender. Dá para desfazer.", "Switches the checks of Microsoft Defender on again. It can be undone."),
             Item::Uac => t.tx("Começa depois de reiniciar, e dá para desfazer.", "It starts after a restart, and can be undone."),
             Item::Trackers => t.tx("Acrescenta esses endereços ao arquivo hosts. Os sites continuam abrindo, e dá para desfazer.", "Adds these addresses to the hosts file. The sites keep opening, and it can be undone."),
             Item::Firewall => t.tx("Liga o Firewall do Windows em todas as redes. Dá para desfazer.", "Switches Windows Firewall on in every network. It can be undone."),
@@ -644,7 +652,7 @@ fn explain(t: &I18n, e: &str) -> String {
     match e {
         "tamper" => t.tx("A Proteção contra Violações do Defender está ligada. Desligue-a na Segurança do Windows e desfaça de novo.", "Defender's Tamper Protection is on. Turn it off in Windows Security and undo again.").into(),
         "Defender is not in this Windows" => t.tx("O Microsoft Defender não está neste Windows. Instale um antivírus.", "Microsoft Defender is not in this Windows. Install an antivirus.").into(),
-        "Defender still says it is off" => t.tx("O Defender diz que continua desligado. Reinicie o PC e leia de novo.", "Defender says it is still off. Restart the PC and read again.").into(),
+        "Defender still says it is off" => t.tx("O Defender diz que continua desligado. Reinicie o PC e atualize esta lista.", "Defender says it is still off. Restart the PC and refresh this list.").into(),
         e => crate::explain(t, e),
     }
 }
@@ -721,7 +729,7 @@ mod tests {
 
     #[test]
     fn what_was_kept_survives_an_older_file() {
-        let k = Kept { accepted: vec![Item::RealTime], firewall: Some([true, false, true]), uac: Some(0), trackers: true };
+        let k = Kept { accepted: vec![Item::RealTime], firewall: Some([true, false, true]), realtime: true, uac: Some(0), trackers: true };
         assert_eq!(serde_json::from_str::<Kept>(&serde_json::to_string(&k).unwrap()).unwrap(), k);
         assert_eq!(serde_json::from_str::<Kept>("{}").unwrap(), Kept::default());
         assert!(undoable(&k, Item::Firewall) && undoable(&k, Item::Uac) && undoable(&k, Item::Trackers) && !undoable(&Kept::default(), Item::Uac));
@@ -764,5 +772,22 @@ mod tests {
         }
         set_uac(1).unwrap();
         set_firewall([true; 3]).unwrap();
+    }
+
+    /// Defender paused by hand, put right and paused again. The machine needs Defender running with its Tamper Protection off.
+    #[test]
+    #[ignore = "changes Windows: only in the test VM"]
+    fn vm_realtime_there_and_back() {
+        sys::only_in_vm();
+        keep(|k| k.realtime = false).unwrap();
+        defender::pause().unwrap();
+        assert_eq!(Read::now().ok(Item::RealTime), Some(false));
+        assert!(!fix(Item::RealTime).unwrap());
+        assert_eq!(Read::now().ok(Item::RealTime), Some(true));
+        assert!(undoable(&settings::load(KEPT), Item::RealTime));
+        undo(Item::RealTime).unwrap();
+        assert_eq!(Read::now().ok(Item::RealTime), Some(false));
+        assert!(!undoable(&settings::load(KEPT), Item::RealTime));
+        fix(Item::RealTime).unwrap();
     }
 }

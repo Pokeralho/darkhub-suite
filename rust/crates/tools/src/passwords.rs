@@ -291,6 +291,10 @@ pub struct Page {
     /// The part of the browser, with the vault closed.
     outside: bool,
     part: Part,
+    /// The part that a link from outside asked for, while the vault was closed.
+    wish: Option<Part>,
+    /// Which form this is: its fields are new ones, so Ctrl+Z does not bring what another entry had.
+    turn: u32,
     chosen: Option<String>,
     /// The form is what stands beside the list, and its password came from the generator.
     writing: bool,
@@ -376,7 +380,11 @@ fn line(ui: &mut Ui, t: &I18n, see: &mut Option<&'static str>, id: &'static str,
     let open = *see == Some(id);
     let font = if open { theme::mono(13.0) } else { FontId::proportional(13.0) };
     let right = if secret { 34 } else { 11 };
-    let r = ui.add(egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).font(font).password(secret && !open).desired_width(width).margin(Margin { left: 11, right, top: 8, bottom: 8 }));
+    let here = ui.make_persistent_id(id);
+    if secret && text.is_empty() {
+        forget_typed(ui, here);
+    }
+    let r = ui.add(egui::TextEdit::singleline(text).id(here).hint_text(hint).font(font).password(secret && !open).desired_width(width).margin(Margin { left: 11, right, top: 8, bottom: 8 }));
     if secret && !text.is_empty() {
         let b = ui.interact(Rect::from_center_size(pos2(r.rect.right() - 18.0, r.rect.center().y), Vec2::splat(26.0)), r.id.with("eye"), Sense::click());
         let name = if open { t.tx("Ocultar o que foi digitado", "Hide what was typed") } else { t.tx("Mostrar o que foi digitado", "Show what was typed") };
@@ -388,6 +396,12 @@ fn line(ui: &mut Ui, t: &I18n, see: &mut Option<&'static str>, id: &'static str,
         b.on_hover_text(name);
     }
     r
+}
+/// Ctrl+Z does not bring back a secret that was taken out of its field.
+fn forget_typed(ui: &Ui, id: egui::Id) {
+    if let Some(mut s) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+        s.clear_undoer();
+    }
 }
 fn entered(ui: &Ui, r: &Response) -> bool {
     r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -425,7 +439,7 @@ fn dial(ui: &mut Ui, size: f32, angle: &mut f32, typed: usize, opening: bool) {
 
 /// Where the person is on the way to a vault.
 fn steps(ui: &mut Ui, t: &I18n, now: usize) {
-    let names = [t.tx("Senha mestra", "Master password"), t.tx("As 16 palavras", "The 16 words"), t.tx("Abrir o cofre", "Open the vault")];
+    let names = [t.tx("Senha mestra", "Master password"), t.t("passwords.recoveryTitle"), t.tx("Abrir o cofre", "Open the vault")];
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{} {}/3: {}", t.tx("Passo", "Step"), now + 1, names[now])));
     let (tint, y, wide) = (ui::here(ui.ctx()).tint, r.center().y, r.width() / 3.0);
@@ -502,7 +516,7 @@ impl Page {
             dir, copy, shared: Arc::new(shared), bridge: None, job: ui::Job::default(), doing: Doing::Other, trip: ui::Job::default(), stop: Arc::default(), looking: ui::Job::default(),
             pick: ui::Ask::default(), save_as: ui::Ask::default(), found: None, notice: None,
             master: Secret::default(), again: Secret::default(), old_master: Secret::default(), typed_words: Secret::default(), code: Secret::default(),
-            see: None, fresh: true, words: None, new: false, back: false, by_words: false, dial: 0.0, outside: false, part: Part::List, chosen: None, writing: false, made: false,
+            see: None, fresh: true, words: None, new: false, back: false, by_words: false, dial: 0.0, outside: false, part: Part::List, wish: None, turn: 0, chosen: None, writing: false, made: false,
             len: 20, sets: [true; 4], query: String::new(), shown: None, copied: None, window: None, asked: None, browsers: None, link: (false, vec![]), sent: None, was_open: false,
         }
     }
@@ -606,7 +620,8 @@ impl Page {
                 Done::Opened(n, back) => {
                     self.forget();
                     (self.window, self.new, self.back, self.by_words) = (None, false, false, false);
-                    (self.part, self.writing) = (Part::List, back);
+                    let wish = self.wish.take().filter(|_| !back);
+                    (self.part, self.writing) = (wish.unwrap_or(Part::List), back);
                     if back {
                         self.say(true, t.tx("O que você estava digitando voltou. Salve ou cancele.", "What you were typing is back. Save it or cancel."));
                     } else if n > 0 {
@@ -820,7 +835,7 @@ impl Page {
     fn other_ways(&mut self, ui: &mut Ui, t: &I18n, words: bool) {
         let tint = ui::here(ui.ctx()).tint;
         ui.add_enabled_ui(!self.job.running(), |ui| ui::grid(ui, 240.0, 3, |ui, n| match n {
-            0 if words => if ui::tile(ui, "List", tint, t.tx("As 16 palavras", "The 16 words"), t.tx("Abrem o cofre e deixam criar outra senha", "They open the vault and let you create another password"), None).clicked() {
+            0 if words => if ui::tile(ui, "List", tint, t.t("passwords.recoveryTitle"), t.tx("Abrem o cofre e deixam criar outra senha", "They open the vault and let you create another password"), None).clicked() {
                 (self.by_words, self.fresh, self.notice) = (true, true, None);
             },
             0 => if ui::tile(ui, "Laptop", tint, t.tx("Receber de outro PC", "Receive from another PC"), t.tx("Com o código que o outro PC gera", "With the code that the other PC creates"), None).clicked() {
@@ -849,7 +864,7 @@ impl Page {
         ui.vertical_centered(|ui| {
             dial(ui, size, &mut self.dial, typed, opening);
             ui.add_space(4.0);
-            let title = if opening { t.tx("Abrindo...", "Opening...") } else if self.by_words { t.tx("Abrir com as 16 palavras", "Open with the 16 words") } else if self.new { t.tx("Pronto. Abra o cofre", "Done. Open the vault") } else { t.tx("Cofre trancado", "The vault is locked") };
+            let title = if opening { t.tx("Abrindo...", "Opening...") } else if self.by_words { t.tx("Abrir com as palavras de recuperação", "Open with the recovery words") } else if self.new { t.tx("Pronto. Abra o cofre", "Done. Open the vault") } else { t.tx("Cofre trancado", "The vault is locked") };
             ui.label(RichText::new(title).font(theme::display(20.0)).color(P.strong));
             ui.add_space(2.0);
             let ready = idle && if self.by_words { typed == 16 } else { typed > 0 };
@@ -861,7 +876,11 @@ impl Page {
             } else if self.by_words {
                 ui.scope(|ui| {
                     ui.set_max_width(480.0);
-                    let r = ui.add(egui::TextEdit::multiline(&mut *self.typed_words).id_salt("typed-words").hint_text(t.tx("Digite as palavras com um espaço entre elas", "Type the words with a space between them")).desired_rows(3).desired_width(f32::INFINITY).margin(11));
+                    let here = ui.make_persistent_id("typed-words");
+                    if self.typed_words.is_empty() {
+                        forget_typed(ui, here);
+                    }
+                    let r = ui.add(egui::TextEdit::multiline(&mut *self.typed_words).id(here).hint_text(t.tx("Digite as palavras com um espaço entre elas", "Type the words with a space between them")).desired_rows(3).desired_width(f32::INFINITY).margin(11));
                     crate::named(&r, t.t("passwords.recoveryTitle"));
                     if std::mem::take(&mut self.fresh) {
                         r.request_focus();
@@ -935,7 +954,7 @@ impl Page {
         }
         let (mut done, mut copy) = (false, false);
         ui::card(ui, |ui| {
-            ui.label(RichText::new(t.tx("Guarde estas 16 palavras", "Keep these 16 words")).font(theme::display(18.0)).color(P.strong));
+            ui.label(RichText::new(t.tx("Guarde as 16 palavras de recuperação", "Keep the 16 recovery words")).font(theme::display(18.0)).color(P.strong));
             ui::help(ui, t.tx("Elas abrem o cofre se você esquecer a senha, e só aparecem agora. No papel é melhor: quem tem as palavras abre o cofre.", "They open the vault if you forget the password, and are only shown now. Paper is best: whoever has the words opens the vault."));
             ui.add_space(10.0);
             let words: Vec<&str> = w.split(' ').collect();
@@ -991,6 +1010,7 @@ impl Page {
                 Some(id) => free(&self.shared.vault).and_then(|v| v.get(id).map(|e| (Some(e.id.clone()), Draft { site: e.site.clone(), username: e.username.clone(), password: Secret::default(), notes: e.notes.clone(), totp: e.totp.clone() }))),
             };
             (self.made, self.see, self.fresh) = (false, None, id.is_none());
+            self.turn += 1;
         }
         (self.writing, self.part, self.shown) = (form.is_some(), Part::List, None);
     }
@@ -1187,7 +1207,8 @@ impl Page {
         let Some((id, d)) = form.as_mut() else { return self.writing = false };
         let (idle, saving) = (!self.job.running(), self.is(Doing::Save));
         let (mut save, mut cancel, mut copy, mut enter) = (false, false, false, false);
-        ui.add_enabled_ui(!saving, |ui| {
+        let turn = self.turn;
+        ui.add_enabled_ui(!saving, |ui| ui.push_id(turn, |ui| {
             ui.horizontal(|ui| {
                 ui::glyph(ui, if id.is_some() { "Edit3" } else { "Plus" }, ui::here(ui.ctx()).tint, 40.0);
                 ui.add_space(4.0);
@@ -1267,7 +1288,7 @@ impl Page {
                 cancel = ui::button(ui, t.t("passwords.cancelEdit"), idle).clicked();
                 self.copy_left(ui, t);
             });
-        });
+        }));
         let now = (save || copy).then(|| (id.clone(), d.clone()));
         if cancel {
             *form = None;
@@ -1519,10 +1540,10 @@ impl Page {
                     }
                 });
                 card(ui, t.tx("O que abre o cofre", "What opens the vault"), &mut |ui, _| {
-                    if ui::setting(ui, "KeyRound", t.t("passwords.masterPassword"), t.tx("Trocar também cria 16 palavras novas.", "Changing it also makes 16 new words."), |ui| ui::act(ui, "Edit3", t.tx("Trocar", "Change"), idle).clicked()) {
+                    if ui::setting(ui, "KeyRound", t.t("passwords.masterPassword"), t.tx("Trocar também cria palavras de recuperação novas.", "Changing it also makes new recovery words."), |ui| ui::act(ui, "Edit3", t.tx("Trocar", "Change"), idle).clicked()) {
                         act = Some(|me, _, _| (me.window, me.notice, me.fresh) = (Some(Window::Master), None, true));
                     }
-                    if ui::setting(ui, "List", t.tx("As 16 palavras", "The 16 words"), t.tx("As atuais param de funcionar.", "The current ones stop working."), |ui| ui::act(ui, "RotateCcw", t.tx("Gerar novas", "Make new ones"), idle).clicked()) {
+                    if ui::setting(ui, "List", t.t("passwords.recoveryTitle"), t.tx("As atuais param de funcionar.", "The current ones stop working."), |ui| ui::act(ui, "RotateCcw", t.tx("Gerar novas", "Make new ones"), idle).clicked()) {
                         act = Some(|me, _, _| (me.window, me.notice, me.fresh) = (Some(Window::Words), None, true));
                     }
                 });
@@ -1594,8 +1615,8 @@ impl Page {
             let wide = match w { Window::Master => 660.0, Window::Copies(_) => 560.0, _ => 460.0 };
             ui.set_width((ctx.content_rect().width() - 100.0).min(wide));
             let (icon, title, text) = match &w {
-                Window::Master => ("KeyRound", t.tx("Trocar a senha mestra", "Change the master password"), t.tx("A atual e as 16 palavras de hoje param de funcionar.", "The current one and today's 16 words stop working.")),
-                Window::Words => ("List", t.tx("Gerar 16 palavras novas", "Make 16 new words"), t.tx("As atuais param de funcionar e as cópias antigas deste cofre são apagadas. A senha mestra continua a mesma.", "The current ones stop working and the old copies of this vault are deleted. The master password stays the same.")),
+                Window::Master => ("KeyRound", t.tx("Trocar a senha mestra", "Change the master password"), t.tx("A atual e as palavras de recuperação de hoje param de funcionar.", "The current one and today's recovery words stop working.")),
+                Window::Words => ("List", t.tx("Gerar palavras de recuperação novas", "Make new recovery words"), t.tx("As atuais param de funcionar e as cópias antigas deste cofre são apagadas. A senha mestra continua a mesma.", "The current ones stop working and the old copies of this vault are deleted. The master password stays the same.")),
                 Window::Receive => ("Laptop", t.tx("Receber de outro PC", "Receive from another PC"), t.tx("No outro PC: Senhas, Segurança, Gerar código.", "On the other PC: Passwords, Security, Create code.")),
                 Window::Copies(_) => ("History", t.tx("Cópias guardadas", "Kept copies"), t.tx("Cada uma abre com a senha mestra daquele dia.", "Each one opens with the master password of that day.")),
             };
@@ -1763,6 +1784,16 @@ impl dh_core::Page for Page {
         });
     }
 
+    fn open_tab(&mut self, tab: &str) {
+        self.part = match tab {
+            "warnings" => Part::Care,
+            "browser" => Part::Browser,
+            "security" => Part::Safety,
+            _ => Part::List,
+        };
+        // the browsers can be seen without opening the vault; the others wait for it
+        (self.wish, self.outside) = (Some(self.part), self.part == Part::Browser);
+    }
     fn hidden(&mut self, _: &mut Cx) {
         (self.shown, self.window, self.fresh) = (None, None, true);
         self.forget();
@@ -2104,6 +2135,7 @@ mod tests {
         h.get_by_label("Open").click();
         wait(&mut h, "Wrong password or words (or the file was changed).");
         write(&mut h, "Master password", "senha inventada 1");
+        h.run_steps(8); // long enough for Ctrl+Z to remember it
         h.get_by_label("Open").click();
         wait(&mut h, "Keep a password");
         h.get_by_label("Keep a password").click();
@@ -2133,10 +2165,36 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "exemplo.com. ").click();
         wait(&mut h, "Reveal");
         assert!(!h.state().writing && h.query_by_label("Not saved: New password").is_some());
+        // Ctrl+Z in the form of one entry does not bring what was typed for another
+        h.get_by_role_and_label(Role::Button, "Not saved: New password").click();
+        wait(&mut h, "Site / App");
+        write(&mut h, "Site / App", "terceiro.com");
+        h.run_steps(8);
+        h.get_by_label("Cancel").click();
+        wait(&mut h, "Edit");
+        h.get_by_label("Edit").click();
+        wait(&mut h, "Site / App");
+        let site = lock(&h.state().shared.form).as_ref().unwrap().1.site.clone();
+        h.get_by_label("Site / App").focus();
+        h.run_steps(8);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert_eq!(lock(&h.state().shared.form).as_ref().unwrap().1.site, site);
+        h.get_by_label("Cancel").click();
+        wait(&mut h, "Reveal");
+        h.get_by_label("New password").click();
+        wait(&mut h, "Site / App");
+        write(&mut h, "Password", "ainda-sem-site");
         // comes back after the lock, and is nowhere in between
         h.get_by_label("Lock").click();
         wait(&mut h, "Open");
         assert!(h.query_by_label("exemplo.com. ").is_none() && lock(&h.state().shared.vault).entries().is_empty() && lock(&h.state().shared.form).is_none() && lock(&h.state().shared.list).all.is_empty());
+        // Ctrl+Z does not bring back the master password that opened it
+        h.get_by_label("Master password").focus();
+        h.run_steps(8);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert!(h.state().master.is_empty(), "the vault opens for whoever comes next");
         write(&mut h, "Master password", "senha inventada 1");
         h.get_by_label("Open").click();
         wait(&mut h, "Save password");

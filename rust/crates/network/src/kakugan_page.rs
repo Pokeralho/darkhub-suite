@@ -49,6 +49,8 @@ pub struct Page {
     started: bool,
     v: View,
     login: (String, String),
+    /// Asked to sign in with a field empty: the line under the buttons says which.
+    missing: bool,
     codes: BTreeMap<String, String>,
     edit: Option<Edit>,
     typed: Option<Instant>,
@@ -91,7 +93,6 @@ impl Page {
     fn welcome(&mut self, ui: &mut Ui, t: &I18n, k: &Arc<Kg>) {
         const TALL: f32 = 316.0;
         let tint = ui::here(ui.ctx()).tint;
-        let ready = !self.v.busy && self.login.0.contains('@') && !self.login.1.is_empty();
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL), Sense::hover());
         ui.painter().add(ui::plate(r, P.card, P.line));
         // the picture at the left, going into the card
@@ -124,13 +125,19 @@ impl Page {
         }
         let wide = u.available_width().min(380.0);
         let l = u.label(RichText::new("E-mail").size(12.0).color(P.muted));
-        u.add(TextEdit::singleline(&mut self.login.0).char_limit(200).desired_width(wide)).labelled_by(l.id);
+        let mail = u.add(TextEdit::singleline(&mut self.login.0).char_limit(200).desired_width(wide)).labelled_by(l.id);
         let l = u.label(RichText::new(t.t("kg.login.password")).size(12.0).color(P.muted));
         let e = u.add(TextEdit::singleline(&mut self.login.1).password(true).char_limit(200).desired_width(wide)).labelled_by(l.id);
         let enter = e.lost_focus() && u.input(|i| i.key_pressed(egui::Key::Enter));
         u.add_space(4.0);
         u.horizontal(|ui| {
-            if ui::go(ui, "ArrowRight", t.t("kg.login.submit"), ready).clicked() || enter && ready {
+            let asked = ui::go(ui, "ArrowRight", t.t("kg.login.submit"), !self.v.busy).clicked() || enter && !self.v.busy;
+            // the button is there from the start, and leads to what is missing
+            let missing = if !self.login.0.contains('@') { Some(&mail) } else if self.login.1.is_empty() { Some(&e) } else { None };
+            if asked && let Some(field) = missing {
+                field.request_focus();
+                self.missing = true;
+            } else if asked {
                 let body = json!({ "email": self.login.0.trim(), "password": std::mem::take(&mut self.login.1) });
                 k.go(move |k| {
                     let me = k.ask("POST", "/api/auth/login", Some(body))?;
@@ -142,7 +149,10 @@ impl Page {
                 site("/criar-conta");
             }
         });
-        u.add(egui::Label::new(RichText::new(t.t("kg.login.note")).size(11.5).color(P.muted)).wrap());
+        let what = if !self.login.0.contains('@') { t.tx("Escreva o e-mail da sua conta do Kakugan.", "Type the e-mail of your Kakugan account.") } else if self.login.1.is_empty() { t.tx("Falta a senha do Kakugan.", "The password of Kakugan is missing.") } else { "" };
+        self.missing &= !what.is_empty();
+        let (text, color) = if self.missing { (what, P.warn) } else { (t.t("kg.login.note"), P.muted) };
+        u.add(egui::Label::new(RichText::new(text).size(11.5).color(color)).wrap());
     }
 
     fn plans(&mut self, ui: &mut Ui, t: &I18n) {
@@ -630,6 +640,7 @@ impl dh_core::Page for Page {
         let (mut refresh, mut out) = (false, false);
         ui::head(ui, t, |ui| {
             let Some(_) = &k else { return };
+            refresh = ui::again(ui, t, self.v.busy);
             if let Some(me) = &self.v.me {
                 bits::dots(ui, t.tx("Conta do Kakugan", "Kakugan account"), |ui| {
                     ui.label(RichText::new(t.t("kg.signedAs")).size(11.5).color(P.muted));
@@ -641,11 +652,6 @@ impl dh_core::Page for Page {
                     }
                     out = !self.v.busy && bits::item(ui, "LogOut", t.t("kg.logout"));
                 });
-            }
-            if self.v.busy {
-                ui::spinner(ui);
-            } else {
-                refresh = ui::icon_button(ui, "RefreshCw", t.t("kg.refresh")).clicked();
             }
             if let Some(up) = up {
                 ui.add_space(6.0);

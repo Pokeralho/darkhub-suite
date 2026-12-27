@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! DarkHub Suite, native Rust edition. PARITY.md lists what is ported from the Electron edition.
 mod app;
+mod carry;
 #[cfg(debug_assertions)]
 mod film;
 mod guide_page;
@@ -55,6 +56,7 @@ fn main() -> eframe::Result {
         if !shell::first_copy(software, link.as_deref()) {
             return Ok(());
         }
+        carry::apply(&dh_core::settings::data_dir());
         // where no program of the person can leave a file, and a folder that the installer never has to rename
         if let Some(root) = std::env::var_os("SystemRoot") {
             let _ = std::env::set_current_dir(std::path::Path::new(&root).join("System32"));

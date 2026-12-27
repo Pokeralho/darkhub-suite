@@ -66,6 +66,7 @@ pub static SECTIONS: &[Section] = &[
         i("optiscaler", "nav.optiscaler", "Expand", "upscale upscaling manager fsr xess dlss dlss5 nvidia frame generation gerar quadros"),
         i("ultra-latency", "nav.ultralatency", "Flame", "latencia timer input lag baixa latency"),
         i("gpubench", "nav.gpubench", "Gpu", "placa de video teste graphics card stress"),
+        i("clips", "nav.clips", "Record", "gravar tela gravacao video clipe replay ultimos segundos obs shadowplay record screen recording clip"),
         i("benchmark", "nav.benchmark", "Scale", "comparar fps teste compare test"),
         i("savebackup", "nav.savebackup", "Archive", "salvar jogos progresso saves"),
         i("dll-injector", "nav.dllinjector", "Crosshair", "injetar dll"),
@@ -76,12 +77,16 @@ pub static SECTIONS: &[Section] = &[
         i("disk-rescue", "nav.diskrescue", "HardDrive", "disco saude health particao recuperar arquivos apagados formatar clonar ssd hd smart partition recover deleted files clone"),
         i("spacesniffer", "nav.diskmap", "Treemap", "espaco em disco pastas grandes space folders"),
         i("usb", "nav.usb", "Usb", "pendrive portas flash drive"),
+        i("display", "nav.display", "Monitor", "monitor hz taxa de atualizacao resolucao hdr brilho pixel morto screen refresh rate resolution dead pixel"),
+        i("sound", "nav.sound", "Volume", "audio volume microfone mudo fone caixa de som mixer microphone mute headset speakers"),
+        i("inputs", "nav.inputs", "Joystick", "gamepad joystick xbox playstation teclado mouse testar analogico drift polling hz clique duplo controller keyboard tester double click"),
     ] },
     Section { id: "system", icon: "AppWindow", items: &[
         i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria telemetry debloat registro registry privacy windows defender desinstalar uninstall ponto de restauracao restore point energia power plan plano"),
         i("cleaner", "nav.cleaner", "Eraser", "limpar lixo lixeira temporarios cache clean junk recycle bin"),
         i("startup", "nav.startup", "Rocket", "inicializacao iniciar boot servicos services tarefas tasks"),
         i("setuphub", "nav.setuphub", "Package", "instalar programas programs apps winget formatar install"),
+        i("crashes", "nav.crashes", "Shatter", "tela azul bsod erro travou fechou sozinho reiniciou minidump blue screen crash freeze"),
         i("security", "nav.security", "ShieldAlert", "virus antivirus firewall malware scan verificar"),
         i("realtime", "nav.realtime", "ShieldCheck", "protecao antivirus virus prioridade regras protection rules"),
         i("maintenance", "nav.maintenance", "Clock", "agendar limpeza automatica schedule"),
@@ -125,6 +130,11 @@ pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
         "optiscaler" => "Upscale",
         "ultra-latency" => "Ultra Low Latency",
         "benchmark" => t.tx("Antes e depois", "Before and after"),
+        "clips" => t.tx("Clipes e gravação", "Clips and recording"),
+        "display" => t.tx("Tela", "Display"),
+        "sound" => t.tx("Som", "Sound"),
+        "inputs" => t.tx("Controles e teclado", "Controllers and keys"),
+        "crashes" => t.tx("Travamentos", "Crashes"),
         "dll-injector" => t.tx("Injetor de DLL", "DLL injector"),
         "monitor" => "Monitor",
         "driver" => t.tx("Central de drivers", "Driver center"),
@@ -168,6 +178,11 @@ pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
         "gpubench" => t.tx("Testa a placa de vídeo com uma cena 3D", "Tests the graphics card with a 3D scene"),
         "benchmark" => t.tx("Mede CPU, memória e disco, antes e depois", "Measures CPU, memory and disk, before and after"),
         "savebackup" => t.tx("Cópias dos saves, de volta quando precisar", "Copies of your saves, back when you need them"),
+        "clips" => t.tx("Grava o jogo e guarda o que acabou de acontecer", "Records the game and keeps what just happened"),
+        "display" => t.tx("Hz, resolução, HDR e testes do monitor", "Hz, resolution, HDR and tests of the monitor"),
+        "sound" => t.tx("Volume de cada programa, fones e microfone", "Volume of each program, headset and microphone"),
+        "inputs" => t.tx("Testa controle, teclado e mouse", "Tests the controller, keyboard and mouse"),
+        "crashes" => t.tx("Por que o PC ou o jogo travou, e o que fazer", "Why the PC or the game crashed, and what to do"),
         "dll-injector" => t.tx("Carrega DLLs em programas seus", "Loads DLLs into your own programs"),
         "monitor" => t.tx("Sensores ao vivo de cada peça do PC", "Live sensors of every part of the PC"),
         "driver" => t.tx("Placa de vídeo e todos os drivers do PC", "The graphics card and every driver of the PC"),
@@ -209,7 +224,7 @@ pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
 
 /// Opens another page, there on `tab` (a name that its `open_tab` knows).
 pub fn go_to(cx: &mut crate::Cx, page: &'static str, tab: &str) {
-    *TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some((page, tab.into()));
+    set_tab(page, tab);
     *cx.go = Some(page);
 }
 /// The same from any thread, with no page at hand (a notification, a shortcut, a window over a game): DarkHub comes to
@@ -228,6 +243,10 @@ pub fn called() -> Option<&'static str> {
     let (page, tab) = CALLED.lock().unwrap_or_else(|e| e.into_inner()).take()?;
     *TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some((page, tab));
     Some(page)
+}
+/// The tab that `page` shows when it opens next.
+pub fn set_tab(page: &'static str, tab: &str) {
+    *TAB.lock().unwrap_or_else(|e| e.into_inner()) = Some((page, tab.into()));
 }
 /// The tab that waits for this page, once.
 pub fn take_tab(page: &str) -> Option<String> {

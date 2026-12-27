@@ -5,7 +5,7 @@ use crate::game_page::{self, Do, ago, store_name, time};
 use crate::launch::{self, Event, Playing};
 use crate::library::{self, Game, Library};
 use crate::say::{Say, fill, settle};
-use crate::{art, optiscaler, saves};
+use crate::{art, optiscaler, playtime, saves};
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Ask, Job};
@@ -32,10 +32,12 @@ struct View {
     order: Order,
     /// Width of a cover.
     size: f32,
+    /// Hours of play after which a pause is suggested; 0: never.
+    rest: u32,
 }
 impl Default for View {
     fn default() -> Self {
-        Self { order: Order::Recent, size: 168.0 }
+        Self { order: Order::Recent, size: 168.0, rest: 0 }
     }
 }
 /// Which games are in sight.
@@ -89,6 +91,7 @@ pub struct Page {
     /// Where the page goes, and where the covers were when a game was opened.
     jump: Option<f32>,
     back: f32,
+    days: playtime::Kept,
     remove: Option<(String, String)>,
     say: Say,
 }
@@ -205,6 +208,7 @@ impl Page {
                 Ok((Ok(_), v)) => {
                     (self.view, self.ready) = (View { size: v.size.clamp(120.0, 260.0), ..v }, true);
                     self.kept = self.view.clone();
+                    playtime::set_rest(self.view.rest);
                 }
                 Ok((Err(e), _)) => self.unread = Some(e),
                 Err(()) => self.unread = settle::<()>(Err(())).err(),
@@ -394,6 +398,13 @@ impl Page {
         let mut ask = self.hero(ui, t, l, open);
         self.say.show(ui);
         ui.add_space(6.0);
+        // who is looking for a game wants the games
+        if self.query.trim().is_empty() && self.only == Only::All {
+            if let Some(id) = playtime::library(ui, t, l, self.days.get(l, open, None), &mut self.view.rest) {
+                ask = Some(Do::Open(id));
+            }
+            ui.add_space(6.0);
+        }
         self.tools(ui, t, l);
         ui.add_space(12.0);
         let by = (self.query.clone(), self.only.clone(), self.view.order);
@@ -469,13 +480,17 @@ impl Page {
     fn again(&mut self, ui: &mut Ui, t: &I18n) {
         if self.finding.running() {
             ui::spinner(ui).on_hover_text(t.tx("Lendo as lojas deste PC", "Reading the stores of this PC"));
-        } else if launch::now().is_none() && game_page::on_art(ui, "RefreshCw", t.tx("Procurar jogos de novo", "Look for games again")).clicked() {
+        } else if launch::now().is_none() && (game_page::on_art(ui, "RefreshCw", t.tx("Atualizar", "Refresh")).on_hover_text("F5").clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))) {
             (self.looked, self.asked_for) = (false, true);
         }
     }
 
     fn nothing(&mut self, ui: &mut Ui, t: &I18n, l: &Library) {
-        ui::head(ui, t, |ui| self.again(ui, t));
+        ui::head(ui, t, |ui| {
+            if ui::again(ui, t, self.finding.running()) {
+                (self.looked, self.asked_for) = (false, true);
+            }
+        });
         self.say.show(ui);
         if self.finding.running() {
             ui.horizontal(|ui| {
@@ -553,6 +568,7 @@ impl Page {
         });
         if self.view != self.kept && !ui.input(|i| i.pointer.any_down()) {
             self.kept = self.view.clone();
+            playtime::set_rest(self.view.rest);
             settings::save_later("library-view", &self.view);
         }
     }

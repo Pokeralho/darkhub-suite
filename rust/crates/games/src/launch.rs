@@ -4,6 +4,7 @@
 use crate::fsx::{self, Fail, Handle, Res, fail};
 use crate::library::{self, Game, Profile, Session};
 use crate::optiscaler::{self, Choice, Gpu};
+use crate::playtime::{self, Count};
 use crate::{covers, discover, saves, steam};
 use dh_core::settings;
 use serde::{Deserialize, Serialize};
@@ -222,8 +223,8 @@ pub struct Playing {
     pub name: String,
     /// Where its programs are: the overlay measures only those.
     pub dir: PathBuf,
-    /// When it opened, or was asked for.
-    pub since: Instant,
+    /// How long it has been open, without the time the PC slept.
+    pub count: Count,
     /// The store was asked to open it and it did not appear yet.
     pub waiting: bool,
 }
@@ -312,7 +313,7 @@ pub fn claim(g: &Game) -> Res<Place> {
         return Err(fail("Já há um jogo aberto pela biblioteca:", "A game opened from the library is still running:").with(&p.name));
     }
     *leaving() = false;
-    *p = Some(Playing { id: g.id.clone(), name: g.name.clone(), dir: g.root(), since: Instant::now(), waiting: true });
+    *p = Some(Playing { id: g.id.clone(), name: g.name.clone(), dir: g.root(), count: Count::default(), waiting: true });
     Ok(Place(()))
 }
 
@@ -391,20 +392,27 @@ fn run(g: &Game, exe: &Path, way: Way, mut failed: Vec<Fail>, opened: impl FnOnc
         }
     }
     let since = Instant::now();
-    if let Some(p) = &mut *playing() {
-        (p.since, p.waiting) = (since, false);
-    }
-    let mut s = Session { game: g.id.clone(), start: fsx::now_ms(), seconds: 0 };
-    note(&s);
+    let mut count = Count::default();
+    // `Instant` goes on while the PC sleeps
+    let look = |count: &mut Count| {
+        count.look(playtime::awake(), since.elapsed(), fsx::now_ms());
+        if let Some(p) = &mut *playing() {
+            (p.count, p.waiting) = (count.clone(), false);
+        }
+    };
+    look(&mut count);
+    let session = |c: &Count| Session { game: g.id.clone(), start: c.parts[0].0, seconds: c.seconds(), parts: if c.parts.len() > 1 { c.parts.clone() } else { vec![] } };
+    note(&session(&count));
     // stubs and launchers close early and leave the real game running in the same folder
-    let (mut at, mut quiet, mut last, mut most, mut noted) = (pid, 0, since, patience(Duration::ZERO), since);
+    let (mut at, mut quiet, mut most, mut noted, mut pauses) = (pid, 0, patience(Duration::ZERO), since, 0);
     while quiet < most && !left() {
         let own = child.as_ref().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         let there = own || told() && (at.is_some() || !high);
         match if there { at } else { alive(pid, &dir).or(told().then_some(0)) } {
             None if !there => quiet += 1,
             p => {
-                (quiet, last) = (0, Instant::now());
+                quiet = 0;
+                look(&mut count);
                 most = patience(if own { since.elapsed() } else { Duration::MAX });
                 if let Some(p) = p.filter(|p| *p > 0 && at != Some(*p)) {
                     if high {
@@ -416,18 +424,18 @@ fn run(g: &Game, exe: &Path, way: Way, mut failed: Vec<Fail>, opened: impl FnOnc
         }
         if noted.elapsed() >= Duration::from_secs(60) {
             noted = Instant::now();
-            s.seconds = (last - since).as_secs();
-            note(&s);
+            note(&session(&count));
+            playtime::rest(&g.name, &count, &mut pauses);
         }
         rest(if own { 500 } else { 2000 });
     }
-    let played = last - since;
-    s.seconds = played.as_secs();
+    let s = session(&count);
     note(&s);
     if library::change(|l| { l.count(&s); Ok(()) }).is_ok() {
         let _ = std::fs::remove_file(session_file()); // otherwise the next start adds it
     }
-    Ok(played)
+    // zero is only for a game that never appeared
+    Ok(Duration::from_secs(s.seconds).max(Duration::from_millis(1)))
 }
 
 /// How a session went, for the page that shows it.
@@ -557,7 +565,7 @@ mod tests {
     fn the_time_of_a_session_that_was_cut() {
         let d = temp("session");
         let f = d.join("session.json");
-        let s = Session { game: "g1".into(), start: 5, seconds: 60 };
+        let s = Session { game: "g1".into(), start: 5, seconds: 60, ..Default::default() };
         let write = || std::fs::write(&f, serde_json::to_vec(&s).unwrap()).unwrap();
         write();
         count(&f, |_| Err(fail("a", "b")));
@@ -613,6 +621,9 @@ mod tests {
         assert!(before.iter().zip(&during).all(|(a, b)| a != b) && during[3] == "High");
         let s = library::all().get(&id).unwrap().clone();
         assert!(s.play_count == g.play_count + 1 && s.playtime_seconds - g.playtime_seconds == took.as_secs());
+        // and the day of the "Playing time" view has it too
+        let kept: Vec<_> = library::all().sessions.iter().filter(|x| x.game == id).cloned().collect();
+        assert!(kept.iter().map(|x| x.seconds).sum::<u64>() == took.as_secs() && !kept.is_empty(), "{kept:?}");
         // the game writes its arguments when it opens and a line per second until it closes
         let at = |f: &str| std::fs::metadata(f).unwrap().modified().unwrap();
         let real = at(r"C:\dh\game a.txt").duration_since(at(r"C:\dh\game-args.txt")).unwrap();
@@ -620,6 +631,6 @@ mod tests {
         assert!(took.abs_diff(real) < Duration::from_secs(4));
         assert!(std::path::Path::new(r"C:\dh\game a.txt").is_file() && !record().exists() && now().is_none());
         reg_put(LAYERS, &e, None).unwrap();
-        library::change(|l| { l.games.retain(|x| x.id != id); Ok(()) }).unwrap();
+        library::change(|l| { l.games.retain(|x| x.id != id); l.sessions.retain(|x| x.game != id); Ok(()) }).unwrap();
     }
 }

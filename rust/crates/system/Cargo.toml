@@ -19,7 +19,7 @@ getrandom.workspace = true
 rfd.workspace = true
 ureq.workspace = true
 winreg.workspace = true
-windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_NetworkManagement_WindowsFirewall", "Win32_NetworkManagement_WiFi", "Win32_Security_Authorization", "Win32_System_SecurityCenter"] }
+windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_NetworkManagement_WindowsFirewall", "Win32_NetworkManagement_WiFi", "Win32_Security_Authorization", "Win32_System_EventLog", "Win32_System_SecurityCenter"] }
 
 [dev-dependencies]
 egui_kittest.workspace = true

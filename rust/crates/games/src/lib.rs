@@ -24,6 +24,7 @@ mod overlay;
 mod overlay_editor;
 mod overlay_page;
 mod pacer;
+mod playtime;
 mod power;
 mod psu;
 mod raster;
@@ -34,6 +35,7 @@ mod steam;
 #[cfg(test)]
 mod testing;
 mod upscale;
+mod watch;
 mod upscale_page;
 
 use dh_core::Page;

@@ -1,4 +1,5 @@
 //! Network screen: the connection at a glance, the way to a server, speed, DNS, ports, adapters and the tweaks of latency.
+use crate::drops::Drops;
 use crate::net::{self, Adapter, Bloat, Health, Hop, Port, Ran, Speed, State, Stats, Tweak};
 use crate::{Say, say};
 use dh_core::chart::{self, Line, Look};
@@ -32,6 +33,7 @@ const KEEP: usize = 600;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
     Live,
+    Drops,
     Route,
     Speed,
     Dns,
@@ -44,6 +46,7 @@ enum Ask {
     Renew,
     Reset,
     Forget,
+    ForgetDrops,
 }
 type Done = Result<Say, Say>;
 
@@ -65,7 +68,7 @@ fn internal() -> Say {
     say!("A operação parou por um erro interno.", "The operation stopped on an internal error.")
 }
 /// How long something takes, in the two largest units.
-fn lasts(t: &I18n, secs: f64) -> String {
+pub(crate) fn lasts(t: &I18n, secs: f64) -> String {
     let s = secs.round().max(1.0) as u64;
     match s {
         ..60 => format!("{s} s"),
@@ -537,7 +540,7 @@ impl Live {
     fn servers(&mut self, ui: &mut Ui, t: &I18n) {
         ui.add_space(6.0);
         heading(ui, t.tx("Tempo até cada servidor", "Time to each server"), t.tx("Clique em um para acompanhar no gráfico. Os dos jogos e das nuvens medem o tempo para abrir uma conexão, porque não respondem a ping.", "Click one to follow it in the chart. The ones of games and clouds measure the time to open a connection, because they do not answer a ping."), |ui| {
-            if ui::act(ui, "RefreshCw", t.tx("Medir de novo", "Measure again"), !self.round.running()).clicked() {
+            if ui::again(ui, t, self.round.running()) {
                 self.measure(ui.ctx());
             }
         });
@@ -617,12 +620,15 @@ enum Load {
 pub struct Tools {
     tab: Tab,
     live: Live,
+    drops: Drops,
 
     route_host: String,
     trace: Stream<Result<Hop, Say>>,
     hops: Vec<Hop>,
     /// The host of the path on screen.
     traced: Option<String>,
+    /// The person stopped it midway: what is missing is not a fault of the server.
+    cut: bool,
     mtu_job: Job<Result<(u16, u32), Say>>,
     mtu: Option<(u16, u32)>,
 
@@ -671,10 +677,12 @@ impl Default for Tools {
         Self {
             tab: Tab::Live,
             live: Live::default(),
+            drops: Drops::default(),
             route_host: SERVERS[0].1.into(),
             trace: Stream::default(),
             hops: vec![],
             traced: None,
+            cut: false,
             mtu_job: Job::default(),
             mtu: None,
             test: Stream::default(),
@@ -803,6 +811,8 @@ impl Tools {
 
     /// What a part needs when it opens.
     fn open(&mut self, ctx: &egui::Context, tab: Tab) {
+        // an error waits for the person to try again; the good news of a change that just ended does not
+        let failed = self.msg.as_ref().is_some_and(Result::is_err);
         match tab {
             Tab::Speed => {
                 if self.past.is_none() && !self.past_job.running() {
@@ -820,8 +830,8 @@ impl Tools {
                     self.compare(ctx);
                 }
             }
-            Tab::Adapters if self.adapters.is_none() && !self.adapters_job.running() && self.msg.is_none() => self.adapters_job.start(ctx, net::adapters),
-            Tab::Tweaks if self.state.is_none() && !self.state_job.running() && self.msg.is_none() => self.read_state(ctx),
+            Tab::Adapters if self.adapters.is_none() && !self.adapters_job.running() && !failed => self.adapters_job.start(ctx, net::adapters),
+            Tab::Tweaks if self.state.is_none() && !self.state_job.running() && !failed => self.read_state(ctx),
             _ => {}
         }
     }
@@ -830,7 +840,7 @@ impl Tools {
 
     fn trace(&mut self, ctx: &egui::Context) {
         let host = self.route_host.trim().to_string();
-        (self.msg, self.hops, self.traced) = (None, vec![], Some(host.clone()));
+        (self.msg, self.hops, self.traced, self.cut) = (None, vec![], Some(host.clone()), false);
         self.trace.start(ctx, move |out| {
             let r = net::resolve(&host).and_then(|ip| net::trace(ip, 30, out.flag(), |h| _ = out.send(Ok(h))));
             if let Err(e) = r {
@@ -849,6 +859,7 @@ impl Tools {
                 if running {
                     if ui::act(ui, "Square", t.t("netx.stop"), true).clicked() {
                         self.trace.stop();
+                        self.cut = true;
                     }
                     ui::spinner(ui);
                 } else {
@@ -868,7 +879,7 @@ impl Tools {
                     }
                 }));
             };
-            way_of(ui, t, &self.hops, host, running);
+            way_of(ui, t, &self.hops, host, running, self.cut);
         };
         let size = |ui: &mut Ui| ui::card(ui, |ui| {
             heading(ui, t.tx("Tamanho do pacote", "Packet size"), t.t("netx.mtuHelp"), |_| {});
@@ -993,7 +1004,7 @@ impl Tools {
                 return;
             }
             let Some(b) = &self.bloat else {
-                ui::help(ui, t.tx("Mede o ping enquanto o DarkHub baixa e envia ao mesmo servidor. Leva uns 30 s e gasta o mesmo que o teste de velocidade.", "Measures the ping while DarkHub downloads and uploads. It takes about 30 s and uses as much data as the speed test."));
+                ui::help(ui, t.tx("Mede o ping enquanto o DarkHub baixa e envia o máximo que a conexão aguenta. Leva uns 30 s e gasta por volta do mesmo que o teste de velocidade.", "Measures the ping while DarkHub downloads and uploads as much as the connection can take. It takes about 30 s and uses about as much data as the speed test."));
                 return;
             };
             let g = net::grade(b.added, b.lost);
@@ -1075,7 +1086,7 @@ impl Tools {
         let auto = t.tx("automático, do roteador ou do provedor", "automatic, from the router or the provider");
         ui::card(ui, |ui| ui.horizontal(|ui| {
             ui::at_right(ui, |ui| {
-                if ui::act(ui, "RefreshCw", t.tx("Medir de novo", "Measure again"), !self.dns.running()).clicked() {
+                if ui::again(ui, t, self.dns.running()) {
                     self.compare(ui.ctx());
                 }
                 if !now.undo.is_empty() {
@@ -1107,11 +1118,7 @@ impl Tools {
             ui::notice(ui, P.warn, &t.tx("A internet está passando por {n}, que usa o próprio DNS. O que você escolher aqui vale para a placa de rede do PC e só tem efeito quando essa conexão for desligada.", "The internet is going through {n}, which uses its own DNS. What you choose here is for the PC's network card and only has effect once that connection is off.").replace("{n}", o));
         }
         ui.add_space(6.0);
-        heading(ui, t.tx("Clique em um servidor para usar", "Click a server to use it"), &format!("{} {}", t.t("netx.dnsHelp"), t.tx("Os dois endereços de cada servidor são testados. A escolha e o desfazer são os mesmos do Otimizador.", "Both addresses of each server are tested. The choice and its undo are the same as in the Optimizer.")), |ui| {
-            if self.dns.running() {
-                ui::spinner(ui);
-            }
-        });
+        heading(ui, t.tx("Clique em um servidor para usar", "Click a server to use it"), &format!("{} {}", t.t("netx.dnsHelp"), t.tx("Os dois endereços de cada servidor são testados. A escolha e o desfazer são os mesmos do Otimizador.", "Both addresses of each server are tested. The choice and its undo are the same as in the Optimizer.")), |_| {});
         let got: Vec<f64> = self.times.iter().flatten().flatten().copied().collect();
         let (best, worst) = (got.iter().copied().reduce(f64::min), got.iter().copied().fold(1.0, f64::max));
         if !self.dns.running() && !self.times.is_empty() && got.is_empty() {
@@ -1229,12 +1236,7 @@ impl Tools {
         };
         let (on, off): (Vec<_>, Vec<_>) = v.iter().partition(|a| a.up);
         if on.is_empty() {
-            ui::card(ui, |ui| ui::empty(ui, "Network", t.tx("Nenhum adaptador conectado", "No adapter is connected"), t.tx("Ligue o cabo de rede ou entre em uma rede Wi-Fi.", "Plug in the network cable or join a Wi-Fi network."), |ui| {
-                if ui::act(ui, "RefreshCw", t.tx("Atualizar", "Refresh"), !self.adapters_job.running()).clicked() {
-                    self.msg = None;
-                    self.adapters_job.start(ui.ctx(), net::adapters);
-                }
-            }));
+            ui::card(ui, |ui| ui::empty(ui, "Network", t.tx("Nenhum adaptador conectado", "No adapter is connected"), t.tx("Ligue o cabo de rede ou entre em uma rede Wi-Fi.", "Plug in the network cable or join a Wi-Fi network."), |_| {}));
         }
         on.iter().for_each(|a| adapter(ui, t, a));
         ui.add_space(6.0);
@@ -1363,9 +1365,6 @@ impl Tools {
             rows.push(("MMCSS".into(), format!("NetworkThrottlingIndex {}  ·  SystemResponsiveness {}", net::show(&st.mmcss, "throttling"), net::show(&st.mmcss, "responsiveness"))));
             rows.extend(st.qos.iter().map(|q| ("QoS".into(), format!("{}  ·  DSCP {}", net::show(q, "app"), net::show(q, "dscp")))));
             ui::facts(ui, "net-state", &rows);
-            if ui::act(ui, "RefreshCw", t.t("netx.reload"), !self.state_job.running()).clicked() {
-                self.read_state(ui.ctx());
-            }
             ui::help(ui, t.t("netx.elsewhere"));
         });
     }
@@ -1375,6 +1374,7 @@ impl Tools {
         let (id, title, text, yes) = match ask {
             Ask::Renew => ("net-renew", t.tx("Renovar o endereço IP?", "Renew the IP address?"), t.tx("A internet cai por alguns segundos, ou por até quatro minutos se o roteador demorar. Chamadas e downloads em andamento param. Não feche o DarkHub no meio: o PC pode ficar sem endereço até você renovar de novo ou reiniciar.", "The internet drops for a few seconds, or up to four minutes if the router is slow. Calls and downloads in progress stop. Do not close DarkHub midway: the PC may be left without an address until you renew again or restart."), t.tx("Renovar", "Renew")),
             Ask::Reset => ("net-reset", t.t("netx.resetTitle"), t.tx("Volta a rede ao padrão de fábrica: remove componentes de rede de terceiros (algumas VPNs e antivírus precisam ser reinstalados). Se algum adaptador tiver IP ou DNS digitado à mão, só o Winsock é redefinido, para não apagar nada seu. Não pode ser desfeito e só vale depois de REINICIAR o Windows. Use apenas se a internet estiver quebrada.", "Returns the network to factory defaults: removes third-party network components (some VPNs and antivirus need to be reinstalled). If any adapter has an IP or DNS typed by hand, only Winsock is reset, so nothing of yours is erased. It cannot be undone and only takes effect after you RESTART Windows. Use it only if the internet is broken."), t.t("netx.resetConfirm")),
+            Ask::ForgetDrops => ("net-forget-drops", t.tx("Apagar as quedas anotadas?", "Delete the drops written down?"), t.tx("A lista e a linha do tempo começam de novo.", "The list and the timeline start over."), t.tx("Apagar", "Delete")),
             Ask::Forget => ("net-forget", t.tx("Apagar os testes anteriores?", "Delete the previous tests?"), t.tx("Só a lista de resultados é apagada.", "Only the list of results is deleted."), t.tx("Apagar", "Delete")),
         };
         let Some(go) = ui::confirm(ctx, t, id, title, text, yes) else { return };
@@ -1383,6 +1383,7 @@ impl Tools {
             _ if !go => {}
             Ask::Renew => self.run(ctx, "renew", net::renew_ip),
             Ask::Reset => self.run(ctx, "reset", net::reset_stack),
+            Ask::ForgetDrops => self.drops.forget(),
             Ask::Forget => {
                 (self.past, self.speed) = (Some(vec![]), None);
                 net::save_ran(&vec![]);
@@ -1398,7 +1399,7 @@ fn when(t: &I18n, at: i64) -> String {
 }
 
 /// The path as a line with a stop for each router: where it goes, how long it takes, and where the time grows.
-fn way_of(ui: &mut Ui, t: &I18n, hops: &[Hop], host: &str, running: bool) {
+fn way_of(ui: &mut Ui, t: &I18n, hops: &[Hop], host: &str, running: bool, cut: bool) {
     let best = |h: &Hop| h.ms.iter().flatten().copied().reduce(f64::min);
     let top = hops.iter().filter_map(best).fold(1.0, f64::max);
     let slow = net::slowest(hops);
@@ -1460,7 +1461,9 @@ fn way_of(ui: &mut Ui, t: &I18n, hops: &[Hop], host: &str, running: bool) {
         if let (Some((n, by)), false) = (slow, running) {
             ui::help(ui, &t.tx("O tempo aumenta mais no salto {n} (+{ms}). Antes dele a demora é do seu lado; depois, da rede do provedor ou da distância.", "The time grows most at hop {n} (+{ms}). Before it the delay is on your side; after it, in the provider's network or the distance.").replace("{n}", &hops[n].n.to_string()).replace("{ms}", &ms(t, by)));
         }
-        if !running && !hops.is_empty() && arrived.is_none() {
+        if cut && arrived.is_none() {
+            ui::help(ui, t.tx("Você parou antes de chegar ao destino.", "You stopped it before it got to the destination."));
+        } else if !running && !hops.is_empty() && arrived.is_none() {
             ui::help(ui, t.tx("O destino não respondeu ao ping; o caminho até ele pode continuar.", "The destination did not answer the ping; the path may go on."));
         }
     });
@@ -1618,6 +1621,19 @@ fn adapter(ui: &mut Ui, t: &I18n, a: &Adapter) {
 }
 
 impl dh_core::Page for Tools {
+    fn start(&mut self, _: &egui::Context) {
+        self.drops.open();
+    }
+    fn background(&self, t: &I18n) -> Option<dh_core::Background> {
+        Some(dh_core::Background { on: self.drops.on(), line: t.tx("Anota quando a internet cai e se foi na sua casa ou no provedor.", "Writes down when the internet drops and whether it was in your home or at the provider.").into() })
+    }
+    fn set_background(&mut self, on: bool, _: &egui::Context) {
+        self.drops.set(on);
+    }
+    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let d = self.drops.clone();
+        Some(Box::new(move || d.keep()))
+    }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         self.poll(ui.ctx());
@@ -1631,12 +1647,20 @@ impl dh_core::Page for Tools {
                     self.live.paused = if self.live.paused.is_some() { None } else { Some(self.live.now()) };
                 }
             }
-            Tab::Adapters if ui::act(ui, "RefreshCw", t.tx("Atualizar", "Refresh"), !self.adapters_job.running()).clicked() => self.adapters_job.start(ui.ctx(), net::adapters),
+            Tab::Adapters if ui::again(ui, t, self.adapters_job.running()) => {
+                self.msg = None;
+                self.adapters_job.start(ui.ctx(), net::adapters);
+            }
+            Tab::Tweaks if ui::again(ui, t, self.state_job.running()) => {
+                self.msg = None;
+                self.read_state(ui.ctx());
+            }
             _ => {}
         });
         let mut tab = self.tab;
         ui::side(ui, &mut tab, &[
             (Tab::Live, "Activity", "Ping"),
+            (Tab::Drops, "History", t.tx("Quedas", "Drops")),
             (Tab::Speed, "Gauge", t.tx("Velocidade", "Speed")),
             (Tab::Dns, "Globe", "DNS"),
             (Tab::Route, "Route", t.tx("Rota", "Route")),
@@ -1652,6 +1676,9 @@ impl dh_core::Page for Tools {
             }
             match tab {
                 Tab::Live => self.live.show(ui, cx),
+                Tab::Drops => if self.drops.show(ui, t) {
+                    self.ask = Some(Ask::ForgetDrops);
+                },
                 Tab::Route => self.route(ui, t),
                 Tab::Speed => self.speed(ui, t),
                 Tab::Dns => self.dns(ui, t),
@@ -1673,10 +1700,14 @@ impl dh_core::Page for Tools {
         self.live.wrong = None;
     }
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
-        (self.test.running() || self.load.running()).then(|| (t.tx("Medindo", "Measuring").into(), P.corona))
+        if self.test.running() || self.load.running() {
+            return Some((t.tx("Medindo", "Measuring").into(), P.corona));
+        }
+        self.drops.out().then(|| (t.tx("Sem internet", "No internet").into(), P.bad))
     }
     fn open_tab(&mut self, tab: &str) {
         self.tab = match tab {
+            "drops" => Tab::Drops,
             "route" => Tab::Route,
             "speed" | "bloat" => Tab::Speed,
             "dns" => Tab::Dns,

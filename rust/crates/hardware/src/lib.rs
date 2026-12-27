@@ -10,6 +10,7 @@ mod monitor;
 mod partition;
 mod partition_page;
 mod pnp;
+mod session;
 mod startup;
 mod startup_page;
 mod stress;

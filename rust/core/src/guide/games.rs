@@ -157,4 +157,23 @@ pub static TOOLS: &[Tool] = &[
             p(tx("Usados antes", "Used before"), tx("Guarda os últimos 8 pares de programa e DLL, para escolher os dois de novo com um clique.", "Keeps the last 8 pairs of program and DLL, to choose both again with one click."), ""),
         ],
     },
+    Tool {
+        id: "clips",
+        what: tx("Grava a tela com o som do PC, ou guarda o que acabou de acontecer no jogo para você salvar depois. A placa de vídeo faz o trabalho, para pesar pouco.", "Records the screen with the sound of the PC, or keeps what just happened in the game for you to save afterwards. The graphics card does the work, so it is light."),
+        when: tx("Você fez a jogada da noite e ninguém estava gravando, ou quer mostrar um problema para alguém.", "You made the play of the night and nobody was recording, or you want to show a problem to somebody."),
+        safe: tx("Nada é gravado até você ligar, e nada sai do seu PC. O microfone vem fechado. O que não foi salvo dos últimos segundos é apagado ao desligar, e a gravação para sozinha com menos de 2 GB livres no disco. Filmes e séries protegidos saem pretos, por decisão de quem os vende.", "Nothing is recorded until you turn it on, and nothing leaves your PC. The microphone is closed at first. What was not saved from the last seconds is erased when it is turned off, and recording stops by itself with less than 2 GB free on the disk. Protected movies and series come out black, as decided by those who sell them."),
+        parts: &[
+            p(tx("Gravar agora", "Record now"), tx("Grava a tela do começo ao fim em um vídeo MP4, até você clicar em \"Parar e salvar\" ou usar o atalho de novo.", "Records the screen from start to end in an MP4 video, until you click \"Stop and save\" or use the shortcut again."), ""),
+            p(tx("Últimos segundos", "Last seconds"), tx("Com a chave ligada, a tela é gravada o tempo todo, mas só os últimos 15 segundos a 5 minutos ficam guardados.", "With the switch on, the screen is recorded all the time, but only the last 15 seconds to 5 minutes are kept."), ""),
+            p(tx("Salvar os últimos segundos", "Save the last seconds"), tx("Transforma em vídeo o que acabou de acontecer, pelo botão ou pelo atalho, sem sair do jogo.", "Turns what just happened into a video, with the button or the shortcut, without leaving the game."), ""),
+            p(tx("Atalhos", "Shortcuts"), tx("Clique no atalho e aperte as teclas novas. Para o atalho começar uma gravação a qualquer hora, ligue \"Atalho sempre pronto\".", "Click the shortcut and press the new keys. For the shortcut to start a recording at any time, turn on \"Shortcut always ready\"."), ""),
+            p(tx("Monitor", "Monitor"), tx("Em Ajustes, escolhe qual tela é gravada. Tudo que aparece nela entra no vídeo, também mensagens.", "In Settings, chooses which screen is recorded. Everything that shows on it goes in the video, messages too."), ""),
+            p(tx("Quadros, tamanho e qualidade", "Frames, size and quality"), tx("Mais quadros e mais qualidade deixam o vídeo melhor e maior; a página diz quanto ele ocupa por minuto.", "More frames and more quality make the video better and larger; the page says how much a minute takes."), ""),
+            p(tx("Som do PC e microfone", "PC sound and microphone"), tx("O som do PC já vem ligado. O microfone vem fechado, e pode ir junto ou em uma faixa separada, boa para editar.", "The sound of the PC is on from the start. The microphone is closed, and can go together or on a separate track, good for editing."), ""),
+            p(tx("Seus clipes", "Your clips"), tx("Mostra os vídeos com imagem, duração, tamanho e data. Um clique assiste; os três pontos têm o resto.", "Shows the videos with picture, length, size and date. A click plays; the three dots have the rest."), ""),
+            p(tx("Cortar ou diminuir", "Cut or make smaller"), tx("Arraste o começo e o fim sobre as imagens e salve só aquele trecho. O vídeo original continua.", "Drag the start and the end over the pictures and save only that part. The original video stays."), ""),
+            p(tx("Fazer caber no Discord", "Make it fit in Discord"), tx("Cria uma cópia de até 10 MB, o limite do Discord sem Nitro. Quanto mais curto o trecho, melhor a imagem.", "Makes a copy of up to 10 MB, the limit of Discord without Nitro. The shorter the part, the better the picture."), ""),
+            p(tx("Copiar o arquivo", "Copy the file"), tx("Depois é só colar com Ctrl+V na conversa ou em uma pasta.", "Then just paste it with Ctrl+V in the chat or in a folder."), ""),
+        ],
+    },
 ];

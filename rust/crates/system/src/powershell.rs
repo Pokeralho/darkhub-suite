@@ -531,11 +531,7 @@ impl Page {
         let mut again = false;
         if pieces::inner(ui, t.tx("Voltar às ferramentas", "Back to the tools"), &tool_name(t, x), &if x.id == "hosts" { t.tx("Endereços que este PC resolve sozinho. Salvar guarda uma cópia antes.", "Addresses that this PC resolves itself. Saving keeps a copy first.").into() } else { word(t, format!("psx.tool.{}.desc", x.id), &x.desc) }, |ui| {
             if quick {
-                if busy && mine {
-                    ui::spinner(ui);
-                } else {
-                    again = ui::icon_button(ui, "RefreshCw", t.tx("Ler de novo", "Read again")).clicked();
-                }
+                again = ui::again(ui, t, busy && mine);
             }
         }) {
             return self.go(ui, View::Home);
@@ -995,6 +991,28 @@ impl Page {
     }
 }
 
+/// A script as PowerShell reads it: the ISE and Notepad save them in UTF-16, in UTF-8 with a mark, or in the letters of this Windows.
+fn script_text(f: &Path) -> Result<String, String> {
+    if std::fs::metadata(f).is_ok_and(|m| m.len() > 4 << 20) {
+        return Err("too-long".into());
+    }
+    std::fs::read(f).map(decode).map_err(|e| e.to_string())
+}
+fn decode(b: Vec<u8>) -> String {
+    use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    let wide = |b: &[u8], one: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| one([c[0], c[1]])).collect::<Vec<_>>());
+    match b.as_slice() {
+        [0xff, 0xfe, r @ ..] => return wide(r, u16::from_le_bytes),
+        [0xfe, 0xff, r @ ..] => return wide(r, u16::from_be_bytes),
+        _ => {}
+    }
+    String::from_utf8(settings::no_bom(&b).to_vec()).unwrap_or_else(|e| {
+        let mut u = vec![0u16; e.as_bytes().len()];
+        let n = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), e.as_bytes(), Some(&mut u)) };
+        String::from_utf16_lossy(&u[..n.max(0) as usize])
+    })
+}
+
 fn check_hosts(s: &str) -> Result<(), String> {
     if s.len() > 1 << 20 || s.contains('\0') { Err("> 1 MB".into()) } else { Ok(()) }
 }
@@ -1106,7 +1124,7 @@ impl Page {
         }
         match self.read_job.poll() {
             Some(Ok(Ok(c))) => self.load(String::new(), c),
-            Some(Ok(Err(e))) => self.msg = Some((false, e)),
+            Some(Ok(Err(e))) => self.msg = Some((false, if e == "too-long" { t.t("psx.err.length").into() } else { e })),
             _ => {}
         }
         match self.export_job.poll() {
@@ -1117,7 +1135,7 @@ impl Page {
         match self.pick.poll() {
             Some(Pick::Start(d)) => self.folder = d.display().to_string(),
             Some(Pick::Export(f)) => self.export(ctx, t, f),
-            Some(Pick::Field("", _, f)) => self.read_job.start(ctx, move || std::fs::read_to_string(&f).map_err(|e| e.to_string())),
+            Some(Pick::Field("", _, f)) => self.read_job.start(ctx, move || script_text(&f)),
             Some(Pick::Field(id, key, f)) => _ = tool(id).map(|x| self.values.entry(id).or_insert_with(|| ready(x)).insert(key, f.display().to_string().into())),
             None => {}
         }
@@ -1155,6 +1173,15 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scripts_are_read_in_any_of_their_encodings() {
+        let text = "Write-Host 'ação'";
+        let wide = |mark: [u8; 2], f: fn(u16) -> [u8; 2]| [mark.to_vec(), text.encode_utf16().flat_map(f).collect()].concat();
+        for b in [text.as_bytes().to_vec(), [b"\xef\xbb\xbf", text.as_bytes()].concat(), wide([0xff, 0xfe], u16::to_le_bytes), wide([0xfe, 0xff], u16::to_be_bytes)] {
+            assert_eq!(decode(b), text);
+        }
+        assert!(decode(b"Write-Host 'a\xe7\xe3o'".to_vec()).starts_with("Write-Host 'a"), "the letters of an old Windows");
+    }
     #[test]
     fn scripts_only_from_inside_the_folder() {
         let b = std::env::temp_dir().join(format!("dh-scripts-{}", std::process::id()));

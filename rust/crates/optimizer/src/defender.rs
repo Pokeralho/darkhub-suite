@@ -105,6 +105,17 @@ pub fn set(e: &Engine, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Only the pause of Windows Security, without the policy of `set`: Windows itself ends it after a while.
+pub fn pause() -> Result<(), String> {
+    match refuses(&status()?, false) {
+        Some(No::Already) => return Ok(()),
+        Some(No::Tamper) => return Err("tamper".into()),
+        None => {}
+    }
+    prefer(false)?;
+    if wait(false) { Ok(()) } else { Err("Defender kept the protection on".into()) }
+}
+
 const STILL_OFF: &str = "Defender still says it is off";
 
 // ---- a Windows whose image came with Defender switched off

@@ -37,6 +37,8 @@ enum Act {
     Open(PathBuf),
     /// The drives and folders to choose from.
     Places,
+    /// Asks again which drives and folders there are.
+    Ask,
     /// A folder chosen in a window of Windows.
     Browse,
     /// The page that empties the bin.
@@ -175,12 +177,14 @@ fn sum(n: &Node) -> Sum {
 
 fn csv(n: &Node, dir: &Path, t: &I18n, w: &mut impl Write) -> std::io::Result<()> {
     let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-    write!(w, "\u{feff}{}\r\n", t.tx("Caminho,Nome,Tamanho (bytes),Modificado", "Path,Name,Size (bytes),Modified"))?;
+    let sep = t.tx(";", ","); // what Excel expects in each language
+    write!(w, "\u{feff}{}\r\n", t.tx("Caminho;Nome;Tamanho (bytes);Modificado", "Path,Name,Size (bytes),Modified"))?;
     let mut r = Ok(());
     n.each(dir, &mut |d, f| {
         if r.is_ok() {
-            let when = if f.times[0] > 0 { crate::convert::iso(i64::from(f.times[0]) * 1000).unwrap_or_default() } else { String::new() };
-            r = write!(w, "{},{},{},{when}\r\n", q(&d.join(&*f.name).to_string_lossy()), q(&f.name), f.size());
+            // the hour of this PC, in a form that spreadsheets take for a date
+            let when = chrono::DateTime::from_timestamp(f.times[0].into(), 0).filter(|_| f.times[0] > 0).map_or(String::new(), |d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string());
+            r = write!(w, "{}{sep}{}{sep}{}{sep}{when}\r\n", q(&d.join(&*f.name).to_string_lossy()), q(&f.name), f.size());
         }
     });
     r
@@ -626,7 +630,7 @@ impl Map {
                     Some(write().map_err(|e| e.to_string()))
                 });
             }
-            Act::Open(_) | Act::Places | Act::Browse | Act::Clean | Act::By(_) | Act::Detail(_) | Act::Free(_) => {} // the page did it
+            Act::Open(_) | Act::Places | Act::Ask | Act::Browse | Act::Clean | Act::By(_) | Act::Detail(_) | Act::Free(_) => {} // the page did it
         }
     }
 
@@ -712,7 +716,6 @@ impl Map {
 
     /// Where one is, and what can be done with the whole map.
     fn tools(&mut self, ui: &mut Ui, t: &I18n, page: &Env, acts: &mut Acts) {
-        let small = ui.available_width() < 900.0;
         ui.horizontal(|ui| {
             ui.set_min_height(32.0);
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -752,10 +755,9 @@ impl Map {
                     ui::act(ui, "Pause", t.tx("Pausar", "Pause"), true)
                 } else if self.paused() {
                     ui::go(ui, "PlayFill", t.tx("Continuar", "Go on"), true)
-                } else if small {
-                    ui::icon_button(ui, "RefreshCw", t.tx("Ler de novo", "Read again")) // the path needs the room
                 } else {
-                    ui::act(ui, "RefreshCw", t.tx("Ler de novo", "Read again"), true).on_hover_text("F5")
+                    // like `ui::again`, but F5 is with the other keys: it also works while it reads, and not behind a question
+                    ui::icon_button(ui, "RefreshCw", t.tx("Atualizar", "Refresh")).on_hover_text("F5")
                 };
                 if r.clicked() {
                     acts.push(Act::Read);
@@ -1704,6 +1706,8 @@ struct Env<'a> {
     looks: &'a Looks,
     drives: &'a [Drive],
     folders: &'a [(usize, PathBuf)],
+    /// Which drives there are is being asked.
+    asking: bool,
 }
 impl Env<'_> {
     /// Width of a drive in the strip: the title keeps its room, and a few drives are not stretched.
@@ -1751,7 +1755,9 @@ impl Env<'_> {
 
     /// The drives and folders to choose from: one click and the map begins.
     fn start(&self, ui: &mut Ui, t: &I18n, ready: bool, maps: &[Map], acts: &mut Acts) {
-        ui::page(ui, t.t("diskmap.title"), t.tx("Escolha um disco: os blocos aparecem e se dividem enquanto ele é lido.", "Choose a drive: the blocks appear and split while it is read."), |_| {});
+        ui::page(ui, t.t("diskmap.title"), t.tx("Escolha um disco: os blocos aparecem e se dividem enquanto ele é lido.", "Choose a drive: the blocks appear and split while it is read."), |ui| if ui::again(ui, t, self.asking) {
+            acts.push(Act::Ask);
+        });
         if !ready {
             ui::grid(ui, 320.0, 2, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), 150.0)));
         }
@@ -1957,7 +1963,7 @@ impl dh_core::Page for Page {
 
         let drives = diskdrives::drives(&s, &self.more, &self.network, t);
         let (saved, looks) = (self.saved.clone().unwrap_or_default(), self.looks.take().unwrap_or_else(Looks::new));
-        let page = Env { saved: &saved, looks: &looks, drives: &drives, folders: &self.more.folders };
+        let page = Env { saved: &saved, looks: &looks, drives: &drives, folders: &self.more.folders, asking: self.asking.running() || self.calling.running() };
         let mut acts = vec![];
         // out of the lock while they are drawn
         let mut maps = std::mem::take(&mut *lock(&self.maps));
@@ -1984,6 +1990,7 @@ impl dh_core::Page for Page {
             match a {
                 Act::Open(p) => open = Some(p),
                 Act::Places => self.open = false,
+                Act::Ask => self.asked = None,
                 Act::Browse => self.browse.open(&ctx, |d| d.pick_folder()),
                 Act::Clean => nav::go_to(cx, "cleaner", ""),
                 Act::By(by) => {
@@ -2035,6 +2042,9 @@ mod tests {
         csv(&n, Path::new("E:\\"), &t, &mut out).unwrap();
         let c = String::from_utf8(out).unwrap();
         assert!(c.starts_with('\u{feff}') && c.lines().count() == 5 && c.contains("\"E:\\say, hi.txt\",\"say, hi.txt\",20000,"), "{c}");
+        let mut out = vec![];
+        csv(&n, Path::new("E:\\"), &I18n::new(Lang::Pt), &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("\"E:\\say, hi.txt\";\"say, hi.txt\";20000;"), "Excel in Portuguese splits at ;");
         let mut out = vec![];
         report(&n, Path::new("E:\\"), "", true, &t, &mut out).unwrap();
         let r = String::from_utf8(out).unwrap();
@@ -2237,7 +2247,7 @@ mod tests {
         for (wide, parents) in [(1300.0, true), (826.0, false)] { // the second is the page in the smallest window
             h.set_size(vec2(wide, 700.0));
             h.run_steps(4);
-            let (name, buttons) = (h.get_by_label(way[1]).rect(), h.get_by_label("Read again").rect());
+            let (name, buttons) = (h.get_by_label(way[1]).rect(), h.get_by_label("Refresh").rect());
             assert!(name.width() > 60.0 && name.right() <= buttons.left(), "{wide}: {name} {buttons}");
             assert_eq!(h.query_by_label(way[0]).is_some(), parents);
         }

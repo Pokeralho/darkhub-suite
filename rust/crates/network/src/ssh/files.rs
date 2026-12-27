@@ -526,7 +526,9 @@ impl Files {
                         }
                     }
                 });
-                if ui::icon_button(ui, "RefreshCw", t.t("ssh.sftp.refresh")).clicked() {
+                // F5 belongs to the side used last
+                let busy = self.side[i].job.running();
+                if if self.active == i || busy { ui::again(ui, t, busy) } else { ui::icon_button(ui, "RefreshCw", t.tx("Atualizar", "Refresh")).clicked() } {
                     to = Some(self.side[i].path.clone());
                 }
                 if ui::icon_button(ui, "Home", t.t("ssh.sftp.home")).clicked() {
@@ -534,9 +536,6 @@ impl Files {
                 }
                 if ui::icon_button(ui, "ChevronUp", t.t("ssh.sftp.up")).clicked() {
                     to = Some(self.up(i));
-                }
-                if self.side[i].job.running() {
-                    ui::spinner(ui);
                 }
             });
             ui::icon(ui, if i == LOCAL { "Laptop" } else { "Server" }, 17.0, tint);
@@ -719,9 +718,6 @@ impl Files {
         if self.active == i && self.form.is_none() && !ctx.text_edit_focused() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
                 to = Some(self.up(i));
-            }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
-                to = Some(self.side[i].path.clone());
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
                 self.side[i].sel = show.iter().map(|e| e.name.clone()).collect();

@@ -683,7 +683,7 @@ impl GlowWinitRunning<'_> {
             egui_winit::update_viewport_info(&mut viewport.info, &egui_ctx, window, false);
             // DarkHub: hidden in the notification area is the same as covered, which winit never reports on Windows: no pass runs
             if viewport_id == ViewportId::ROOT {
-                viewport.info.occluded = Some(window.is_visible() == Some(false) && !self.integration.is_first_frame());
+                viewport.info.occluded = Some((window.is_visible() == Some(false) || crate::COVERED.load(std::sync::atomic::Ordering::Relaxed)) && !self.integration.is_first_frame());
             }
 
             // A hidden window is not painted, since nothing would be shown — unless someone

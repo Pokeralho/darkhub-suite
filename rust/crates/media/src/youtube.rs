@@ -72,6 +72,8 @@ pub struct Page {
     /// An error that a login may solve opens that section once.
     login: bool,
     found: Option<Found>,
+    /// Only a part of the video, whose times may still be empty.
+    part: bool,
     look: Job<Result<(Info, Option<ColorImage>), Fail>>,
     looking: String,
     cancel_look: Arc<AtomicBool>,
@@ -93,7 +95,7 @@ pub struct Page {
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
+        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, part: false, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
     }
 }
 
@@ -112,6 +114,9 @@ fn says(t: &I18n, f: &Fail) -> String {
     if f.code == "folder" {
         return t.tx("Não foi possível gravar nesta pasta. Escolha outra e tente de novo.", "It was not possible to write in this folder. Choose another and try again.").into();
     }
+    if f.code == "search" {
+        return t.tx("Não foi possível abrir este link.", "This link could not be opened.").into();
+    }
     let (k, h) = (format!("youtube.err.{}", f.code), format!("youtube.errHint.{}", f.code));
     let hint = if t.t(&h) == h { "" } else { t.t(&h) };
     format!("{} {hint}", t.t(&k)).trim().into()
@@ -127,6 +132,13 @@ fn ideas(t: &I18n) -> [(&'static str, &str, &str, &'static str, bool, u32); 6] {
         ("Headphones", t.tx("Som original", "Original sound"), t.tx("Como o site guarda", "As the site keeps it"), "OPUS", true, 0),
     ]
 }
+/// What a download will be, also which part of the video.
+fn what(o: &Options) -> String {
+    match ytdlp::piece(o) {
+        Ok(Some((a, b))) => format!("{} · {} - {}", names(o), clock(a), b.map_or(if o.seconds > 0.0 { clock(o.seconds) } else { "...".into() }, clock)),
+        _ => names(o),
+    }
+}
 fn names(o: &Options) -> String {
     let q = if o.audio { o.sound.to_uppercase() } else if !o.format.is_empty() { o.format.clone() } else if o.height == 0 { "MAX".into() } else { format!("{}p", o.height) };
     if o.audio { q } else { format!("{q} · {}", o.container.to_uppercase()) }
@@ -140,6 +152,39 @@ fn pills(ui: &mut Ui, now: &mut String, list: &[(&str, &str)]) {
 fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str, width: f32) {
     let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width).margin(6));
     r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
+}
+
+/// Only a part of the video: from where to where, and at once whether that can be.
+fn part(ui: &mut Ui, t: &I18n, on: &mut bool, o: &mut Options) {
+    ui.horizontal_wrapped(|ui| {
+        if ui::check(ui, on, t.tx("Só um trecho", "Only a part")).changed() && !*on {
+            o.from.clear();
+            o.to.clear();
+        }
+        if !*on {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(t.tx("de", "from")).color(P.muted));
+        field(ui, t.t("ytx.trimStart"), &mut o.from, "0:00", 64.0);
+        ui.label(RichText::new(t.tx("até", "to")).color(P.muted));
+        let end = if o.seconds > 0.0 { clock(o.seconds) } else { t.t("ytx.trimEndPh").into() };
+        field(ui, t.t("ytx.trimEnd"), &mut o.to, &end, 64.0);
+        ui.add_space(4.0);
+        let (color, text) = match ytdlp::piece(o) {
+            Err(w) => (P.warn, wrong(t, w, o.seconds)),
+            Ok(None) => (P.muted, t.tx("Escreva minutos e segundos, como 1:30.", "Type minutes and seconds, such as 1:30.").into()),
+            Ok(_) => (P.soft, ytdlp::piece_length(o).map_or(String::new(), |l| format!("{} {}", t.tx("Vão ser baixados", "It will download"), clock(l.max(1.0))))),
+        };
+        ui.label(RichText::new(text).size(12.5).color(color));
+    });
+}
+fn wrong(t: &I18n, w: ytdlp::Trim, all: f64) -> String {
+    match w {
+        ytdlp::Trim::Text => t.tx("Use minutos e segundos, como 1:30 ou 1:02:30.", "Use minutes and seconds, such as 1:30 or 1:02:30.").into(),
+        ytdlp::Trim::Order => t.tx("O fim precisa vir depois do início.", "The end must come after the start.").into(),
+        ytdlp::Trim::Past => t.tx("O vídeo termina em {n}.", "The video ends at {n}.").replace("{n}", &clock(all)),
+    }
 }
 
 /// Everything that is rarely changed.
@@ -177,13 +222,6 @@ fn more(ui: &mut Ui, t: &I18n, o: &mut Options, info: Option<&Info>) {
             switch(ui, "Languages", t.t("ytx.autoSubs"), "", &mut o.auto_subtitles);
             ui::setting(ui, "Type", t.tx("Idiomas das legendas", "Languages of the subtitles"), "", |ui| field(ui, t.t("ytx.subLangsHelp"), &mut o.languages, "pt.*,en.*", 150.0));
         }
-    }
-    if info.is_some_and(|i| !i.playlist) {
-        ui::setting(ui, "Target", t.t("ytx.trim"), t.tx("Do minuto ao minuto, como 1:30 e 2:45", "From minute to minute, such as 1:30 and 2:45"), |ui| {
-            field(ui, t.t("ytx.trimEnd"), &mut o.to, t.t("ytx.trimEndPh"), 60.0);
-            ui.label("→");
-            field(ui, t.t("ytx.trimStart"), &mut o.from, "0:00", 60.0);
-        });
     }
     ui::setting(ui, "List", t.t("ytx.chapters"), "", |ui| pills(ui, &mut o.chapters, &[("", t.t("ytx.chapters.none")), ("embed", t.t("ytx.chapters.embed")), ("split", t.t("ytx.chapters.split"))]));
     ui::setting(ui, "Eraser", "SponsorBlock", t.tx("Partes que outras pessoas marcaram", "Parts that other people marked"), |ui| if !o.sponsor.is_empty() {
@@ -268,7 +306,7 @@ impl Page {
         let Some(f) = self.found.take() else { return };
         self.last += 1;
         self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((self.last, f.url.clone(), self.o.clone()));
-        self.tasks.push(Task { id: self.last, url: f.url, title: f.info.title, what: names(&self.o), picture: f.picture, o: self.o.clone(), how: How::Waiting });
+        self.tasks.push(Task { id: self.last, url: f.url, title: f.info.title, what: what(&self.o), picture: f.picture, o: self.o.clone(), how: How::Waiting });
         self.url.clear();
         self.focused = false;
     }
@@ -305,9 +343,11 @@ impl Page {
                     }
                     self.o.playlist = i.playlist && !ytdlp::one_video(&self.looking);
                     [&mut self.o.items, &mut self.o.from, &mut self.o.to, &mut self.o.format].into_iter().for_each(String::clear);
+                    (self.part, self.o.seconds) = (false, i.seconds);
                     self.found = Some(Found { url: std::mem::take(&mut self.looking), info: i, picture: picture.map(|p| ctx.load_texture("yt-found", p, Default::default())) });
                 }
-                Err(f) => self.error = Some(f),
+                // nothing was being downloaded yet
+                Err(f) => self.error = Some(Fail { code: if f.code == "unknown" { "search" } else { f.code }, ..f }),
             }
         }
         for (id, r) in self.down.poll() {
@@ -471,6 +511,9 @@ impl Page {
                 ui::check(ui, &mut o.subtitles, t.t("ytx.subs"));
             }
         });
+        if info.is_some_and(|i| !i.playlist) {
+            part(ui, t, &mut self.part, o);
+        }
         let shown = if o.audio { ["mp3", "opus"].contains(&o.sound.as_str()) } else { o.format.is_empty() && [0, 2160, 1080, 720].contains(&o.height) };
         let title = t.tx("Mais opções", "More options");
         ui::fold(if shown { title.to_string() } else { format!("{title}: {}", names(o)) }).id_salt("yt-more").show(ui, |ui| more(ui, t, o, info));
@@ -501,13 +544,11 @@ impl Page {
                     How::Waiting => (k.what.clone(), P.muted, String::new()),
                     How::Running if self.line.stopping(k.id) => (t.t("conv.cancelling").into(), P.muted, String::new()),
                     How::Running => {
-                        let part = [&k.o.from, &k.o.to].iter().any(|x| !x.trim().is_empty());
                         let l = [
                             t.t(&format!("youtube.stage.{}", if p.stage.is_empty() { "preparing" } else { p.stage })).to_string(),
                             if p.items > 1 { format!("{} / {}", p.item, p.items) } else { String::new() },
                             p.speed.map_or(String::new(), |s| format!("{}/s", t.bytes(s))),
                             p.eta.map_or(String::new(), |e| format!("{} {}", t.t("youtube.remaining"), clock(e))),
-                            if part { t.tx("só um trecho: a barra anda no fim", "only a part: the bar moves at the end").into() } else { String::new() },
                         ];
                         (l.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), P.muted, String::new())
                     }
@@ -741,7 +782,11 @@ impl dh_core::Page for Page {
         if self.found.is_some() {
             ui::dock(ui, "yt", |ui| {
                 let mut go = false;
-                ui::at_right(ui, |ui| go = ui::go(ui, "Download", t.t(if self.o.playlist { "youtube.downloadPlaylistBtn" } else { "youtube.downloadNow" }), true).clicked());
+                ui::at_right(ui, |ui| {
+                    let bad = ytdlp::piece(&self.o).err();
+                    let b = ui::go(ui, "Download", t.t(if self.o.playlist { "youtube.downloadPlaylistBtn" } else { "youtube.downloadNow" }), bad.is_none());
+                    go = bad.map_or(b.clone(), |w| b.on_disabled_hover_text(wrong(t, w, self.o.seconds))).clicked();
+                });
                 if ui::act(ui, "Folder", t.tx("Salvar em", "Save in"), true).clicked() {
                     let at = self.o.dir.clone();
                     self.ask_dir.open(&ctx, move |d| d.set_directory(at).pick_folder());
@@ -809,6 +854,30 @@ mod tests {
         let t = I18n::new(Lang::Pt);
         assert!(says(&t, &ytdlp::classify("ERROR: unable to create directory [WinError 3] Q:")).contains("pasta"));
         assert!(says(&t, &Fail { code: "bot", detail: String::new() }).contains("Login e conexão") && !says(&t, &Fail { code: "geo", detail: String::new() }).contains("errHint"));
+    }
+    /// The part of the video is typed on the page, and a wrong time is told there, before anything is downloaded.
+    #[test]
+    fn a_part_is_checked_while_it_is_typed() {
+        use egui_kittest::kittest::Queryable;
+        let info = ytdlp::summarize(&serde_json::json!({ "title": "Um vídeo", "duration": 84.0, "formats": [] }));
+        let p = Page { saved: Some(Options::default()), o: Options { seconds: 84.0, ..Default::default() }, url: "https://x.com/a".into(), found: Some(Found { url: "https://x.com/a".into(), info, picture: None }), ..Default::default() };
+        let mut h = crate::harness(p, I18n::new(Lang::Pt));
+        h.state_mut().down.start(&Context::default(), |_| std::thread::sleep(Duration::from_secs(20)));
+        h.run_steps(3);
+        h.get_by_label("Só um trecho").click();
+        h.run_steps(2);
+        h.state_mut().o.from = "2:00".into();
+        h.run_steps(2);
+        h.get_by_label("O vídeo termina em 1:24.");
+        h.get_by_label("Baixar").click();
+        h.run_steps(2);
+        assert!(h.state().tasks.is_empty(), "a wrong part is not downloaded");
+        h.state_mut().o.from = "1:00".into();
+        h.run_steps(2);
+        h.get_by_label("Vão ser baixados 0:24");
+        h.get_by_label("Baixar").click();
+        h.run_steps(3);
+        assert_eq!(h.state().tasks[0].what, "1080p · MP4 · 1:00 - 1:24");
     }
     /// The screen without the network: a found video goes to the list with the choices it had, and the field is free for another.
     #[test]

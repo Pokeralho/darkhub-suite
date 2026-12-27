@@ -107,9 +107,7 @@ fn by_program<'a>(l: &'a [Conn], filter: &str, listening: bool) -> Vec<(&'a str,
 
 impl Page {
     fn refresh(&mut self, ui: &mut Ui, t: &I18n) {
-        if self.seen.reading() {
-            ui::spinner(ui);
-        } else if ui::icon_button(ui, "RefreshCw", t.t("secx.refresh")).clicked() {
+        if ui::again(ui, t, self.seen.reading()) {
             self.seen.again();
         }
     }
@@ -144,7 +142,9 @@ impl Page {
     /// The public lists of one kind: which ones are used, how much each one has and since when.
     fn lists(&mut self, ui: &mut Ui, t: &I18n, kind: &'static str) {
         let Some(st) = self.seen.get().map(|s| s.lists.clone()) else {
-            ui::waiting(ui, t, self.seen.lost().then(|| why(t, "")).as_deref(), 3, 50.0);
+            if ui::waiting(ui, t, self.seen.lost().then(|| why(t, "")).as_deref(), 3, 50.0) {
+                self.seen.again();
+            }
             return;
         };
         let (free, tint) = (!self.busy(), ui::here(ui.ctx()).tint);
@@ -379,9 +379,7 @@ impl Page {
         };
         let reading = self.hard.reading();
         let back = look::inner(ui, t, Layer::Windows.icon(), Layer::Windows.name(t), t.tx("Proteções do próprio Windows que vêm desligadas. Cada uma volta ao que era", "Protections of Windows itself that come turned off. Each one goes back to how it was"), |ui| {
-            if reading {
-                ui::spinner(ui);
-            } else if ui::icon_button(ui, "RefreshCw", t.t("secx.refresh")).clicked() {
+            if ui::again(ui, t, reading) {
                 self.hard.again();
             }
         });
@@ -483,7 +481,7 @@ impl Page {
         let mut start = false;
         let back = look::inner(ui, t, "Cpu", t.tx("Programas abertos", "Open programs"), t.tx("Assinatura, pasta e conteúdo de cada programa que está rodando", "Signature, folder and contents of each program that is running"), |ui| {
             if self.found.is_some() || busy {
-                start = ui::act(ui, "RefreshCw", if busy { t.tx("Conferindo...", "Checking...") } else { t.tx("Conferir de novo", "Check again") }, !busy).clicked();
+                start = ui::again(ui, t, busy);
             }
         });
         look::said(ui, t, &mut self.msg);
@@ -746,7 +744,9 @@ impl Page {
         let back = look::inner(ui, t, "EyeOff", t.tx("Rastreadores", "Trackers"), t.tx("Endereços que seguem você entre sites deixam de responder neste PC", "Addresses that follow you between sites stop answering on this PC"), |ui| self.refresh(ui, t));
         look::said(ui, t, &mut self.msg);
         let Some((on, count, kept)) = self.seen.get().map(|s| (s.hosts.as_ref().map(|h| h.trackers).map_err(|e| why(t, e)), s.hosts.as_ref().map_or(0, |h| h.blocked), s.own.clone())) else {
-            ui::waiting(ui, t, None, 2, 98.0);
+            if ui::waiting(ui, t, self.seen.lost().then(|| why(t, "")).as_deref(), 2, 98.0) {
+                self.seen.again();
+            }
             return back;
         };
         let on = match on {
@@ -841,7 +841,9 @@ impl Page {
         let back = look::inner(ui, t, "SlidersHorizontal", t.tx("Regras próprias", "Own rules"), t.tx("Contam ao conferir links e nos arquivos vigiados. Não barram sites no navegador", "They count when checking links and in the watched files. They do not bar sites in the browser"), |_| {});
         look::said(ui, t, &mut self.msg);
         let Some(r) = self.seen.get().map(|s| s.rules.clone()) else {
-            ui::waiting(ui, t, None, 3, 50.0);
+            if ui::waiting(ui, t, self.seen.lost().then(|| why(t, "")).as_deref(), 3, 50.0) {
+                self.seen.again();
+            }
             return back;
         };
         let tab = |n: usize, s: &str| if n > 0 { format!("{s} ({n})") } else { s.to_string() };

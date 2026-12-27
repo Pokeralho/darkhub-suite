@@ -1,0 +1,17 @@
+[package]
+name = "dh_devices"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dh_core.workspace = true
+eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+winreg.workspace = true
+windows = { workspace = true, features = ["Win32_Devices_Display", "Win32_Devices_FunctionDiscovery", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_XboxController", "Win32_UI_Shell_PropertiesSystem"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+egui_extras.workspace = true

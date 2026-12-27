@@ -1,9 +1,11 @@
 //! LuluFlix, Juuzou and Anteiku: sites of DarkHub shown inside the app, as visitors with no door to the PC.
 use crate::web::{Web, after_rest, rule, window};
+use crate::bits;
+use dh_core::i18n::I18n;
 use dh_core::proc::Busy;
 use dh_core::theme::{self, P};
 use dh_core::{Cx, motion, sys, ui};
-use eframe::egui::{Align, Id, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align, Color32, Id, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -46,6 +48,9 @@ impl<T: 'static> Rest<T> {
         });
     }
 }
+
+/// After this long somebody wants to know what is wrong.
+const LATE: Duration = Duration::from_secs(7);
 
 struct Site {
     id: &'static str,
@@ -95,6 +100,27 @@ pub(crate) fn tool<'a>(ui: &mut Ui, icon: &'static str, name: &'a str, on: bool,
     r.clicked()
 }
 
+/// A site that is still coming: whose it is, what is happening, and after a moment a way out. True: open it in the browser of
+/// the person.
+fn coming(ui: &mut Ui, t: &I18n, r: Rect, (icon, tint): (&'static str, Color32), title: &str, line: &str, late: bool) -> bool {
+    const DISC: f32 = 44.0;
+    ui.painter().add(ui::plate(r, P.card, P.line));
+    let top = r.center().y - 150.0;
+    let mut u = ui.new_child(UiBuilder::new().id_salt("coming").max_rect(r.with_min_y(top.max(r.top()))).layout(Layout::top_down(Align::Center)));
+    let (at, _) = u.allocate_exact_size(vec2(DISC * 4.0, DISC * 4.0), Sense::hover());
+    bits::eclipse_waits(&u, at.center(), DISC, icon, tint);
+    u.add_space(4.0);
+    u.label(RichText::new(title).font(theme::display(20.0)).color(P.strong));
+    u.label(RichText::new(line).color(P.soft));
+    if !late {
+        return false;
+    }
+    u.add_space(10.0);
+    u.label(RichText::new(t.tx("Está demorando mais que o normal. Se a sua internet está lenta, dá para esperar aqui.", "It is taking longer than usual. If your internet is slow, you can wait here.")).size(12.5).color(P.muted));
+    u.add_space(4.0);
+    ui::act(&mut u, "ExternalLink", t.tx("Abrir no navegador", "Open in the browser"), true).clicked()
+}
+
 /// A page that is still coming, in the shape most sites have.
 pub(crate) fn shape(ui: &mut Ui, r: Rect) {
     ui.painter().add(ui::plate(r, P.card, P.line));
@@ -142,7 +168,8 @@ impl dh_core::Page for Site {
             {
                 _ = w.view.go_back();
             }
-            reload = tool(ui, "RefreshCw", t.t("common.reload"), true, &mut say);
+            // the site takes F5 by itself when it has the keyboard
+            reload = tool(ui, "RefreshCw", t.t("common.reload"), true, &mut say) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5));
             if tool(ui, "Home", t.tx("Página inicial", "Home page"), slot.is_some(), &mut say)
                 && let Some(w) = &*slot
             {
@@ -158,7 +185,7 @@ impl dh_core::Page for Site {
             }
             if let Some(s) = say {
                 ui.label(RichText::new(s).size(12.5).color(P.muted));
-            } else if waits {
+            } else if waits && slot.is_some() && self.since.is_none() {
                 ui.label(RichText::new(t.t("embedded.connecting").replace("{name}", &title)).size(12.5).color(P.muted));
             } else if let Some(h) = url.as_deref().and_then(|u| guest(u, self.home)) {
                 ui::icon(ui, "Globe", 13.0, P.warn);
@@ -193,12 +220,18 @@ impl dh_core::Page for Site {
         if reload {
             self.error = None;
             match &*slot {
-                Some(w) => w.reload(),
+                Some(w) => {
+                    if w.failed().is_some() {
+                        self.since = Some(Instant::now()); // there is no page under it to look at meanwhile
+                    }
+                    w.reload();
+                }
                 None => self.said = false,
             }
         }
+        let mut out = false;
         if slot.is_none() && self.error.is_none() {
-            shape(ui, r);
+            coming(ui, t, r, (icon, tint), &title, t.tx("Abrindo o navegador embutido", "Starting the built-in browser"), false);
             if window().is_none() {
                 ctx.request_repaint_after(Duration::from_millis(200)); // the window is not on screen yet
             } else if !std::mem::replace(&mut self.said, true) {
@@ -225,14 +258,17 @@ impl dh_core::Page for Site {
             }
         }
         if let Some(w) = &mut *slot {
-            // a slow site shows what it has after a moment
-            if self.since.is_some_and(|s| w.loading() && s.elapsed() < Duration::from_secs(3)) {
-                shape(ui, r);
-                ctx.request_repaint_after(Duration::from_millis(100));
+            // before the site has something to show, its window is only a black rectangle
+            if let Some(s) = self.since.filter(|_| w.loading() && !w.drawn()) {
+                out = coming(ui, t, r, (icon, tint), &title, &t.t("embedded.connecting").replace("{name}", &title), s.elapsed() > LATE);
+                ctx.request_repaint_after(Duration::from_millis(250));
             } else {
                 self.since = None;
                 w.place(&ctx, r);
             }
+        }
+        if out {
+            sys::open_url(self.home);
         }
     }
     /// A page that was left makes no sound, and a while later uses no memory either; it opens again where it was.
@@ -252,7 +288,7 @@ impl dh_core::Page for Site {
     }
 }
 impl Site {
-    fn downloads(&self, ui: &mut Ui, t: &dh_core::i18n::I18n) {
+    fn downloads(&self, ui: &mut Ui, t: &I18n) {
         let mut d = self.down.borrow_mut();
         let close = if !d.now.is_empty() {
             ui.horizontal(|ui| {
@@ -309,6 +345,32 @@ mod tests {
         r.leave(|_| true);
         crate::web::sweep(late);
         assert!(r.it.borrow().is_none());
+    }
+    /// The way out of a site that does not come: only after a while, whole inside the smallest window, and it answers.
+    #[test]
+    fn a_slow_site_has_a_way_out() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let r = Rect::from_min_size(pos2(8.0, 90.0), vec2(860.0, 490.0));
+        let mut h = Harness::builder().with_size(vec2(880.0, 600.0)).build_ui_state(
+            move |ui, (ready, late, out): &mut (bool, bool, bool)| {
+                if std::mem::replace(ready, true) {
+                    *out |= coming(ui, &I18n::new(dh_core::i18n::Lang::Pt), r, ("Film", P.corona), "LuluFlix", "Conectando", *late);
+                } else {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install(ui.ctx()); // counts from the next frame
+                }
+            },
+            (false, false, false),
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("Abrir no navegador").is_none());
+        h.state_mut().1 = true;
+        h.run_steps(3);
+        let b = h.get_by_label("Abrir no navegador");
+        assert!(r.contains_rect(b.rect()), "{:?}", b.rect());
+        b.click();
+        h.run_steps(3);
+        assert!(h.state().2);
     }
     #[test]
     fn whose_page_it_is() {

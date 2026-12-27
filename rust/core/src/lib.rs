@@ -53,7 +53,7 @@ pub trait Page {
         None
     }
     /// What this page keeps working in the background, if it has such a thing, as it really is now. Settings lists them all with a
-    /// switch each, and the icon near the clock has the one of the overlay. Asked on every frame.
+    /// switch each, and the icon near the clock has some of them. Asked on every frame.
     fn background(&self, _t: &i18n::I18n) -> Option<Background> {
         None
     }

@@ -153,6 +153,8 @@
 compile_error!("`accesskit` feature is only available with `android-game-activity`");
 
 // Re-export all useful libraries:
+/// DarkHub: a game or another window hides all of the main one; it runs no pass until this is false and somebody asks for one.
+pub static COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub use {egui, egui::emath, egui::epaint};
 
 #[cfg(feature = "glow")]

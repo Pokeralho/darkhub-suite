@@ -137,9 +137,8 @@ impl Components {
 
     pub fn actions(&mut self, ui: &mut Ui, t: &I18n) {
         let busy = self.work.running();
-        if self.read.running() {
-            ui::spinner(ui);
-        } else if !busy && ui::icon_button(ui, "RefreshCw", t.t("rstx.refresh")).clicked() {
+        let reading = self.read.running();
+        if (reading || !busy) && ui::again(ui, t, reading) {
             self.read.start(ui.ctx(), restore::detect);
         }
         let said = self.iso.as_ref().map(|p| format!("ISO {}", p.display()));

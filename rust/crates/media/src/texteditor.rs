@@ -10,6 +10,7 @@ use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
 use dh_core::{Cx, motion, settings};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Align, Color32, Id, Key, Layout, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -178,6 +179,20 @@ fn byte_at(s: &str, n: usize) -> usize {
 fn save_keys(i: &mut egui::InputState) -> (bool, bool) {
     let new = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::S);
     (i.consume_key(egui::Modifiers::CTRL, Key::S), new)
+}
+/// For what changes the text without typing: the box only takes note of the text while it has the keyboard, and Ctrl+Z
+/// would find nothing before the change.
+fn undo_point(ctx: &egui::Context, d: &Doc) {
+    let id = field(d.id);
+    let mut s = TextEditState::load(ctx, id).unwrap_or_default();
+    let mut u = s.undoer();
+    u.add_undo(&(s.cursor.char_range().unwrap_or_default(), d.text.clone()));
+    s.set_undoer(u);
+    s.store(ctx, id);
+}
+/// The box where the text of a tab is written.
+fn field(doc: u64) -> Id {
+    Id::unique(("texteditor", doc))
 }
 fn modified(f: &Path) -> Option<SystemTime> {
     std::fs::metadata(f).and_then(|m| m.modified()).ok()
@@ -543,6 +558,7 @@ impl Page {
             self.look_for();
             let n = self.find.hits.len();
             let d = &mut self.docs[self.now];
+            undo_point(ui.ctx(), d);
             if all {
                 d.text = replace(&r, &d.text, &self.find.with, self.find.regex);
                 self.note = Some((t.tx("{n} trocados. Ctrl+Z desfaz", "{n} replaced. Ctrl+Z undoes it").replace("{n}", &n.to_string()), ui.input(|i| i.time)));
@@ -573,7 +589,7 @@ impl Page {
         let here = (!hits.is_empty()).then(|| byte_at(&d.text, self.cursor)).and_then(|b| hits.iter().position(|h| h.end == b));
         self.find.here = here;
         let here = here.map(|i| hits[i].start);
-        let id = Id::unique(("texteditor", d.id));
+        let id = field(d.id);
         if ui.memory(|m| m.has_focus(id)) {
             ui.input_mut(|i| {
                 for e in &mut i.events {
@@ -877,7 +893,10 @@ impl Page {
         if let Some(yes) = answer {
             match (self.ask.take(), yes) {
                 (Some(Ask::Close(i)), true) => self.close_tab(i),
-                (Some(Ask::Example(n, id)), true) if self.docs[self.now].id == id => self.example(n, t.lang == Lang::En),
+                (Some(Ask::Example(n, id)), true) if self.docs[self.now].id == id => {
+                    undo_point(ctx, &self.docs[self.now]);
+                    self.example(n, t.lang == Lang::En);
+                }
                 (Some(Ask::Overwrite(id, p)), true) => self.write(ctx, id, p, true),
                 _ => {}
             }
@@ -1130,6 +1149,25 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&f).unwrap().len(), 4);
         assert!(!h.state().docs[h.state().now].dirty);
+    }
+    /// The page promises it, also when nobody clicked in the text before replacing.
+    #[test]
+    fn a_replacement_is_undone() {
+        use egui_kittest::kittest::Queryable;
+        let mut p = page();
+        p.add(Doc { text: "um dois um".into(), ..Default::default() });
+        let id = field(p.docs[0].id);
+        (p.find.open, p.find.what, p.find.with) = (true, "um".into(), "x".into());
+        let mut h = crate::harness(p, I18n::new(Lang::Pt));
+        h.run_steps(3);
+        h.get_by_label("Todos").click();
+        h.run_steps(2);
+        assert_eq!(h.state().docs[0].text, "x dois x");
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+        assert_eq!(h.state().docs[0].text, "um dois um");
     }
     #[test]
     fn save_as_is_not_save() {
