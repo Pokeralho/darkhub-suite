@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-27T17:36:45",
+ "generated_at": "2026-12-28T08:15:41",
  "bridge": "darkhub",
  "preload": "electron/preload.js",
  "features": [
@@ -53937,7 +53937,7 @@
    {
     "name": "the_thread_brings_them_and_ends",
     "kind": "function",
-    "line": 945
+    "line": 946
    }
   ],
   "rust/core/src/eclipse.rs": [
@@ -54764,162 +54764,162 @@
    {
     "name": "section",
     "kind": "function",
-    "line": 127
+    "line": 128
    },
    {
     "name": "name",
     "kind": "function",
-    "line": 132
+    "line": 133
    },
    {
     "name": "about",
     "kind": "function",
-    "line": 175
+    "line": 177
    },
    {
     "name": "go_to",
     "kind": "function",
-    "line": 235
+    "line": 238
    },
    {
     "name": "call",
     "kind": "function",
-    "line": 241
+    "line": 244
    },
    {
     "name": "called",
     "kind": "function",
-    "line": 251
+    "line": 254
    },
    {
     "name": "set_tab",
     "kind": "function",
-    "line": 257
+    "line": 260
    },
    {
     "name": "take_tab",
     "kind": "function",
-    "line": 261
+    "line": 264
    },
    {
     "name": "set_switch",
     "kind": "function",
-    "line": 274
+    "line": 277
    },
    {
     "name": "switches",
     "kind": "function",
-    "line": 278
+    "line": 281
    },
    {
     "name": "text",
     "kind": "function",
-    "line": 298
+    "line": 301
    },
    {
     "name": "note",
     "kind": "function",
-    "line": 303
+    "line": 306
    },
    {
     "name": "unnote",
     "kind": "function",
-    "line": 311
+    "line": 314
    },
    {
     "name": "notes",
     "kind": "function",
-    "line": 315
+    "line": 318
    },
    {
     "name": "busy",
     "kind": "function",
-    "line": 322
+    "line": 325
    },
    {
     "name": "set_busy",
     "kind": "function",
-    "line": 325
+    "line": 328
    },
    {
     "name": "title",
     "kind": "function",
-    "line": 341
+    "line": 344
    },
    {
     "name": "extra_id",
     "kind": "function",
-    "line": 348
+    "line": 351
    },
    {
     "name": "set_extra",
     "kind": "function",
-    "line": 361
+    "line": 364
    },
    {
     "name": "extra",
     "kind": "function",
-    "line": 365
+    "line": 368
    },
    {
     "name": "host",
     "kind": "function",
-    "line": 374
+    "line": 377
    },
    {
     "name": "id",
     "kind": "function",
-    "line": 382
+    "line": 385
    },
    {
     "name": "find",
     "kind": "function",
-    "line": 400
+    "line": 403
    },
    {
     "name": "plain",
     "kind": "function",
-    "line": 405
+    "line": 408
    },
    {
     "name": "find_tools",
     "kind": "function",
-    "line": 421
+    "line": 424
    },
    {
     "name": "one_off",
     "kind": "function",
-    "line": 441
+    "line": 444
    },
    {
     "name": "names_and_icons_exist",
     "kind": "function",
-    "line": 458
+    "line": 461
    },
    {
     "name": "notes_are_replaced_and_the_urgent_ones_come_first",
     "kind": "function",
-    "line": 477
+    "line": 480
    },
    {
     "name": "a_tab_waits_only_for_its_page",
     "kind": "function",
-    "line": 489
+    "line": 492
    },
    {
     "name": "extensions_in_the_menu",
     "kind": "function",
-    "line": 496
+    "line": 499
    },
    {
     "name": "search_ignores_accents",
     "kind": "function",
-    "line": 505
+    "line": 508
    },
    {
     "name": "enter_opens_what_was_meant",
     "kind": "function",
-    "line": 514
+    "line": 517
    }
   ],
   "rust/core/src/parts.rs": [
@@ -55155,197 +55155,197 @@
    {
     "name": "row",
     "kind": "function",
-    "line": 237
+    "line": 239
    },
    {
     "name": "observe",
     "kind": "function",
-    "line": 281
+    "line": 283
    },
    {
     "name": "may_rest",
     "kind": "function",
-    "line": 288
+    "line": 290
    },
    {
     "name": "every_second",
     "kind": "function",
-    "line": 292
+    "line": 294
    },
    {
     "name": "pace",
     "kind": "function",
-    "line": 296
+    "line": 298
    },
    {
     "name": "start",
     "kind": "function",
-    "line": 305
+    "line": 307
    },
    {
     "name": "still",
     "kind": "function",
-    "line": 342
+    "line": 344
    },
    {
     "name": "list_procs",
     "kind": "function",
-    "line": 347
+    "line": 349
    },
    {
     "name": "unseen",
     "kind": "function",
-    "line": 353
+    "line": 355
    },
    {
     "name": "now",
     "kind": "function",
-    "line": 359
+    "line": 361
    },
    {
     "name": "snapshot",
     "kind": "function",
-    "line": 362
+    "line": 364
    },
    {
     "name": "open_cards",
     "kind": "function",
-    "line": 400
+    "line": 402
    },
    {
     "name": "read",
     "kind": "function",
-    "line": 416
+    "line": 418
    },
    {
     "name": "net_rate",
     "kind": "function",
-    "line": 480
+    "line": 482
    },
    {
     "name": "gpus",
     "kind": "function",
-    "line": 493
+    "line": 495
    },
    {
     "name": "reopen",
     "kind": "function",
-    "line": 546
+    "line": 549
    },
    {
     "name": "peak",
     "kind": "function",
-    "line": 551
+    "line": 554
    },
    {
     "name": "own_use",
     "kind": "function",
-    "line": 556
+    "line": 559
    },
    {
     "name": "net_totals",
     "kind": "function",
-    "line": 572
+    "line": 575
    },
    {
     "name": "adapters",
     "kind": "function",
-    "line": 585
+    "line": 588
    },
    {
     "name": "drop",
     "kind": "function",
-    "line": 608
+    "line": 611
    },
    {
     "name": "open",
     "kind": "function",
-    "line": 630
+    "line": 633
    },
    {
     "name": "collect",
     "kind": "function",
-    "line": 656
+    "line": 659
    },
    {
     "name": "value",
     "kind": "function",
-    "line": 659
+    "line": 662
    },
    {
     "name": "each",
     "kind": "function",
-    "line": 669
+    "line": 672
    },
    {
     "name": "gpu_load",
     "kind": "function",
-    "line": 688
+    "line": 691
    },
    {
     "name": "drop",
     "kind": "function",
-    "line": 705
+    "line": 708
    },
    {
     "name": "short_name",
     "kind": "function",
-    "line": 713
+    "line": 716
    },
    {
     "name": "parse_engine",
     "kind": "function",
-    "line": 722
+    "line": 725
    },
    {
     "name": "readings_slow_down_only_when_nobody_needs_them",
     "kind": "function",
-    "line": 734
+    "line": 737
    },
    {
     "name": "a_page_that_fails_does_not_stop_the_readings",
     "kind": "function",
-    "line": 751
+    "line": 754
    },
    {
     "name": "engine_names",
     "kind": "function",
-    "line": 761
+    "line": 764
    },
    {
     "name": "names_fit_a_card",
     "kind": "function",
-    "line": 767
+    "line": 770
    },
    {
     "name": "a_volume_without_room",
     "kind": "function",
-    "line": 787
+    "line": 790
    },
    {
     "name": "busiest_core_and_reopening",
     "kind": "function",
-    "line": 794
+    "line": 797
    },
    {
     "name": "main_gpu_is_the_dedicated_one",
     "kind": "function",
-    "line": 801
+    "line": 804
    },
    {
     "name": "advanced_sensors_fill_only_what_is_missing",
     "kind": "function",
-    "line": 808
+    "line": 811
    },
    {
     "name": "heats_come_with_the_limits_of_each_part",
     "kind": "function",
-    "line": 821
+    "line": 826
    },
    {
     "name": "reads_this_pc",
     "kind": "function",
-    "line": 838
+    "line": 843
    }
   ],
   "rust/core/src/sensors/lhm.rs": [
@@ -55372,102 +55372,102 @@
    {
     "name": "start",
     "kind": "function",
-    "line": 199
+    "line": 201
    },
    {
     "name": "still",
     "kind": "function",
-    "line": 210
+    "line": 212
    },
    {
     "name": "enabled",
     "kind": "function",
-    "line": 213
+    "line": 215
    },
    {
     "name": "set_enabled",
     "kind": "function",
-    "line": 216
+    "line": 218
    },
    {
     "name": "restart",
     "kind": "function",
-    "line": 221
+    "line": 223
    },
    {
     "name": "helper",
     "kind": "function",
-    "line": 225
+    "line": 227
    },
    {
     "name": "pace",
     "kind": "function",
-    "line": 228
+    "line": 230
    },
    {
     "name": "sample",
     "kind": "function",
-    "line": 232
+    "line": 234
    },
    {
     "name": "error",
     "kind": "function",
-    "line": 235
+    "line": 237
    },
    {
     "name": "lock",
     "kind": "function",
-    "line": 238
+    "line": 240
    },
    {
     "name": "supervise",
     "kind": "function",
-    "line": 242
+    "line": 244
    },
    {
     "name": "read_from",
     "kind": "function",
-    "line": 282
+    "line": 284
    },
    {
     "name": "checked_exe",
     "kind": "function",
-    "line": 344
+    "line": 346
    },
    {
     "name": "sample",
     "kind": "function",
-    "line": 368
+    "line": 370
    },
    {
     "name": "real_readings_with_the_driver",
     "kind": "function",
-    "line": 379
+    "line": 381
    },
    {
     "name": "limit_of_an_intel_processor",
     "kind": "function",
-    "line": 390
+    "line": 393
    },
    {
     "name": "a_drive_without_a_real_life",
     "kind": "function",
-    "line": 397
+    "line": 400
    },
    {
     "name": "placeholders_are_dropped_without_it",
     "kind": "function",
-    "line": 402
+    "line": 405
    },
    {
     "name": "helper_answers_and_stops",
     "kind": "function",
-    "line": 413
+    "line": 416
    },
    {
     "name": "core_names",
     "kind": "function",
-    "line": 432
+    "line": 435
    }
   ],
   "rust/core/src/settings.rs": [
@@ -69276,576 +69276,1419 @@
    {
     "name": "could_resize",
     "kind": "function",
-    "line": 48
+    "line": 50
    },
    {
     "name": "scan",
     "kind": "function",
-    "line": 77
+    "line": 79
    },
    {
     "name": "video",
     "kind": "function",
-    "line": 98
+    "line": 100
    },
    {
     "name": "laptop",
     "kind": "function",
-    "line": 126
+    "line": 128
    },
    {
     "name": "uefi",
     "kind": "function",
-    "line": 132
+    "line": 134
    },
    {
     "name": "tpm",
     "kind": "function",
-    "line": 137
+    "line": 139
    },
    {
     "name": "isolation",
     "kind": "function",
-    "line": 141
+    "line": 143
    },
    {
     "name": "bitlocker",
     "kind": "function",
-    "line": 147
+    "line": 149
    },
    {
     "name": "global",
     "kind": "function",
-    "line": 162
+    "line": 164
    },
    {
     "name": "flag",
     "kind": "function",
-    "line": 165
+    "line": 167
    },
    {
     "name": "kit",
     "kind": "function",
-    "line": 176
+    "line": 178
    },
    {
     "name": "modules",
     "kind": "function",
-    "line": 224
+    "line": 226
    },
    {
     "name": "memory",
     "kind": "function",
-    "line": 228
+    "line": 230
    },
    {
     "name": "card",
     "kind": "function",
-    "line": 234
+    "line": 236
    },
    {
     "name": "slow_screen",
     "kind": "function",
-    "line": 238
+    "line": 240
    },
    {
     "name": "bios_age",
     "kind": "function",
-    "line": 245
+    "line": 247
    },
    {
     "name": "is",
     "kind": "function",
-    "line": 249
+    "line": 251
    },
    {
     "name": "fixable",
     "kind": "function",
-    "line": 279
+    "line": 281
    },
    {
     "name": "fix",
     "kind": "function",
-    "line": 285
+    "line": 287
    },
    {
     "name": "restart_to_firmware",
     "kind": "function",
-    "line": 300
+    "line": 302
    },
    {
     "name": "add",
     "kind": "function",
-    "line": 329
+    "line": 331
    },
    {
     "name": "share",
     "kind": "function",
-    "line": 342
+    "line": 344
    },
    {
     "name": "verdict",
     "kind": "function",
-    "line": 346
+    "line": 348
    },
    {
     "name": "last",
     "kind": "function",
-    "line": 376
+    "line": 378
    },
    {
     "name": "game_in_front",
     "kind": "function",
-    "line": 379
+    "line": 381
    },
    {
     "name": "plays",
     "kind": "function",
-    "line": 394
+    "line": 396
    },
    {
     "name": "seconds",
     "kind": "function",
-    "line": 398
+    "line": 400
    },
    {
     "name": "watch",
     "kind": "function",
-    "line": 406
+    "line": 408
    },
    {
     "name": "end",
     "kind": "function",
-    "line": 429
+    "line": 431
    },
    {
     "name": "short",
     "kind": "function",
-    "line": 438
+    "line": 440
    },
    {
     "name": "percent",
     "kind": "function",
-    "line": 441
+    "line": 443
    },
    {
     "name": "the_name_of_a_kit_says_its_speed",
     "kind": "function",
-    "line": 450
+    "line": 452
    },
    {
     "name": "other_choices_of_windows_stay",
     "kind": "function",
-    "line": 457
+    "line": 459
    },
    {
     "name": "pc",
     "kind": "function",
-    "line": 462
+    "line": 464
    },
    {
     "name": "finds_what_a_badly_set_pc_loses",
     "kind": "function",
-    "line": 474
+    "line": 476
    },
    {
     "name": "says_what_held_the_game_back",
     "kind": "function",
-    "line": 490
+    "line": 492
    },
    {
     "name": "seconds_between_readings_add_up",
     "kind": "function",
-    "line": 509
+    "line": 511
    },
    {
     "name": "reads_this_pc",
     "kind": "function",
-    "line": 517
+    "line": 519
    },
    {
     "name": "vm_fps_turns_on_and_goes_back",
     "kind": "function",
-    "line": 526
+    "line": 528
    },
    {
     "name": "vm_restarts_into_the_firmware",
     "kind": "function",
-    "line": 549
+    "line": 551
    }
   ],
   "rust/crates/hardware/src/fps_page.rs": [
    {
+    "name": "ask",
+    "kind": "function",
+    "line": 67
+   },
+   {
     "name": "tx",
     "kind": "function",
-    "line": 77
+    "line": 92
    },
    {
     "name": "small",
     "kind": "function",
-    "line": 80
+    "line": 95
    },
    {
     "name": "about",
     "kind": "function",
-    "line": 88
+    "line": 103
    },
    {
     "name": "says",
     "kind": "function",
-    "line": 104
+    "line": 119
    },
    {
     "name": "gain",
     "kind": "function",
-    "line": 147
+    "line": 162
    },
    {
     "name": "limit",
     "kind": "function",
-    "line": 155
-   },
-   {
-    "name": "is_overclock",
-    "kind": "function",
-    "line": 167
-   },
-   {
-    "name": "offer",
-    "kind": "function",
-    "line": 171
-   },
-   {
-    "name": "values",
-    "kind": "function",
-    "line": 186
+    "line": 170
    },
    {
     "name": "on_one_line",
     "kind": "function",
-    "line": 194
+    "line": 181
    },
    {
     "name": "best",
     "kind": "function",
-    "line": 198
-   },
-   {
-    "name": "table",
-    "kind": "function",
-    "line": 231
-   },
-   {
-    "name": "rows",
-    "kind": "function",
-    "line": 234
-   },
-   {
-    "name": "never",
-    "kind": "function",
-    "line": 267
-   },
-   {
-    "name": "steps",
-    "kind": "function",
-    "line": 273
-   },
-   {
-    "name": "put",
-    "kind": "function",
-    "line": 285
-   },
-   {
-    "name": "said",
-    "kind": "function",
-    "line": 290
-   },
-   {
-    "name": "kind",
-    "kind": "function",
-    "line": 294
-   },
-   {
-    "name": "risk",
-    "kind": "function",
-    "line": 297
-   },
-   {
-    "name": "for_card",
-    "kind": "function",
-    "line": 300
-   },
-   {
-    "name": "setting_of",
-    "kind": "function",
-    "line": 311
-   },
-   {
-    "name": "for_bios",
-    "kind": "function",
-    "line": 322
-   },
-   {
-    "name": "memory_goal",
-    "kind": "function",
-    "line": 334
-   },
-   {
-    "name": "read",
-    "kind": "function",
-    "line": 347
-   },
-   {
-    "name": "poll",
-    "kind": "function",
-    "line": 353
-   },
-   {
-    "name": "fix",
-    "kind": "function",
-    "line": 377
-   },
-   {
-    "name": "overview",
-    "kind": "function",
-    "line": 384
-   },
-   {
-    "name": "check",
-    "kind": "function",
-    "line": 453
-   },
-   {
-    "name": "last_game",
-    "kind": "function",
-    "line": 481
-   },
-   {
-    "name": "card",
-    "kind": "function",
-    "line": 533
-   },
-   {
-    "name": "tuner",
-    "kind": "function",
-    "line": 571
+    "line": 185
    },
    {
     "name": "choose",
     "kind": "function",
-    "line": 685
+    "line": 218
    },
    {
-    "name": "suggest",
+    "name": "table",
     "kind": "function",
-    "line": 703
+    "line": 238
    },
    {
-    "name": "confirm",
+    "name": "rows",
     "kind": "function",
-    "line": 730
+    "line": 241
    },
    {
-    "name": "question",
+    "name": "never",
     "kind": "function",
-    "line": 759
+    "line": 274
    },
    {
-    "name": "processor",
+    "name": "steps",
     "kind": "function",
-    "line": 783
+    "line": 280
    },
    {
-    "name": "memory",
+    "name": "said",
     "kind": "function",
-    "line": 838
+    "line": 291
    },
    {
-    "name": "dies",
+    "name": "kind",
     "kind": "function",
-    "line": 922
+    "line": 295
    },
    {
-    "name": "found",
+    "name": "risk",
     "kind": "function",
-    "line": 936
+    "line": 298
    },
    {
-    "name": "ask",
+    "name": "setting_of",
     "kind": "function",
-    "line": 941
+    "line": 302
    },
    {
-    "name": "chips",
+    "name": "for_bios",
     "kind": "function",
-    "line": 945
+    "line": 313
    },
    {
-    "name": "timings",
+    "name": "memory_goal",
     "kind": "function",
-    "line": 1022
+    "line": 325
    },
    {
-    "name": "to_bios",
+    "name": "read",
     "kind": "function",
-    "line": 1075
+    "line": 338
    },
    {
-    "name": "bios",
+    "name": "poll",
     "kind": "function",
-    "line": 1084
+    "line": 344
    },
    {
-    "name": "setting",
+    "name": "fix",
     "kind": "function",
-    "line": 1119
+    "line": 368
    },
    {
-    "name": "go_to_bios",
+    "name": "overview",
     "kind": "function",
-    "line": 1177
+    "line": 375
    },
    {
-    "name": "leave",
+    "name": "check",
     "kind": "function",
-    "line": 1186
+    "line": 444
    },
    {
-    "name": "widget",
+    "name": "last_game",
     "kind": "function",
-    "line": 1214
-   },
-   {
-    "name": "show",
-    "kind": "function",
-    "line": 1260
-   },
-   {
-    "name": "start",
-    "kind": "function",
-    "line": 1295
-   },
-   {
-    "name": "open_tab",
-    "kind": "function",
-    "line": 1299
-   },
-   {
-    "name": "badge",
-    "kind": "function",
-    "line": 1313
-   },
-   {
-    "name": "close",
-    "kind": "function",
-    "line": 1322
-   },
-   {
-    "name": "page",
-    "kind": "function",
-    "line": 1336
-   },
-   {
-    "name": "every_tab_says_what_is_of_this_pc",
-    "kind": "function",
-    "line": 1344
+    "line": 472
    },
    {
     "name": "card",
     "kind": "function",
-    "line": 1356
+    "line": 524
    },
    {
-    "name": "the_choices_of_a_card_stay_inside_its_limits",
+    "name": "processor",
     "kind": "function",
-    "line": 1360
+    "line": 560
    },
    {
-    "name": "the_button_opens_a_setting_that_this_pc_has",
+    "name": "memory",
     "kind": "function",
-    "line": 1374
+    "line": 615
    },
    {
-    "name": "the_opening_page_says_what_holds_the_fps_back",
+    "name": "dies",
     "kind": "function",
-    "line": 1387
+    "line": 699
+   },
+   {
+    "name": "found",
+    "kind": "function",
+    "line": 713
+   },
+   {
+    "name": "ask",
+    "kind": "function",
+    "line": 718
+   },
+   {
+    "name": "chips",
+    "kind": "function",
+    "line": 722
+   },
+   {
+    "name": "timings",
+    "kind": "function",
+    "line": 799
+   },
+   {
+    "name": "to_bios",
+    "kind": "function",
+    "line": 852
+   },
+   {
+    "name": "bios",
+    "kind": "function",
+    "line": 861
+   },
+   {
+    "name": "setting",
+    "kind": "function",
+    "line": 896
+   },
+   {
+    "name": "go_to_bios",
+    "kind": "function",
+    "line": 954
+   },
+   {
+    "name": "leave",
+    "kind": "function",
+    "line": 963
+   },
+   {
+    "name": "widget",
+    "kind": "function",
+    "line": 991
    },
    {
     "name": "show",
     "kind": "function",
-    "line": 1390
+    "line": 1037
+   },
+   {
+    "name": "start",
+    "kind": "function",
+    "line": 1074
+   },
+   {
+    "name": "open_tab",
+    "kind": "function",
+    "line": 1077
+   },
+   {
+    "name": "page",
+    "kind": "function",
+    "line": 1102
+   },
+   {
+    "name": "every_tab_says_what_is_of_this_pc",
+    "kind": "function",
+    "line": 1110
+   },
+   {
+    "name": "the_button_opens_a_setting_that_this_pc_has",
+    "kind": "function",
+    "line": 1123
+   },
+   {
+    "name": "the_opening_page_says_what_holds_the_fps_back",
+    "kind": "function",
+    "line": 1136
+   },
+   {
+    "name": "show",
+    "kind": "function",
+    "line": 1139
    },
    {
     "name": "what_to_mind_of_a_card_is_shown",
     "kind": "function",
-    "line": 1408
+    "line": 1157
    },
    {
     "name": "every_part_has_its_suggestions",
     "kind": "function",
-    "line": 1414
+    "line": 1163
    },
    {
     "name": "the_chip_of_the_memory_is_named_or_asked_for",
     "kind": "function",
-    "line": 1424
+    "line": 1173
    },
    {
     "name": "a_suggestion_is_checked_by_the_person_first",
     "kind": "function",
-    "line": 1445
+    "line": 1193
    },
    {
     "name": "the_restart_asks_first_and_warns_of_the_encrypted_drive",
     "kind": "function",
-    "line": 1469
+    "line": 1207
    },
    {
     "name": "the_steps_of_a_setting_open_from_the_overview",
     "kind": "function",
-    "line": 1482
+    "line": 1220
    }
   ],
   "rust/crates/hardware/src/gpu_oc.rs": [
    {
     "name": "is_normal",
     "kind": "function",
-    "line": 28
+    "line": 41
    },
    {
     "name": "within",
     "kind": "function",
-    "line": 32
+    "line": 45
    },
    {
-    "name": "no",
+    "name": "near",
     "kind": "function",
-    "line": 70
+    "line": 57
    },
    {
-    "name": "card",
+    "name": "risky",
     "kind": "function",
-    "line": 80
+    "line": 64
+   },
+   {
+    "name": "safe",
+    "kind": "function",
+    "line": 69
+   },
+   {
+    "name": "reach",
+    "kind": "function",
+    "line": 77
+   },
+   {
+    "name": "fan_at",
+    "kind": "function",
+    "line": 84
+   },
+   {
+    "name": "has_something",
+    "kind": "function",
+    "line": 131
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 158
    },
    {
     "name": "put",
     "kind": "function",
-    "line": 81
+    "line": 160
    },
    {
-    "name": "card",
+    "name": "heat",
     "kind": "function",
-    "line": 100
+    "line": 161
+   },
+   {
+    "name": "spin",
+    "kind": "function",
+    "line": 165
+   },
+   {
+    "name": "volts",
+    "kind": "function",
+    "line": 169
+   },
+   {
+    "name": "crashed",
+    "kind": "function",
+    "line": 173
+   },
+   {
+    "name": "library",
+    "kind": "function",
+    "line": 178
+   },
+   {
+    "name": "of",
+    "kind": "function",
+    "line": 190
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 199
    },
    {
     "name": "put",
     "kind": "function",
-    "line": 123
+    "line": 212
+   },
+   {
+    "name": "heat",
+    "kind": "function",
+    "line": 216
+   },
+   {
+    "name": "spin",
+    "kind": "function",
+    "line": 219
+   },
+   {
+    "name": "volts",
+    "kind": "function",
+    "line": 222
+   },
+   {
+    "name": "crashed",
+    "kind": "function",
+    "line": 225
+   },
+   {
+    "name": "whole",
+    "kind": "function",
+    "line": 295
+   },
+   {
+    "name": "own",
+    "kind": "function",
+    "line": 309
+   },
+   {
+    "name": "cap",
+    "kind": "function",
+    "line": 315
    },
    {
     "name": "lock",
     "kind": "function",
+    "line": 349
+   },
+   {
+    "name": "view",
+    "kind": "function",
+    "line": 352
+   },
+   {
+    "name": "write",
+    "kind": "function",
+    "line": 358
+   },
+   {
+    "name": "save",
+    "kind": "function",
+    "line": 364
+   },
+   {
+    "name": "read",
+    "kind": "function",
+    "line": 373
+   },
+   {
+    "name": "look",
+    "kind": "function",
+    "line": 376
+   },
+   {
+    "name": "choose",
+    "kind": "function",
+    "line": 388
+   },
+   {
+    "name": "volts",
+    "kind": "function",
+    "line": 398
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 402
+   },
+   {
+    "name": "undo",
+    "kind": "function",
+    "line": 408
+   },
+   {
+    "name": "fans",
+    "kind": "function",
+    "line": 420
+   },
+   {
+    "name": "release",
+    "kind": "function",
+    "line": 434
+   },
+   {
+    "name": "held",
+    "kind": "function",
+    "line": 444
+   },
+   {
+    "name": "retry",
+    "kind": "function",
+    "line": 451
+   },
+   {
+    "name": "turn",
+    "kind": "function",
+    "line": 460
+   },
+   {
+    "name": "follow",
+    "kind": "function",
+    "line": 498
+   },
+   {
+    "name": "attempt",
+    "kind": "function",
+    "line": 513
+   },
+   {
+    "name": "ended",
+    "kind": "function",
+    "line": 570
+   },
+   {
+    "name": "answer",
+    "kind": "function",
+    "line": 596
+   },
+   {
+    "name": "set_always",
+    "kind": "function",
+    "line": 600
+   },
+   {
+    "name": "start",
+    "kind": "function",
+    "line": 613
+   },
+   {
+    "name": "guard",
+    "kind": "function",
+    "line": 680
+   },
+   {
+    "name": "check",
+    "kind": "function",
+    "line": 688
+   },
+   {
+    "name": "ending",
+    "kind": "function",
+    "line": 730
+   },
+   {
+    "name": "close",
+    "kind": "function",
+    "line": 734
+   },
+   {
+    "name": "on",
+    "kind": "function",
+    "line": 782
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 787
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 797
+   },
+   {
+    "name": "heat",
+    "kind": "function",
+    "line": 806
+   },
+   {
+    "name": "crashed",
+    "kind": "function",
+    "line": 809
+   },
+   {
+    "name": "spin",
+    "kind": "function",
+    "line": 812
+   },
+   {
+    "name": "tuner",
+    "kind": "function",
+    "line": 822
+   },
+   {
+    "name": "yes",
+    "kind": "function",
+    "line": 828
+   },
+   {
+    "name": "now",
+    "kind": "function",
+    "line": 832
+   },
+   {
+    "name": "a_new_clock_stays_only_with_a_yes",
+    "kind": "function",
+    "line": 837
+   },
+   {
+    "name": "what_the_driver_refuses_leaves_nothing_behind",
+    "kind": "function",
+    "line": 855
+   },
+   {
+    "name": "a_tune_that_killed_the_pc_is_not_put_again",
+    "kind": "function",
+    "line": 863
+   },
+   {
+    "name": "numbers_that_cannot_be_taken_off_are_not_forgotten",
+    "kind": "function",
+    "line": 882
+   },
+   {
+    "name": "closing_takes_off_what_nobody_confirmed",
+    "kind": "function",
+    "line": 900
+   },
+   {
+    "name": "the_cap_is_known_after_darkhub_opens_again",
+    "kind": "function",
+    "line": 916
+   },
+   {
+    "name": "the_program_of_the_maker_does_not_win",
+    "kind": "function",
+    "line": 930
+   },
+   {
+    "name": "closing_in_the_first_minute_is_not_a_crash",
+    "kind": "function",
+    "line": 1032
+   },
+   {
+    "name": "what_is_put_again_is_what_is_on_the_card",
+    "kind": "function",
+    "line": 1045
+   },
+   {
+    "name": "the_fans_follow_the_heat_and_go_back_to_the_card",
+    "kind": "function",
+    "line": 1057
+   },
+   {
+    "name": "each_card_keeps_its_own_numbers",
+    "kind": "function",
+    "line": 1096
+   },
+   {
+    "name": "the_curve_of_the_fans_is_a_line_between_the_points",
+    "kind": "function",
+    "line": 1106
+   },
+   {
+    "name": "a_real_nvidia_takes_it_and_gives_it_back",
+    "kind": "function",
+    "line": 1115
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 1119
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 1122
+   },
+   {
+    "name": "heat",
+    "kind": "function",
+    "line": 1125
+   },
+   {
+    "name": "spin",
+    "kind": "function",
+    "line": 1128
+   },
+   {
+    "name": "volts",
+    "kind": "function",
+    "line": 1131
+   },
+   {
+    "name": "normal",
+    "kind": "function",
+    "line": 1135
+   },
+   {
+    "name": "drop",
+    "kind": "function",
+    "line": 1144
+   }
+  ],
+  "rust/crates/hardware/src/gpu_oc/amd.rs": [
+   {
+    "name": "ok",
+    "kind": "function",
+    "line": 22
+   },
+   {
+    "name": "patient",
+    "kind": "function",
+    "line": 31
+   },
+   {
+    "name": "drop",
+    "kind": "function",
+    "line": 45
+   },
+   {
+    "name": "method",
+    "kind": "function",
+    "line": 51
+   },
+   {
+    "name": "ask",
+    "kind": "function",
+    "line": 56
+   },
+   {
+    "name": "tell",
+    "kind": "function",
+    "line": 61
+   },
+   {
+    "name": "ranges",
+    "kind": "function",
+    "line": 65
+   },
+   {
+    "name": "give",
+    "kind": "function",
+    "line": 71
+   },
+   {
+    "name": "object",
+    "kind": "function",
+    "line": 79
+   },
+   {
+    "name": "also",
+    "kind": "function",
+    "line": 85
+   },
+   {
+    "name": "at",
+    "kind": "function",
+    "line": 91
+   },
+   {
+    "name": "len",
+    "kind": "function",
+    "line": 96
+   },
+   {
+    "name": "items",
+    "kind": "function",
+    "line": 100
+   },
+   {
+    "name": "text",
+    "kind": "function",
+    "line": 103
+   },
+   {
+    "name": "system",
+    "kind": "function",
+    "line": 113
+   },
+   {
+    "name": "normal",
+    "kind": "function",
+    "line": 148
+   },
+   {
+    "name": "at",
+    "kind": "function",
+    "line": 163
+   },
+   {
+    "name": "from",
+    "kind": "function",
+    "line": 167
+   },
+   {
+    "name": "of",
+    "kind": "function",
+    "line": 183
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 189
+   },
+   {
+    "name": "of",
+    "kind": "function",
+    "line": 205
+   },
+   {
+    "name": "top",
+    "kind": "function",
     "line": 211
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 214
+   },
+   {
+    "name": "clock",
+    "kind": "function",
+    "line": 239
+   },
+   {
+    "name": "volts",
+    "kind": "function",
+    "line": 243
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 248
+   },
+   {
+    "name": "again",
+    "kind": "function",
+    "line": 261
+   },
+   {
+    "name": "yes",
+    "kind": "function",
+    "line": 272
+   },
+   {
+    "name": "tuning",
+    "kind": "function",
+    "line": 278
+   },
+   {
+    "name": "seen",
+    "kind": "function",
+    "line": 286
+   },
+   {
+    "name": "reset",
+    "kind": "function",
+    "line": 290
+   },
+   {
+    "name": "key",
+    "kind": "function",
+    "line": 300
+   },
+   {
+    "name": "core",
+    "kind": "function",
+    "line": 303
+   },
+   {
+    "name": "memory",
+    "kind": "function",
+    "line": 312
+   },
+   {
+    "name": "power",
+    "kind": "function",
+    "line": 320
+   },
+   {
+    "name": "fan",
+    "kind": "function",
+    "line": 327
+   },
+   {
+    "name": "curve",
+    "kind": "function",
+    "line": 334
+   },
+   {
+    "name": "card",
+    "kind": "function",
+    "line": 339
+   },
+   {
+    "name": "holds",
+    "kind": "function",
+    "line": 370
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 378
+   },
+   {
+    "name": "change",
+    "kind": "function",
+    "line": 394
+   },
+   {
+    "name": "now",
+    "kind": "function",
+    "line": 414
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 418
+   },
+   {
+    "name": "gpus",
+    "kind": "function",
+    "line": 440
+   },
+   {
+    "name": "all",
+    "kind": "function",
+    "line": 453
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 467
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 470
+   },
+   {
+    "name": "paper_radeon",
+    "kind": "function",
+    "line": 478
+   }
+  ],
+  "rust/crates/hardware/src/gpu_oc/intel.rs": [
+   {
+    "name": "blank",
+    "kind": "function",
+    "line": 125
+   },
+   {
+    "name": "ok",
+    "kind": "function",
+    "line": 128
+   },
+   {
+    "name": "patient",
+    "kind": "function",
+    "line": 139
+   },
+   {
+    "name": "units",
+    "kind": "function",
+    "line": 149
+   },
+   {
+    "name": "known",
+    "kind": "function",
+    "line": 164
+   },
+   {
+    "name": "reach",
+    "kind": "function",
+    "line": 168
+   },
+   {
+    "name": "at",
+    "kind": "function",
+    "line": 173
+   },
+   {
+    "name": "by",
+    "kind": "function",
+    "line": 178
+   },
+   {
+    "name": "fun",
+    "kind": "function",
+    "line": 191
+   },
+   {
+    "name": "plain",
+    "kind": "function",
+    "line": 196
+   },
+   {
+    "name": "fill",
+    "kind": "function",
+    "line": 200
+   },
+   {
+    "name": "number",
+    "kind": "function",
+    "line": 204
+   },
+   {
+    "name": "set",
+    "kind": "function",
+    "line": 208
+   },
+   {
+    "name": "list",
+    "kind": "function",
+    "line": 213
+   },
+   {
+    "name": "devices",
+    "kind": "function",
+    "line": 225
+   },
+   {
+    "name": "limits",
+    "kind": "function",
+    "line": 244
+   },
+   {
+    "name": "fans",
+    "kind": "function",
+    "line": 251
+   },
+   {
+    "name": "turning",
+    "kind": "function",
+    "line": 263
+   },
+   {
+    "name": "fan",
+    "kind": "function",
+    "line": 268
+   },
+   {
+    "name": "card",
+    "kind": "function",
+    "line": 273
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 302
+   },
+   {
+    "name": "off",
+    "kind": "function",
+    "line": 315
+   },
+   {
+    "name": "dials",
+    "kind": "function",
+    "line": 345
+   },
+   {
+    "name": "change",
+    "kind": "function",
+    "line": 353
+   },
+   {
+    "name": "open",
+    "kind": "function",
+    "line": 406
+   },
+   {
+    "name": "all",
+    "kind": "function",
+    "line": 422
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 437
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 440
+   },
+   {
+    "name": "paper_arc",
+    "kind": "function",
+    "line": 448
+   }
+  ],
+  "rust/crates/hardware/src/gpu_oc/nvidia.rs": [
+   {
+    "name": "no",
+    "kind": "function",
+    "line": 13
+   },
+   {
+    "name": "nvml",
+    "kind": "function",
+    "line": 21
+   },
+   {
+    "name": "read",
+    "kind": "function",
+    "line": 37
+   },
+   {
+    "name": "cards",
+    "kind": "function",
+    "line": 72
+   },
+   {
+    "name": "put",
+    "kind": "function",
+    "line": 79
+   },
+   {
+    "name": "heat",
+    "kind": "function",
+    "line": 117
+   },
+   {
+    "name": "spin",
+    "kind": "function",
+    "line": 120
+   },
+   {
+    "name": "volts",
+    "kind": "function",
+    "line": 130
+   },
+   {
+    "name": "load",
+    "kind": "function",
+    "line": 154
+   },
+   {
+    "name": "call",
+    "kind": "function",
+    "line": 166
+   },
+   {
+    "name": "card",
+    "kind": "function",
+    "line": 179
+   },
+   {
+    "name": "get",
+    "kind": "function",
+    "line": 188
+   },
+   {
+    "name": "now",
+    "kind": "function",
+    "line": 200
+   },
+   {
+    "name": "boost",
+    "kind": "function",
+    "line": 206
+   },
+   {
+    "name": "set_boost",
+    "kind": "function",
+    "line": 210
+   },
+   {
+    "name": "curve",
+    "kind": "function",
+    "line": 217
+   },
+   {
+    "name": "points",
+    "kind": "function",
+    "line": 228
+   },
+   {
+    "name": "a_curve_that_is_not_one_is_left_out",
+    "kind": "function",
+    "line": 240
+   },
+   {
+    "name": "reads_the_card",
+    "kind": "function",
+    "line": 250
+   }
+  ],
+  "rust/crates/hardware/src/gpu_page.rs": [
+   {
+    "name": "is_overclock",
+    "kind": "function",
+    "line": 57
+   },
+   {
+    "name": "offer",
+    "kind": "function",
+    "line": 61
+   },
+   {
+    "name": "number",
+    "kind": "function",
+    "line": 77
+   },
+   {
+    "name": "suggested",
+    "kind": "function",
+    "line": 83
+   },
+   {
+    "name": "values",
+    "kind": "function",
+    "line": 109
+   },
+   {
+    "name": "key",
+    "kind": "function",
+    "line": 121
+   },
+   {
+    "name": "for_card",
+    "kind": "function",
+    "line": 124
+   },
+   {
+    "name": "tuned",
+    "kind": "function",
+    "line": 139
+   },
+   {
+    "name": "base",
+    "kind": "function",
+    "line": 143
+   },
+   {
+    "name": "pulled",
+    "kind": "function",
+    "line": 148
+   },
+   {
+    "name": "curve",
+    "kind": "function",
+    "line": 157
+   },
+   {
+    "name": "heading",
+    "kind": "function",
+    "line": 205
    },
    {
     "name": "view",
@@ -69853,89 +70696,139 @@
     "line": 214
    },
    {
-    "name": "write",
+    "name": "poll",
     "kind": "function",
-    "line": 219
-   },
-   {
-    "name": "read",
-    "kind": "function",
-    "line": 226
-   },
-   {
-    "name": "attempt",
-    "kind": "function",
-    "line": 231
-   },
-   {
-    "name": "answer",
-    "kind": "function",
-    "line": 283
-   },
-   {
-    "name": "set_always",
-    "kind": "function",
-    "line": 287
-   },
-   {
-    "name": "start",
-    "kind": "function",
-    "line": 298
-   },
-   {
-    "name": "ending",
-    "kind": "function",
-    "line": 330
-   },
-   {
-    "name": "close",
-    "kind": "function",
-    "line": 338
-   },
-   {
-    "name": "card",
-    "kind": "function",
-    "line": 358
+    "line": 221
    },
    {
     "name": "put",
     "kind": "function",
-    "line": 362
+    "line": 242
    },
    {
-    "name": "tuner",
+    "name": "live",
     "kind": "function",
-    "line": 367
+    "line": 249
    },
    {
-    "name": "a_new_clock_stays_only_with_a_yes",
+    "name": "question",
     "kind": "function",
-    "line": 374
+    "line": 266
    },
    {
-    "name": "what_the_driver_refuses_leaves_nothing_behind",
+    "name": "suggest",
     "kind": "function",
-    "line": 391
+    "line": 287
    },
    {
-    "name": "a_tune_that_killed_the_pc_is_not_put_again",
+    "name": "ends",
+    "kind": "function",
+    "line": 313
+   },
+   {
+    "name": "controls",
+    "kind": "function",
+    "line": 320
+   },
+   {
+    "name": "fans",
+    "kind": "function",
+    "line": 366
+   },
+   {
+    "name": "profiles",
     "kind": "function",
     "line": 398
    },
    {
-    "name": "closing_in_the_first_minute_is_not_a_crash",
+    "name": "body",
     "kind": "function",
-    "line": 410
+    "line": 435
    },
    {
-    "name": "what_is_put_again_is_what_is_on_the_card",
+    "name": "show",
     "kind": "function",
-    "line": 418
+    "line": 507
    },
    {
-    "name": "reads_the_card",
+    "name": "hidden",
     "kind": "function",
-    "line": 433
+    "line": 574
+   },
+   {
+    "name": "start",
+    "kind": "function",
+    "line": 577
+   },
+   {
+    "name": "open_tab",
+    "kind": "function",
+    "line": 583
+   },
+   {
+    "name": "badge",
+    "kind": "function",
+    "line": 586
+   },
+   {
+    "name": "close",
+    "kind": "function",
+    "line": 595
+   },
+   {
+    "name": "geforce",
+    "kind": "function",
+    "line": 609
+   },
+   {
+    "name": "radeon",
+    "kind": "function",
+    "line": 616
+   },
+   {
+    "name": "arc",
+    "kind": "function",
+    "line": 619
+   },
+   {
+    "name": "of",
+    "kind": "function",
+    "line": 622
+   },
+   {
+    "name": "on",
+    "kind": "function",
+    "line": 625
+   },
+   {
+    "name": "the_choices_of_a_card_stay_inside_its_limits",
+    "kind": "function",
+    "line": 631
+   },
+   {
+    "name": "the_table_of_a_radeon_and_an_arc_becomes_numbers",
+    "kind": "function",
+    "line": 641
+   },
+   {
+    "name": "a_point_of_the_curve_is_a_clock_at_a_voltage",
+    "kind": "function",
+    "line": 666
+   },
+   {
+    "name": "every_maker_has_its_controls",
+    "kind": "function",
+    "line": 676
+   },
+   {
+    "name": "an_overclock_is_checked_by_the_person_first",
+    "kind": "function",
+    "line": 689
+   },
+   {
+    "name": "a_profile_fills_the_controls_and_goes_with_its_card",
+    "kind": "function",
+    "line": 707
    }
   ],
   "rust/crates/hardware/src/installer.rs": [
@@ -70054,29 +70947,29 @@
    {
     "name": "everyone_gets_a_recommendation_of_their_own",
     "kind": "function",
-    "line": 215
+    "line": 227
    },
    {
     "name": "no_table_asks_for_more_than_the_daily_limit",
     "kind": "function",
-    "line": 242
+    "line": 254
    }
   ],
   "rust/crates/hardware/src/lib.rs": [
    {
     "name": "pages",
     "kind": "function",
-    "line": 36
+    "line": 37
    },
    {
     "name": "ending",
     "kind": "function",
-    "line": 48
+    "line": 50
    },
    {
     "name": "name",
     "kind": "function",
-    "line": 53
+    "line": 55
    }
   ],
   "rust/crates/hardware/src/monitor.rs": [
@@ -70181,254 +71074,264 @@
     "line": 306
    },
    {
+    "name": "place",
+    "kind": "function",
+    "line": 332
+   },
+   {
     "name": "limits",
     "kind": "function",
-    "line": 331
+    "line": 339
    },
    {
     "name": "blind",
     "kind": "function",
-    "line": 343
+    "line": 351
    },
    {
     "name": "text",
     "kind": "function",
-    "line": 359
+    "line": 367
    },
    {
     "name": "start",
     "kind": "function",
-    "line": 371
+    "line": 379
    },
    {
     "name": "background",
     "kind": "function",
-    "line": 374
+    "line": 382
    },
    {
     "name": "set_background",
     "kind": "function",
-    "line": 377
+    "line": 385
    },
    {
     "name": "open_tab",
     "kind": "function",
-    "line": 381
+    "line": 389
    },
    {
     "name": "show",
     "kind": "function",
-    "line": 399
+    "line": 407
    },
    {
     "name": "close",
     "kind": "function",
-    "line": 446
+    "line": 454
    },
    {
     "name": "hidden",
     "kind": "function",
-    "line": 449
+    "line": 457
    },
    {
     "name": "collect",
     "kind": "function",
-    "line": 455
+    "line": 463
    },
    {
     "name": "part",
     "kind": "function",
-    "line": 485
+    "line": 493
    },
    {
     "name": "overview",
     "kind": "function",
-    "line": 509
+    "line": 517
    },
    {
     "name": "cpu_temp",
     "kind": "function",
-    "line": 560
+    "line": 568
    },
    {
     "name": "temps",
     "kind": "function",
-    "line": 611
+    "line": 619
    },
    {
     "name": "advanced",
     "kind": "function",
-    "line": 692
+    "line": 696
    },
    {
     "name": "cpu",
     "kind": "function",
-    "line": 718
+    "line": 722
    },
    {
     "name": "stress",
     "kind": "function",
-    "line": 782
+    "line": 786
    },
    {
     "name": "gpu",
     "kind": "function",
-    "line": 842
+    "line": 846
    },
    {
     "name": "ram",
     "kind": "function",
-    "line": 965
+    "line": 969
    },
    {
     "name": "storage",
     "kind": "function",
-    "line": 1010
+    "line": 1014
    },
    {
     "name": "network",
     "kind": "function",
-    "line": 1052
+    "line": 1056
    },
    {
     "name": "procs",
     "kind": "function",
-    "line": 1104
+    "line": 1108
    },
    {
     "name": "history",
     "kind": "function",
-    "line": 1188
+    "line": 1192
    },
    {
     "name": "alerts",
     "kind": "function",
-    "line": 1249
+    "line": 1253
    },
    {
     "name": "recording",
     "kind": "function",
-    "line": 1301
+    "line": 1305
    },
    {
     "name": "latency",
     "kind": "function",
-    "line": 1337
+    "line": 1341
    },
    {
     "name": "kernel_drivers",
     "kind": "function",
-    "line": 1385
+    "line": 1389
    },
    {
     "name": "sensors",
     "kind": "function",
-    "line": 1421
+    "line": 1425
    },
    {
     "name": "questions",
     "kind": "function",
-    "line": 1523
+    "line": 1527
+   },
+   {
+    "name": "hottest_of",
+    "kind": "function",
+    "line": 1556
    },
    {
     "name": "hottest",
     "kind": "function",
-    "line": 1551
+    "line": 1563
    },
    {
     "name": "kernel_level",
     "kind": "function",
-    "line": 1576
+    "line": 1583
    },
    {
     "name": "verdict",
     "kind": "function",
-    "line": 1579
+    "line": 1586
    },
    {
     "name": "end_error",
     "kind": "function",
-    "line": 1584
+    "line": 1591
    },
    {
     "name": "protected",
     "kind": "function",
-    "line": 1596
+    "line": 1603
    },
    {
     "name": "end_process",
     "kind": "function",
-    "line": 1602
+    "line": 1609
    },
    {
     "name": "reading",
     "kind": "function",
-    "line": 1638
+    "line": 1645
    },
    {
     "name": "date",
     "kind": "function",
-    "line": 1660
+    "line": 1667
    },
    {
     "name": "kind",
     "kind": "function",
-    "line": 1670
+    "line": 1677
    },
    {
     "name": "system",
     "kind": "function",
-    "line": 1684
+    "line": 1691
    },
    {
     "name": "report",
     "kind": "function",
-    "line": 1710
+    "line": 1717
    },
    {
     "name": "on",
     "kind": "function",
-    "line": 1736
+    "line": 1743
    },
    {
     "name": "every_part_of_a_complete_pc",
     "kind": "function",
-    "line": 1742
+    "line": 1749
    },
    {
-    "name": "a_part_is_not_said_twice",
+    "name": "a_part_is_known_by_its_own_temperature",
     "kind": "function",
-    "line": 1767
+    "line": 1775
    },
    {
     "name": "what_cannot_be_read_says_why",
     "kind": "function",
-    "line": 1777
+    "line": 1788
    },
    {
     "name": "the_list_of_programs_holds_still_under_the_pointer",
     "kind": "function",
-    "line": 1797
+    "line": 1808
    },
    {
     "name": "ends_only_the_chosen_program",
     "kind": "function",
-    "line": 1813
+    "line": 1824
    },
    {
     "name": "a_volume_without_room",
     "kind": "function",
-    "line": 1828
+    "line": 1839
    },
    {
     "name": "one_busy_core_counts",
     "kind": "function",
-    "line": 1833
+    "line": 1844
    },
    {
     "name": "units_and_dates",
     "kind": "function",
-    "line": 1837
+    "line": 1848
    }
   ],
   "rust/crates/hardware/src/partition.rs": [

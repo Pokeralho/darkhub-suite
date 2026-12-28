@@ -64,6 +64,7 @@ pub static SECTIONS: &[Section] = &[
     Section { id: "boost", icon: "Zap", items: &[
         i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria telemetry debloat registro registry privacy windows defender desinstalar uninstall ponto de restauracao restore point energia power plan plano"),
         i("maxfps", "nav.maxfps", "Overdrive", "fps maximo overclock oc undervolt bios uefi xmp docp expo resizable bar sam pbo curve gargalo desempenho reiniciar na bios bottleneck max performance restart into bios"),
+        i("gpuoc", "nav.gpuoc", "GpuTune", "overclock placa de video gpu msi afterburner clock tensao voltagem voltage undervolt ventoinha fan curve curva power limit nvidia amd radeon intel arc graphics card"),
         i("tuning", "nav.tuning", "Tune", "ajuste fino avancado nucleos afinidade affinity cpu sets p-core e-core ccd v-cache x3d smt msi irq interrupcoes interrupts plano de energia parking epp nvidia profile inspector prioridade alta avancadas advanced cores"),
         i("ultra-latency", "nav.ultralatency", "Flame", "latencia timer input lag baixa latency"),
         i("darkpacer", "nav.darkpacer", "Activity", "limitar fps cap limiter frame pacing"),
@@ -71,7 +72,6 @@ pub static SECTIONS: &[Section] = &[
         i("realtime", "nav.realtime", "ShieldCheck", "protecao antivirus virus prioridade regras otimizador memoria ram liberar cache vazamento protection rules optimizer memory leak"),
         i("driver", "nav.driver", "Board", "placa de video nvidia amd intel atualizar update chipset rede wifi audio bluetooth webcam camera backup restaurar versao antiga ddu graphics network"),
         i("startup", "nav.startup", "Rocket", "inicializacao iniciar boot servicos services tarefas tasks"),
-        i("cleaner", "nav.cleaner", "Eraser", "limpar lixo lixeira temporarios cache clean junk recycle bin"),
     ] },
     Section { id: "gaming", icon: "Gamepad2", items: &[
         i("library", "nav.library", "LibraryBig", "jogos biblioteca games steam"),
@@ -93,6 +93,7 @@ pub static SECTIONS: &[Section] = &[
     ] },
     Section { id: "system", icon: "AppWindow", items: &[
         i("setuphub", "nav.setuphub", "Package", "instalar programas programs apps winget formatar install"),
+        i("cleaner", "nav.cleaner", "Eraser", "limpar lixo lixeira temporarios cache clean junk recycle bin"),
         i("crashes", "nav.crashes", "Shatter", "tela azul bsod erro travou fechou sozinho reiniciou minidump blue screen crash freeze"),
         i("security", "nav.security", "ShieldAlert", "virus antivirus firewall malware scan verificar"),
         i("maintenance", "nav.maintenance", "Clock", "agendar limpeza automatica schedule"),
@@ -135,6 +136,7 @@ pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
         "darkpacer" => "DarkPacer",
         "optiscaler" => "Upscale",
         "maxfps" => t.tx("FPS máximo", "Max FPS"),
+        "gpuoc" => t.tx("Overclock da GPU", "GPU overclock"),
         "tuning" => t.tx("Ajuste fino", "Fine tuning"),
         "ultra-latency" => "Ultra Low Latency",
         "benchmark" => t.tx("Antes e depois", "Before and after"),
@@ -182,6 +184,7 @@ pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
         "darkpacer" => t.tx("Trava o FPS e deixa os quadros estáveis", "Locks the FPS and evens out the frames"),
         "optiscaler" => t.tx("DLSS, FSR e XeSS em dia em cada jogo", "DLSS, FSR and XeSS up to date in each game"),
         "maxfps" => t.tx("O que falta ligar, overclock e BIOS do seu PC", "What is still off, overclock and BIOS of your PC"),
+        "gpuoc" => t.tx("Clock, tensão, energia e ventoinhas da placa", "Clock, voltage, power and fans of the card"),
         "tuning" => t.tx("Núcleos por jogo, interrupções, energia e NVIDIA", "Cores per game, interrupts, power and NVIDIA"),
         "ultra-latency" => t.tx("Prepara o Windows para o jogo e depois desfaz", "Readies Windows for the game, then undoes it"),
         "gpubench" => t.tx("Testa a placa de vídeo com uma cena 3D", "Tests the graphics card with a 3D scene"),
@@ -513,7 +516,7 @@ mod tests {
     #[test]
     fn enter_opens_what_was_meant() {
         let first = |lang, q| find_tools(&I18n::new(lang), q).first().copied();
-        for (q, id) in [("ram", "monitor"), ("ip", "networktools"), ("tema", "presets"), ("pacer", "darkpacer"), ("disco", "spacesniffer"), ("defender", "optimizer"), ("memória", "monitor"), ("desinstalar", "optimizer"), ("ponto de restauração", "optimizer"), ("arquivos apagados", "disk-rescue"), ("otmizador", "optimizer"), ("limpesa", "cleaner"), ("dirver", "driver"), ("bibliotecaa", "library")] {
+        for (q, id) in [("ram", "monitor"), ("ip", "networktools"), ("tema", "presets"), ("pacer", "darkpacer"), ("disco", "spacesniffer"), ("defender", "optimizer"), ("memória", "monitor"), ("desinstalar", "optimizer"), ("ponto de restauração", "optimizer"), ("arquivos apagados", "disk-rescue"), ("otmizador", "optimizer"), ("limpesa", "cleaner"), ("afterburner", "gpuoc"), ("dirver", "driver"), ("bibliotecaa", "library")] {
             assert_eq!(first(Lang::Pt, q), Some(id), "{q}");
         }
         for (q, id) in [("ram", "monitor"), ("script", "powershell"), ("uninstall", "optimizer"), ("restore point", "optimizer"), ("power plan", "optimizer"), ("deleted files", "disk-rescue"), ("optmizer", "optimizer"), ("lib", "library")] {

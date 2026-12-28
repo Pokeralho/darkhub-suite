@@ -42,7 +42,9 @@ impl Video {
         // Radeon and Iris inside a processor get up to 512 MB set aside, some handhelds more: their names have no model
         // number. An Arc card ("Arc(TM) B580 Graphics") has one
         let arc = self.name.contains("Arc") && self.name.split_whitespace().any(|w| matches!(w.as_bytes(), [b'A' | b'B', n, _, _, ..] if n.is_ascii_digit()));
-        self.vram > 1 << 30 && (arc || !["Graphics", "UHD", "Iris"].iter().any(|n| self.name.ends_with(n) || self.name.ends_with(&format!("{n}(TM)"))))
+        // "Radeon (TM) RX 480 Graphics" has one too, and "RX Vega 11 Graphics" does not
+        let rx = self.name.split("RX ").nth(1).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+        self.vram > 1 << 30 && (arc || rx || !["Graphics", "UHD", "Iris"].iter().any(|n| self.name.ends_with(n) || self.name.ends_with(&format!("{n}(TM)"))))
     }
     /// Resizable BAR (Smart Access Memory) counts from the series that games gain from.
     fn could_resize(&self) -> bool {
@@ -123,7 +125,7 @@ fn video() -> Vec<Video> {
     }
     out
 }
-fn laptop() -> bool {
+pub fn laptop() -> bool {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut p = SYSTEM_POWER_STATUS::default();
     // 128 = no battery, 255 = unknown
@@ -463,7 +465,7 @@ mod tests {
         let m = |running| facts::Module { size: 8 << 30, form: "DIMM".into(), kind: "DDR4".into(), part: "F4-3600C18-8GVK".into(), rated: Some(2133), running: Some(running), ..Default::default() };
         let v = |name: &str, vram, window, main| Video { name: name.into(), vram, window: Some(window), main, ..Default::default() };
         let own = |name| v(name, 8 << 30, 0, true).dedicated();
-        assert!(own("Intel(R) Arc(TM) B580 Graphics") && own("NVIDIA GeForce RTX 5060") && !own("Intel(R) Arc(TM) Graphics") && !own("AMD Radeon(TM) Graphics"));
+        assert!(own("Intel(R) Arc(TM) B580 Graphics") && own("NVIDIA GeForce RTX 5060") && own("Radeon (TM) RX 480 Graphics") && !own("AMD Radeon(TM) RX Vega 11 Graphics") && !own("Intel(R) Arc(TM) Graphics") && !own("AMD Radeon(TM) Graphics"));
         let mut s = Scan { video: vec![v("NVIDIA GeForce RTX 3060", 12 << 30, 1 << 28, false), v("AMD Radeon(TM) Graphics", 512 << 20, 1 << 28, true)], isolation: Some(true), hags: Some(false), build: 26100, plan: Some(0), ..Default::default() };
         s.facts.firmware.modules = vec![m(2133), facts::Module::default()];
         s.facts.firmware.bios_date = "01/15/2020".into();

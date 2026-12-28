@@ -6,6 +6,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-28
+
+DarkHub is now written in native Rust and takes the place of the Electron edition: 0.9 offers it as its update, and brings
+passwords, settings and paired browsers. What changed since 0.9 is in the entries of the alphas below.
+
+### Added
+- **GPU overclock** (Optimization, new page): core and memory clock, voltage, power limit, top clock and a curve for the fans,
+  on NVIDIA, AMD (RX 400 to RX 9000) and Intel Arc cards, with the numbers of your family of cards ready to use, from light to enthusiast, and an
+  undervolt. NVIDIA cards also get the curve of voltage and clock, to drag with the mouse. Up to eight profiles for each
+  card. An overclock asks you to check each point first and goes back by itself in 20 seconds without your confirmation; a
+  tune that brought the PC down is not applied again. On AMD cards your numbers take the place of the ones of AMD Software,
+  and go back on if it changes them while DarkHub is open.
+- Numbers for more Radeon cards: RX 460 to RX 590, RX Vega 56 and 64, Radeon VII, RX 5300, RX 6400, RX 6500 XT and RX 7400.
+
+### Changed
+- The clocks of the card left Max FPS for the new page; Max FPS keeps the suggestions and opens them there.
+- Cleaner moved from Optimization to System.
+
+### Fixed
+- **GPU temperatures**: an empty reading (0, 255, or a hot spot colder than the core) no longer shows as a temperature, and
+  "Hottest now" shows the temperature of the card itself beside the one of its memory, which looked like a wrong GPU reading.
+
 ## [1.0.0-alpha.4] - 2026-12-27
 
 ### Added

@@ -40,7 +40,7 @@
 ## Install
 
 **Installer (recommended):** download `DarkHub-Setup-x.y.z.exe` from the
-[latest release](https://github.com/Pokeralho/darkhub-suite/releases/latest). A portable build is attached too.
+[latest release](https://github.com/Pokeralho/darkhub-suite/releases/latest). There is no portable build since 1.0.
 
 **One line, PowerShell as Administrator** (downloads the latest release and checks its SHA-512 before installing):
 
@@ -51,12 +51,12 @@ irm https://raw.githubusercontent.com/Pokeralho/darkhub-suite/main/install.ps1 |
 Requirements: Windows 10 or 11, 64-bit. DarkHub runs as administrator because the optimizer, repairs and hardware
 sensors need it. It updates itself from GitHub releases (the download is checked against the published SHA-512).
 
-### DarkHub 1.0 (preview)
+### Coming from DarkHub 0.9
 
 DarkHub was rewritten in native Rust, with no Electron: a smaller memory footprint, its own installer, and pages that 0.9
-does not have (from alpha.4 on: Fine tuning, Max FPS with overclock and BIOS guides, clips, crash analysis, display, sound and controller
-tests). The previews are the `1.0.0-alpha` entries in [releases](https://github.com/Pokeralho/darkhub-suite/releases). Installed
-over 0.9.7, it replaces it and brings your passwords and settings. 0.9.7 is still the stable version.
+does not have (Fine tuning, GPU overclock, Max FPS with overclock and BIOS guides, clips, crash analysis, display, sound and controller
+tests). 0.9 offers 1.0 as its update; it takes its place on the PC and brings your passwords and settings. The old data is
+kept, and [0.9.7](https://github.com/Pokeralho/darkhub-suite/releases/tag/v0.9.7) can still be installed again.
 
 ---
 

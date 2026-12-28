@@ -214,7 +214,9 @@ impl Snapshot {
             g.mem_clock = g.mem_clock.or(c.mem_clock);
             g.fan = g.fan.or(c.fan_pct);
             g.vram_used = g.vram_used.or(c.vram_used);
-            (g.hotspot, g.mem_temp, g.fan_rpm) = (c.hotspot, c.memory, c.fan_rpm);
+            // the hottest place cannot be colder than the core: some cards leave an old or empty number there
+            let hotspot = c.hotspot.filter(|h| g.temp.is_none_or(|t| *h >= t - 3.0));
+            (g.hotspot, g.mem_temp, g.fan_rpm) = (hotspot, c.memory, c.fan_rpm);
             g.rails = a.rails.iter().filter(|r| r.card.contains(&g.name) || g.name.contains(&r.card)).cloned().collect();
         }
         for i in 0..self.drives.len() {
@@ -511,7 +513,8 @@ fn gpus(nvml: Option<&nvml_wrapper::Nvml>, adapters: &[(String, u64, u64)], fixe
             nv.push(Gpu {
                 name: d.name().unwrap_or_default(),
                 load: d.utilization_rates().ok().map(|u| u.gpu as f32),
-                temp: d.temperature(TemperatureSensor::Gpu).ok().map(|t| t as f32),
+                // 0 while the driver restarts or the card of a laptop sleeps
+                temp: d.temperature(TemperatureSensor::Gpu).ok().map(|t| t as f32).filter(|t| (1.0..=130.0).contains(t)),
                 clock: d.clock_info(Clock::Graphics).ok().map(|c| c as f32),
                 mem_clock: d.clock_info(Clock::Memory).ok().map(|c| c as f32),
                 power: d.power_usage().ok().map(|w| w as f32 / 1000.0),
@@ -816,6 +819,8 @@ mod tests {
         assert_eq!(s.drives.iter().map(|d| d.temp).collect::<Vec<_>>(), [Some(35.0), Some(30.0), None, None]);
         assert_eq!(s.drives.iter().map(|d| (d.life(), d.smart.as_ref().and_then(|s| s.hours))).collect::<Vec<_>>(), [(Some(97), Some(500)), (Some(97), Some(500)), (None, None), (None, None)]);
         assert_eq!(s.row()[Metric::CpuTemp as usize], Some(60.0));
+        s.add(Arc::new(Advanced { cards: vec![lhm::Card { name: "NVIDIA RTX 5060".into(), hotspot: Some(12.0), ..Default::default() }], ..Default::default() }));
+        assert_eq!(s.gpus[0].hotspot, None, "a hot spot colder than the core is not one");
     }
     #[test]
     fn heats_come_with_the_limits_of_each_part() {

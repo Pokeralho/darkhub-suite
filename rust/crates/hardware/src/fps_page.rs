@@ -1,9 +1,10 @@
 //! FPS máximo: what this PC still leaves behind, the clocks of the graphics card, and guides to overclock the card, the
 //! processor and the memory with the numbers of this very hardware, up to the screens of its own BIOS.
 use crate::bios::{self, Setting};
-use crate::fps::{self, Id, Is, Limit, Maker, Scan};
-use crate::gpu_oc::{self, Card, No, State, TUNER, Tune};
-use crate::know::{self, Family, Limits, Line, Setup};
+use crate::fps::{self, Id, Is, Limit, Scan};
+use crate::gpu_oc::TUNER;
+use crate::gpu_page;
+use crate::know::{self, Line, Setup};
 use crate::dies::{self, Die, Spd, Sure};
 use crate::timings;
 use dh_core::i18n::I18n;
@@ -12,7 +13,6 @@ use dh_core::ui::{self, Job, Metric};
 use dh_core::{Cx, motion, nav, sys};
 use dh_optimizer::engine::engine;
 use eframe::egui::{self, Color32, Label, RichText, Role, Sense, Ui, WidgetInfo, vec2};
-use std::time::Instant;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 enum Tab {
@@ -33,13 +33,11 @@ pub struct Page {
     failed: Vec<(Id, String)>,
     /// Something that was turned on waits for a restart.
     after: bool,
-    /// What the sliders say, until it is put on the card.
-    tune: Option<Tune>,
-    asked: bool,
     /// Which suggestion is on the screen.
     setup: Setup,
     /// One of them waits for the person to check it against their own PC.
-    agree: Option<Agree>,
+    /// The setting of the BIOS to open after the yes.
+    agree: Option<Agree<&'static str>>,
     /// Speed, chip and CL of the timings; `None`: those of the kit.
     speed: Option<u32>,
     chip: Option<usize>,
@@ -47,8 +45,6 @@ pub struct Page {
     /// What the memory modules said of their chips; `None`: not asked yet.
     spd: Option<Result<Vec<Spd>, dies::Why>>,
     asking: Job<Result<Vec<Spd>, dies::Why>>,
-    /// "Go up by hand" was clicked: the sliders open.
-    by_hand: bool,
     /// What the person copied from the label of the modules.
     label: String,
     /// The question before the restart into the BIOS is open.
@@ -59,25 +55,44 @@ pub struct Page {
     open: Option<&'static str>,
 }
 
-/// What happens after the yes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Todo {
-    Card(Tune),
-    /// The setting of the BIOS to open.
-    Bios(&'static str),
-}
 /// The suggestion comes from what DarkHub read; whether it fits, only the person knows.
-struct Agree {
-    todo: Todo,
-    values: String,
+pub struct Agree<T> {
+    /// What the yes does.
+    pub todo: T,
+    pub values: String,
     /// Each one must be ticked.
-    checks: Vec<(String, bool)>,
+    pub checks: Vec<(String, bool)>,
+}
+/// What it is, what changes and what the person must check on their own PC. Nothing goes on without all of it.
+pub fn ask<T>(ui: &Ui, t: &I18n, agree: &mut Option<Agree<T>>, yes: &str) -> Option<T> {
+    let a = agree.as_mut()?;
+    let m = ui::modal(ui.ctx(), egui::Id::unique("overclock")).show(ui.ctx(), |ui| {
+        ui.set_width(460.0);
+        ui::section(ui, t.tx("Isto serve para o seu PC?", "Does this suit your PC?"));
+        ui.add(Label::new(RichText::new(&a.values).font(theme::mono(13.0)).color(P.strong)).wrap());
+        small(ui, t.tx("Confira cada ponto no seu próprio PC antes:", "Check each point on your own PC first:"), P.soft);
+        ui.add_space(4.0);
+        for (text, on) in &mut a.checks {
+            ui::check(ui, on, text.as_str());
+        }
+        ui.add_space(8.0);
+        let ready = a.checks.iter().all(|c| c.1);
+        ui.horizontal(|ui| (ui::danger(ui, yes, ready).clicked(), ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked())).inner
+    });
+    let (yes, no) = m.inner;
+    if yes {
+        return agree.take().map(|a| a.todo);
+    }
+    if no || m.should_close() {
+        *agree = None;
+    }
+    None
 }
 
 fn tx(t: &I18n, s: [&'static str; 2]) -> &'static str {
     t.tx(s[0], s[1])
 }
-fn small(ui: &mut Ui, text: &str, color: Color32) {
+pub fn small(ui: &mut Ui, text: &str, color: Color32) {
     ui.add(Label::new(RichText::new(text).size(12.5).color(color)).wrap());
 }
 
@@ -163,39 +178,11 @@ fn limit(t: &I18n, l: Limit) -> (&'static str, Color32, &'static str, &'static s
     }
 }
 
-/// More than the card was sold to do.
-fn is_overclock(t: &Tune, c: &Card) -> bool {
-    t.core > 0 || t.memory > 0 || t.power.zip(c.power).is_some_and(|(w, p)| w > p.normal)
-}
-/// What DarkHub suggests for this card.
-fn offer(l: &Limits, c: &Card, s: Setup) -> Tune {
-    let half = |a: i32, b: i32| (a + b) / 10 * 5;
-    let power = c.power.filter(|p| p.max > p.normal).map(|p| p.max);
-    match s {
-        Setup::Light => Tune { core: l.core_start / 10 * 5, memory: l.memory_start / 10 * 5, power: None, cap: None },
-        Setup::Most => Tune { core: l.core_most, memory: l.memory_most, power, cap: None },
-        // more power only pays off on a cool card: it is not where to start
-        Setup::Ideal => Tune { core: l.core_start, memory: l.memory_start, power: None, cap: None },
-        // half-way to the daily limit: few cards take the limit itself
-        Setup::More => Tune { core: half(l.core_start, l.core_most), memory: half(l.memory_start, l.memory_most), power, cap: None },
-        // the driver's top is far over the clock of a game: 85% of it is a little under that one
-        Setup::Less => Tune { core: l.core_start, memory: 0, power: None, cap: (c.top > 0).then_some(c.top * 17 / 20) },
-    }
-}
-/// "+100 MHz" of the core, and so on: only what changes.
-fn values(t: &I18n, x: &Tune) -> Vec<(String, String)> {
-    let mut l = vec![];
-    if x.core != 0 { l.push((t.tx("Núcleo", "Core").into(), format!("{:+} MHz", x.core))) }
-    if x.memory != 0 { l.push((t.tx("Memória", "Memory").into(), format!("{:+} MHz", x.memory))) }
-    if let Some(w) = x.power { l.push((t.tx("Energia", "Power").into(), format!("{w} W"))) }
-    if let Some(m) = x.cap { l.push((t.tx("Clock até", "Clock up to").into(), format!("{m} MHz"))) }
-    l
-}
-fn on_one_line(l: &[(String, String)]) -> String {
+pub fn on_one_line(l: &[(String, String)]) -> String {
     l.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join("  ·  ")
 }
 /// The best there is for the part that is in this PC, with the word overclock on it.
-fn best(ui: &mut Ui, t: &I18n, icon: &'static str, tint: Color32, kind: (&str, Color32), title: &str, l: &[(String, String)], note: &str, more: impl FnOnce(&mut Ui)) {
+pub fn best(ui: &mut Ui, t: &I18n, icon: &'static str, tint: Color32, kind: (&str, Color32), title: &str, l: &[(String, String)], note: &str, more: impl FnOnce(&mut Ui)) {
     ui::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui::glyph(ui, icon, tint, 46.0);
@@ -225,6 +212,26 @@ fn best(ui: &mut Ui, t: &I18n, icon: &'static str, tint: Color32, kind: (&str, C
         ui.add_space(4.0);
         ui.horizontal_wrapped(more);
     });
+}
+
+/// The kinds of suggestion that this part has, as tabs; `now` is the chosen one.
+pub fn choose(ui: &mut Ui, t: &I18n, now: &mut Setup, memory: bool, has: impl Fn(Setup) -> bool) -> Setup {
+    let l: Vec<_> = [
+        (Setup::Light, "Leaf", t.tx("Leve", "Light")),
+        (Setup::Ideal, "Rocket", "Ideal"),
+        (Setup::More, "Flame", t.tx("Forte", "Strong")),
+        (Setup::Most, if memory { "Timer" } else { "Zap" }, if memory { t.tx("Entusiasta: CL e timings", "Enthusiast: CL and timings") } else { t.tx("Entusiasta", "Enthusiast") }),
+        (Setup::Less, "Snowflake", "Undervolt"),
+    ].into_iter().filter(|x| has(x.0)).collect();
+    if !l.iter().any(|x| x.0 == *now) {
+        // the usual one, or the first there is
+        *now = l.iter().find(|x| x.0 == Setup::Ideal).or(l.first()).map_or(Setup::Ideal, |x| x.0);
+    }
+    let was = *now;
+    if l.len() > 1 {
+        ui::tabs_with(ui, now, &l);
+    }
+    was
 }
 
 /// The lines of a table: what to change, where to start, where to stop, and why.
@@ -281,31 +288,15 @@ fn steps(ui: &mut Ui, t: &I18n, l: &[[&'static str; 2]]) {
     });
 }
 
-/// Off the screen: it lasts until the person answers.
-fn put(ctx: &egui::Context, x: Tune) {
-    let ctx = ctx.clone();
-    std::thread::spawn(move || TUNER.attempt(x, || ctx.request_repaint()));
-}
-
 fn said(t: &I18n, l: &[(know::Say, know::Say)]) -> Vec<(String, String)> {
     l.iter().map(|x| (tx(t, x.0).to_string(), tx(t, x.1).to_string())).collect()
 }
 /// The word on the corner of a suggestion.
-fn kind(t: &I18n, s: Setup) -> (&'static str, Color32) {
+pub fn kind(t: &I18n, s: Setup) -> (&'static str, Color32) {
     match s { Setup::Less => ("UNDERVOLT", P.lime), Setup::Light => (t.tx("OVERCLOCK LEVE", "LIGHT OVERCLOCK"), P.ok), Setup::More => (t.tx("OVERCLOCK FORTE", "STRONG OVERCLOCK"), P.warn), Setup::Most => (t.tx("ENTUSIASTA", "ENTHUSIAST"), P.bad), Setup::Ideal => ("OVERCLOCK", P.warn) }
 }
-fn risk(t: &I18n) -> String {
+pub fn risk(t: &I18n) -> String {
     t.tx("Entendo que isto é um overclock: pode travar o PC, esquentar mais e afetar a garantia.", "I understand that this is an overclock: it can crash the PC, run hotter and affect the warranty.").into()
-}
-fn for_card(t: &I18n, c: &Card, x: Tune, temp: Option<f32>) -> Agree {
-    let now = temp.map_or("--".into(), |v| format!("{v:.0} °C"));
-    let checks = vec![
-        t.tx("Minha placa é a {n}, e a fonte e os cabos dão conta dela.", "My card is the {n}, and the power supply and cables are enough for it.").replace("{n}", fps::short(&c.name)),
-        t.tx("Jogando, ela fica abaixo de 80 °C. Agora está em {v}.", "In games it stays below 80 °C. Now it is at {v}.").replace("{v}", &now),
-        risk(t),
-        t.tx("Sei que tenho 20 segundos para confirmar a imagem, e que reiniciar o PC volta ao padrão.", "I know that I have 20 seconds to confirm the picture, and that restarting the PC brings the standard back.").into(),
-    ];
-    Agree { todo: Todo::Card(x), values: on_one_line(&values(t, &x)), checks: checks.into_iter().map(|c| (c, false)).collect() }
 }
 /// The setting of the BIOS tab where the suggestion is made; `None` when this PC has none of them there.
 fn setting_of(s: &Scan, l: &[(know::Say, know::Say)], memory: bool) -> Option<&'static str> {
@@ -319,7 +310,7 @@ fn setting_of(s: &Scan, l: &[(know::Say, know::Say)], memory: bool) -> Option<&'
     }).chain(memory.then_some("xmp_expo")).find(|x| has.contains(x))
 }
 /// `what`: the part, as the person should recognise it.
-fn for_bios(t: &I18n, setting: &'static str, l: &[(String, String)], what: &str, memory: bool) -> Agree {
+fn for_bios(t: &I18n, setting: &'static str, l: &[(String, String)], what: &str, memory: bool) -> Agree<&'static str> {
     let own = if memory { t.tx("Fiz backup do que importa: memória instável corrompe arquivos.", "I backed up what matters: unstable memory corrupts files.") } else { t.tx("No teste do processador, ele não chega ao limite de temperatura desta tela.", "In the processor test, it does not reach the temperature limit of this page.") };
     let checks = vec![
         t.tx("Minhas peças são estas: {n}.", "These are my parts: {n}.").replace("{n}", what),
@@ -327,7 +318,7 @@ fn for_bios(t: &I18n, setting: &'static str, l: &[(String, String)], what: &str,
         t.tx("Anotei os valores atuais da BIOS e sei limpar a CMOS se o PC não ligar.", "I wrote down the current values of the BIOS and know how to clear the CMOS if the PC does not start.").into(),
         risk(t),
     ];
-    Agree { todo: Todo::Bios(setting), values: on_one_line(l), checks: checks.into_iter().map(|c| (c, false)).collect() }
+    Agree { todo: setting, values: on_one_line(l), checks: checks.into_iter().map(|c| (c, false)).collect() }
 }
 
 /// What to do with the memory that is in this PC, and in which speed.
@@ -538,21 +529,17 @@ impl Page {
             });
         };
         let family = know::card(&v.name, s.laptop);
-        if v.maker == Maker::Nvidia {
-            self.tuner(ui, cx, family);
-        } else {
-            let where_ = if v.maker == Maker::Amd { t.tx("Na Radeon, os ajustes ficam no programa da AMD: AMD Software, Desempenho, Ajuste, Personalizado. Use os números da tabela.", "On a Radeon, the settings are in AMD's program: AMD Software, Performance, Tuning, Custom. Use the numbers of the table.") } else { t.tx("Na Arc, os ajustes ficam no programa da Intel: Intel Graphics Software, Desempenho. Use os números da tabela.", "On an Arc, the settings are in Intel's program: Intel Graphics Software, Performance. Use the numbers of the table.") };
-            match family {
-                Some(f) => {
-                    let now = self.choose(ui, t, Tab::Card, |s| !know::setup(f, s).is_empty());
-                    let l = said(t, &know::setup(f, now));
-                    let exe = std::path::Path::new(if v.maker == Maker::Amd { r"C:\Program Files\AMD\CNext\CNext\RadeonSoftware.exe" } else { r"C:\Program Files\Intel\Intel Graphics Software\IntelGraphicsSoftware.exe" });
-                    best(ui, t, "Rocket", part::gpu(), kind(t, now), fps::short(&v.name), &l, &format!("{where_} {}", tx(t, RISK)), |ui| if exe.exists() && ui::go(ui, "ExternalLink", t.tx("Abrir o programa da placa", "Open the program of the card"), true).clicked() {
-                        sys::open_path(exe);
-                    });
-                }
-                None => ui::notice(ui, P.soft, where_),
-            }
+        // the numbers for this very card when its driver takes them, or the ones of the table
+        let card = TUNER.view().card.and_then(Result::ok).filter(|c| c.name.contains(fps::short(&v.name)));
+        let own = |s| card.as_ref().and_then(|c| Some(gpu_page::values(t, &gpu_page::suggested(family, c, s)?, c)));
+        if let Some(f) = family {
+            let now = choose(ui, t, &mut self.setup, false, |s| own(s).is_some() || !know::setup(f, s).is_empty());
+            let l = own(now).unwrap_or_else(|| said(t, &know::setup(f, now)));
+            best(ui, t, "Rocket", part::gpu(), kind(t, now), fps::short(&v.name), &l, tx(t, RISK), |ui| if ui::go(ui, "GpuTune", t.tx("Ajustar no Overclock da GPU", "Tune it in GPU overclock"), true).clicked() {
+                nav::go_to(cx, "gpuoc", gpu_page::key(now));
+            });
+        } else if ui::go(ui, "GpuTune", t.tx("Abrir o Overclock da GPU", "Open GPU overclock"), true).clicked() {
+            nav::go_to(cx, "gpuoc", "");
         }
         ui::section(ui, &t.tx("Números da {n}", "Numbers of the {n}").replace("{n}", family.map_or(fps::short(&v.name), |f| tx(t, f.name))));
         match family {
@@ -568,216 +555,6 @@ impl Page {
         ui::section(ui, t.tx("Como subir sem errar", "How to go up safely"));
         steps(ui, t, know::CARD_STEPS);
     }
-    fn tuner(&mut self, ui: &mut Ui, cx: &mut Cx, family: Option<&'static Family>) {
-        let t = cx.t;
-        let view = TUNER.view();
-        let snap = cx.sensors.snapshot();
-        let g = snap.main_gpu().cloned().unwrap_or_default();
-        let or = |v: Option<f32>, unit: &str| v.map_or("--".to_string(), |v| format!("{v:.0} {unit}"));
-        let share = |a: Option<f32>, b: Option<f32>| a.zip(b).map(|(a, b)| a / b.max(1.0));
-        let l = [
-            ("Gauge", t.tx("Clock do núcleo", "Core clock"), or(g.clock, "MHz"), String::new(), None, false),
-            ("MemoryStick", t.tx("Clock da memória", "Memory clock"), or(g.mem_clock, "MHz"), String::new(), None, false),
-            ("Thermometer", t.tx("Temperatura", "Temperature"), or(g.temp, "°C"), g.warm.map_or(String::new(), |w| format!("{} {w:.0} °C", t.tx("limite", "limit"))), share(g.temp, g.warm), true),
-            ("Zap", t.tx("Energia", "Power"), or(g.power, "W"), g.power_limit.map_or(String::new(), |w| format!("{} {w:.0} W", t.tx("de", "of"))), share(g.power, g.power_limit), false),
-        ];
-        ui::grid(ui, 190.0, l.len(), |ui, n| {
-            let (icon, label, value, detail, level, alarm) = &l[n];
-            ui::metric(ui, Metric { icon, tint: part::gpu(), label, value, detail, level: *level, alarm: *alarm, link: false });
-        });
-        let card = match &view.card {
-            None => return drop(ui::skeleton(ui, vec2(ui.available_width(), 180.0))),
-            Some(Err(No::NoDriver)) => return ui::notice(ui, P.warn, t.tx("O driver da NVIDIA não respondeu. Atualize-o na Central de drivers para ajustar os clocks por aqui.", "The NVIDIA driver did not answer. Update it in the Driver center to change the clocks from here.")),
-            Some(Err(_)) => return ui::notice(ui, P.warn, t.tx("O driver desta placa não deixa mudar os clocks por aqui. Use a tabela com o programa do fabricante.", "The driver of this card does not let the clocks be changed from here. Use the table with the program of the maker.")),
-            Some(Ok(c)) => c.clone(),
-        };
-        if let Some(e) = &view.error {
-            let why = match e { No::Refused(s) => s.clone(), _ => t.tx("esta placa não tem esse controle", "this card does not have this control").into() };
-            ui::notice(ui, P.bad, &format!("{} {why}.", t.tx("O driver recusou, e nada mudou:", "The driver refused, and nothing changed:")));
-        }
-        if view.distrust {
-            ui::notice(ui, P.warn, t.tx("O PC desligou ou travou no minuto em que o ajuste foi aplicado ao abrir. Ele não é mais aplicado sozinho: tente números menores.", "The PC turned off or froze in the minute the tune was applied at opening. It is no longer applied by itself: try lower numbers."));
-        }
-        if let State::Asking(_, until) = view.state {
-            return self.question(ui, t, until);
-        }
-        let busy = view.state == State::Working;
-        let limits = family.and_then(|f| f.tune);
-        if let Some(l) = &limits {
-            self.suggest(ui, t, &card, l, busy, g.temp);
-        }
-        let mut tune = self.tune.unwrap_or(card.now);
-        let by_hand = tune != card.now || limits.is_none();
-        ui::fold(t.tx("Ajustar à mão", "Tune by hand")).id_salt("by-hand").default_open(by_hand).open(std::mem::take(&mut self.by_hand).then_some(true)).show(ui, |ui| ui::card(ui, |ui| {
-            ui.add_enabled_ui(!busy, |ui| {
-                let slider = |ui: &mut Ui, v: &mut i32, r: std::ops::RangeInclusive<i32>, unit: &str| {
-                    let unit = unit.to_string();
-                    ui.add(egui::Slider::new(v, r).step_by(5.0).custom_formatter(move |v, _| format!("{v:+.0} {unit}")));
-                };
-                // no further than where cards of this family go, whatever the driver takes
-                if let Some((lo, hi)) = card.core {
-                    let most = limits.map_or(150, |l| l.core_most);
-                    ui::setting(ui, "Gauge", t.tx("Núcleo", "Core"), t.tx("Soma ao clock em qualquer carga. É o que mais dá FPS.", "Adds to the clock at any load. It gives the most FPS."), |ui| slider(ui, &mut tune.core, lo.max(-300)..=hi.min(most), "MHz"));
-                }
-                if let Some((lo, hi)) = card.memory {
-                    let most = limits.map_or(500, |l| l.memory_most);
-                    ui.separator();
-                    ui::setting(ui, "MemoryStick", t.tx("Memória", "Memory"), t.tx("Ajuda em resolução alta. Demais, o FPS cai sem travar: meça a cada passo.", "Helps at high resolution. Too much, and the FPS drops with no crash: measure at each step."), |ui| slider(ui, &mut tune.memory, lo.max(-500)..=hi.min(most), "MHz"));
-                }
-                if let Some(p) = card.power {
-                    let mut w = tune.power.unwrap_or(p.normal) as i32;
-                    ui.separator();
-                    let help = if p.max > p.normal { t.tx("Mais energia deixa o clock alto por mais tempo, com mais calor.", "More power keeps the clock high for longer, with more heat.") } else { t.tx("Esta placa já sai no máximo; menos energia esfria com pouca perda.", "This card already comes at its most; less power cools it with little loss.") };
-                    ui::setting(ui, "Zap", t.tx("Limite de energia", "Power limit"), help, |ui| ui.add(egui::Slider::new(&mut w, p.min as i32..=p.max as i32).suffix(" W")));
-                    tune.power = Some(w as u32).filter(|w| *w != p.normal);
-                }
-                if card.top > 0 {
-                    let top = card.top as i32;
-                    let mut m = tune.cap.map_or(top, |m| m as i32);
-                    ui.separator();
-                    ui::setting(ui, "Snowflake", t.tx("Clock máximo", "Top clock"), t.tx("Com o núcleo em mais, mantém o FPS com menos tensão, calor e barulho: um undervolt.", "With the core raised, it keeps the FPS with less voltage, heat and noise: an undervolt."), |ui| {
-                        let none = t.tx("sem limite", "no limit");
-                        ui.add(egui::Slider::new(&mut m, top / 2..=top).step_by(15.0).custom_formatter(move |v, _| if v as i32 >= top { none.into() } else { format!("{v:.0} MHz") }))
-                    });
-                    tune.cap = (m < top).then_some(m as u32);
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui::go(ui, "Check", t.tx("Aplicar", "Apply"), !busy && tune != card.now).clicked() {
-                    if is_overclock(&tune, &card) {
-                        self.agree = Some(for_card(t, &card, tune, g.temp));
-                    } else {
-                        put(ui.ctx(), tune);
-                        self.tune = None;
-                        self.asked = true;
-                    }
-                }
-                if ui::act(ui, "RotateCcw", t.tx("Voltar ao normal", "Back to normal"), !busy && !(tune.is_normal() && card.now.is_normal())).clicked() {
-                    tune = Tune::default();
-                    if !card.now.is_normal() {
-                        put(ui.ctx(), Tune::default());
-                    }
-                }
-                if busy {
-                    ui::spinner(ui);
-                }
-            });
-            self.tune = (!self.asked && tune != card.now).then_some(tune);
-            self.asked = false;
-            ui.add_space(2.0);
-            small(ui, t.tx("Nada disto fica gravado na placa: reiniciar o PC sempre volta ao normal. O DarkHub não mexe na tensão nem nas ventoinhas. Overclock pode travar jogos e, em algumas marcas, afetar a garantia.", "None of this is written to the card: restarting the PC always brings the normal back. DarkHub touches neither the voltage nor the fans. Overclocking can crash games and, with some makers, affect the warranty."), P.muted);
-        }));
-        if !card.now.is_normal() {
-            ui::card(ui, |ui| {
-                let mut on = view.always;
-                ui::setting(ui, "Power", t.tx("Aplicar ao abrir o DarkHub", "Apply when DarkHub opens"), t.tx("Só depois de testar bem. Se o PC cair no primeiro minuto, ele não aplica de novo.", "Only after testing well. If the PC dies in the first minute, it does not apply again."), |ui| if ui::switch(ui, &mut on, t.tx("Aplicar ao abrir o DarkHub", "Apply when DarkHub opens")).clicked() {
-                    TUNER.set_always(on);
-                });
-                ui.separator();
-                ui::setting(ui, "Activity", t.tx("Testar a estabilidade", "Test the stability"), t.tx("A cena 3D do DarkHub por alguns minutos. Travou ou piscou: volte um passo.", "DarkHub's 3D scene for some minutes. A crash or a flicker: go back one step."), |ui| if ui::act(ui, "Gpu", t.tx("Abrir o teste", "Open the test"), true).clicked() {
-                    nav::go_to(cx, "gpubench", "stress");
-                });
-            });
-        }
-    }
-    /// The kinds of suggestion that this part has, as tabs.
-    fn choose(&mut self, ui: &mut Ui, t: &I18n, tab: Tab, has: impl Fn(Setup) -> bool) -> Setup {
-        let l: Vec<_> = [
-            (Setup::Light, "Leaf", t.tx("Leve", "Light")),
-            (Setup::Ideal, "Rocket", "Ideal"),
-            (Setup::More, "Flame", t.tx("Forte", "Strong")),
-            (Setup::Most, if tab == Tab::Memory { "Timer" } else { "Zap" }, if tab == Tab::Memory { t.tx("Entusiasta: CL e timings", "Enthusiast: CL and timings") } else { t.tx("Entusiasta", "Enthusiast") }),
-            (Setup::Less, "Snowflake", "Undervolt"),
-        ].into_iter().filter(|x| has(x.0)).collect();
-        if !l.iter().any(|x| x.0 == self.setup) {
-            // the usual one, or the first there is
-            self.setup = l.iter().find(|x| x.0 == Setup::Ideal).or(l.first()).map_or(Setup::Ideal, |x| x.0);
-        }
-        let mut now = self.setup;
-        if l.len() > 1 {
-            ui::tabs_with(ui, &mut now, &l);
-        }
-        std::mem::replace(&mut self.setup, now)
-    }
-    fn suggest(&mut self, ui: &mut Ui, t: &I18n, card: &Card, l: &Limits, busy: bool, temp: Option<f32>) {
-        let now = self.choose(ui, t, Tab::Card, |s| s != Setup::Less || card.top > 0);
-        let x = offer(l, card, now);
-        let used = card.now == x;
-        let note = match now {
-            _ if used => t.tx("Em uso agora. Teste a estabilidade antes de ligar \"Aplicar ao abrir\".", "In use now. Test the stability before turning on \"Apply when DarkHub opens\"."),
-            Setup::Light => t.tx("Metade do ponto de partida desta família: para sentir como é, com quase nada a perder.", "Half of the starting point of this family: to see what it is like, with hardly anything to lose."),
-            Setup::Most => t.tx("Este é o teto do dia a dia, e poucas placas chegam lá. Parta do Forte e suba à mão: 15 MHz no núcleo ou 100 na memória por vez, com um teste a cada passo.", "This is the everyday ceiling, and few cards get there. Start from Strong and go up by hand: 15 MHz of core or 100 of memory at a time, with a test at each step."),
-            Setup::Ideal => t.tx("O ponto de partida conferido para esta família de placas: ganha FPS com folga até o limite.", "The checked starting point for this family of cards: it gains FPS with room to the limit."),
-            Setup::More => t.tx("A meio caminho do limite do dia a dia. Mais FPS, mas nem toda placa aguenta: teste antes de jogar valendo.", "Half-way to the everyday limit. More FPS, but not every card takes it: test before a match that counts."),
-            Setup::Less => t.tx("Mais clock com a mesma tensão, sem o topo, que é o que mais esquenta: quase o mesmo FPS, com menos calor e barulho. Subir o núcleo também é overclock.", "More clock at the same voltage, without the top, which is what heats the most: almost the same FPS, with less heat and noise. Raising the core is an overclock too."),
-        };
-        best(ui, t, "Rocket", part::gpu(), kind(t, now), fps::short(&card.name), &values(t, &x), note, |ui| {
-            if now == Setup::Most {
-                if ui::go(ui, "Gauge", t.tx("Subir à mão", "Go up by hand"), !busy).clicked() {
-                    self.tune = Some(offer(l, card, Setup::More));
-                    self.by_hand = true;
-                }
-            } else if ui::go(ui, "Check", t.tx("Conferir e aplicar", "Check and apply"), !busy && !used).clicked() {
-                self.agree = Some(for_card(t, card, x, temp));
-            }
-            if !card.now.is_normal() && ui::act(ui, "RotateCcw", t.tx("Voltar ao padrão", "Back to standard"), !busy).clicked() {
-                put(ui.ctx(), Tune::default());
-            }
-        });
-    }
-    /// What it is, what changes and what the person must check on their own PC. Nothing goes on without all of it.
-    fn confirm(&mut self, ui: &Ui, t: &I18n) {
-        let Some(a) = &mut self.agree else { return };
-        let m = ui::modal(ui.ctx(), egui::Id::unique("overclock")).show(ui.ctx(), |ui| {
-            ui.set_width(460.0);
-            ui::section(ui, t.tx("Isto serve para o seu PC?", "Does this suit your PC?"));
-            ui.add(Label::new(RichText::new(&a.values).font(theme::mono(13.0)).color(P.strong)).wrap());
-            small(ui, t.tx("É uma sugestão feita com o que o DarkHub leu das suas peças. Confira cada ponto antes:", "It is a suggestion made from what DarkHub read of your parts. Check each point first:"), P.soft);
-            ui.add_space(4.0);
-            for (text, on) in &mut a.checks {
-                ui::check(ui, on, text.as_str());
-            }
-            ui.add_space(8.0);
-            let ready = a.checks.iter().all(|c| c.1);
-            let yes = match a.todo { Todo::Card(_) => t.tx("Fazer overclock", "Overclock"), Todo::Bios(_) => t.tx("Ver o caminho na BIOS", "See the path in the BIOS") };
-            ui.horizontal(|ui| (ui::danger(ui, yes, ready).clicked(), ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked())).inner
-        });
-        let (yes, no) = m.inner;
-        if yes {
-            match self.agree.take().unwrap().todo {
-                Todo::Card(x) => {
-                    self.tune = None;
-                    put(ui.ctx(), x);
-                }
-                Todo::Bios(setting) => (self.tab, self.open) = (Tab::Bios, Some(setting)),
-            }
-        } else if no || m.should_close() {
-            self.agree = None;
-        }
-    }
-    fn question(&mut self, ui: &mut Ui, t: &I18n, until: Instant) {
-        let left = until.saturating_duration_since(Instant::now());
-        ui::card(ui, |ui| ui.horizontal(|ui| {
-            ui::ring(ui, 72.0, Some(left.as_secs_f32() / gpu_oc::WAIT.as_secs_f32()), P.warn, t.tx("Segundos para voltar", "Seconds to go back"), &left.as_secs().to_string());
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(t.tx("A imagem está normal?", "Is the picture fine?")).font(theme::display(17.0)).color(P.strong));
-                small(ui, t.tx("Os números novos já valem. Sem resposta, os antigos voltam sozinhos.", "The new numbers are already on. Without an answer, the old ones come back by themselves."), P.soft);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui::go(ui, "Check", t.tx("Manter", "Keep"), true).clicked() {
-                        TUNER.answer(true);
-                    }
-                    if ui::act(ui, "RotateCcw", t.tx("Voltar", "Go back"), true).clicked() {
-                        TUNER.answer(false);
-                    }
-                });
-            });
-        }));
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-    }
-
     // ------------------------------------------------------------ processor and memory
 
     fn processor(&mut self, ui: &mut Ui, cx: &mut Cx, s: &Scan) {
@@ -800,7 +577,7 @@ impl Page {
         };
         let goal = memory_goal(s);
         let faster = matches!(goal, Some((know::Goal::Profile(_) | know::Goal::Beyond(_), _)));
-        let now = self.choose(ui, t, Tab::Processor, |x| !know::setup(f, x).is_empty() || (faster && matches!(x, Setup::Light | Setup::Ideal)));
+        let now = choose(ui, t, &mut self.setup, false, |x| !know::setup(f, x).is_empty() || (faster && matches!(x, Setup::Light | Setup::Ideal)));
         let mut l = vec![];
         if let Some((know::Goal::Profile(v) | know::Goal::Beyond(v), kind)) = &goal && now != Setup::Less {
             l.push((t.tx("Memória", "Memory").to_string(), format!("{kind}-{v}")));
@@ -889,7 +666,7 @@ impl Page {
         let light = !s.laptop && ddr == "DDR4" && !matches!(goal, Some((know::Goal::Profile(_), _)));
         // four modules of DDR5 have nowhere to go
         let top = know::aim(f).filter(|a| !s.laptop && s.memory().is_some_and(|n| n.0 + 50 < *a) && first.as_ref().is_none_or(|x| x.3 + 50 < *a) && !(ddr == "DDR5" && m.len() > 2));
-        let now = self.choose(ui, t, Tab::Memory, |x| match x { Setup::Light => light, Setup::Ideal => first.is_some(), Setup::More => top.is_some(), Setup::Most => !s.laptop && (five || ddr == "DDR4"), Setup::Less => false });
+        let now = choose(ui, t, &mut self.setup, true, |x| match x { Setup::Light => light, Setup::Ideal => first.is_some(), Setup::More => top.is_some(), Setup::Most => !s.laptop && (five || ddr == "DDR4"), Setup::Less => false });
         let suggestion = match now {
             Setup::Light => s.memory().map(|n| (t.tx("Mais rápida na mesma velocidade", "Faster at the same speed"), vec![(t.tx("Velocidade", "Speed").to_string(), format!("{ddr}-{}", n.0)), ("tRRDS / tRRDL / tFAW".into(), "4 / 6 / 16".into()), ("tWR / tRTP".into(), "16 / 8".into())], t.tx("Só timings secundários, sem mais tensão nem velocidade: ganho bom e quase sem risco.", "Only secondary timings, with no more voltage or speed: a good gain with hardly any risk."))),
             Setup::Ideal => first.map(|x| (x.0, x.1, x.2)),
@@ -1290,11 +1067,12 @@ impl dh_core::Page for Page {
             }
         });
         self.leave(ui, t, &s);
-        self.confirm(ui, t);
+        if let Some(setting) = ask(ui, t, &mut self.agree, t.tx("Ver o caminho na BIOS", "See the path in the BIOS")) {
+            (self.tab, self.open) = (Tab::Bios, Some(setting));
+        }
     }
     fn start(&mut self, _: &egui::Context) {
         fps::watch();
-        std::thread::spawn(|| TUNER.start());
     }
     fn open_tab(&mut self, tab: &str) {
         // "bios:xmp_expo" opens the steps of one setting
@@ -1310,18 +1088,6 @@ impl dh_core::Page for Page {
         self.leaving = more == "ask";
         self.setup = match more { "light" => Setup::Light, "more" => Setup::More, "most" => Setup::Most, "less" => Setup::Less, _ => Setup::Ideal };
     }
-    fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
-        let v = TUNER.view();
-        match (v.state, v.card) {
-            (State::Asking(..), _) => Some((t.tx("Confirme o ajuste", "Confirm the tune").into(), P.warn)),
-            (_, Some(Ok(c))) if is_overclock(&c.now, &c) => Some((t.tx("Overclock ligado", "Overclock on").into(), P.warn)),
-            (_, Some(Ok(c))) if !c.now.is_normal() => Some((t.tx("Placa ajustada", "Card tuned").into(), P.ok)),
-            _ => None,
-        }
-    }
-    fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
-        Some(Box::new(|| TUNER.close()))
-    }
 }
 
 #[cfg(test)]
@@ -1336,7 +1102,7 @@ mod tests {
     fn page(tab: Tab, locked: bool) -> Page {
         let module = Module { kind: "DDR5".into(), form: "DIMM".into(), size: 16 << 30, rated: Some(4800), running: Some(4800), part: "F5-6000J3038F16G".into(), ..Default::default() };
         let firmware = Firmware { board_maker: "ASUSTeK COMPUTER INC.".into(), board: "TUF GAMING B650-PLUS".into(), bios_version: "1234".into(), bios_date: "01/01/2023".into(), socket: "AM5".into(), modules: vec![module.clone(), module], ..Default::default() };
-        let video = Video { name: "AMD Radeon RX 7800 XT".into(), maker: Maker::Amd, vram: 16 << 30, window: Some(1 << 28), main: true };
+        let video = Video { name: "AMD Radeon RX 7800 XT".into(), maker: fps::Maker::Amd, vram: 16 << 30, window: Some(1 << 28), main: true };
         let scan = Scan { facts: Facts { firmware, ..Default::default() }, cpu: "AMD Ryzen 7 7800X3D 8-Core Processor".into(), video: vec![video], uefi: true, secure_boot: Some(false), tpm: Some(true), bitlocker: Some(locked), build: 26100, plan: Some(2), hags: Some(true), ..Default::default() };
         Page { tab, scan: Some(scan), ..Default::default() }
     }
@@ -1352,23 +1118,6 @@ mod tests {
             testkit::wait(&mut testkit::screen(page(tab, false), Lang::Pt), pt);
             testkit::wait(&mut testkit::screen(page(tab, false), Lang::En), en);
         }
-    }
-    fn card() -> Card {
-        Card { uuid: "a".into(), name: "NVIDIA GeForce RTX 5060".into(), core: Some((-1000, 1000)), memory: Some((-1000, 3000)), power: Some(gpu_oc::Power { min: 123, normal: 145, max: 145 }), top: 3090, now: Tune::default() }
-    }
-    #[test]
-    fn the_choices_of_a_card_stay_inside_its_limits() {
-        let l = know::card("NVIDIA GeForce RTX 5060", false).unwrap().tune.unwrap();
-        let of = |s| offer(&l, &card(), s);
-        assert_eq!(of(Setup::Ideal), Tune { core: 100, memory: 500, power: None, cap: None });
-        assert_eq!(of(Setup::Light), Tune { core: 50, memory: 250, power: None, cap: None });
-        assert_eq!(of(Setup::More), Tune { core: 175, memory: 1250, power: None, cap: None });
-        assert_eq!(of(Setup::Most), Tune { core: 250, memory: 2000, power: None, cap: None });
-        assert_eq!(of(Setup::Less), Tune { core: 100, memory: 0, power: None, cap: Some(2626) });
-        let more = Card { power: Some(gpu_oc::Power { min: 123, normal: 145, max: 160 }), ..card() };
-        assert_eq!([Setup::Ideal, Setup::More].map(|s| offer(&l, &more, s).power), [None, Some(160)]);
-        assert!([Setup::Light, Setup::Ideal, Setup::More, Setup::Most, Setup::Less].iter().all(|x| is_overclock(&of(*x), &card())));
-        assert!(!is_overclock(&Tune { core: -50, power: Some(130), cap: Some(2000), memory: 0 }, &card()) && is_overclock(&Tune { power: Some(150), ..Default::default() }, &more));
     }
     #[test]
     fn the_button_opens_a_setting_that_this_pc_has() {
@@ -1440,19 +1189,8 @@ mod tests {
         let s = h.state().scan.clone().unwrap();
         assert_eq!(h.state().found(&s, false), 0);
     }
-    /// Nothing goes on before each point is checked. Never says yes to a card: the one of this PC is real.
     #[test]
     fn a_suggestion_is_checked_by_the_person_first() {
-        let t = I18n::new(Lang::Pt);
-        let mut h = testkit::screen(Page { agree: Some(for_card(&t, &card(), Tune { core: 100, ..Default::default() }, Some(48.0))), ..page(Tab::Card, false) }, Lang::Pt);
-        testkit::wait(&mut h, "isto é um overclock");
-        h.get_by_label("Fazer overclock").click();
-        (0..10).for_each(|_| h.step());
-        assert!(h.state().agree.is_some() && TUNER.view().state == State::Rest, "not without the checks");
-        h.get_by_label("Cancelar").click();
-        (0..30).for_each(|_| h.step());
-        assert!(h.state().agree.is_none() && TUNER.view().state == State::Rest);
-
         let mut h = testkit::screen(page(Tab::Processor, false), Lang::Pt);
         testkit::wait(&mut h, "Conferir e fazer na BIOS");
         h.get_by_label("Conferir e fazer na BIOS").click();

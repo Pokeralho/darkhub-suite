@@ -10,6 +10,7 @@ mod facts;
 mod fps;
 mod fps_page;
 mod gpu_oc;
+mod gpu_page;
 mod installer;
 mod know;
 mod monitor;
@@ -38,6 +39,7 @@ pub fn pages() -> Vec<(&'static str, Box<dyn Page>)> {
         ("monitor", Box::<monitor::Page>::default()),
         ("disk-rescue", Box::<disk_page::Page>::default()),
         ("maxfps", Box::<fps_page::Page>::default()),
+        ("gpuoc", Box::<gpu_page::Page>::default()),
         ("driver", Box::<driver::Page>::default()),
         ("startup", Box::<startup_page::Page>::default()),
         ("usb", Box::<usb_page::Page>::default()),

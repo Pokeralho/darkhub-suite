@@ -922,7 +922,8 @@ mod tests {
         println!("{l:#?}");
         assert!(!l.is_empty() && l.iter().any(|d| d.windows() && d.letters().contains("C:")));
         let v: serde_json::Value = serde_json::from_str(&proc::ps("@{ d = @(Get-Disk | ForEach-Object { @{ n = $_.Number; m = $_.FriendlyName; s = $_.Size } }); p = @(Get-Partition | ForEach-Object { @{ d = $_.DiskNumber; n = $_.PartitionNumber; o = $_.Offset; s = $_.Size; l = [string]$_.DriveLetter } }) } | ConvertTo-Json -Depth 3", Duration::from_secs(90)).unwrap()).unwrap();
-        for d in v["d"].as_array().unwrap() {
+        // a card reader with nothing in it has no size, and is no drive yet
+        for d in v["d"].as_array().unwrap().iter().filter(|d| d["s"].as_u64() > Some(0)) {
             let own = l.iter().find(|x| u64::from(x.number) == d["n"]).unwrap();
             assert!(own.model.contains(d["m"].as_str().unwrap().trim()) && own.size.unwrap() >= d["s"].as_u64().unwrap(), "{own:?} {d}");
         }

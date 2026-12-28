@@ -153,8 +153,64 @@ pub static CARDS: &[Family] = &[
         tune: Some(Limits { core_start: 100, core_most: 250, memory_start: 500, memory_most: 2000 }),
     },
     Family {
+        name: ["Radeon RX 460 / 550 / 560", "Radeon RX 460 / 550 / 560"],
+        fits: r"RX (?:460|550|560)\b",
+        can: &[],
+        lines: &[
+            Line { what: ["Tensão", "Voltage"], start: ["25 mV a menos", "25 mV less"], most: ["50 mV a menos", "50 mV less"], why: ["O melhor ajuste desta placa: o mesmo clock com menos calor e barulho. Passos de 10 mV.", "The best tweak of this card: the same clock with less heat and noise. Steps of 10 mV."] },
+            Line { what: ["Memória", "Memory"], start: ["+25 MHz", "+25 MHz"], most: ["+100 MHz", "+100 MHz"], why: ["É o que mais dá FPS nesta placa. Suba 25 MHz por vez e compare.", "It gives the most FPS on this card. Go up 25 MHz at a time and compare."] },
+            Line { what: ["Limite de energia", "Power limit"], start: ["0%", "0%"], most: ["0%", "0%"], why: ["Muitas não têm cabo de energia, e aí não há folga.", "Many have no power cable, and then there is no room."] },
+            Line { what: ["Núcleo", "Core"], start: ["não mexer", "leave it alone"], most: ["não mexer", "leave it alone"], why: ["Mais clock aqui pede mais tensão e esquenta muito por pouco FPS.", "More clock here asks for more voltage and heats a lot for little FPS."] },
+            Line { what: ["Temperatura", "Temperature"], start: ["abaixo de 75 °C", "below 75 °C"], most: ["90 °C", "90 °C"], why: ["Perto disso o clock cai.", "Close to it the clock drops."] },
+        ],
+        never: &[["Não suba energia e tensão ao mesmo tempo.", "Do not raise power and voltage at once."], ["Comprou usada? Placas de mineração podem ter a BIOS trocada: nelas, não suba a memória.", "Bought it used? Mining cards may have a changed BIOS: on those, do not raise the memory."]],
+        tune: None,
+    },
+    Family {
+        name: ["Radeon RX 470 / 480 / 570 / 580 / 590", "Radeon RX 470 / 480 / 570 / 580 / 590"],
+        fits: r"RX (?:4[78]|5[789])0\b",
+        can: &[],
+        lines: &[
+            Line { what: ["Tensão", "Voltage"], start: ["25 mV a menos", "25 mV less"], most: ["75 mV a menos", "75 mV less"], why: ["O melhor ajuste desta placa: o mesmo clock com menos calor e barulho. Passos de 10 mV.", "The best tweak of this card: the same clock with less heat and noise. Steps of 10 mV."] },
+            Line { what: ["Memória", "Memory"], start: ["+50 MHz", "+50 MHz"], most: ["+150 MHz", "+150 MHz"], why: ["É o que mais dá FPS nesta placa. Suba 25 MHz por vez; se a imagem piscar, volte dois passos.", "It gives the most FPS on this card. Go up 25 MHz at a time; if the picture flickers, go back two steps."] },
+            Line { what: ["Limite de energia", "Power limit"], start: ["0%", "0%"], most: ["+20%", "+20%"], why: ["Depois da tensão, não antes.", "After the voltage, not before."] },
+            Line { what: ["Núcleo", "Core"], start: ["não mexer", "leave it alone"], most: ["não mexer", "leave it alone"], why: ["Mais clock aqui pede mais tensão e esquenta muito por pouco FPS.", "More clock here asks for more voltage and heats a lot for little FPS."] },
+            Line { what: ["Temperatura", "Temperature"], start: ["abaixo de 75 °C", "below 75 °C"], most: ["90 °C", "90 °C"], why: ["Perto disso o clock cai.", "Close to it the clock drops."] },
+        ],
+        never: &[["Não suba energia e tensão ao mesmo tempo.", "Do not raise power and voltage at once."], ["Comprou usada? Placas de mineração podem ter a BIOS trocada: nelas, não suba a memória.", "Bought it used? Mining cards may have a changed BIOS: on those, do not raise the memory."]],
+        tune: None,
+    },
+    Family {
+        name: ["Radeon RX Vega", "Radeon RX Vega"],
+        fits: r"RX Vega(?:$| 56| 64| Series)",
+        can: &[],
+        lines: &[
+            Line { what: ["Tensão", "Voltage"], start: ["50 mV a menos", "50 mV less"], most: ["100 mV a menos", "100 mV less"], why: ["O melhor ajuste desta placa: ela sai com tensão sobrando, e com menos calor o clock sobe. Passos de 25 mV.", "The best tweak of this card: it comes with voltage to spare, and with less heat the clock goes up. Steps of 25 mV."] },
+            Line { what: ["Memória", "Memory"], start: ["+50 MHz", "+50 MHz"], most: ["+100 MHz", "+100 MHz"], why: ["Rende mais que o núcleo. Suba 10 MHz por vez.", "It gives more than the core. Go up 10 MHz at a time."] },
+            Line { what: ["Limite de energia", "Power limit"], start: ["0%", "0%"], most: ["+20%", "+20%"], why: ["Depois da tensão, não antes.", "After the voltage, not before."] },
+            Line { what: ["Núcleo", "Core"], start: ["não mexer", "leave it alone"], most: ["não mexer", "leave it alone"], why: ["A placa sobe sozinha com menos tensão.", "The card goes up by itself with less voltage."] },
+            Line { what: ["Temperatura", "Temperature"], start: ["abaixo de 75 °C", "below 75 °C"], most: ["85 °C", "85 °C"], why: ["Perto disso o clock cai.", "Close to it the clock drops."] },
+        ],
+        never: &[["Não suba energia e tensão ao mesmo tempo.", "Do not raise power and voltage at once."], ["Mais memória pode baixar o FPS sem mostrar defeito: compare a cada passo.", "More memory clock can lower the FPS with nothing to see: compare at each step."]],
+        tune: None,
+    },
+    Family {
+        name: ["Radeon VII", "Radeon VII"],
+        fits: r"Radeon VII\b",
+        can: &[],
+        lines: &[
+            Line { what: ["Tensão", "Voltage"], start: ["50 mV a menos", "50 mV less"], most: ["75 mV a menos", "75 mV less"], why: ["O melhor ajuste desta placa: o mesmo desempenho com bem menos calor. Passos de 10 mV.", "The best tweak of this card: the same performance with much less heat. Steps of 10 mV."] },
+            Line { what: ["Memória", "Memory"], start: ["+50 MHz", "+50 MHz"], most: ["+100 MHz", "+100 MHz"], why: ["O ganho é pequeno: ela já tem memória rápida de sobra.", "The gain is small: it already has fast memory to spare."] },
+            Line { what: ["Limite de energia", "Power limit"], start: ["0%", "0%"], most: ["+20%", "+20%"], why: ["Depois da tensão, não antes.", "After the voltage, not before."] },
+            Line { what: ["Núcleo", "Core"], start: ["não mexer", "leave it alone"], most: ["não mexer", "leave it alone"], why: ["A placa sobe sozinha com menos tensão.", "The card goes up by itself with less voltage."] },
+            Line { what: ["Temperatura do ponto quente", "Hot spot temperature"], start: ["abaixo de 95 °C", "below 95 °C"], most: ["110 °C", "110 °C"], why: ["A AMD aceita até 110 °C, mas o clock cai antes disso.", "AMD accepts up to 110 °C, but the clock drops before that."] },
+        ],
+        never: &[["Não suba energia e tensão ao mesmo tempo.", "Do not raise power and voltage at once."], ["Mais memória pode baixar o FPS sem mostrar defeito: compare a cada passo.", "More memory clock can lower the FPS with nothing to see: compare at each step."]],
+        tune: None,
+    },
+    Family {
         name: ["Radeon RX 5000", "Radeon RX 5000"],
-        fits: r"RX 5[567]00",
+        fits: r"RX 5[3567]00",
         can: &[],
         lines: &[
             Line { what: ["Tensão", "Voltage"], start: ["25 mV a menos", "25 mV less"], most: ["50 mV a menos", "50 mV less"], why: ["O melhor ajuste da Radeon: menos tensão vira clock sozinho. Passos de 10 mV.", "The best tweak of a Radeon: less voltage turns into clock by itself. Steps of 10 mV."] },
@@ -168,7 +224,7 @@ pub static CARDS: &[Family] = &[
     },
     Family {
         name: ["Radeon RX 6000", "Radeon RX 6000"],
-        fits: r"RX 6[6789][05]0",
+        fits: r"RX 6[456789][05]0",
         can: &[],
         lines: &[
             Line { what: ["Tensão", "Voltage"], start: ["25 mV a menos", "25 mV less"], most: ["50 mV a menos", "50 mV less"], why: ["O melhor ajuste da Radeon: menos tensão vira clock sozinho. Passos de 10 mV.", "The best tweak of a Radeon: less voltage turns into clock by itself. Steps of 10 mV."] },
@@ -182,7 +238,7 @@ pub static CARDS: &[Family] = &[
     },
     Family {
         name: ["Radeon RX 7000", "Radeon RX 7000"],
-        fits: r"RX 7[6789]00",
+        fits: r"RX 7[46789][05]0",
         can: &[],
         lines: &[
             Line { what: ["Tensão", "Voltage"], start: ["25 mV a menos", "25 mV less"], most: ["50 mV a menos", "50 mV less"], why: ["O melhor ajuste da Radeon: menos tensão vira clock sozinho. Passos de 10 mV.", "The best tweak of a Radeon: less voltage turns into clock by itself. Steps of 10 mV."] },

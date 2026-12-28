@@ -328,6 +328,14 @@ fn heat_line(ui: &Ui, t: &I18n, r: Rect, h: &Heat, name: &str, spot: &str, name_
         ui.painter().vline(x(l), bar.top() - 3.0..=bar.bottom() + 3.0, Stroke::new(1.0, P.faint));
     }
 }
+/// Where in the part it was read, when more than one place of it is on the list.
+fn place<'a>(t: &'a I18n, h: &Heat, list: &[&Heat]) -> &'a str {
+    match h.spot {
+        Some(s) => t.tx(s[0], s[1]),
+        None if list.iter().any(|x| x.of == h.of && x.name == h.name && x.spot.is_some()) => t.tx("núcleo", "core"),
+        None => "",
+    }
+}
 fn limits(t: &I18n, h: &Heat) -> String {
     format!("{} {} °C, {} {} °C\n{}", t.tx("Quente a partir de", "Hot from"), t.num(h.warm.into(), 0), t.tx("crítico a partir de", "critical from"), t.num(h.hot.into(), 0), if h.own { t.tx("Limites informados pela própria peça.", "Limits given by the part itself.") } else { t.tx("Limites usuais para este tipo de peça.", "Usual limits for this kind of part.") })
 }
@@ -637,11 +645,7 @@ impl Page {
             for h in &heats {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
                 let word = match h.state() { State::Failing => t.tx("Crítico", "Critical"), State::Attention => t.tx("Quente", "Hot"), _ => t.tx("Normal", "Normal") };
-                let spot = match h.spot {
-                    Some(s) => t.tx(s[0], s[1]),
-                    None if heats.iter().any(|x| x.of == h.of && x.name == h.name && x.spot.is_some()) => t.tx("núcleo", "core"),
-                    None => "",
-                };
+                let spot = place(t, h, &heats.iter().collect::<Vec<_>>());
                 resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{} {spot}: {}, {word}", h.name, opt(t, Some(h.value), 0, "°C"))));
                 if resp.hovered() {
                     ui.painter().rect_filled(r.expand2(vec2(8.0, 0.0)), 8.0, P.raised.gamma_multiply(0.7));
@@ -1547,22 +1551,25 @@ impl Page {
     }
 }
 
-/// The parts that are hottest now, each one by its hottest place.
+/// The five lines of "hottest now": every part by its own temperature, and then its other places while there is room. The
+/// memory of a graphics card alone, under the name of the card, read as a wrong temperature of the GPU.
+fn hottest_of(heats: &[Heat]) -> Vec<&Heat> {
+    let (mut l, more): (Vec<&Heat>, Vec<&Heat>) = heats.iter().partition(|h| h.spot.is_none());
+    l.extend(more);
+    l.truncate(5);
+    l.sort_by(|a, b| b.value.total_cmp(&a.value));
+    l
+}
 fn hottest(ui: &mut Ui, t: &I18n, heats: &[Heat], tall: f32) -> Response {
     let name = t.tx("Mais quentes agora", "Hottest now");
-    let mut l: Vec<&Heat> = vec![];
-    for h in heats {
-        if l.len() < 5 && !l.iter().any(|x| x.of == h.of && x.name == h.name) {
-            l.push(h);
-        }
-    }
+    let l = hottest_of(heats);
     let (r, resp) = board(ui, tall, Some(part::heat()), &format!("{name}: {}", l.iter().map(|h| format!("{} {}", h.name, opt(t, Some(h.value), 0, "°C"))).collect::<Vec<_>>().join(", ")));
     title(ui, r, "Flame", part::heat(), name);
     let at = r.shrink2(vec2(16.0, 0.0)).with_min_y(r.top() + 38.0).with_max_y(r.bottom() - 8.0);
     let step = at.height() / 5.0;
     for (i, h) in l.iter().enumerate() {
         let name = if matches!(h.of, Of::Cpu | Of::Gpu) { short_name(&h.name) } else { h.name.clone() };
-        heat_line(ui, t, Rect::from_min_size(at.min + vec2(0.0, step * i as f32), vec2(at.width(), step)), h, &name, h.spot.map_or("", |s| t.tx(s[0], s[1])), at.width() * 0.44);
+        heat_line(ui, t, Rect::from_min_size(at.min + vec2(0.0, step * i as f32), vec2(at.width(), step)), h, &name, place(t, h, &l), at.width() * 0.44);
     }
     if l.is_empty() {
         let g = ui::text_in(ui, t.t("monitor.hw.temps.noProbes"), FontId::proportional(12.5), P.muted, at.width(), 2);
@@ -1762,15 +1769,19 @@ mod tests {
             assert!(on(tab, pc()).query_all_by_label_contains(what).next().is_some(), "{tab:?}: {what}");
         }
     }
-    /// A card with several thermometers is one line of the summary, and in the list each line says which one it is.
+    /// The summary has each part by its own temperature, and never only by the memory of a card; in the list each line says
+    /// which place it is.
     #[test]
-    fn a_part_is_not_said_twice() {
+    fn a_part_is_known_by_its_own_temperature() {
         let mut s = pc();
         s.gpus[0].hotspot = Some(79.0);
-        on(Tab::Overview, s.clone()).get_by_label("Mais quentes agora: AMD Ryzen 7 5700 94 °C, NVIDIA GeForce RTX 5060 79 °C, WDC WD20EZRZ 52 °C, KINGSTON SNV3S1000G 46 °C, XrayDisk 1TB SSD 41 °C");
+        on(Tab::Overview, s.clone()).get_by_label("Mais quentes agora: AMD Ryzen 7 5700 94 °C, NVIDIA GeForce RTX 5060 71 °C, WDC WD20EZRZ 52 °C, KINGSTON SNV3S1000G 46 °C, XrayDisk 1TB SSD 41 °C");
         let h = on(Tab::Temps, s);
         h.get_by_label("NVIDIA GeForce RTX 5060 núcleo: 71 °C, Normal");
         h.get_by_label("NVIDIA GeForce RTX 5060 ponto mais quente: 79 °C, Normal");
+        let one = |spot, value| Heat { of: Of::Gpu, name: "RTX".into(), spot, value, warm: 80.0, hot: 90.0, own: false };
+        let two = [one(Some(["memória de vídeo", "video memory"]), 58.0), one(None, 49.0)];
+        assert_eq!(hottest_of(&two).iter().map(|h| h.value).collect::<Vec<_>>(), [58.0, 49.0], "both, while there is room");
     }
     /// Without readings there is a reason and a way out, never a zero.
     #[test]

@@ -111,7 +111,9 @@ pub fn summarize(v: &Value) -> Advanced {
         }
         let sensors: Vec<Reading> = hw["s"].as_array().into_iter().flatten().filter_map(|s| {
             let r = Reading { kind: text(&s[0]), name: text(&s[1]), value: s[2].as_f64().filter(|v| v.is_finite())? as f32 };
-            let real = ring0 || kind != "Cpu" || !matches!(r.kind.as_str(), "Temperature" | "Power" | "Clock" | "Voltage" | "Current" | "Factor");
+            // a probe that is not there answers 0, 255 or something below zero; a margin can really be 0
+            let there = r.kind != "Temperature" || r.value > 0.0 && r.value <= 130.0 || r.value == 0.0 && r.name.contains("Distance");
+            let real = there && (ring0 || kind != "Cpu" || !matches!(r.kind.as_str(), "Temperature" | "Power" | "Clock" | "Voltage" | "Current" | "Factor"));
             real.then_some(r)
         }).collect();
         let find = |k: &str, ok: &dyn Fn(&str) -> bool| sensors.iter().find(|s| s.kind == k && ok(&s.name)).map(|s| s.value);
@@ -385,6 +387,7 @@ mod tests {
         assert_eq!(a.rails.iter().map(|r| (r.id.as_str(), r.watts, r.low())).collect::<Vec<_>>(), [("PCIE", Some(12.6), false), ("16PIN0", None, true)]);
         let g = &a.cards[0];
         assert_eq!((g.temp, g.hotspot, g.memory, g.vram_used), (Some(47.0), None, Some(56.0), Some(1 << 30)), "255 is not a temperature");
+        assert!(a.all.iter().flat_map(|h| &h.sensors).all(|s| s.kind != "Temperature" || (0.0..=130.0).contains(&s.value)), "and it is not on the list of all sensors");
     }
     #[test]
     fn limit_of_an_intel_processor() {
@@ -403,7 +406,7 @@ mod tests {
         for (pawnio, admin) in [(false, true), (true, false)] {
             let a = summarize(&sample(pawnio, admin));
             assert_eq!((a.ring0, a.cpu_temp, a.cpu_power, a.fans.len(), a.volts.len()), (false, None, None, 0, 0));
-            assert_eq!(a.all.iter().map(|h| (h.kind.as_str(), h.sensors.len())).collect::<Vec<_>>(), [("Cpu", 1), ("GpuNvidia", 6), ("Storage", 6), ("Memory", 2)]);
+            assert_eq!(a.all.iter().map(|h| (h.kind.as_str(), h.sensors.len())).collect::<Vec<_>>(), [("Cpu", 1), ("GpuNvidia", 5), ("Storage", 6), ("Memory", 2)]);
         }
         assert_eq!(summarize(&json!({})), Advanced::default());
         assert_eq!(summarize(&json!({ "hw": [{ "s": [1, "x", ["Load"]] }] })), Advanced::default());
