@@ -112,6 +112,31 @@ FunctionEnd
   Sleep 500
 !macroend
 
+; What is in folder $4 goes to folder $5. $6 is 1 when something did not.
+Function MoveAll
+  StrCpy $6 0
+  CreateDirectory "$5"
+  FindFirst $7 $8 "$4\*.*"
+  ${DoWhile} $8 != ""
+    ${If} $8 != "."
+    ${AndIf} $8 != ".."
+      ClearErrors
+      Rename "$4\$8" "$5\$8"
+      ${If} ${Errors}
+        StrCpy $6 1
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    FindNext $7 $8
+  ${Loop}
+  FindClose $7
+FunctionEnd
+!macro MoveAll FROM TO
+  StrCpy $4 "${FROM}"
+  StrCpy $5 "${TO}"
+  Call MoveAll
+!macroend
+
 Section
   SetRegView 64
   SetShellVarContext all
@@ -193,6 +218,23 @@ Section
       Rename "$INSTDIR.old" "$INSTDIR"
     ${EndIf}
     IntOp $2 $2 + 1
+    ; a program opened from DarkHub 0.9 (a browser, a game) works in this folder, and it cannot change its name until that
+    ; program ends. What is inside can: it goes piece by piece, and comes back if one of them does not
+    ${If} $2 >= 2
+    ${AndIf} ${FileExists} "$INSTDIR\*.*"
+    ${AndIfNot} ${FileExists} "$INSTDIR.old\*.*"
+      !insertmacro MoveAll "$INSTDIR" "$INSTDIR.old"
+      ${If} $6 == 0
+        !insertmacro MoveAll "$INSTDIR.new" "$INSTDIR"
+        ${If} $6 == 0
+          RMDir "$INSTDIR.new"
+          ${ExitDo}
+        ${EndIf}
+        !insertmacro MoveAll "$INSTDIR" "$INSTDIR.new"
+      ${EndIf}
+      !insertmacro MoveAll "$INSTDIR.old" "$INSTDIR"
+      RMDir "$INSTDIR.old"
+    ${EndIf}
     ${If} $2 >= 5
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDRETRY +4
       RMDir /r "$INSTDIR.new"

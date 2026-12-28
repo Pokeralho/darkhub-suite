@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 DarkHub is now written in native Rust and takes the place of the Electron edition: 0.9 offers it as its update, and brings
 passwords, settings and paired browsers. What changed since 0.9 is in the entries of the alphas below.
 
+The installer was replaced on the same day: the first one stopped with "files in use" when DarkHub 0.9 had been opened from
+its shortcut, because it was working in the folder it had to replace.
+
 ### Added
 - **GPU overclock** (Optimization, new page): core and memory clock, voltage, power limit, top clock and a curve for the fans,
   on NVIDIA, AMD (RX 400 to RX 9000) and Intel Arc cards, with the numbers of your family of cards ready to use, from light to enthusiast, and an

@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-28T08:15:41. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2026-12-28T09:02:56. NAO edite a mao: rode `npm run map`. -->
 
 # Indice de simbolos (arquivo -> funcoes com linha)
 
@@ -3942,11 +3942,11 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/setup/src/engine.rs`
 
-`payload`:23, `before_signature`:44, `save`:55, `folder`:70, `installed`:75, `starts`:83, `working`:90, `held`:94, `set`:118, `phase`:122, `all`:126, `free`:149, `size_of_folder`:154, `unpack`:163, `clean`:179, `install`:184, `run`:194, `within`:225, `step_out`:231, `gone`:248, `left`:252, `remove`:256, `remove_plain`:288, `forget`:292, `pass_on`:302, `open`:311, `to_front`:337, `alone`:344, `software`:360, `tidy`:372, `made`:384, `a_signed_setup_is_read_too`:397, `only_the_whole_setup_comes_out`:419, `the_folder_is_known_in_any_case`:436, `how_much_is_gone`:441, `the_ring_never_goes_back`:445
+`payload`:23, `before_signature`:44, `save`:55, `folder`:70, `installed`:75, `starts`:83, `working`:90, `held`:94, `set`:118, `phase`:122, `all`:126, `free`:149, `size_of_folder`:154, `unpack`:163, `clean`:179, `install`:184, `run`:194, `leave_folder`:223, `within`:232, `step_out`:238, `gone`:255, `left`:259, `remove`:263, `remove_plain`:295, `forget`:299, `pass_on`:309, `open`:318, `to_front`:344, `alone`:351, `software`:367, `tidy`:379, `made`:391, `a_signed_setup_is_read_too`:404, `only_the_whole_setup_comes_out`:426, `the_folder_is_known_in_any_case`:443, `it_does_not_hold_the_folder_it_was_started_in`:448, `how_much_is_gone`:458, `the_ring_never_goes_back`:462
 
 ## `rust/setup/src/main.rs`
 
-`main`:14, `of`:71, `install`:166, `poll`:180, `scene`:224, `row`:283, `ask_remove`:288, `ask`:303, `links`:346, `working`:352, `tour`:372, `failed`:419, `clear_color`:444, `on_exit`:449, `ui`:456
+`main`:14, `of`:73, `install`:168, `poll`:182, `scene`:226, `row`:285, `ask_remove`:290, `ask`:305, `links`:348, `working`:354, `tour`:374, `failed`:421, `clear_color`:446, `on_exit`:451, `ui`:458
 
 ## `scripts/brand-icons.mjs`
 

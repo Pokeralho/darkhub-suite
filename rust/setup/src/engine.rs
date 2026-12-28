@@ -219,6 +219,13 @@ fn run(engine: &Path, unpacked: u64, p: &Progress) -> Result<(), Failure> {
     }
 }
 
+/// Windows does not let a folder change its name while a program works in it, this one included.
+pub fn leave_folder() {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let _ = std::env::set_current_dir(Path::new(&root).join("System32"));
+    }
+}
+
 /// The window that removes DarkHub, in its folder. Windows starts it with `--uninstall`.
 pub const REMOVER: &str = "Remove.exe";
 /// Windows takes a path in any case, and gives it back as it was typed.
@@ -436,6 +443,16 @@ mod tests {
     fn the_folder_is_known_in_any_case() {
         let dir = Path::new(r"C:\Program Files\DarkHub");
         assert!(within(Path::new(r"c:\program files\darkhub\Remove.exe"), dir) && !within(Path::new(r"C:\Program Files\DarkHub.old\Remove.exe"), dir));
+    }
+    #[test]
+    fn it_does_not_hold_the_folder_it_was_started_in() {
+        let d = std::env::temp_dir().join(format!("dh-hold-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::env::set_current_dir(d.join("a")).unwrap();
+        assert!(std::fs::rename(d.join("a"), d.join("b")).is_err());
+        super::leave_folder();
+        std::fs::rename(d.join("a"), d.join("b")).unwrap();
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn how_much_is_gone() {

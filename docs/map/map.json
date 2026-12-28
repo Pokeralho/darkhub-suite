@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-28T08:15:41",
+ "generated_at": "2026-12-28T09:02:56",
  "bridge": "darkhub",
  "preload": "electron/preload.js",
  "features": [
@@ -99000,99 +99000,109 @@
     "line": 194
    },
    {
+    "name": "leave_folder",
+    "kind": "function",
+    "line": 223
+   },
+   {
     "name": "within",
     "kind": "function",
-    "line": 225
+    "line": 232
    },
    {
     "name": "step_out",
     "kind": "function",
-    "line": 231
+    "line": 238
    },
    {
     "name": "gone",
     "kind": "function",
-    "line": 248
+    "line": 255
    },
    {
     "name": "left",
     "kind": "function",
-    "line": 252
+    "line": 259
    },
    {
     "name": "remove",
     "kind": "function",
-    "line": 256
+    "line": 263
    },
    {
     "name": "remove_plain",
     "kind": "function",
-    "line": 288
+    "line": 295
    },
    {
     "name": "forget",
     "kind": "function",
-    "line": 292
+    "line": 299
    },
    {
     "name": "pass_on",
     "kind": "function",
-    "line": 302
+    "line": 309
    },
    {
     "name": "open",
     "kind": "function",
-    "line": 311
+    "line": 318
    },
    {
     "name": "to_front",
     "kind": "function",
-    "line": 337
+    "line": 344
    },
    {
     "name": "alone",
     "kind": "function",
-    "line": 344
+    "line": 351
    },
    {
     "name": "software",
     "kind": "function",
-    "line": 360
+    "line": 367
    },
    {
     "name": "tidy",
     "kind": "function",
-    "line": 372
+    "line": 379
    },
    {
     "name": "made",
     "kind": "function",
-    "line": 384
+    "line": 391
    },
    {
     "name": "a_signed_setup_is_read_too",
     "kind": "function",
-    "line": 397
+    "line": 404
    },
    {
     "name": "only_the_whole_setup_comes_out",
     "kind": "function",
-    "line": 419
+    "line": 426
    },
    {
     "name": "the_folder_is_known_in_any_case",
     "kind": "function",
-    "line": 436
+    "line": 443
+   },
+   {
+    "name": "it_does_not_hold_the_folder_it_was_started_in",
+    "kind": "function",
+    "line": 448
    },
    {
     "name": "how_much_is_gone",
     "kind": "function",
-    "line": 441
+    "line": 458
    },
    {
     "name": "the_ring_never_goes_back",
     "kind": "function",
-    "line": 445
+    "line": 462
    }
   ],
   "rust/setup/src/main.rs": [
@@ -99104,72 +99114,72 @@
    {
     "name": "of",
     "kind": "function",
-    "line": 71
+    "line": 73
    },
    {
     "name": "install",
     "kind": "function",
-    "line": 166
+    "line": 168
    },
    {
     "name": "poll",
     "kind": "function",
-    "line": 180
+    "line": 182
    },
    {
     "name": "scene",
     "kind": "function",
-    "line": 224
+    "line": 226
    },
    {
     "name": "row",
     "kind": "function",
-    "line": 283
+    "line": 285
    },
    {
     "name": "ask_remove",
     "kind": "function",
-    "line": 288
+    "line": 290
    },
    {
     "name": "ask",
     "kind": "function",
-    "line": 303
+    "line": 305
    },
    {
     "name": "links",
     "kind": "function",
-    "line": 346
+    "line": 348
    },
    {
     "name": "working",
     "kind": "function",
-    "line": 352
+    "line": 354
    },
    {
     "name": "tour",
     "kind": "function",
-    "line": 372
+    "line": 374
    },
    {
     "name": "failed",
     "kind": "function",
-    "line": 419
+    "line": 421
    },
    {
     "name": "clear_color",
     "kind": "function",
-    "line": 444
+    "line": 446
    },
    {
     "name": "on_exit",
     "kind": "function",
-    "line": 449
+    "line": 451
    },
    {
     "name": "ui",
     "kind": "function",
-    "line": 456
+    "line": 458
    }
   ],
   "scripts/brand-icons.mjs": [

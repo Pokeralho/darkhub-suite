@@ -25,6 +25,8 @@ fn main() {
     let remover = std::env::current_exe().is_ok_and(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case(engine::REMOVER)));
     let removing = has("--uninstall") || remover || shot.as_ref().is_some_and(|s| s.0.starts_with("remov"));
     if shot.is_none() {
+        // the Electron edition starts this one in its own folder (its shortcut says so), which then could not be renamed
+        engine::leave_folder();
         if removing && let Some(code) = engine::step_out() {
             std::process::exit(code);
         }
@@ -424,7 +426,7 @@ impl Setup {
             Failure::Damaged => (t.tx("O instalador está incompleto ou foi alterado. Baixe de novo na página do DarkHub no GitHub. Nada foi alterado neste PC.", "The installer is incomplete or was changed. Download it again from the page of DarkHub on GitHub. Nothing was changed on this PC.").to_string(), false),
             Failure::Space(n) => (t.tx("Faltam {n} no disco do Windows. Libere espaço e tente de novo. Nada foi alterado.", "{n} are missing on the drive of Windows. Free some space and try again. Nothing was changed.").replace("{n}", &t.bytes(*n as f64)), true),
             Failure::Files | Failure::Working if self.had.is_none() => (t.tx("O Windows não deixou gravar os arquivos. O antivírus pode estar segurando algum. Espere um pouco e tente de novo.", "Windows did not let the files be written. The antivirus may be holding one. Wait a little and try again.").into(), true),
-            Failure::Files | Failure::Working => (t.tx("Os arquivos do DarkHub estão em uso. Feche o DarkHub e os navegadores e tente de novo. A versão que estava aqui continua funcionando.", "The files of DarkHub are in use. Close DarkHub and the browsers and try again. The version that was here still works.").into(), true),
+            Failure::Files | Failure::Working => (t.tx("Os arquivos do DarkHub estão em uso. Feche o DarkHub, os navegadores e os jogos e tente de novo. Se continuar, reinicie o PC e abra o instalador outra vez.", "The files of DarkHub are in use. Close DarkHub, the browsers and the games and try again. If it goes on, restart the PC and open the installer once more.").into(), true),
             Failure::Other(e) => (e.clone(), CODE.load(std::sync::atomic::Ordering::Relaxed) != 0),
         };
         let title = if CODE.load(std::sync::atomic::Ordering::Relaxed) == 0 { t.tx("Instalado", "Installed") } else if self.removing { t.tx("Não deu para remover", "Could not remove") } else { t.tx("Não deu para instalar", "Could not install") };
