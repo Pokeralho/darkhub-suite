@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-29T00:08:55",
+ "generated_at": "2026-12-29T08:41:22",
  "bridge": "darkhub",
  "preload": "electron/preload.js",
  "features": [
@@ -54657,152 +54657,152 @@
    {
     "name": "level",
     "kind": "function",
-    "line": 31
+    "line": 35
    },
    {
     "name": "out",
     "kind": "function",
-    "line": 36
+    "line": 40
    },
    {
     "name": "dt",
     "kind": "function",
-    "line": 49
+    "line": 53
    },
    {
     "name": "tween",
     "kind": "function",
-    "line": 54
+    "line": 58
    },
    {
     "name": "to",
     "kind": "function",
-    "line": 81
+    "line": 85
    },
    {
     "name": "full",
     "kind": "function",
-    "line": 94
+    "line": 98
    },
    {
     "name": "flows",
     "kind": "function",
-    "line": 98
+    "line": 102
    },
    {
     "name": "on",
     "kind": "function",
-    "line": 103
+    "line": 107
    },
    {
     "name": "enter",
     "kind": "function",
-    "line": 110
+    "line": 114
    },
    {
     "name": "grow",
     "kind": "function",
-    "line": 115
+    "line": 119
    },
    {
     "name": "changed",
     "kind": "function",
-    "line": 120
+    "line": 124
    },
    {
     "name": "cascade",
     "kind": "function",
-    "line": 154
+    "line": 158
    },
    {
     "name": "page",
     "kind": "function",
-    "line": 159
+    "line": 163
    },
    {
     "name": "staged",
     "kind": "function",
-    "line": 181
+    "line": 185
    },
    {
     "name": "arriving",
     "kind": "function",
-    "line": 211
+    "line": 215
    },
    {
     "name": "moved",
     "kind": "function",
-    "line": 224
+    "line": 228
    },
    {
     "name": "scale",
     "kind": "function",
-    "line": 239
+    "line": 243
    },
    {
     "name": "pressed",
     "kind": "function",
-    "line": 244
+    "line": 248
    },
    {
     "name": "modals",
     "kind": "function",
-    "line": 251
+    "line": 255
    },
    {
     "name": "modal",
     "kind": "function",
-    "line": 256
+    "line": 260
    },
    {
     "name": "debug_name",
     "kind": "function",
-    "line": 269
+    "line": 273
    },
    {
     "name": "on_end_pass",
     "kind": "function",
-    "line": 273
+    "line": 277
    },
    {
     "name": "hand",
     "kind": "function",
-    "line": 335
+    "line": 339
    },
    {
     "name": "frame",
     "kind": "function",
-    "line": 350
+    "line": 354
    },
    {
     "name": "moves_turn_back_from_where_they_are_and_then_rest",
     "kind": "function",
-    "line": 358
+    "line": 362
    },
    {
     "name": "the_mouse_is_a_hand_only_over_what_can_be_clicked",
     "kind": "function",
-    "line": 383
+    "line": 387
    },
    {
     "name": "nothing_waits_for_itself",
     "kind": "function",
-    "line": 407
+    "line": 411
    },
    {
     "name": "no_card_arrives_before_the_one_above_it",
     "kind": "function",
-    "line": 424
+    "line": 428
    },
    {
     "name": "off_is_the_final_state_at_once",
     "kind": "function",
-    "line": 439
+    "line": 443
    },
    {
     "name": "the_curve_starts_and_ends_where_it_should",
     "kind": "function",
-    "line": 448
+    "line": 452
    }
   ],
   "rust/core/src/nav.rs": [
@@ -100154,19 +100154,44 @@
     "line": 372
    },
    {
-    "name": "clear_color",
+    "name": "again_soon",
     "kind": "function",
     "line": 397
    },
    {
-    "name": "on_exit",
+    "name": "clear_color",
     "kind": "function",
     "line": 402
    },
    {
+    "name": "on_exit",
+    "kind": "function",
+    "line": 407
+   },
+   {
+    "name": "logic",
+    "kind": "function",
+    "line": 415
+   },
+   {
     "name": "ui",
     "kind": "function",
-    "line": 409
+    "line": 423
+   },
+   {
+    "name": "setup",
+    "kind": "function",
+    "line": 472
+   },
+   {
+    "name": "it_draws_little_when_nothing_moves",
+    "kind": "function",
+    "line": 484
+   },
+   {
+    "name": "it_ends_minimised_too",
+    "kind": "function",
+    "line": 502
    }
   ],
   "scripts/brand-icons.mjs": [

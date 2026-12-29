@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-29T00:08:55. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2026-12-29T08:41:22. NAO edite a mao: rode `npm run map`. -->
 
 # Indice de simbolos (arquivo -> funcoes com linha)
 
@@ -2602,7 +2602,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/core/src/motion.rs`
 
-`set`:18, `of_windows`:23, `level`:31, `out`:36, `dt`:49, `tween`:54, `to`:81, `full`:94, `flows`:98, `on`:103, `enter`:110, `grow`:115, `changed`:120, `cascade`:154, `page`:159, `staged`:181, `arriving`:211, `moved`:224, `scale`:239, `pressed`:244, `modals`:251, `modal`:256, `debug_name`:269, `on_end_pass`:273, `hand`:335, `frame`:350, `moves_turn_back_from_where_they_are_and_then_rest`:358, `the_mouse_is_a_hand_only_over_what_can_be_clicked`:383, `nothing_waits_for_itself`:407, `no_card_arrives_before_the_one_above_it`:424, `off_is_the_final_state_at_once`:439, `the_curve_starts_and_ends_where_it_should`:448
+`set`:18, `of_windows`:23, `level`:35, `out`:40, `dt`:53, `tween`:58, `to`:85, `full`:98, `flows`:102, `on`:107, `enter`:114, `grow`:119, `changed`:124, `cascade`:158, `page`:163, `staged`:185, `arriving`:215, `moved`:228, `scale`:243, `pressed`:248, `modals`:255, `modal`:260, `debug_name`:273, `on_end_pass`:277, `hand`:339, `frame`:354, `moves_turn_back_from_where_they_are_and_then_rest`:362, `the_mouse_is_a_hand_only_over_what_can_be_clicked`:387, `nothing_waits_for_itself`:411, `no_card_arrives_before_the_one_above_it`:428, `off_is_the_final_state_at_once`:443, `the_curve_starts_and_ends_where_it_should`:452
 
 ## `rust/core/src/nav.rs`
 
@@ -3990,7 +3990,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/setup/src/main.rs`
 
-`main`:15, `of`:74, `install`:167, `poll`:181, `scene`:225, `row`:284, `ask_remove`:289, `ask`:304, `links`:347, `working`:353, `failed`:372, `clear_color`:397, `on_exit`:402, `ui`:409
+`main`:15, `of`:74, `install`:167, `poll`:181, `scene`:225, `row`:284, `ask_remove`:289, `ask`:304, `links`:347, `working`:353, `failed`:372, `again_soon`:397, `clear_color`:402, `on_exit`:407, `logic`:415, `ui`:423, `setup`:472, `it_draws_little_when_nothing_moves`:484, `it_ends_minimised_too`:502
 
 ## `scripts/brand-icons.mjs`
 

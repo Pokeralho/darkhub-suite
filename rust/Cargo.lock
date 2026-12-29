@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "darkhub"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "chrono",
  "dh_clips",
@@ -1455,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "darkhub_setup"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1478,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "darkos_setup"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "dh_clips"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1635,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "dh_core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -1655,7 +1655,7 @@ dependencies = [
 
 [[package]]
 name = "dh_devices"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "dh_games"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "dh_hardware"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "dh_media"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "dh_network"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "dh_optimizer"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "darkhub_sysops",
  "dh_core",
@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "dh_system"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tools"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tuning"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "dh_core",
  "dh_optimizer",

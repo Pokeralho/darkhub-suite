@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-29
+
+### Fixed
+- Installer: on a PC with no graphics driver, its window no longer takes the processor that the copy needs. It draws twice a
+  second there, with nothing moving. DarkHub itself also stops the movements on such a PC, until there is a driver.
+- Installer: with its window minimized, DarkHub opens as soon as it is installed, without waiting for the window to come back.
+
 ## [1.1.1] - 2026-12-29
 
 ### Changed

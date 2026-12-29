@@ -355,7 +355,7 @@ impl Setup {
         if self.removing {
             let line = if self.progress.phase() == Phase::Checking { t.tx("Fechando o DarkHub e devolvendo os ajustes temporários", "Closing DarkHub and giving back the temporary settings") } else { t.tx("Apagando os arquivos do programa", "Deleting the files of the program") };
             eclipse::words(ui, r, y, t.tx("Removendo", "Removing"), line);
-            return ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            return again_soon(ui);
         }
         let line = match self.progress.phase() {
             Phase::Checking => t.tx("Conferindo o instalador", "Checking the installer"),
@@ -366,7 +366,7 @@ impl Setup {
         let y = eclipse::words(ui, r, y, if self.had.is_some() { t.tx("Atualizando", "Updating") } else { t.tx("Instalando", "Installing") }, line);
         self.tour.show(ui, &t, r, y + 28.0);
         self.links(ui, r, y + 28.0 + 156.0 + 12.0, r.bottom() - 64.0);
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        again_soon(ui);
     }
 
     fn failed(&mut self, ui: &mut Ui, r: Rect, y: f32) {
@@ -393,6 +393,11 @@ impl Setup {
     }
 }
 
+/// How far it is, seen again in a moment. With nothing that moves, only the number changes: twice a second is enough.
+fn again_soon(ui: &Ui) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(if motion::full(ui.ctx()) { 120 } else { 500 }));
+}
+
 impl eframe::App for Setup {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         P.bg.to_normalized_gamma_f32()
@@ -406,14 +411,18 @@ impl eframe::App for Setup {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        ui::set_words(&ctx, &self.t);
-        self.poll(&ctx);
+    /// Here and not in `ui`, which a minimised window does not get: DarkHub would open only when it comes back.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll(ctx);
         // the setup is working and would go on by itself: the window stays and says how far it is
         if matches!(self.step, Step::Install | Step::Open) && ctx.input(|i| i.viewport().close_requested()) && self.shot.is_none() && (self.installing.running() || self.opening.running()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        ui::set_words(&ctx, &self.t);
         ui.painter().rect_filled(ctx.content_rect(), 0.0, P.bg);
         let bare = egui::Frame::new().fill(P.bg);
         let mut buttons = vec![("Minus", self.t.t("window.minimize"), ViewportCommand::Minimized(true))];
@@ -451,5 +460,71 @@ impl eframe::App for Setup {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::App;
+    use std::time::Duration;
+
+    fn setup(ctx: &egui::Context, level: motion::Level) -> Setup {
+        egui_extras::install_image_loaders(ctx);
+        theme::install(ctx);
+        motion::set(ctx, level);
+        Setup {
+            t: I18n::new(dh_core::i18n::Lang::En), removing: false, step: Step::Install, window: 0, had: None, size: 0, open: false, progress: Default::default(), installing: Default::default(),
+            asking: Default::default(), opening: Default::default(), tour: Default::default(), licence: false, starts: None, started: false, no_start: false, shot: None, asked: false,
+        }
+    }
+
+    /// Without a graphics driver each picture costs the processor what the copy needs.
+    #[test]
+    fn it_draws_little_when_nothing_moves() {
+        for (level, least, most) in [(motion::Level::Fades, 400, 500), (motion::Level::Full, 0, 34)] {
+            let ctx = egui::Context::default();
+            let mut s = setup(&ctx, level);
+            let mut wait = Duration::ZERO;
+            for n in 0..90 {
+                let input = egui::RawInput { time: Some(f64::from(n) / 30.0), screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, window::SIZE.into())), ..Default::default() };
+                s.progress.set(Phase::Copying, n as f32 / 100.0);
+                let mut o = ctx.run_ui(input, |ui| s.ui(ui, &mut eframe::Frame::_new_kittest()));
+                o.textures_delta.clear();
+                wait = o.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            }
+            assert!((least..=most).contains(&wait.as_millis()), "{wait:?}");
+        }
+    }
+
+    /// A minimised window gets `logic` and no `ui`.
+    #[test]
+    fn it_ends_minimised_too() {
+        let ctx = egui::Context::default();
+        let mut s = setup(&ctx, motion::Level::Fades);
+        let closing = |s: &mut Setup, by_the_person: bool| {
+            let mut input = egui::RawInput::default();
+            if by_the_person {
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            ctx.run_logic(&input, |ctx| s.logic(ctx, &mut eframe::Frame::_new_kittest())).viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default()
+        };
+        let (end, wait) = std::sync::mpsc::channel::<()>();
+        s.installing.start(&ctx, move || {
+            let _ = wait.recv();
+            Ok(true)
+        });
+        assert!(closing(&mut s, false).is_empty());
+        assert_eq!(closing(&mut s, true), [ViewportCommand::CancelClose]);
+        end.send(()).unwrap();
+        let mut last = vec![];
+        for _ in 0..200 {
+            last = closing(&mut s, false);
+            if !last.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(last, [ViewportCommand::Close]);
     }
 }

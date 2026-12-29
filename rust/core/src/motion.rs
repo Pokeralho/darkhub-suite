@@ -21,6 +21,10 @@ pub fn set(ctx: &Context, level: Level) {
 }
 
 pub fn of_windows() -> Level {
+    // no graphics driver: the processor draws each picture, and what moves would take its time from the work
+    if std::env::var_os(crate::window::SOFTWARE).is_some() {
+        return Level::Fades;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
     let mut on = windows::core::BOOL(1);
     // SAFETY: the call writes one BOOL

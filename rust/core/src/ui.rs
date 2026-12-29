@@ -313,7 +313,7 @@ pub fn spinner(ui: &mut Ui) -> Response {
     r.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
     if ui.is_rect_visible(rect) {
         // thirty times a second is enough for a bead; a 240 Hz screen would draw the whole window for it
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(if motion::full(ui.ctx()) { 33 } else { 120 }));
         let a = ui.input(|i| i.time * 1.25 % 1.0) as f32 * std::f32::consts::TAU;
         let c = rect.center();
         ui.painter().circle_stroke(c, 6.0, Stroke::new(1.5, P.line_strong));
