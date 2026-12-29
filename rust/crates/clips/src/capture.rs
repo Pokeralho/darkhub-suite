@@ -84,7 +84,7 @@ pub enum Source {
     /// The old way, by the processor. It works on any PC.
     Gdi([i32; 4]),
     /// A drawing made by ffmpeg, in the memory of the card or not: everything after it is the same.
-    Drawn { card: Option<u32>, seconds: Option<f64> },
+    Drawn { card: Option<u32>, seconds: Option<f64>, still: bool },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
@@ -179,10 +179,11 @@ impl Plan {
                 add(&["-thread_queue_size", "16", "-f", "gdigrab", "-framerate", &fps.to_string(), "-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &format!("{w}x{h}"), "-i", "desktop"]);
                 "[0:v]null".into()
             }
-            Source::Drawn { card, seconds } => {
+            Source::Drawn { card, seconds, still } => {
                 // white for a tenth of every second, by the time that it will be marked with
                 let d = seconds.map(|s| format!(":d={s}")).unwrap_or_default();
-                format!("testsrc2=s={w}x{h}:r={fps}{d},realtime,{}{}", stamp(zero), if card.is_some() { ",drawbox=t=fill:c=white:enable='lt(mod(t,1),0.1)',format=bgra,hwupload" } else { ",drawbox=t=fill:c=white:enable='lt(mod(t,1),0.1)'" })
+                let (from, box_) = if *still { ("smptehdbars", "") } else { ("testsrc2", ",drawbox=t=fill:c=white:enable='lt(mod(t,1),0.1)'") };
+                format!("{from}=s={w}x{h}:r={fps}{d},realtime,{}{box_}{}", stamp(zero), if card.is_some() { ",format=bgra,hwupload" } else { "" })
             }
         };
         let mut f = vec![from];
@@ -215,7 +216,7 @@ impl Plan {
     fn works(&self) -> bool {
         let go = || -> R<bool> {
             let card = match self.source { Source::Dda(c, _) => Some(c), _ => None };
-            let p = Self { source: Source::Drawn { card, seconds: Some(0.15) }, ..self.clone() };
+            let p = Self { source: Source::Drawn { card, seconds: Some(0.15), still: false }, ..self.clone() };
             let mut c = ff::command()?;
             c.args(["-loglevel", "error", "-nostdin"]).args(p.args(0)).args(["-f", "null", "-"]);
             Ok(ff::run(c, Duration::from_secs(20), &AtomicBool::new(false), |_| {})?.ok)

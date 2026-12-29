@@ -14,7 +14,7 @@ use dh_core::sensors::Snapshot;
 use dh_core::{proc, settings, sys, web};
 use eframe::egui::{self, ViewportId, vec2};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -859,6 +859,8 @@ struct Worker {
     log: Option<SyncSender<Row>>,
     said: Option<Fail>,
     exclusive: Option<String>,
+    /// Games of which it was already told that nothing can be over them: once each while DarkHub is open.
+    told: HashSet<String>,
     /// The layout in use, made again only when the settings change.
     layout: (Arc<Layout>, f32, f32),
     save_at: Option<f64>,
@@ -869,7 +871,7 @@ const TICK: Duration = Duration::from_millis(250);
 const RETRY: f64 = 5.0;
 impl Worker {
     fn new(me: Arc<Engine>, ctx: egui::Context, tx: Sender<Order>) -> Self {
-        Self { me, ctx, tx, start: Instant::now(), mind: Mind::default(), front: Front::Nobody, screens: vec![], screens_at: f64::MIN, screen: [0; 4], area: [0; 4], dpi: 1.0, sight: false, paths: HashMap::new(), shelf: Shelf::default(), shelf_at: f64::MIN, look_at: 0.0, hud: None, broken: 0, shown: None, idle: 0.0, live: None, panel: None, keys: Default::default(), again: 0.0, listening: false, meter: Meter::Unknown, preparing: false, capture: None, fell: 0, who: None, window: Window::default(), session: Session::default(), energy: Energy::default(), history: Default::default(), nvml: None, nv: Nv::default(), ram_rate: None, now: Arc::default(), sample_at: 0.0, second_at: 0.0, log: None, said: None, exclusive: None, layout: (Arc::default(), 1.0, 1.0), save_at: None }
+        Self { me, ctx, tx, start: Instant::now(), mind: Mind::default(), front: Front::Nobody, screens: vec![], screens_at: f64::MIN, screen: [0; 4], area: [0; 4], dpi: 1.0, sight: false, paths: HashMap::new(), shelf: Shelf::default(), shelf_at: f64::MIN, look_at: 0.0, hud: None, broken: 0, shown: None, idle: 0.0, live: None, panel: None, keys: Default::default(), again: 0.0, listening: false, meter: Meter::Unknown, preparing: false, capture: None, fell: 0, who: None, window: Window::default(), session: Session::default(), energy: Energy::default(), history: Default::default(), nvml: None, nv: Nv::default(), ram_rate: None, now: Arc::default(), sample_at: 0.0, second_at: 0.0, log: None, said: None, exclusive: None, told: HashSet::new(), layout: (Arc::default(), 1.0, 1.0), save_at: None }
     }
     fn t(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
@@ -1203,6 +1205,11 @@ impl Worker {
             // only the frames know: Windows also says so of games that it draws in a window without borders
             if let (Some(f), Some((who, _))) = (&frames, &self.who) && !matches!(f.mode.as_str(), "" | "Other") {
                 self.exclusive = f.mode.starts_with("Hardware: Legacy").then(|| who.name.clone());
+                if self.exclusive.is_some() && c.settings.on && !cfg!(test) && self.told.insert(who.exe.to_lowercase()) {
+                    let t = I18n::new(settings::lang());
+                    // the page says it too, but who is in the game does not see the page
+                    sys::notify(t.tx("O overlay não aparece neste jogo", "The overlay does not show in this game"), &fill(t.tx("{g} usa tela cheia exclusiva: nenhuma janela aparece por cima dele. No jogo, escolha tela cheia sem bordas.", "{g} uses exclusive full screen: no window can be over it. In the game, choose borderless full screen."), &[("g", &who.name)]), false);
+                }
             }
         }
         let power = power::power(&c.power, (g.map_or("", |g| &g.name), &snap.cpu_name), gw, cw, frames.as_ref().map(|f| f.fps), self.session.frames, &self.energy);

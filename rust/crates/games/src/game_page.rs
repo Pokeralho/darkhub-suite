@@ -576,13 +576,16 @@ impl Page {
         ui::card(ui, |ui| {
             let mut on = g.profile().is_some_and(|p| p.any());
             let name = t.tx("Preparar o Windows para este jogo", "Prepare Windows for this game");
-            ui::setting(ui, "Rocket", name, t.tx("Energia, prioridade, placa de vídeo, tela cheia e mouse. Só enquanto o jogo está aberto: ao fechar, tudo volta a ser como era.", "Power, priority, graphics card, full screen and mouse. Only while the game is open: when it closes, everything goes back to how it was."), |ui| {
+            ui::setting(ui, "Rocket", name, t.tx("Energia, prioridade, placa de vídeo e mouse. Só enquanto o jogo está aberto: ao fechar, tudo volta a ser como era.", "Power, priority, graphics card and mouse. Only while the game is open: when it closes, everything goes back to how it was."), |ui| {
                 if ui::switch(ui, &mut on, name).changed() {
                     g.prepare(on, t.tx("Padrão", "Default"));
                 }
             });
             if !on {
                 return;
+            }
+            if g.profile().is_some_and(|p| p.disable_fullscreen_optimizations) {
+                ui::notice(ui, P.warn, t.tx("As otimizações de tela cheia estão desligadas neste jogo: em tela cheia, o overlay pode não aparecer e o clipe pode travar. Para usar os dois, desmarque isso abaixo.", "Fullscreen optimizations are off in this game: in full screen the overlay may not show and the clip may freeze. To use both, untick it below."));
             }
             ui::fold(t.tx("Escolher o que muda", "Choose what changes")).id_salt("prepare").show(ui, |ui| {
                 if g.profiles.len() > 1 {

@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-28T09:02:56. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2026-12-29T00:08:55. NAO edite a mao: rode `npm run map`. -->
 
 # Canais IPC (595)
 

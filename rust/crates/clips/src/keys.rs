@@ -35,6 +35,11 @@ pub fn typing(k: &str) -> bool {
     k.chars().count() == 1 || k.strip_prefix("Num").is_some_and(|n| n.len() == 1) || ["Space", "Enter", "Backspace", "Tab", "Delete", "Up", "Down", "Left", "Right", "Abnt/"].contains(&k)
 }
 
+/// Games and browsers change to full screen with these, whatever is held beside them. The game in front also gets the shortcut.
+pub fn full_screen(k: &str) -> bool {
+    k.rsplit('+').next() == Some("F11") || k == "Alt+Enter"
+}
+
 /// A shortcut to watch for. Going from up to down counts once, and only with exactly these keys beside it.
 pub struct Watch {
     key: u16,
@@ -184,6 +189,7 @@ mod tests {
         assert!(!at(&[0x11, 0x10]) && at(&[0x11, 0x10, 0x77]) && !at(&[0x11, 0x10, 0x77]), "once");
         assert!(!at(&[]) && !at(&[0x11, 0x77]) && !at(&[]) && !at(&[0x11, 0x10, 0x12, 0x77]), "with other keys beside it");
         assert!(Watch::new("").is_none() && Watch::new("Ctrl+").is_none() && Watch::new("Foo+F8").is_none());
+        assert!(full_screen("F11") && full_screen("Ctrl+F11") && full_screen("Alt+Enter") && !full_screen("F1") && !full_screen("Ctrl+Shift+F8") && !full_screen(""));
         assert!(typing("A") && typing("Shift+1") && typing("Num5") && typing("Abnt/") && typing("Num.") && !typing("Ctrl+A") && !typing("F8") && !typing("NumAdd"));
     }
 }

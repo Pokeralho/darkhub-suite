@@ -84,6 +84,21 @@ pub fn first_picture(ts: &[u8], near: f64) -> Option<f64> {
     None
 }
 
+/// Is it the same picture from beginning to end? One that repeats the last takes almost no room. In doubt it says no.
+pub fn still(ts: &[u8]) -> bool {
+    let mut sizes = vec![];
+    for p in ts.chunks_exact(188).filter(|p| p[0] == 0x47 && u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) == 0x100) {
+        if p[1] & 0x40 != 0 {
+            sizes.push(0);
+        }
+        if let Some(n) = sizes.last_mut() {
+            *n += 1;
+        }
+    }
+    // the first is always whole, and the next ones may still be making it sharper
+    sizes.len() > 10 && sizes[1..].iter().filter(|n| **n <= 3).count() * 3 >= (sizes.len() - 1) * 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

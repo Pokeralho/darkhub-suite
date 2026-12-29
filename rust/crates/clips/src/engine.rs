@@ -154,6 +154,8 @@ pub struct Lab {
     pub plan: Plan,
     /// What is heard at a sample; silence sends nothing, as Windows does.
     pub tone: fn(i64) -> Option<Frame>,
+    /// A game takes the whole screen.
+    pub full: bool,
 }
 pub struct Engine {
     pub s: Mutex<State>,
@@ -325,7 +327,7 @@ impl Engine {
         let clock = Clock::start();
         let pieces = Pieces::new(&self.temp)?;
         let (tx, rx) = channel();
-        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, tick: 0.0 };
+        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, tick: 0.0, still: 0, patience: STILL };
         let r = w.run();
         w.leave();
         r
@@ -534,7 +536,11 @@ struct Session<'a> {
     disk: f64,
     moved: f64,
     tick: f64,
+    /// Pieces in a row with the same picture in full screen, and how many are too many.
+    still: u32,
+    patience: u32,
 }
+const STILL: u32 = 3;
 const HEARD: f64 = 0.25;
 fn sample(at: f64) -> i64 {
     (at * RATE as f64).round() as i64
@@ -637,7 +643,7 @@ impl Session<'_> {
                 r.quit();
                 self.quit = Some(now);
             }
-            let silent = now - self.last.max(self.began) > if self.got == 0 { 20.0 } else { 8.0 };
+            let silent = now - self.last.max(self.began) > if self.all == 0 { 20.0 } else { 8.0 };
             if self.quit.is_some_and(|q| now - q > 3.0) || silent {
                 r.kill();
             }
@@ -705,6 +711,7 @@ impl Session<'_> {
                     let f = File::open(&p.file)?;
                     t.queue.push_back((p.clone(), f));
                 }
+                self.stuck(&p.file, now);
                 self.ring.push(p);
                 self.phase(Phase::On);
             }
@@ -721,15 +728,37 @@ impl Session<'_> {
                     return Ok(());
                 }
                 self.fails = if self.got > 0 && now - self.began > 10.0 { 1 } else { self.fails + 1 };
-                if self.fails >= 8 || self.fails >= 5 && self.all == 0 {
+                // a game going in or out of full screen takes the screen away for some seconds, and may keep it while it is there
+                let full = self.full();
+                let old = if full { 4 } else { 2 };
+                if self.all == 0 && self.fails >= old + 3 || self.all > 0 && self.fails >= 8 && !full {
                     return Err(capture::why(&words));
                 }
+                if self.fails >= 8 {
+                    self.phase(Phase::Waiting(say!("O jogo em tela cheia não está deixando gravar. A gravação continua sozinha depois; em janela sem bordas ela não para.", "The game in full screen is not letting the screen be recorded. The recording goes on by itself afterwards; in a borderless window it does not stop.")));
+                }
                 // it never worked: the old way of Windows
-                self.gdi |= self.fails >= 2 && self.all == 0;
-                self.retry = now + 0.3 * f64::from(self.fails - 1);
+                self.gdi |= self.fails >= old && self.all == 0;
+                self.retry = now + 0.3 * f64::from(self.fails.min(8) - 1);
             }
         }
         Ok(())
+    }
+    fn full(&self) -> bool {
+        self.me.lab.as_ref().map_or_else(|| sys::in_use().full_screen, |l| l.full)
+    }
+    /// When a game changes to full screen, Windows may go on giving the last picture for ever, without an error. Grabbing again
+    /// brings the new ones. In a menu the picture really is still: each time in vain waits twice as long.
+    fn stuck(&mut self, piece: &Path, now: f64) {
+        if self.gdi || !self.full() || !std::fs::read(piece).is_ok_and(|b| ring::still(&b)) {
+            (self.still, self.patience) = (0, STILL);
+            return;
+        }
+        self.still += 1;
+        if self.still >= self.patience && self.quit.is_none() && let Some((r, _)) = &mut self.run {
+            r.quit();
+            (self.quit, self.still, self.patience) = (Some(now), 0, (self.patience * 2).min(60));
+        }
     }
     /// Until when there are pictures.
     fn seen(&self) -> f64 {
@@ -957,9 +986,9 @@ mod tests {
         // the card and the encoder that this PC would use, with a drawing in the place of the screen
         let real = card.then(|| capture::targets().into_iter().find(|t| t.primary).map(|t| capture::plan(&t, false, 60, 0, 1))).flatten().filter(|p| p.way.light());
         let mut plan = real.unwrap_or_else(|| Plan { source: Source::Gdi([0; 4]), way: capture::software(), w: 640, h: 360, fps: 60, lines: None, quality: 1 });
-        plan.source = Source::Drawn { card: match plan.source { Source::Dda(c, _) => Some(c), _ => None }, seconds };
+        plan.source = Source::Drawn { card: match plan.source { Source::Dda(c, _) => Some(c), _ => None }, seconds, still: false };
         (plan.w, plan.h) = (640, 360);
-        Lab { plan, tone: beep }
+        Lab { plan, tone: beep, full: false }
     }
     fn wait(what: &str, e: &Engine, seconds: u64, mut f: impl FnMut(&State) -> bool) {
         let t = Instant::now();
@@ -1104,6 +1133,29 @@ mod tests {
         assert!(l.iter().all(|f| ff::look(f, 0.0, 64).unwrap().0.seconds > 1.5));
         assert!(files::left(&t.0.join("v"), files::PART).is_empty());
     }
+    /// A picture that stopped while a game takes the whole screen is grabbed again, and the clip is still one video. Without the
+    /// game a still screen is left alone, and so is a game that moves.
+    #[test]
+    fn a_frozen_game_is_grabbed_again() {
+        let one = |full: bool, frozen: bool| {
+            let t = Temp::new();
+            let mut l = lab(full, None);
+            let Source::Drawn { still, .. } = &mut l.plan.source else { unreachable!() };
+            (*still, l.full) = (frozen, full);
+            let e = Engine::with(Config { replay: true, seconds: 15, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(l), || {});
+            let _end = End(e.clone());
+            e.go();
+            wait("pieces", &e, 40, |s| s.kept > 9.0);
+            // `r2-000001.ts` is of the second time that it was grabbed
+            let again = std::fs::read_dir(&t.0).unwrap().flatten().filter_map(|d| std::fs::read_dir(d.path()).ok()).flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with("r2-"));
+            assert_eq!(again, full && frozen, "full {full}, frozen {frozen}");
+            e.save();
+            wait("clip", &e, 30, |s| s.clips.as_ref().is_some_and(|c| c.len() == 1));
+            assert!(ff::look(&clips(&e)[0], 0.0, 64).unwrap().0.seconds > 8.0);
+            assert!(lock(&e.s).phase == Phase::On);
+        };
+        std::thread::scope(|s| [(true, true), (false, true), (true, false)].map(|(full, frozen)| s.spawn(move || one(full, frozen))).map(|h| h.join().unwrap()));
+    }
     /// What a power cut leaves is a video at the next start.
     #[test]
     fn a_crash_loses_little() {
@@ -1179,7 +1231,7 @@ mod tests {
         let all = capture::targets();
         let p = capture::plan(capture::choose(&all, "").unwrap(), true, 30, 720, 0);
         println!("{p:?}");
-        let e = Engine::with(Config { folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(Lab { plan: p, tone: beep }), || {});
+        let e = Engine::with(Config { folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(Lab { plan: p, tone: beep, full: false }), || {});
         let _end = End(e.clone());
         e.record();
         wait("recording", &e, 60, |s| s.rec.as_ref().is_some_and(|r| r.since.elapsed().as_secs() >= 5));

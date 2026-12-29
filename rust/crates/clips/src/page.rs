@@ -187,6 +187,8 @@ impl Page {
                 e.tell(Err(say!("Esse atalho já é o do outro botão.", "The other button already uses that shortcut.")));
             } else if crate::keys::typing(&k) {
                 e.tell(Err(say!("{} sozinho dispararia enquanto você digita. Junte Ctrl, Alt ou Win, ou use uma tecla F.", "{} alone would go off while you type. Add Ctrl, Alt or Win, or use an F key.", k)));
+            } else if crate::keys::full_screen(&k) {
+                e.tell(Err(say!("{} também muda a tela cheia dos jogos, e o clipe travaria junto. Escolha outro atalho.", "{} also changes the full screen of games, and the clip would freeze with it. Choose another shortcut.", k)));
             } else {
                 *mine = k;
             }
@@ -223,6 +225,9 @@ impl Page {
     fn notes(&self, ui: &mut Ui, t: &I18n, c: &Config, now: &Now) {
         if let Phase::Waiting(s) = &now.phase {
             ui::notice(ui, P.warn, s.of(t));
+        }
+        if let Some(k) = [&c.record_key, &c.replay_key].into_iter().find(|k| crate::keys::full_screen(k)) {
+            ui::notice(ui, P.warn, &t.tx("O atalho {} também muda a tela cheia dos jogos: a tela pisca e o clipe pode travar. Troque o atalho.", "The shortcut {} also changes the full screen of games: the screen flashes and the clip may freeze. Change the shortcut.").replace("{}", k));
         }
         if now.phase == Phase::Off {
             return;

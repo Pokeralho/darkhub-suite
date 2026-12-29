@@ -175,7 +175,8 @@ impl Game {
         }
         let id = self.default_profile_id.clone();
         if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id && !p.any()) {
-            *p = Profile { id, name: std::mem::take(&mut p.name), power_plan_high: true, process_priority_high: true, disable_fullscreen_optimizations: true, gpu_high_performance: true, disable_mouse_acceleration: true };
+            // exclusive full screen is only for who asks: neither the overlay nor the clips get along with it
+            *p = Profile { id, name: std::mem::take(&mut p.name), power_plan_high: true, process_priority_high: true, disable_fullscreen_optimizations: false, gpu_high_performance: true, disable_mouse_acceleration: true };
         }
     }
     /// Limits and required fields, applied to everything that is typed or imported.
@@ -588,7 +589,7 @@ mod tests {
     fn one_switch_for_the_options_of_windows() {
         let mut g = game("A");
         g.prepare(true, "Padrão");
-        assert!(g.profile().is_some_and(|p| p.power_plan_high && p.disable_mouse_acceleration && p.name == "Padrão"));
+        assert!(g.profile().is_some_and(|p| p.power_plan_high && p.disable_mouse_acceleration && !p.disable_fullscreen_optimizations && p.name == "Padrão"));
         let id = g.default_profile_id.clone();
         g.profiles[0].disable_mouse_acceleration = false;
         g.prepare(false, "");

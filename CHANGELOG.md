@@ -6,6 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-29
+
+### Changed
+- "Prepare Windows for this game" no longer turns off the fullscreen optimizations by itself: that forced exclusive full
+  screen, where the overlay does not show and clips may freeze. Who had it on keeps it, with a warning.
+
+### Fixed
+- Clips: the picture no longer stays frozen when a game goes in or out of full screen, and the last seconds are not switched
+  off by it. F11 and Alt+Enter are refused as shortcuts: games also take them, to change the full screen.
+- Overlay: Windows says so when a game has the screen only for itself and the overlay cannot show in it.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added
