@@ -34,7 +34,7 @@ const CATEGORIES: [&str; 10] = ["gaming", "power", "network", "services", "priva
 const EDGE_ITEMS: [&str; 6] = ["edge.noDesktopShortcut", "svc.lean.edgeupdate", "svc.lean.edgeupdatem", "svc.lean.microsoftedgeelevationservice", "task.edge.updatecore.disabled", "task.edge.updateua.disabled"];
 
 /// What the module is asked, and for how many minutes it may say nothing.
-const ASKS: [(&str, u64); 7] = [("Get-DarkOSCatalog", 2), ("Get-DarkOSManifest", 2), ("Get-DarkOSStatus", 5), ("Get-DarkOSRemovedApps", 2), ("Get-DarkOSSnapshot", 2), ("Get-DarkOSFailures", 2), ("Get-DarkOSRebootPending", 1)];
+const ASKS: [(&str, u64); 8] = [("Get-DarkOSCatalog", 2), ("Get-DarkOSManifest", 2), ("Get-DarkOSStatus", 5), ("Get-DarkOSRemovedApps", 2), ("Get-DarkOSSnapshot", 2), ("Get-DarkOSFailures", 2), ("Get-DarkOSRebootPending", 1), ("Get-DarkOSUpdate", 2)];
 const CATALOG: usize = 0;
 const RECORD: usize = 1;
 const LIVE: usize = 2;
@@ -42,6 +42,18 @@ const APPS: usize = 3;
 const SNAPS: usize = 4;
 const FAILS: usize = 5;
 const BOOT: usize = 6;
+const UPDATE: usize = 7;
+
+/// What takes an installed DarkOS to the newer version, and comes with DarkHub.
+fn package() -> Option<PathBuf> {
+    Some(sys::bundled("electron/services/darkos/update/update.json")?.parent()?.to_path_buf())
+}
+/// The wallpaper is still the one DarkOS came with.
+fn our_wallpaper() -> bool {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let now: String = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Control Panel\Desktop").and_then(|k| k.get_value("WallPaper")).unwrap_or_default();
+    now.is_empty() || now.to_lowercase().contains("darkos")
+}
 
 /// What this Windows says by itself, without the module.
 #[derive(Default, Clone)]
@@ -51,6 +63,8 @@ struct Here {
     active: Option<windows::core::GUID>,
     /// There is a power plan to go back to.
     old_plan: bool,
+    /// Defender is in this Windows with its services off.
+    shield_off: bool,
 }
 fn here() -> Here {
     let mut active = power::active();
@@ -59,7 +73,7 @@ fn here() -> Here {
     if ["Ultimate Performance", "Desempenho Máximo"].contains(&plan.as_str()) || !plan.is_empty() && power::name(&power::ULTIMATE).as_ref() == Some(&plan) {
         active = Some(power::ULTIMATE);
     }
-    Here { build: media::build().unwrap_or_default(), plan, active, old_plan: power::previous().is_some() }
+    Here { build: media::build().unwrap_or_default(), plan, active, old_plan: power::previous().is_some(), shield_off: dh_optimizer::defender::off() }
 }
 
 enum News {
@@ -68,14 +82,41 @@ enum News {
     Answer(usize, Result<Value, String>),
 }
 
+/// The catalogue and the record of an installed DarkOS are files: read here they show at once, and the module takes seconds.
+fn file(env: &Env, n: usize) -> Option<Value> {
+    let f = match n {
+        CATALOG => r"Recovery\policy\catalog.json",
+        RECORD => r"Recovery\manifest.json",
+        _ => return None,
+    };
+    let v: Value = serde_json::from_str(std::fs::read_to_string(env.root.join(f)).ok()?.trim_start_matches('\u{feff}')).ok()?;
+    (env.darkos && (v.is_array() || v["changes"].is_array())).then_some(v)
+}
+
 /// Each answer is sent when it comes: the slowest one takes minutes on a cold PC, and the others do not wait for it.
 fn read(out: &Out<News>) {
     out.send(News::Here(here()));
     let env = darkos::env();
     out.send(News::Env(env.clone()));
     let Ok(env) = &env else { return };
-    std::thread::scope(|s| for (n, (command, minutes)) in ASKS.into_iter().enumerate() {
-        s.spawn(move || out.send(News::Answer(n, darkos::call(env, command, &json!({}), minutes, |_, _| {}))));
+    let mut left = Vec::new();
+    for n in [APPS, FAILS, SNAPS, BOOT, LIVE, UPDATE, RECORD, CATALOG] {
+        match (file(env, n), n == UPDATE && !(env.darkos && package().is_some())) {
+            (Some(v), _) => _ = out.send(News::Answer(n, Ok(v))),
+            (_, true) => _ = out.send(News::Answer(n, Ok(Value::Null))),
+            _ => left.push(n), // the last one goes first
+        }
+    }
+    // each one is a PowerShell of its own: eight at a time stop a PC with two cores
+    let hands = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, ASKS.len());
+    let left = std::sync::Mutex::new(left);
+    std::thread::scope(|s| for _ in 0..hands {
+        s.spawn(|| loop {
+            let next = left.lock().unwrap().pop();
+            let Some(n) = next else { break };
+            let args = package().filter(|_| n == UPDATE).map_or(json!({}), |p| json!({ "Package": p }));
+            out.send(News::Answer(n, darkos::call(env, ASKS[n].0, &args, ASKS[n].1, |_, _| {})));
+        });
     });
 }
 
@@ -84,10 +125,10 @@ fn read(out: &Out<News>) {
 struct State {
     here: Here,
     env: Option<Result<Env, String>>,
-    said: [Value; 7],
-    errors: [Option<String>; 7],
+    said: [Value; 8],
+    errors: [Option<String>; 8],
     /// Asked and not answered yet.
-    open: [bool; 7],
+    open: [bool; 8],
     english: bool,
     /// None until both the catalogue and the record answered.
     rows: Option<Vec<Row>>,
@@ -101,7 +142,7 @@ impl State {
         match n {
             News::Here(h) => self.here = h,
             News::Env(e) => {
-                self.open = [e.is_ok(); 7];
+                self.open = [e.is_ok(); 8];
                 self.env = Some(e);
             }
             News::Answer(n, r) => {
@@ -139,6 +180,11 @@ impl State {
     fn profile(&self) -> &str {
         crate::text(&self.said[RECORD], "activeProfile")
     }
+    /// The version DarkHub can take this DarkOS to, when it is not there yet.
+    fn update(&self) -> Option<&str> {
+        let u = &self.said[UPDATE];
+        (u["available"] == true).then(|| crate::text(u, "to")).filter(|v| !v.is_empty())
+    }
     /// Applied by us, but the system says otherwise: an update or another program put it back.
     fn lost(&self) -> Vec<String> {
         self.rows().iter().filter(|r| r.undone() && !r.security).map(|r| r.id.clone()).collect()
@@ -154,6 +200,8 @@ enum Act {
     Apps(Vec<String>),
     Snapshot(String),
     Edge,
+    /// To the version of the package.
+    Update(PathBuf),
     Usb(Drive, PathBuf),
 }
 
@@ -364,6 +412,20 @@ impl Page {
         self.ask = Some(Ask { risky, ..Ask::new(&format!("{button} ({})", of.len()), text, button, Act::Change(ids, apply)) });
     }
 
+    fn ask_update(&mut self, t: &I18n, to: &str) {
+        let Some(p) = package() else { return };
+        let u = &self.state.said[UPDATE];
+        let n = |k: &str| crate::list(&u[k]).len();
+        let text = [
+            t.tx("Um ponto de retorno é criado antes, em Recuperação. O que você mesmo ligou no DarkHub não muda.", "A point to go back to is made first, in Recovery. What you switched on yourself in DarkHub does not change.").to_string(),
+            t.tx("{a} ajustes que quebravam coisas voltam ao padrão do Windows: impressora, conta do Xbox nos jogos, rede local, diagnóstico e outros. {b} ajustes novos entram.", "{a} changes that broke things go back to the Windows default: printing, the Xbox account in games, local network, diagnostics and others. {b} new changes come in.").replace("{a}", &n("undo").to_string()).replace("{b}", &n("add").to_string()),
+            t.tx("O Windows Update volta a baixar drivers e atualizações. Reinicie no fim e abra Drivers para instalar o da placa de vídeo.", "Windows Update downloads drivers and updates again. Restart at the end and open Drivers to install the one for the graphics card.").to_string(),
+        ].join("\n\n");
+        let title = format!("{} {to}", t.tx("Atualizar para o DarkOS", "Update to DarkOS"));
+        self.ask = Some(Ask { accept: our_wallpaper(), ..Ask::new(&title, text, t.tx("Atualizar", "Update"), Act::Update(p)) });
+    }
+
+    /// `security`: the box of the question was ticked.
     fn run(&mut self, ctx: &Context, t: &I18n, act: Act, security: bool) {
         self.msg = None;
         self.tamper = false;
@@ -398,6 +460,7 @@ impl Page {
                 Act::Original => call("Restore-DarkOSProfile", json!({})),
                 Act::Apps(a) => call("Restore-DarkOSAppx", json!({ "PackageName": a })),
                 Act::Snapshot(id) => call("Restore-DarkOSSnapshot", json!({ "Id": id })),
+                Act::Update(p) => call("Update-DarkOS", json!({ "Package": p, "Theme": security })),
                 Act::Edge => Done::Text(edge(&env, &known, lang, l)),
                 Act::Usb(..) => unreachable!("written above"),
             }
@@ -454,6 +517,9 @@ impl Page {
         let (mut to, mut area) = (None, None);
         if self.release.is_none() && !self.release_job.running() && self.state.env().is_some_and(|e| e.darkos) {
             self.release_job.start(ui.ctx(), media::latest); // to say that there is a newer DarkOS
+        }
+        if let Some(v) = self.state.update().map(String::from) && pieces::alert(ui, "Sparkles", P.corona, &format!("{} {v}", t.tx("Atualização para o DarkOS", "Update to DarkOS")), t.tx("Conserta drivers do Windows Update, impressora, Xbox e rede", "Fixes Windows Update drivers, printing, Xbox and network"), "Download", t.tx("Atualizar", "Update")) && self.ready() {
+            self.ask_update(t, &v);
         }
         let lost = self.state.lost();
         if !lost.is_empty() && pieces::alert(ui, "Undo2", P.warn, &many(lost.len(), t.tx("1 ajuste não está mais valendo", "1 change is no longer in effect"), t.tx("{n} ajustes não estão mais valendo", "{n} changes are no longer in effect")), t.tx("Uma atualização do Windows ou outro programa trocou o valor", "A Windows update or another program changed the value"), "Check", t.t("darkos.change.reapply")) && self.ready() {
@@ -968,6 +1034,15 @@ impl Page {
         if self.state.env().is_some_and(|e| e.darkos) {
             ui.add_space(8.0);
             let ready = self.ready();
+            // Windows only lets the person change this one, in its own window, and that window needs Defender's services
+            ui::card(ui, |ui| ui::setting(ui, "ShieldCheck", t.tx("Controle Inteligente de Aplicativos", "Smart App Control"), t.tx("Vem desligado. Ligue antes o Defender em Ajustes > Privacidade e reinicie. Depois, mude aqui na Segurança do Windows.", "Comes switched off. First turn Defender on in Changes > Privacy and restart. Then change it here in Windows Security."), |ui| if ui::act(ui, "ExternalLink", t.tx("Abrir", "Open"), !self.state.here.shield_off).clicked() {
+                sys::open_settings("windowsdefender://smartapp");
+            }));
+            ui.add_space(8.0);
+            ui::card(ui, |ui| ui::setting(ui, "Puzzle", t.tx("Partes do Windows", "Parts of Windows"), t.tx("Traga de volta o que saiu da imagem, ou tire o que você não usa.", "Bring back what left the image, or take out what you do not use."), |ui| if ui::act(ui, "Restore", t.tx("Abrir", "Open"), true).clicked() {
+                nav::go_to(cx, "setuphub", "components");
+            }));
+            ui.add_space(8.0);
             ui::card(ui, |ui| ui::setting(ui, "Globe", t.t("darkos.sys.edge.title"), t.t("darkos.sys.edge.desc"), |ui| if ui::act(ui, "Download", t.t("darkos.sys.edge.do"), ready).clicked() {
                 self.ask = Some(Ask::new(t.t("darkos.sys.edge.title"), t.tx("Os bloqueios do DarkOS ao Edge serão desfeitos e o Edge será instalado pelo winget. Continuar?", "The DarkOS blocks on Edge will be undone and Edge will be installed by winget. Continue?"), t.t("darkos.sys.edge.do"), Act::Edge));
             }));
@@ -1068,6 +1143,31 @@ impl Page {
                 answer = answer.or(Some(false));
             }
             match answer {
+                None => self.ask = Some(a),
+                Some(true) => self.run(ctx, t, a.act, a.accept),
+                Some(false) => {}
+            }
+            return;
+        }
+        if matches!(a.act, Act::Update(_)) {
+            let mut answer = None;
+            let modal = ui::modal(ctx, egui::Id::unique("dk-update")).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(RichText::new(&a.title).font(theme::semibold(16.0)).color(P.strong));
+                ui.label(&a.text);
+                ui.add_space(6.0);
+                ui::check(ui, &mut a.accept, t.tx("Usar também o tema novo: papel de parede e cor de destaque", "Also use the new theme: wallpaper and accent colour"));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui::go(ui, "Download", &a.button, true).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui::button(ui, t.t("darkos.confirm.cancel"), true).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            match answer.or(modal.should_close().then_some(false)) {
                 None => self.ask = Some(a),
                 Some(true) => self.run(ctx, t, a.act, a.accept),
                 Some(false) => {}
@@ -1363,6 +1463,19 @@ mod tests {
         // without the module nothing is waited for
         s.hear(News::Env(Err("no-module".into())));
         assert!(!s.open.iter().any(|o| *o));
+    }
+    #[test]
+    fn an_older_darkos_is_offered_the_update() {
+        let t = I18n::new(Lang::Pt);
+        let mut p = Page::default();
+        p.state.hear(News::Answer(UPDATE, Ok(json!({ "available": true, "from": "1.0.0", "to": "1.1.0", "undo": ["a", "b"], "add": "c" }))));
+        assert_eq!(p.state.update(), Some("1.1.0"));
+        p.ask_update(&t, "1.1.0");
+        assert!(p.ask.is_some_and(|a| a.text.contains("2 ajustes") && a.text.contains("1 ajustes novos") && matches!(a.act, Act::Update(_))));
+        for no in [json!({ "available": false, "to": "1.1.0" }), Value::Null] {
+            p.state.hear(News::Answer(UPDATE, Ok(no)));
+            assert!(p.state.update().is_none());
+        }
     }
     #[test]
     fn ids_are_checked_before_powershell() {

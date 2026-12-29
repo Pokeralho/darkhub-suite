@@ -28,6 +28,8 @@ pub struct Components {
     /// Something changed since it was read.
     stale: bool,
     ask: Vec<&'static str>,
+    /// What is asked, and then done, is to take it out.
+    out: bool,
     work: Stream<News>,
     /// What the round is made of.
     round: Vec<&'static str>,
@@ -72,6 +74,15 @@ fn icon(id: &str) -> &'static str {
         "ps-ise" => "Code",
         "openssh-client" => "Key",
         "sandbox" => "AppWindow",
+        "steps-recorder" => "Camera",
+        "ie-mode" => "Globe",
+        "handwriting" => "Edit3",
+        "speech" => "Mic",
+        "math" => "Calculator",
+        "work-folders" => "FolderOpen",
+        "print-internet" => "Printer",
+        "rdc" => "RefreshCw",
+        "openssh-server" => "Key",
         _ => "Puzzle",
     }
 }
@@ -101,7 +112,7 @@ impl Components {
     /// Asks before it brings one back.
     pub fn restore(&mut self, id: &'static str) {
         if !self.work.running() {
-            self.ask = vec![id];
+            (self.ask, self.out) = (vec![id], false);
         }
     }
 
@@ -166,7 +177,7 @@ impl Components {
         let missing: Vec<&'static str> = restore::parts().iter().map(|p| p.id.as_str()).filter(|id| lost(states.get(id)) && !matches!(self.done.get(id), Some(Ok(_)))).collect();
         let offered = states.values().filter(|s| !matches!(s, State::Unavailable | State::Unknown)).count();
         let here = states.values().filter(|s| **s == State::Installed).count();
-        let mut ask = std::mem::take(&mut self.ask);
+        let (mut ask, mut out) = (std::mem::take(&mut self.ask), self.out);
         if busy {
             self.round(ui, t);
         } else if let Some(e) = &error {
@@ -185,6 +196,7 @@ impl Components {
             pieces::hero(ui, if missing.is_empty() { P.ok } else { ui::here(ui.ctx()).tint }, "Puzzle", Some((share.0, &share.1)), &title, line, |ui| {
                 if !missing.is_empty() && ui::go(ui, "Restore", &many(missing.len(), t.tx("Trazer de volta", "Bring it back"), t.tx("Trazer as {n} de volta", "Bring all {n} back")), true).clicked() {
                     ask.clone_from(&missing);
+                    out = false;
                 }
             });
         }
@@ -210,22 +222,26 @@ impl Components {
                 let id = l[n].id.as_str();
                 let (title, (line, tone)) = (name(t, l[n]), self.line(t, id, states.get(id)));
                 let can = lost(states.get(id)) && !busy && !matches!(self.done.get(id), Some(Ok(_)));
-                let c = Card { tone: Some(tone), still: !can, busy: self.now == Some(id), mark: can.then_some((t.tx("Trazer", "Bring back"), P.corona)), ..Card::new(icon(id), if can || self.now == Some(id) { ui::here(ui.ctx()).tint } else { P.muted }, &title, &line) };
-                if card(ui, c).clicked() && can {
-                    ask = vec![id];
+                // what is here can go too: whoever turned it on can turn it off
+                let goes = l[n].switches() && states.get(id) == Some(&State::Installed) && !busy && !matches!(self.done.get(id), Some(Ok(_)));
+                let c = Card { tone: Some(tone), still: !can && !goes, busy: self.now == Some(id), mark: if can { Some((t.tx("Trazer", "Bring back"), P.corona)) } else { goes.then_some((t.tx("Tirar", "Take out"), P.muted)) }, ..Card::new(icon(id), if can || self.now == Some(id) { ui::here(ui.ctx()).tint } else { P.muted }, &title, &line) };
+                if card(ui, c).clicked() && (can || goes) {
+                    (ask, out) = (vec![id], goes);
                 }
             });
         }
-        self.ask = ask;
+        (self.ask, self.out) = (ask, out);
         self.question(ui, t);
     }
 
     fn line(&self, t: &I18n, id: &'static str, s: Option<&State>) -> (String, Color32) {
         let busy = self.work.running();
         let (s, c) = match (self.done.get(id), s) {
-            _ if self.now == Some(id) => (t.tx("Trazendo de volta", "Bringing it back"), P.corona),
+            _ if self.now == Some(id) => (if self.out { t.tx("Tirando", "Taking it out") } else { t.tx("Trazendo de volta", "Bringing it back") }, P.corona),
             (Some(Ok(true)), _) => (t.tx("Reinicie o PC para concluir", "Restart the PC to finish"), P.warn),
+            (Some(Err(_)), Some(State::Installed)) => (t.tx("Não saiu", "Was not taken out"), P.bad),
             (Some(Err(_)), _) => (t.tx("Não voltou", "Did not come back"), P.bad),
+            (Some(Ok(false)), _) if self.out => (t.tx("Tirado", "Taken out"), P.muted),
             (Some(Ok(false)), _) => (t.t("rstx.done"), P.ok),
             _ if busy && self.round.contains(&id) => (t.t("rstx.queued"), P.soft),
             (_, Some(State::Installed)) => (t.t("rstx.state.installed"), P.ok),
@@ -244,7 +260,7 @@ impl Components {
         let what = self.now.and_then(|id| restore::parts().iter().find(|p| p.id == id)).map_or(String::new(), |p| name(t, p));
         let said = self.live.as_ref().map(Live::last_line).unwrap_or_default();
         let line = if said.is_empty() { t.tx("Partes do Windows podem levar de 10 a 30 minutos. Você pode continuar usando o PC.", "Parts of Windows can take 10 to 30 minutes. You can go on using the PC.") } else { &said };
-        pieces::hero(ui, ui::here(ui.ctx()).tint, "Puzzle", Some((done as f32 / all.max(1) as f32, &format!("{done}/{all}"))), &format!("{} {what}", t.tx("Trazendo de volta:", "Bringing back:")), line, |ui| {
+        pieces::hero(ui, ui::here(ui.ctx()).tint, "Puzzle", Some((done as f32 / all.max(1) as f32, &format!("{done}/{all}"))), &format!("{} {what}", if self.out { t.tx("Tirando:", "Taking out:") } else { t.tx("Trazendo de volta:", "Bringing back:") }), line, |ui| {
             let ending = self.after.load(Relaxed);
             if done + 1 < all && ui::act(ui, "StopFill", if ending { t.tx("Para depois desta", "Stops after this one") } else { t.tx("Parar depois desta", "Stop after this one") }, !ending).clicked() {
                 self.after.store(true, Relaxed);
@@ -259,6 +275,12 @@ impl Components {
         let names: Vec<String> = self.ask.iter().filter_map(|id| restore::parts().iter().find(|p| p.id == *id)).map(|p| name(t, p)).collect();
         let m = ui::modal(ui.ctx(), egui::Id::unique("rst-ask")).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
+            if self.out {
+                ui::section(ui, &t.tx("Tirar {x} deste Windows?", "Take {x} out of this Windows?").replace("{x}", &names[0]));
+                ui::help(ui, t.tx("Programas que usam esta parte param de funcionar. Ela volta por aqui quando você quiser.", "Programs that use this part stop working. It comes back from here whenever you want."));
+                ui.add_space(8.0);
+                return ui.horizontal(|ui| (ui::risk(ui, "Trash2", t.tx("Tirar", "Take out"), true).clicked(), ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked())).inner;
+            }
             ui::section(ui, &many(names.len(), &t.tx("Trazer {x} de volta?", "Bring {x} back?").replace("{x}", &names[0]), t.tx("Trazer {n} partes de volta?", "Bring {n} parts back?")));
             if names.len() > 1 {
                 ui.add(Label::new(names.join(", ")).wrap());
@@ -282,6 +304,7 @@ impl Components {
         self.after = Arc::default();
         self.done.retain(|i, _| !ids.contains(i));
         (self.round, self.live) = (ids.clone(), Some(live.clone()));
+        let out_now = self.out;
         let (after, sxs) = (self.after.clone(), self.iso.as_deref().and_then(restore::iso_source));
         self.work.start(ctx, move |out| {
             for p in ids.iter().filter_map(|id| restore::parts().iter().find(|p| p.id == *id)) {
@@ -289,7 +312,7 @@ impl Components {
                     break;
                 }
                 out.send(News::Starts(&p.id));
-                let r = restore::install(p, sxs.as_deref().filter(|_| p.iso_source), &live);
+                let r = if out_now { restore::remove(p) } else { restore::install(p, sxs.as_deref().filter(|_| p.iso_source), &live) };
                 out.send(News::Ends(&p.id, r));
             }
         });
@@ -320,8 +343,15 @@ mod tests {
         assert_eq!(c.line(&t, "photos", Some(&State::Missing)).0, "Não voltou");
         c.now = Some("photos");
         assert_eq!(c.line(&t, "photos", Some(&State::Missing)).0, "Trazendo de volta");
+        (c.now, c.out) = (Some("netfx3"), true);
+        assert_eq!(c.line(&t, "netfx3", Some(&State::Installed)).0, "Tirando");
+        c.now = None;
+        c.done.insert("netfx3", Ok(false));
+        assert_eq!(c.line(&t, "netfx3", Some(&State::Installed)).0, "Tirado");
+        c.done.insert("netfx3", Err(String::new()));
+        assert_eq!(c.line(&t, "netfx3", Some(&State::Installed)).0, "Não saiu");
         c.restore("winget");
-        assert_eq!(c.ask, ["winget"]);
+        assert_eq!((c.ask.as_slice(), c.out), (["winget"].as_slice(), false));
         // it came back: what was read before stays on the screen until Windows is asked again
         c.states = Some(Ok(HashMap::from([("photos", State::Missing)])));
         for (id, back) in [("winget", true), ("photos", false)] {

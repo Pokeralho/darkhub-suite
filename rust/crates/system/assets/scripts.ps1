@@ -317,6 +317,20 @@ try {
 $st = [string](Get-WindowsOptionalFeature -Online -FeatureName $name).State
 if ($st -notmatch '^Enable') { throw ('state: ' + $st) }
 Write-Output ('DHOK|' + ([bool]$res.RestartNeeded -or $st -eq 'EnablePending'))
+#@ capabilityOff
+$again = $false
+foreach ($c in @(Get-WindowsCapability -Online | Where-Object { $_.Name -like ($name + '~*') -and $_.State -eq 'Installed' })) {
+  $again = [bool](Remove-WindowsCapability -Online -Name $c.Name -ErrorAction Stop).RestartNeeded -or $again
+}
+$left = @(Get-WindowsCapability -Online | Where-Object { $_.Name -like ($name + '~*') -and $_.State -eq 'Installed' })
+if ($left.Count) { throw ('state: ' + $left[0].State) }
+Write-Output ('DHOK|' + $again)
+#@ featureOff
+# without -Remove: the files stay, and it comes back without the internet
+$res = Disable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart -ErrorAction Stop
+$st = [string](Get-WindowsOptionalFeature -Online -FeatureName $name).State
+if ($st -notmatch '^Disable') { throw ('state: ' + $st) }
+Write-Output ('DHOK|' + ([bool]$res.RestartNeeded -or $st -eq 'DisablePending'))
 #@ msstore
 $pkg = Get-AppxPackage -AllUsers -Name Microsoft.WindowsStore | Select-Object -First 1
 if ($pkg -and $pkg.InstallLocation -and (Test-Path (Join-Path $pkg.InstallLocation 'AppxManifest.xml'))) { Add-AppxPackage -DisableDevelopmentMode -Register (Join-Path $pkg.InstallLocation 'AppxManifest.xml') -ErrorAction SilentlyContinue }

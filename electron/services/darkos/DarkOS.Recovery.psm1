@@ -1,5 +1,5 @@
 # DarkOS.Recovery.psm1 - DarkOS change catalog / manifest / recovery engine
-# ModuleVersion: 7   (bump on every behaviour change: DarkHub runs the newest of installed vs bundled)
+# ModuleVersion: 11  (bump on every behaviour change: DarkHub runs the newest of installed vs bundled)
 # Windows PowerShell 5.1, ASCII only. Shared by first-boot provisioning and DarkHub Suite.
 # Every system interaction goes through a backend table ($script:DK.Backend). The "Real" backend
 # touches the system; the "Fake" backend (DryRun) keeps an in-memory state persisted to
@@ -17,12 +17,13 @@ $script:DK = @{
     MutexName       = 'Global\DarkOSManifest'
     Backend         = $null
     BackendName     = 'Real'
-    Version         = '1.0.0'
+    Version         = '1.1.0'
     LockDepth       = 0
     Mutex           = $null
     HiveMount       = $null
     HiveDepth       = 0
     ProgressHandler = $null
+    ProgressRange   = @(0, 100)
     Mode            = 'DarkOS'
     CatalogPath     = $null
     Catalog         = $null
@@ -113,7 +114,9 @@ function Invoke-Dk {
 
 function Write-DkProgress {
     param([int]$Percent, [string]$Message)
-    if ($script:DK.ProgressHandler) { try { & $script:DK.ProgressHandler $Percent $Message } catch { } }
+    # a command made of several others gives each its share of the bar
+    $lo = $script:DK.ProgressRange[0]; $hi = $script:DK.ProgressRange[1]
+    if ($script:DK.ProgressHandler) { try { & $script:DK.ProgressHandler ([int]($lo + $Percent * ($hi - $lo) / 100)) $Message } catch { } }
 }
 
 function Get-DkTimestamp { return (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
@@ -311,6 +314,10 @@ function Save-DkFakeState { param($State) Write-DkJsonFileAtomic -Path (Get-DkPa
 
 function New-DkFakeBackend {
     $b = @{}
+    $b['Hardware'] = { $s = Load-DkFakeState; if ($s.Contains('hardware')) { return $s.hardware }; return @{ battery = $false; cpu = 'Test CPU' } }
+    $b['Hibernate'] = { param($On) $s = Load-DkFakeState; $s.hibernate = [bool]$On; Save-DkFakeState $s }
+    $b['ThemeApply'] = { param($Theme) $s = Load-DkFakeState; $s.theme = $Theme; Save-DkFakeState $s }
+    $b['WebViewUpdater'] = { return $true }
     $b['OsBuild'] = { '26100.9457' }
     $b['IsAdmin'] = { $true }
     $b['RebootPending'] = { $false }
@@ -444,6 +451,7 @@ function New-DkFakeBackend {
     $b['HiveUnload'] = { param($KeyName) $s = Load-DkFakeState; if ($s.hiveLoaded.Contains($KeyName)) { $s.hiveLoaded.Remove($KeyName) | Out-Null; Save-DkFakeState $s }; return $true }
     $b['DefaultUserRoot'] = { 'HKLM:\DARKOS_DEFUSER' }
     $b['DismImportAssoc'] = { param($XmlPath) return $true }
+    $b['DismRemoveAssoc'] = { return $true }
     # Defender as the effect check sees it. Tests seed $state.defender = @{ present; running; realtime; tamper }.
     $b['DefenderState'] = {
         $s = Load-DkFakeState
@@ -461,6 +469,56 @@ function New-DkFakeBackend {
 # ---- REAL backend (executes only inside the target OS / VM, never on the Claude host)
 function New-DkRealBackend {
     $b = @{}
+    # What the first logon and the update need to know about the PC (the image was made in a virtual machine).
+    $b['Hardware'] = {
+        $battery = (@(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count -gt 0)
+        $cpu = [string](Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -ErrorAction SilentlyContinue).ProcessorNameString
+        # a UPS on USB also shows up as a battery
+        $laptop = $false
+        try { $laptop = (@((Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop).ChassisTypes | Where-Object { @(8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32) -contains [int]$_ }).Count -gt 0) } catch { }
+        $pc = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        $cores = [int](@(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue) | Measure-Object NumberOfCores -Sum).Sum
+        return @{ battery = ($battery -and $laptop); cpu = $cpu; ram = [math]::Round([double]$pc.TotalPhysicalMemory / 1GB, 1); cores = $cores }
+    }
+    $b['Hibernate'] = {
+        param($On)
+        $ErrorActionPreference = 'Continue'
+        $null = powercfg.exe /hibernate $(if ($On) { 'on' } else { 'off' }) 2>&1
+    }
+    # Opening the .theme is what makes Windows build the whole accent palette; it also opens Settings, which is closed.
+    $b['ThemeApply'] = {
+        param($Theme)
+        $open = @(Get-Process -Name SystemSettings -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+        Start-Process -FilePath $Theme
+        Start-Sleep -Seconds 6
+        Get-Process -Name SystemSettings -ErrorAction SilentlyContinue | Where-Object { $open -notcontains $_.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
+        $dir = Split-Path -Parent $Theme
+        # right after the first logon the theme sometimes leaves the old wallpaper
+        if (-not ('DarkOS.Desk' -as [type])) { Add-Type -Namespace DarkOS -Name Desk -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d);' }
+        [void][DarkOS.Desk]::SystemParametersInfo(20, 0, (Join-Path $dir 'wallpaper.jpg'), 3)
+        # the lock screen, the way Settings does it: the person can change it afterwards (a policy would lock it)
+        try {
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime
+            $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+            $null = [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
+            $as = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 }
+            $of = ($as | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1).MakeGenericMethod([Windows.Storage.StorageFile])
+            $do = $as | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
+            $file = $of.Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync((Join-Path $dir 'lockscreen.jpg'))))
+            if ($file.Wait(8000)) { [void]($do.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($file.Result)))).Wait(8000) }
+        } catch { Write-DkLog ('tela de bloqueio: ' + $_.Exception.Message) 'WARN' }
+    }
+    # DarkOS 1.0 had no EdgeUpdate, and without it WebView2 never gets its security updates.
+    $b['WebViewUpdater'] = {
+        $exe = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeUpdate\MicrosoftEdgeUpdate.exe'
+        if (Test-Path -LiteralPath $exe) { return $true }
+        $ErrorActionPreference = 'Continue'
+        $wg = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+        if (-not $wg) { $wg = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe' }
+        if (-not (Test-Path -LiteralPath $wg)) { return $false }
+        $null = & $wg install --id Microsoft.EdgeWebView2Runtime --exact --source winget --force --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1
+        return (Test-Path -LiteralPath $exe)
+    }
     $b['OsBuild'] = {
         try {
             $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -520,7 +578,12 @@ function New-DkRealBackend {
         param($Hive, $Path, $Name)
         $drive = if ($Hive -eq 'CurrentUser') { 'HKCU' } else { 'HKLM' }
         $full = "$drive`:\$Path"
-        if (Test-Path -LiteralPath $full) { Remove-ItemProperty -LiteralPath $full -Name $Name -ErrorAction SilentlyContinue }
+        if (-not (Test-Path -LiteralPath $full)) { return }
+        if ($Name -ne '(default)') { Remove-ItemProperty -LiteralPath $full -Name $Name -ErrorAction SilentlyContinue; return }
+        # Remove-ItemProperty never finds the value without a name
+        $root = if ($Hive -eq 'CurrentUser') { [Microsoft.Win32.Registry]::CurrentUser } else { [Microsoft.Win32.Registry]::LocalMachine }
+        $rk = $root.OpenSubKey($Path, $true)
+        if ($rk) { try { $rk.DeleteValue('', $false) } finally { $rk.Dispose() } }
     }
     $b['SvcGet'] = {
         param($Name)
@@ -664,8 +727,10 @@ function New-DkRealBackend {
         if ($rc -ne 0 -and $rc -ne -1978335189 -and $rc -ne -1978335135) {
             throw ('winget msstore {0} exit {1}: {2}' -f $StoreId, $rc, (($out.Trim() -split "`n") | Select-Object -Last 1))
         }
-        # registration for the user can lag a few seconds behind winget's exit
-        for ($i = 0; $i -lt 15; $i++) { if (@(Get-AppxPackage -Name $ShortName -ErrorAction SilentlyContinue).Count) { break }; Start-Sleep -Seconds 2 }
+        # registration for the user can lag a few seconds behind winget's exit; an "XP" product is a setup program that
+        # still downloads the app after winget is done (Teams: more than a minute)
+        $tries = if ($StoreId -like 'XP*') { 120 } else { 15 }
+        for ($i = 0; $i -lt $tries; $i++) { if (@(Get-AppxPackage -Name $ShortName -ErrorAction SilentlyContinue).Count) { break }; Start-Sleep -Seconds 2 }
         return $true
     }
     # powercfg/dism: local EAP=Continue so a stderr line under the caller's EAP=Stop does not throw (PS 5.1).
@@ -729,10 +794,18 @@ function New-DkRealBackend {
         return ($p.ExitCode -eq 0)
     }
     $b['DefaultUserRoot'] = { 'HKLM:\DARKOS_DEFUSER' }
+    # the image was made from files of a disc, and dism refuses (5) to touch a read-only file
     $b['DismImportAssoc'] = {
         param($XmlPath)
         $ErrorActionPreference = 'Continue'
+        Set-ItemProperty -LiteralPath "$env:SystemRoot\System32\OEMDefaultAssociations.xml" -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
         $out = dism.exe /Online /Import-DefaultAppAssociations:$XmlPath 2>&1
+        return ($LASTEXITCODE -eq 0)
+    }
+    $b['DismRemoveAssoc'] = {
+        $ErrorActionPreference = 'Continue'
+        Set-ItemProperty -LiteralPath "$env:SystemRoot\System32\OEMDefaultAssociations.xml" -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
+        $out = dism.exe /Online /Remove-DefaultAppAssociations 2>&1
         return ($LASTEXITCODE -eq 0)
     }
     # What Microsoft Defender is really doing (the registry policy alone proves nothing: with Tamper Protection on,
@@ -861,6 +934,20 @@ function Invoke-DkRegistryVerify {
     return $true
 }
 
+# The image was recorded with some changes already in it: going back to that would do nothing. For those the catalog
+# says what "off" is (entry.off), used only when every value on record is the one the change writes.
+function Get-DkRevertState {
+    param($Change, $Original)
+    if ($Change.component -ne 'registry' -or -not $Original) { return $Original }
+    $new = @()
+    foreach ($e in (Get-DkRegEntries $Change)) {
+        $o = @($Original.entries | Where-Object { $_.path -eq $e.path -and $_.name -eq $e.name })[0]
+        if (-not $e.Contains('off') -or -not $o -or -not $o.existed -or -not (Test-DkRegValueEqual $e.type $o.value $e.value)) { return $Original }
+        $new += @{ path = $e.path; name = $e.name; existed = $true; value = $e.off; type = $e.type }
+    }
+    return @{ entries = $new }
+}
+
 function Invoke-DkRegistryRevert {
     param($Change, $Original)
     if (-not $Original -or -not $Original.entries) { return }
@@ -946,9 +1033,10 @@ function Invoke-DkPowercfgVerify {
 function Invoke-DkPowercfgRevert { param($Change, $Original) if ($Original -and $Original.activeGuid) { Invoke-Dk 'PowerSetActive' @($Original.activeGuid) } }
 
 function Invoke-DkDefaultAssocCapture { param($Change) return @{ note = 'import-only' } }
-function Invoke-DkDefaultAssocApply { param($Change) [void](Invoke-Dk 'DismImportAssoc' @((Resolve-DkPayloadPath $Change.apply.xml))) }
+function Invoke-DkDefaultAssocApply { param($Change) if (-not (Invoke-Dk 'DismImportAssoc' @((Resolve-DkPayloadPath $Change.apply.xml)))) { throw 'dism /Import-DefaultAppAssociations' } }
 function Invoke-DkDefaultAssocVerify { param($Change) return $true } # applies to NEW users only; cannot be read back for current
-function Invoke-DkDefaultAssocRevert { param($Change, $Original) } # association import is non-reversible for existing profiles
+# who already uses this PC chooses the browser in Settings; new users get the default of Windows again
+function Invoke-DkDefaultAssocRevert { param($Change, $Original) if (-not (Invoke-Dk 'DismRemoveAssoc' @())) { throw 'dism /Remove-DefaultAppAssociations' } }
 
 function Resolve-DkPayloadPath {
     param([string]$Rel)
@@ -1322,6 +1410,12 @@ function Invoke-DkEffectRevert {
     if ((Get-DkEffectKind $Change) -eq 'defenderRealtimeOff') { Invoke-Dk 'DefenderSetRealtime' @($false) }
 }
 
+# The registry value alone does not make or delete hiberfil.sys, and the one recorded in the image is of the PC that made it.
+function Set-DkHibernation {
+    param($Change, [bool]$On)
+    if ([string]$Change.id -eq 'power.hibernate.off') { Invoke-Dk 'Hibernate' @($On) }
+}
+
 function Invoke-DkChangeApplyOne {
     param($Change, $Manifest, [string]$Source)
     $id = $Change.id
@@ -1425,6 +1519,7 @@ function Invoke-DkChangeApplyOne {
         Set-DkEntry $Manifest $entry
         return @{ id = $id; ok = $false; verified = $false; rebootRequired = $false; error = $entry.lastResult.error; reason = $reason }
     }
+    Set-DkHibernation $Change $false
     $entry.status = 'applied'
     $entry.appliedState = $Change.apply
     $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'apply'; ok = $true; verified = $true; error = $null; source = $Source }
@@ -1444,17 +1539,19 @@ function Invoke-DkChangeRevertOne {
     if (-not (Invoke-Dk 'IsAdmin' @())) {
         return @{ id = $id; ok = $false; verified = $false; rebootRequired = $false; error = 'Requer privilegios de administrador.' }
     }
+    $back = Get-DkRevertState $Change $entry.originalState
     try {
-        Invoke-DkRevert $Change $entry.originalState
+        Invoke-DkRevert $Change $back
         Invoke-DkEffectRevert $Change
     } catch {
         $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'revert'; ok = $false; verified = $false; error = ("Falha ao reverter: {0}" -f $_.Exception.Message); source = $Source }
         Set-DkEntry $Manifest $entry
         return @{ id = $id; ok = $false; verified = $false; rebootRequired = $false; error = $entry.lastResult.error }
     }
-    # verify revert by read-back: live state must equal the captured originalState
+    # verify revert by read-back: live state must equal what was asked for
     $verified = $false
-    try { $verified = [bool](Test-DkOriginal $Change $entry.originalState) } catch { $verified = $false }
+    try { $verified = [bool](Test-DkOriginal $Change $back) } catch { $verified = $false }
+    if ($verified) { Set-DkHibernation $Change $true }
     $entry.status = if ($verified) { 'reverted' } else { 'failed' }
     $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'revert'; ok = $verified; verified = $verified; error = $(if ($verified) { $null } else { 'Verificacao de reversao falhou.' }); source = $Source }
     Set-DkEntry $Manifest $entry
@@ -1783,7 +1880,156 @@ function Initialize-DarkOSRecovery {
     return [ordered]@{ ok = $true; root = (Get-DkPath Root); manifest = (Get-DkPath Manifest) }
 }
 
+# ---------------------------------------------------------------- hardware and updates
+# The image is the same for every PC. This is what depends on the one it is running on. Only undoes DarkOS changes, and
+# only while they are applied, so running it again changes nothing.
+function Optimize-DarkOSHardware {
+    [CmdletBinding()] param()
+    $hw = Invoke-Dk 'Hardware' @()
+    $undo = @(); $why = @()
+    # two CCDs, only one with the 3D cache: Windows only parks the other one (and keeps games on the cache) in Balanced
+    if ([string]$hw.cpu -match '\b(7900X3D|7950X3D|9900X3D|9950X3D)\b') { $undo += 'power.ultimate.active'; $why += 'x3d' }
+    if ($hw.battery) { $undo += @('power.ultimate.active', 'perf.powerThrottling.off', 'power.hibernate.off'); $why += 'battery' }
+    $manifest = Get-DkManifestOrInit
+    $ids = @($undo | Select-Object -Unique | Where-Object { $e = Get-DkEntry $manifest $_; $e -and $e.status -eq 'applied' })
+    $results = @()
+    # little memory or a modest processor: the look costs what the programs need. Who already chose in DarkHub keeps the choice.
+    # part of the memory of a 6 GB PC goes to the graphics, so it reads as less
+    $weak = ($hw.ram -gt 0 -and $hw.ram -le 6) -or ($hw.cores -gt 0 -and $hw.cores -le 2) -or ([string]$hw.cpu -match '\b(Celeron|Pentium|Atom|Athlon|Sempron|N95|N97|N100|N200)\b|\b(A4|A6|E1|E2)-')
+    if ($weak) {
+        $why += 'light'
+        if (-not (Get-DkEntry $manifest 'ui.light')) { $results += @(Invoke-DarkOSChange -Id 'ui.light' -Action Apply -Source provisioning) }
+    }
+    if ($ids.Count -gt 0) {
+        $results += @(Invoke-DarkOSChange -Id $ids -Action Revert -Source provisioning)
+    }
+    return [ordered]@{ ok = (@($results | Where-Object { -not $_.ok }).Count -eq 0); reason = @($why); results = @($results) }
+}
+
+# The look of DarkOS for who is logged on: theme, wallpaper and lock screen. Never locked by a policy.
+function Set-DarkOSTheme {
+    [CmdletBinding()] param()
+    Invoke-Dk 'ThemeApply' @((Join-Path (Get-DkPath Root) 'Branding\DarkOS.theme'))
+}
+
+function Test-DkOlder {
+    param([string]$A, [string]$B)
+    try { return ([version]$A -lt [version]$B) } catch { return $false }
+}
+
+function Get-DkUpdatePlan {
+    param([string]$Package)
+    $u = Read-DkJsonFile (Join-Path $Package 'update.json')
+    if (-not $u) { throw "Pacote de atualizacao ausente: $Package" }
+    $manifest = Get-DkManifestOrInit
+    # what the person switched on one by one in DarkHub is a choice of theirs. A profile writes its name in activeProfile.
+    $mine = {
+        param($Id)
+        $e = Get-DkEntry $manifest $Id
+        if (-not $e -or $e.status -ne 'applied') { return $false }
+        return ([string]$manifest.activeProfile -ne 'none' -or -not $e.lastResult -or [string]$e.lastResult.source -ne 'darkhub')
+    }
+    return @{
+        from  = [string]$manifest.darkosVersion
+        to    = [string]$u.version
+        newer = (Test-DkOlder ([string]$manifest.darkosVersion) ([string]$u.version))
+        undo  = @(@($u.retire) | Where-Object { & $mine $_ })
+        add   = @(@($u.add) | Where-Object { $e = Get-DkEntry $manifest $_; -not $e -or $e.status -ne 'applied' }) + @(@($u.reapply) | Where-Object { & $mine $_ })
+        theme = @{ undo = @(@($u.theme.retire) | Where-Object { $e = Get-DkEntry $manifest $_; $e -and $e.status -eq 'applied' }); add = @($u.theme.add) }
+    }
+}
+
+function Get-DarkOSUpdate {
+    <# What the update package that comes with DarkHub would do on this DarkOS. Changes nothing. #>
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Package)
+    $p = Get-DkUpdatePlan $Package
+    $dosvc = $false
+    $s = Invoke-Dk 'RegGet' @('LocalMachine', 'SYSTEM\CurrentControlSet\Services\DoSvc', 'Start')
+    if ($s) { $dosvc = ([int]$s.value -eq 4) }
+    return [ordered]@{ available = $p.newer; from = $p.from; to = $p.to; undo = @($p.undo); add = @($p.add); windowsUpdate = $dosvc }
+}
+
+# The files of the old version are kept once, before the first copy over them.
+function Copy-DkUpdateFile {
+    param([string]$From, [string]$Rel, [string]$Keep)
+    if (-not (Test-Path -LiteralPath $From)) { throw "Arquivo ausente no pacote: $From" }
+    $to = Join-Path (Get-DkPath Root) $Rel
+    $old = Join-Path $Keep $Rel
+    foreach ($f in $to, $old) { $d = Split-Path -Parent $f; if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
+    if ((Test-Path -LiteralPath $to) -and -not (Test-Path -LiteralPath $old)) { Copy-Item -LiteralPath $to -Destination $old }
+    if (Test-Path -LiteralPath $to) { Set-ItemProperty -LiteralPath $to -Name IsReadOnly -Value $false }
+    Copy-Item -LiteralPath $From -Destination $to -Force
+}
+
+function Update-DarkOS {
+    <# Takes an installed DarkOS to the version of the package: a snapshot first, then the files, then the changes. #>
+    [CmdletBinding()] param([Parameter(Mandatory)][string]$Package, [switch]$Theme)
+    if ($script:DK.Mode -ne 'DarkOS') { throw 'Somente no DarkOS.' }
+    if (-not (Invoke-Dk 'IsAdmin' @())) { throw 'Requer privilegios de administrador.' }
+    $p = Get-DkUpdatePlan $Package
+    if (-not $p.newer) { return [ordered]@{ ok = $true; from = $p.from; to = $p.to; noop = $true; results = @() } }
+    $results = New-Object System.Collections.ArrayList
+    Write-DkLog ("Atualizacao {0} -> {1}: desfazer {2}; aplicar {3}" -f $p.from, $p.to, ($p.undo -join ','), ($p.add -join ','))
+    Write-DkProgress 3 'Ponto de retorno'
+    # an update that stopped halfway goes on with the snapshot it already made
+    $label = 'Antes do DarkOS ' + $p.to
+    if (@(Get-DarkOSSnapshot | Where-Object { $_.label -eq $label }).Count -eq 0) { [void](New-DarkOSSnapshot -Label $label) }
+
+    Write-DkProgress 6 'Arquivos'
+    $here = Split-Path -Parent $Package
+    $keep = Join-Path (Get-DkPath Files) ('DarkOS-' + $p.from)
+    Copy-DkUpdateFile (Join-Path $here 'policy\catalog.json') 'Recovery\policy\catalog.json' $keep
+    foreach ($f in 'DarkOS.Recovery.psm1', 'DarkOS.Cli.ps1') { Copy-DkUpdateFile (Join-Path $here $f) ('bin\' + $f) $keep }
+    $dirs = @('Guides'); if ($Theme) { $dirs += 'Branding' }
+    foreach ($d in $dirs) {
+        foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $Package $d) -File -ErrorAction SilentlyContinue)) { Copy-DkUpdateFile $f.FullName ($d + '\' + $f.Name) $keep }
+    }
+    $script:DK.Catalog = $null
+
+    $undo = @($p.undo); $add = @($p.add)
+    if ($Theme) { $undo += @($p.theme.undo); $add += @($p.theme.add) }
+    try {
+        $script:DK.ProgressRange = @(10, 70)
+        if ($undo.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $undo -Action Revert -Source provisioning) }
+        $script:DK.ProgressRange = @(70, 80)
+        if ($add.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $add -Action Apply -Source provisioning) }
+        $script:DK.ProgressRange = @(80, 84)
+        Add-DkResults $results (Optimize-DarkOSHardware).results
+    } finally { $script:DK.ProgressRange = @(0, 100) }
+
+    # switched off in the image itself, so the manifest has nothing to go back to: without DoSvc no Windows Update downloads,
+    # not even a driver, and without EdgeUpdate no WebView2 does. The SCM refuses DoSvc; Start counts from the next restart on
+    Write-DkProgress 84 'Windows Update'
+    $svc = 'SYSTEM\CurrentControlSet\Services\'
+    [void](Invoke-Dk 'WebViewUpdater' @())
+    foreach ($s in @(@('DoSvc', 3), @('edgeupdate', 2), @('edgeupdatem', 3))) {
+        $cur = Invoke-Dk 'RegGet' @('LocalMachine', ($svc + $s[0]), 'Start')
+        if (-not $cur -or [int]$cur.value -ne 4) { continue }
+        $err = $null
+        try { Invoke-Dk 'RegSet' @('LocalMachine', ($svc + $s[0]), 'Start', 'DWord', $s[1]) } catch { $err = $_.Exception.Message }
+        [void]$results.Add(@{ id = ('svc.' + $s[0]); ok = (-not $err); verified = (-not $err); rebootRequired = $true; error = $err })
+    }
+
+    if ($Theme) {
+        Write-DkProgress 90 'Tema'
+        try { Set-DarkOSTheme } catch { Write-DkLog ('tema: ' + $_.Exception.Message) 'WARN' }
+    }
+    Enter-DkLock
+    try {
+        $m = Get-DkManifestOrInit
+        $m.darkosVersion = $p.to
+        $m.osBuild = [string](Invoke-Dk 'OsBuild')
+        Add-DkHistory $m ('update ' + $p.from + ' -> ' + $p.to) @($undo + $add) $true
+        Save-DkManifest $m
+    } finally { Exit-DkLock }
+    try { Invoke-Dk 'RegSet' @('LocalMachine', 'SOFTWARE\DarkOS', 'Version', 'String', $p.to) } catch { Write-DkLog $_.Exception.Message 'WARN' }
+    Write-DkProgress 100 'Pronto'
+    $flat = @($results.ToArray())
+    return [ordered]@{ ok = (@($flat | Where-Object { -not $_.ok }).Count -eq 0); from = $p.from; to = $p.to; rebootRequired = $true; results = $flat }
+}
+
 Export-ModuleMember -Function @(
+    'Optimize-DarkOSHardware', 'Set-DarkOSTheme', 'Get-DarkOSUpdate', 'Update-DarkOS',
     'Set-DarkOSEnvironment', 'Initialize-DarkOSRecovery',
     'Get-DarkOSCatalog', 'Get-DarkOSManifest', 'Get-DarkOSStatus',
     'Invoke-DarkOSChange', 'Set-DarkOSProfile', 'Restore-DarkOSProfile',

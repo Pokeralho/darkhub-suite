@@ -6,6 +6,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-28
+
+### Added
+- **Update of DarkOS 1.0 to 1.1**, on the DarkOS page. It makes a point to go back to, puts back what 1.0 switched off and broke
+  (printing, the Xbox account in games, network discovery, diagnostics, downloads of Windows Update) and can bring the new
+  theme. What you switched on yourself stays, and laptops go back to the balanced power plan.
+- **Drivers on the first logon** of DarkOS: `DarkHub.exe --drivers` opens the Driver center, looks for what is missing and
+  installs the graphics driver and the network ones by itself, trying again until there is internet.
+- **DarkOS on modest PCs**: with up to 6 GB of memory, two cores or an entry level processor it switches the transparency and
+  the window animations off by itself. The new change is in Interface, to switch by hand on any PC.
+- **Parts of Windows** (Programs) also takes out what is on this PC, not only brings back what is missing, and knows the nine
+  parts it did not: Steps Recorder, Internet Explorer mode, handwriting and speech in Portuguese, Math Recognizer, internet
+  printing, Work Folders, Remote Differential Compression and the OpenSSH server.
+- DarkOS: a way to Smart App Control, and turning Defender on also brings back its scheduled tasks, its icon and its cloud
+  protection. Undoing "Hibernation off" brings hibernation back for real, and the default browser of new users has an undo.
+- DarkOS: no more window asking for an app to open the `ms-gamingoverlay` link, and WebView2 gets its updates.
+
+### Changed
+- The DarkOS profiles no longer switch off printing, Xbox services, SysMain, IP Helper, network discovery and diagnostics,
+  nor take out Photos, Camera and Media Player. They saved nothing that can be measured and broke things people use.
+- The DarkOS theme follows the look of DarkHub: the eclipse on graphite, with an ivory accent.
+- The rays around the eclipse of the installer move while it works, so it does not look stopped when the number stands still.
+- The DarkOS page reads what is applied straight from its files and asks the rest a few at a time, not eight at once: on a PC
+  with two cores it shows right away.
+
+### Fixed
+- DarkOS: undoing the Game Bar window, the default browser of new users, the location and the transparency did nothing or
+  failed; bringing Teams back said it had failed while Teams was still downloading.
+- Drivers: the first logon no longer warns about a restart while it is still installing.
+
+### Removed
+- DarkOS: the mouse and keyboard queue of 20. It drops movement with mice of 4000 and 8000 Hz.
+
 ## [1.0.0] - 2026-12-28
 
 DarkHub is now written in native Rust and takes the place of the Electron edition: 0.9 offers it as its update, and brings

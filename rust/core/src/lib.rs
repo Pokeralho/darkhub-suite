@@ -19,6 +19,7 @@ pub mod sensors;
 pub mod settings;
 pub mod sys;
 pub mod theme;
+pub mod tour;
 pub mod ui;
 pub mod user;
 pub mod web;

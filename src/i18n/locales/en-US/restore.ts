@@ -60,7 +60,16 @@ const dict: Record<string, string> = {
   "rstx.item.wmic": "WMIC (WMI command line)",
   "rstx.item.fax-scan": "Windows Fax and Scan",
   "rstx.item.openssh-client": "OpenSSH Client",
-  "rstx.item.sandbox": "Windows Sandbox"
+  "rstx.item.sandbox": "Windows Sandbox",
+  "rstx.item.openssh-server": "OpenSSH server",
+  "rstx.item.steps-recorder": "Steps Recorder",
+  "rstx.item.ie-mode": "Internet Explorer mode (old sites)",
+  "rstx.item.handwriting": "Handwriting in Portuguese",
+  "rstx.item.speech": "Speech recognition in Portuguese",
+  "rstx.item.math": "Math Recognizer",
+  "rstx.item.print-internet": "Internet printing (IPP)",
+  "rstx.item.work-folders": "Work Folders",
+  "rstx.item.rdc": "Remote Differential Compression",
 };
 
 export default dict;

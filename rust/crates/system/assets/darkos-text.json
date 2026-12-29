@@ -288,8 +288,8 @@
 "Adjust visual effects for best performance (new users)."
 ],
 "assoc.zen.default": [
-"Definir o Zen como navegador padrão para NOVOS usuários via DISM /Import-DefaultAppAssociations (método suportado). Não altera usuários existentes.",
-"Make Zen the default browser for NEW users, by the supported DISM method. Existing users do not change."
+"Definir o Zen como navegador padrão para NOVOS usuários via DISM /Import-DefaultAppAssociations (método suportado). Quem já usa este PC troca o navegador em Configurações > Aplicativos padrão.",
+"Make Zen the default browser for NEW users, by the supported DISM method. Who already uses this PC changes the browser in Settings > Default apps."
 ],
 "ui.taskbar.endtask": [
 "Habilitar a opção Finalizar tarefa no menu de contexto da barra de tarefas (TaskbarEndTask=1).",
@@ -446,6 +446,10 @@
 "ui.explorer.noRecent": [
 "Explorador sem itens recentes/frequentes no Acesso rápido.",
 "File Explorer without recent and frequent items."
+],
+"ui.light": [
+"Visual leve para PC com pouca memória ou processador modesto: sem transparência nem animações nas janelas. O DarkOS liga sozinho nesses PCs. Vale depois de sair e entrar de novo.",
+"Light look for a PC with little memory or a modest processor: no transparency and no window animations. DarkOS switches it on by itself on those PCs. Counts after signing out and in again."
 ],
 "ui.transparency.on": [
 "Efeitos de transparência ligados (visual premium do tema DarkOS; custo de GPU desprezível).",
@@ -678,5 +682,17 @@
 "privacy.crossDeviceResume.off": [
 "Retomar no PC (CrossDeviceResume.exe) desligado.",
 "Resume on PC (CrossDeviceResume.exe) off."
+],
+"ui.accent.eclipse": [
+"Cor de destaque marfim, do tema Eclipse.",
+"Ivory accent colour, from the Eclipse theme."
+],
+"gaming.gameBar.noPopup": [
+"Sem a janela que pede um app para abrir o link ms-gamingoverlay. Ela aparece quando um jogo ou controle chama a Game Bar, que foi removida.",
+"No window asking for an app to open the ms-gamingoverlay link. It shows up when a game or controller calls the Game Bar, which was removed."
+],
+"edge.webview.updates": [
+"WebView2 com atualizações, com o navegador Edge ainda bloqueado. Vários programas usam o WebView2 para mostrar as telas deles.",
+"WebView2 gets its updates, with the Edge browser still blocked. Several programs use WebView2 to show their windows."
 ]
 }

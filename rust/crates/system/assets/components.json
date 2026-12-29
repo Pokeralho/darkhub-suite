@@ -238,6 +238,69 @@
    "kind": "feature",
    "name": "Containers-DisposableClientVM",
    "label": "Área Restrita do Windows (Sandbox)"
+  },
+  {
+   "id": "openssh-server",
+   "group": "system",
+   "kind": "capability",
+   "name": "OpenSSH.Server",
+   "label": "Servidor OpenSSH"
+  },
+  {
+   "id": "steps-recorder",
+   "group": "system",
+   "kind": "capability",
+   "name": "App.StepsRecorder",
+   "label": "Gravador de Passos"
+  },
+  {
+   "id": "ie-mode",
+   "group": "system",
+   "kind": "capability",
+   "name": "Browser.InternetExplorer",
+   "label": "Modo Internet Explorer (sites antigos)"
+  },
+  {
+   "id": "handwriting",
+   "group": "system",
+   "kind": "capability",
+   "name": "Language.Handwriting~~~pt-BR",
+   "label": "Escrita à mão em português"
+  },
+  {
+   "id": "speech",
+   "group": "system",
+   "kind": "capability",
+   "name": "Language.Speech~~~pt-BR",
+   "label": "Reconhecimento de fala em português"
+  },
+  {
+   "id": "math",
+   "group": "system",
+   "kind": "capability",
+   "name": "MathRecognizer",
+   "label": "Reconhecedor de fórmulas matemáticas"
+  },
+  {
+   "id": "print-internet",
+   "group": "system",
+   "kind": "feature",
+   "name": "Printing-Foundation-InternetPrinting-Client",
+   "label": "Impressão pela internet (IPP)"
+  },
+  {
+   "id": "work-folders",
+   "group": "system",
+   "kind": "feature",
+   "name": "WorkFolders-Client",
+   "label": "Pastas de Trabalho"
+  },
+  {
+   "id": "rdc",
+   "group": "system",
+   "kind": "feature",
+   "name": "MSRDC-Infrastructure",
+   "label": "Compactação Diferencial Remota"
   }
  ],
  "winget": {

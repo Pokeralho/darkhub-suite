@@ -282,3 +282,30 @@ fn words() {
     let mut h = screen(page(Tab::Pc, s), Lang::Pt);
     wait(&mut h, "não faz mais drivers novos");
 }
+
+#[test]
+fn the_first_logon() {
+    // the card and the network, without a firmware or what a person has to finish
+    let l = first_items(&pc());
+    assert!(l.is_empty(), "nothing is missing that anybody has: {l:?}");
+    let mut s = pc();
+    let amd = Device::new(card("1002", "73BF", "BasicDisplay", "Radeon"));
+    let up = updates(&serde_json::json!([{ "id": "22222222-2222-2222-2222-222222222222", "title": "AMD - Display - 32.0.1.2", "hardwareId": r"PCI\VEN_1002&DEV_73BF" }]));
+    let mut d = s.devices.clone();
+    d.push(amd);
+    s.changed(d, false, []);
+    s.take(News::Updates(s.updates.iter().cloned().chain(up).collect(), Wu::Ok));
+    assert_eq!(first_items(&s).iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["AMD - Display - 32.0.1.2"]);
+    // without internet it waits, says so, and does not install
+    for lang in [Lang::Pt, Lang::En] {
+        let mut s = pc();
+        (s.wu, s.items, s.updates, s.packages, s.catalog_error) = (Some(Wu::Offline), vec![], vec![], vec![], Some("x".into()));
+        s.errors = vec![(Vendor::Nvidia, "x".into())];
+        let mut h = screen(Page { setup: Some(Instant::now() + Duration::from_secs(600)), ..page(Tab::Updates, s) }, lang);
+        wait(&mut h, if lang == Lang::Pt { "assim que houver conexão" } else { "as soon as there is a connection" });
+        assert!(h.state().setup.is_some() && !h.state().busy());
+        h.get_by_label(if lang == Lang::Pt { "Prefiro escolher eu mesmo" } else { "I would rather choose myself" }).click();
+        h.run_steps(2);
+        assert!(h.state().setup.is_none());
+    }
+}

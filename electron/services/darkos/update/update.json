@@ -1,0 +1,49 @@
+{
+  "version": "1.1.0",
+  "retire": [
+    "svc.lean.spooler",
+    "svc.lean.printnotify",
+    "svc.lean.user.printworkflowusersvc",
+    "svc.lean.xblauthmanager",
+    "svc.lean.xblgamesave",
+    "svc.lean.xboxnetapisvc",
+    "svc.lean.xboxgipsvc",
+    "svc.lean.sysmain",
+    "svc.lean.dps",
+    "svc.lean.wdiservicehost",
+    "svc.lean.wdisystemhost",
+    "svc.lean.pcasvc",
+    "svc.lean.wersvc",
+    "svc.lean.lfsvc",
+    "svc.lean.semgrsvc",
+    "svc.lean.iphlpsvc",
+    "svc.lean.ssdpsrv",
+    "svc.lean.upnphost",
+    "svc.lean.dusmsvc",
+    "svc.lean.edgeupdate",
+    "svc.lean.edgeupdatem",
+    "svc.lean.microsoftedgeelevationservice",
+    "svc.fhsvc.disabled",
+    "gaming.fse.off",
+    "appx.remove.xboxidentity",
+    "appx.remove.xboxtcui",
+    "input.dataQueueSize.20",
+    "task.appexperience.pcapatchdb.disabled"
+  ],
+  "add": [
+    "gaming.gameBar.noPopup",
+    "edge.webview.updates"
+  ],
+  "reapply": [
+    "ui.start.pins",
+    "onedrive.preventSetup.defaultUser"
+  ],
+  "theme": {
+    "retire": [
+      "ui.accent.blue"
+    ],
+    "add": [
+      "ui.accent.eclipse"
+    ]
+  }
+}

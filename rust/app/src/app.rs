@@ -211,7 +211,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, at: Option<[i32; 4]>, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, drivers: bool, at: Option<[i32; 4]>, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install(&cc.egui_ctx);
         let first = shot.is_none() && !settings::data_dir().join("settings.json").exists();
@@ -230,7 +230,7 @@ impl App {
         }
         let ctx = cc.egui_ctx.clone();
         let mut pages = pages();
-        let mut page = if link.is_some() { "presets" } else { "home" };
+        let mut page = if link.is_some() { "presets" } else if drivers { "driver" } else { "home" };
         if let Some(s) = &shot {
             page = known(&s.page).unwrap_or("home");
             if std::env::var_os("DARKHUB_EN").is_some() {
@@ -245,6 +245,9 @@ impl App {
         }
         if let (Some(p), Some(id)) = (pages.get_mut("presets"), &link) {
             p.open_tab(&format!("install:{id}"));
+        }
+        if let (Some(p), true) = (pages.get_mut("driver"), drivers) {
+            p.open_tab("setup");
         }
         let mut t = I18n::new(settings.lang());
         if let Ok(b) = std::fs::read(settings::data_dir().join(prefs::TRANSLATION)) {
@@ -286,7 +289,7 @@ impl App {
         let film = shot.as_ref().map_or_else(|| crate::film::Film::live(birth), |s| crate::film::Film::from_env(s.after));
         let intro = match &shot {
             Some(s) => (s.page == "welcome").then_some(false),
-            None if !settings.welcomed && link.is_none() => Some(false),
+            None if !settings.welcomed && link.is_none() && !drivers => Some(false),
             None => at.map(|_| true), // an update: the picture of the installer goes away over the page
         };
         Self {

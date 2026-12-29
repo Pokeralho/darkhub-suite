@@ -41,6 +41,8 @@ fn main() -> eframe::Result {
     // the installer hands over: DarkHub opens where its window is
     let at = args.iter().position(|a| a == dh_core::window::AT).and_then(|n| dh_core::window::parse(args.get(n + 1)?));
     let tray = args.iter().any(|a| a == "--tray");
+    // the first logon of DarkOS: installs what has no driver, the graphics card first of all
+    let drivers = args.iter().any(|a| a == shell::DRIVERS);
     // no OpenGL 2 (Windows without a graphics driver, virtual machine): draws through libEGL.dll (ANGLE), which uses Direct3D
     let software = std::env::var_os(SOFTWARE).is_some();
     if shot.is_none() {
@@ -49,7 +51,7 @@ fn main() -> eframe::Result {
             if args.iter().any(|a| a == shell::ASKED) {
                 shell::no_admin(); // Windows said yes and this copy still is not administrator: asking again would never end
             } else if !shell::call_open(link.as_deref()) {
-                shell::elevate(&link.map_or_else(|| if tray { "--tray".into() } else { String::new() }, |l| format!("darkhub://hub/install?id={l}")));
+                shell::elevate(&link.map_or_else(|| if tray { "--tray".into() } else if drivers { shell::DRIVERS.into() } else { String::new() }, |l| format!("darkhub://hub/install?id={l}")));
             }
             return Ok(());
         }
@@ -81,7 +83,7 @@ fn main() -> eframe::Result {
         }
     }
     let opts = eframe::NativeOptions { viewport: vp, centered: shot.is_none(), ..Default::default() };
-    let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc, shot, link, tray, at, #[cfg(debug_assertions)] birth)))));
+    let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc, shot, link, tray, drivers, at, #[cfg(debug_assertions)] birth)))));
     if r.is_err() && !software {
         // a new process: a program can have only one window loop in its life
         if let Ok(exe) = std::env::current_exe() {

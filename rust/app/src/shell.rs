@@ -66,6 +66,8 @@ pub fn call_open(link: Option<&str>) -> bool {
     }
 }
 
+/// Opens on Drivers and installs what is missing.
+pub const DRIVERS: &str = "--drivers";
 /// This copy was opened by the one that is closing, and waits for it.
 pub const AGAIN: &str = "--again";
 /// Added by `elevate`: this copy was already asked for as administrator.

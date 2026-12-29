@@ -145,13 +145,18 @@ fn echo(ui: &mut Ui, icon: &'static str, r: Rect, size: f32, color: Color32, hot
 
 /// The engraving of an iris: needles from `r0` to `r1` around `c`. `light` says how strong it is at a point.
 pub fn engraving(p: &egui::Painter, c: Pos2, r0: f32, r1: f32, needles: u32, color: Color32, light: impl Fn(Pos2) -> f32) {
+    engraving_to(p, c, r0, r1, needles, color, light, |_| 1.0);
+}
+/// The same, each needle with its own share of its length, by its number.
+#[allow(clippy::too_many_arguments)]
+pub fn engraving_to(p: &egui::Painter, c: Pos2, r0: f32, r1: f32, needles: u32, color: Color32, light: impl Fn(Pos2) -> f32, reach: impl Fn(u32) -> f32) {
     // the same drawing every time: noise from the number of the needle
     let noise = |n: u32, k: u32| ((n.wrapping_mul(0x9E37_79B1) ^ k.wrapping_mul(0x85EB_CA77)).wrapping_mul(0xC2B2_AE3D) >> 16 & 0xFFF) as f32 / 4095.0;
     let mut m = Mesh::default();
     for i in 0..needles {
         let a = std::f32::consts::TAU * (i as f32 + 0.7 * noise(i, 1)) / needles as f32;
         let from = r0 * (1.0 + 0.10 * noise(i, 2));
-        let to = r1 * (0.66 + 0.34 * noise(i, 3));
+        let to = from + (r1 * (0.66 + 0.34 * noise(i, 3)) - from) * reach(i);
         let belly = from + (to - from) * (0.35 + 0.3 * noise(i, 4));
         let half = std::f32::consts::PI * belly / needles as f32 * (0.62 + 0.75 * noise(i, 5));
         let bend = 0.05 * (noise(i, 6) - 0.5);

@@ -89,6 +89,9 @@ pub struct Page {
     device: Option<String>,
     /// What `open_tab` asked for and still has to wait for an answer.
     wish: Option<String>,
+    /// `DarkHub --drivers`, which DarkOS opens on its first logon: what has no driver is installed without questions, as
+    /// soon as there is internet. When to try again.
+    setup: Option<Instant>,
 
     seen: Arc<Seen>,
     s: Search,
@@ -135,6 +138,8 @@ pub struct Page {
     updates: updates::Updates,
 }
 
+/// Between two searches of a PC that has no internet yet.
+const RETRY: Duration = Duration::from_secs(20);
 /// After this long, coming back to the page looks for drivers again.
 const OLD: Duration = Duration::from_secs(6 * 3600);
 
@@ -251,6 +256,12 @@ fn line<'a>(l: impl IntoIterator<Item = &'a str>) -> String {
     l.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
+/// What the first logon installs without asking: whatever a device is missing, and NVIDIA's own package over the older one of
+/// Windows Update.
+fn first_items(s: &Search) -> Vec<Item> {
+    s.items.iter().filter(|i| i.wanted() && (i.recommended || i.source == Source::Maker(Vendor::Nvidia))).cloned().collect()
+}
+
 /// A line with a large icon in it: the rest is centred on `tall`, not on the height of a button.
 fn head<R>(ui: &mut Ui, tall: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), tall), egui::Layout::left_to_right(egui::Align::Center), add).inner
@@ -287,9 +298,9 @@ impl Page {
         self.work.running()
     }
 
-    fn install(&mut self, ctx: &egui::Context, items: Vec<Item>) {
+    fn install(&mut self, ctx: &egui::Context, items: Vec<Item>, restore: bool) {
         self.pause();
-        let o = Options { restore: self.choices.restore, how: self.how, unlock: self.unlocked };
+        let o = Options { restore, how: self.how, unlock: self.unlocked };
         (self.outcome, self.said, self.tab, self.installing) = (None, None, Tab::Updates, true);
         self.live = Default::default();
         self.cancel = Default::default();
@@ -343,7 +354,7 @@ impl Page {
                 self.how = How::default();
                 self.window = Some(Window::Install(items));
             }
-            Act::Install(items) => self.install(ctx, items),
+            Act::Install(items) => self.install(ctx, items, self.choices.restore),
             Act::Ignore(key) => {
                 if !self.choices.ignored.contains(&key) {
                     self.choices.ignored.push(key);
@@ -450,6 +461,26 @@ impl Page {
             } else if self.read.is_some_and(|r| r.elapsed() > Duration::from_secs(5)) {
                 self.look_again(ctx);
             }
+        }
+    }
+
+    /// The first logon: once a search ends, what it found is installed. Without an answer it asks again until there is one.
+    fn first_setup(&mut self, ctx: &egui::Context, t: &I18n) {
+        let Some(next) = self.setup else { return };
+        if !self.began || self.look.running() || self.busy() {
+            return;
+        }
+        let items = first_items(&self.s);
+        if !items.is_empty() {
+            (self.setup, self.how) = (None, How::default());
+            self.install(ctx, items, false); // what is new has nothing to go back to
+        } else if self.s.missing() == 0 || self.answers(t).iter().any(|a| a.1.heard()) {
+            self.setup = None; // the list says what is left
+        } else if let Some(wait) = next.checked_duration_since(Instant::now()) {
+            ctx.request_repaint_after(wait);
+        } else {
+            self.setup = Some(Instant::now() + RETRY);
+            self.search(ctx, false);
         }
     }
 
@@ -563,11 +594,14 @@ impl dh_core::Page for Page {
         }
         self.area = tab.strip_prefix("area:").and_then(|k| super::areas::KINDS.into_iter().find(|x| x.key() == k));
         self.tab = match tab {
-            "updates" => Tab::Updates,
+            "updates" | "setup" => Tab::Updates,
             "backup" | "save" => Tab::Saved,
             "camera" => Tab::Camera,
             _ => Tab::Pc,
         };
+        if tab == "setup" {
+            self.setup = Some(Instant::now() + RETRY);
+        }
         self.wish = ["install", "versions", "save"].contains(&tab).then(|| tab.into());
     }
 
@@ -577,6 +611,7 @@ impl dh_core::Page for Page {
         if !self.began {
             self.search(&ctx, false);
         }
+        self.first_setup(&ctx, t);
         let (looking, busy) = (self.look.running(), self.busy());
         let mut todo = None;
         ui::page(ui, nav::name(t, "driver"), &self.status(t), |ui| {
@@ -592,8 +627,16 @@ impl dh_core::Page for Page {
                 }
             }
         });
-        if self.s.reboot && !busy {
+        if self.s.reboot && !busy && self.setup.is_none() {
             ui::notice(ui, P.warn, t.tx("O Windows está esperando um reinício. Reinicie o PC antes de instalar outro driver.", "Windows is waiting for a restart. Restart the PC before installing another driver."));
+            ui.add_space(8.0);
+        }
+        if self.setup.is_some() {
+            let offline = !self.s.devices.is_empty() && matches!(self.s.wu, Some(search::Wu::Offline | search::Wu::Failed(_)));
+            ui::notice(ui, P.corona, if offline || !looking { t.tx("Conecte este PC à internet pelo ícone de rede, perto do relógio. O DarkHub instala o driver da placa de vídeo sozinho assim que houver conexão.", "Connect this PC to the internet with the network icon, near the clock. DarkHub installs the graphics driver by itself as soon as there is a connection.") } else { t.tx("Procurando o driver da placa de vídeo e do que mais falta neste PC. A instalação começa sozinha.", "Looking for the driver of the graphics card and of what else is missing on this PC. The installation starts by itself.") });
+            if ui::act(ui, "X", t.tx("Prefiro escolher eu mesmo", "I would rather choose myself"), true).clicked() {
+                self.setup = None;
+            }
             ui.add_space(8.0);
         }
         let n = self.s.asks(&self.choices);

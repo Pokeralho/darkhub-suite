@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guia DarkOS</title>
+<style>
+/* Eclipse (DarkHub): grafite quase preto, um acento marfim. Página offline: só fontes do sistema. */
+:root {
+  --page: #0c0b0a; --raised: #151412; --hair: #2b2925; --text: #f4f1ea; --muted: #aba69b; --dim: #8c877c;
+  --accent: #efe5d0; --ok: #5fd3a6; --warn: #f2c66d;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 52rem; margin: 0 auto; padding: 40px max(16px, env(safe-area-inset-left, 0px)) 64px max(16px, env(safe-area-inset-right, 0px)); }
+header { display: grid; gap: 6px; margin-bottom: 32px; }
+h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; }
+h1 b { color: var(--accent); font-weight: 600; }
+h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+h3 { margin: 0; font-size: 15px; font-weight: 600; }
+p { margin: 0; }
+.help { color: var(--muted); max-width: 70ch; }
+.mono, code { font-family: var(--mono); font-size: 0.92em; }
+a { color: var(--accent); }
+a:hover { color: var(--text); }
+:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+section { padding: 24px 0; border-top: 1px solid var(--hair); display: grid; gap: 14px; }
+nav { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+.card { border: 1px solid var(--hair); background: var(--raised); border-radius: 10px; padding: 16px 18px; display: grid; gap: 8px; }
+.card.first { border-color: #6b6558; }
+.vendors { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.vendors .card { align-content: start; min-width: 0; }
+ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; color: var(--muted); }
+ol li::marker { font-family: var(--mono); color: var(--dim); }
+ol b { color: var(--text); font-weight: 500; }
+.tag { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.note { font-size: 13.5px; color: var(--dim); }
+.warn { color: var(--warn); }
+@media (max-width: 760px) { .vendors { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Guia Dark<b>OS</b></h1>
+    <p class="help">Os primeiros passos depois de instalar: drivers de vídeo, ativação e como trazer de volta algo que foi removido. Este guia fica salvo no seu PC e abre sem internet.</p>
+    <nav aria-label="Seções">
+      <a href="#drivers">Drivers de vídeo</a>
+      <a href="#placa-mae">Placa-mãe e chipset</a>
+      <a href="#ativar">Ativar o Windows</a>
+      <a href="#voltar">Voltar componentes</a>
+      <a href="#ajuda">Ajuda</a>
+    </nav>
+  </header>
+
+  <section id="drivers">
+    <h2>Drivers de vídeo</h2>
+    <p class="help">No primeiro uso, o DarkHub abre sozinho na Central de drivers, espera a internet e instala o driver da sua placa de vídeo e os que faltam. Se você fechou a janela ou algo ficou para trás, faça pelos passos abaixo.</p>
+    <div class="card first">
+      <h3>Pelo DarkHub</h3>
+      <ol>
+        <li>Abra o <b>DarkHub</b> pela barra de tarefas.</li>
+        <li>Entre em <b>Central de drivers</b>. Ela mostra a sua placa e os dispositivos sem driver.</li>
+        <li>Clique em <b>Instalar</b>. O DarkHub cria um ponto de restauração, baixa do site oficial do fabricante e confere a assinatura.</li>
+        <li>Reinicie o PC quando ele pedir.</li>
+      </ol>
+    </div>
+    <p class="help">Se preferir fazer manualmente, use o site oficial da marca da sua placa:</p>
+    <div class="vendors">
+      <div class="card">
+        <span class="tag">GeForce / RTX</span>
+        <h3>NVIDIA</h3>
+        <ol>
+          <li>Baixe o <a href="https://www.nvidia.com/pt-br/software/nvidia-app/">NVIDIA App</a>.</li>
+          <li>Instale e abra. Ele detecta a placa sozinho.</li>
+          <li>Em <b>Drivers</b>, escolha <b>Game Ready</b> e clique em <b>Baixar</b>.</li>
+        </ol>
+        <p class="note">Busca manual: <a href="https://www.nvidia.com/pt-br/drivers/">nvidia.com/pt-br/drivers</a></p>
+      </div>
+      <div class="card">
+        <span class="tag">Radeon / Ryzen</span>
+        <h3>AMD</h3>
+        <ol>
+          <li>Abra <a href="https://www.amd.com/pt/support/download/drivers.html">amd.com/pt/support</a>.</li>
+          <li>Baixe o instalador que detecta a placa (<b>Auto-Detect and Install</b>).</li>
+          <li>Rode o instalador e escolha <b>Instalação completa</b> do AMD Software: Adrenalin.</li>
+        </ol>
+        <p class="note">Com processador Ryzen, o mesmo instalador também traz o driver de chipset.</p>
+      </div>
+      <div class="card">
+        <span class="tag">Arc / Iris / UHD</span>
+        <h3>Intel</h3>
+        <ol>
+          <li>Abra o <a href="https://www.intel.com.br/content/www/br/pt/support/detect.html">Intel Driver &amp; Support Assistant</a>.</li>
+          <li>Instale o assistente e clique em <b>Iniciar a varredura</b>.</li>
+          <li>Instale os drivers de vídeo e de chipset que ele mostrar.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="note">Não sabe qual é a sua placa? No DarkHub, a tela inicial mostra o modelo. Ou aperte <span class="mono">Win + R</span>, digite <span class="mono">dxdiag</span> e veja a aba <b>Exibir</b>.</p>
+  </section>
+
+  <section id="placa-mae">
+    <h2>Placa-mãe, rede e áudio</h2>
+    <p class="help">O DarkOS já traz drivers de rede Intel, Realtek e MediaTek, de Wi-Fi 6 e 7 e de armazenamento Intel (VMD/RST). O Windows Update e a Central de drivers do DarkHub cobrem o resto. Se ainda faltar algum driver de rede, áudio ou Wi-Fi, baixe no site do fabricante da placa-mãe ou do notebook, na página de suporte do seu modelo.</p>
+    <p class="note">O modelo da placa-mãe aparece em <span class="mono">Win + R</span> › <span class="mono">msinfo32</span> › Fabricante e Modelo da Placa-base.</p>
+  </section>
+
+  <section id="ativar">
+    <h2>Ativar o Windows</h2>
+    <ol>
+      <li>Abra <b>Configurações › Sistema › Ativação</b>.</li>
+      <li>Clique em <b>Alterar chave do produto</b> e digite a sua chave do Windows 11 Pro.</li>
+      <li>Se o PC já tinha o Windows 11 Pro ativado antes, a ativação volta sozinha quando você se conecta à internet.</li>
+    </ol>
+  </section>
+
+  <section id="voltar">
+    <h2>Trazer de volta algo que foi removido</h2>
+    <p class="help">O DarkOS é modular. Tudo o que saiu da instalação pode voltar:</p>
+    <ol>
+      <li>Abra o <b>DarkHub</b> e vá em <b>DarkOS › Recuperação</b> para reinstalar Xbox, Game Bar, Relógio e outros.</li>
+      <li>Em <b>Ajustes</b> e <b>Perfis</b>, na mesma página, você desfaz um ajuste, troca de perfil ou restaura tudo ao padrão do Windows.</li>
+      <li>Quando sair uma versão nova do DarkOS, a página <b>DarkOS</b> mostra o botão <b>Atualizar</b>. Não precisa formatar.</li>
+      <li>Edge e OneDrive têm instalador no site da Microsoft.</li>
+    </ol>
+    <p class="note">Alguns antitrapaças (FACEIT, Vanguard em certos PCs) pedem o Isolamento de núcleo, que vem desligado para dar mais desempenho. Ligue em <b>DarkHub › DarkOS</b>, desfazendo os ajustes de segurança VBS e HVCI, e reinicie.</p>
+    <p class="note warn">O Microsoft Defender vem desligado. Se quiser um antivírus ativo, ligue a proteção em tempo real do ClamAV no DarkHub ou instale o antivírus de sua preferência.</p>
+  </section>
+
+  <section id="ajuda">
+    <h2>Ajuda</h2>
+    <p class="help">Dúvidas, sugestões ou problemas: <span class="mono">support@darkhub.ink</span> ou <a href="https://darkhub.ink">darkhub.ink</a>.</p>
+  </section>
+</div>
+</body>
+</html>

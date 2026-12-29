@@ -1,0 +1,27 @@
+[Theme]
+DisplayName=DarkOS Eclipse
+
+[Control Panel\Desktop]
+Wallpaper=C:\ProgramData\DarkOS\Branding\wallpaper.jpg
+TileWallpaper=0
+WallpaperStyle=10
+Pattern=
+
+[VisualStyles]
+Path=%SystemRoot%\resources\themes\Aero\Aero.msstyles
+ColorStyle=NormalColor
+Size=NormalSize
+AutoColorization=0
+ColorizationColor=0XC4EFE5D0
+SystemMode=Dark
+AppMode=Dark
+VisualStyleVersion=10
+
+[Sounds]
+SchemeName=@%SystemRoot%\System32\mmres.dll,-800
+
+[boot]
+SCRNSAVE.EXE=
+
+[MasterThemeSelector]
+MTSM=RJSPBS

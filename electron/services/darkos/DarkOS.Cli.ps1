@@ -27,11 +27,8 @@ function ConvertTo-CliJson {
     param($InputObject)
     $json = ConvertTo-Json -InputObject $InputObject -Depth 25 -Compress
     if ($null -eq $json) { return 'null' }
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($ch in $json.ToCharArray()) {
-        if ([int]$ch -gt 127) { [void]$sb.AppendFormat('\u{0:x4}', [int]$ch) } else { [void]$sb.Append($ch) }
-    }
-    return $sb.ToString()
+    # only the other characters go through PowerShell: one by one, the record of 400 KB takes seconds on a slow PC
+    return [regex]::Replace($json, '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
 }
 
 try {
@@ -43,7 +40,8 @@ try {
         'Get-DarkOSCatalog', 'Get-DarkOSManifest', 'Get-DarkOSStatus', 'Invoke-DarkOSChange',
         'Set-DarkOSProfile', 'Restore-DarkOSProfile', 'Restore-DarkOSAppx', 'Get-DarkOSRemovedApps',
         'New-DarkOSSnapshot', 'Get-DarkOSSnapshot', 'Restore-DarkOSSnapshot', 'Get-DarkOSFailures',
-        'Get-DarkOSRebootPending', 'Export-DarkOSDiagnostics', 'Initialize-DarkOSRecovery'
+        'Get-DarkOSRebootPending', 'Export-DarkOSDiagnostics', 'Initialize-DarkOSRecovery',
+        'Optimize-DarkOSHardware', 'Get-DarkOSUpdate', 'Update-DarkOS'
     )
     if ($allowed -notcontains $Command) { Write-DhFail "Comando nao permitido: $Command" }
 
@@ -75,7 +73,7 @@ try {
         if ($v -is [System.Array]) { $callArgs[$k] = @($v) } else { $callArgs[$k] = $v }
     }
     # switches must be real [switch]
-    foreach ($sw in 'ConfirmSecurity') {
+    foreach ($sw in 'ConfirmSecurity', 'Theme') {
         if ($callArgs.ContainsKey($sw)) { $callArgs[$sw] = [bool]$callArgs[$sw] }
     }
 

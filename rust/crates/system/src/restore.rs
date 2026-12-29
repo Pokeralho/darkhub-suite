@@ -115,6 +115,30 @@ pub fn wu_back() -> Result<(), String> {
     if wu_left() { crate::ps(&["wu", "wuBack"], &Value::Null, 300).map(drop) } else { Ok(()) }
 }
 
+impl Part {
+    /// Windows itself can take it out and give it back. The store programs leave by Programs.
+    pub fn switches(&self) -> bool {
+        matches!(self.kind.as_str(), "capability" | "feature")
+    }
+}
+
+/// Takes a part out. The files of a feature stay on the PC, so it comes back without the internet. Ok(true): done after a restart.
+pub fn remove(p: &Part) -> Result<bool, String> {
+    if !p.switches() {
+        return Err("not a part of Windows".into());
+    }
+    if !dh_core::sys::elevated() {
+        return Err("administrator".into());
+    }
+    let _busy = dh_core::proc::Busy::new("a retirada de um componente do Windows", "the removal of a Windows component");
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    answer(crate::ps(&[if p.kind == "feature" { "featureOff" } else { "capabilityOff" }], &json!({ "name": p.name }), 3600)?)
+}
+
+fn answer(o: String) -> Result<bool, String> {
+    o.lines().find_map(|l| l.trim().strip_prefix("DHOK|").map(|r| r == "True")).ok_or_else(|| "no answer".to_string())
+}
+
 /// Ok(true): ready after a restart.
 pub fn install(p: &Part, sxs: Option<&str>, live: &Live) -> Result<bool, String> {
     let _busy = dh_core::proc::Busy::new("a restauração de um componente do Windows", "the restoration of a Windows component");
@@ -130,14 +154,13 @@ pub fn install(p: &Part, sxs: Option<&str>, live: &Live) -> Result<bool, String>
 }
 
 fn install_one(p: &Part, sxs: Option<&str>, live: &Live) -> Result<bool, String> {
-    let admin = matches!(p.kind.as_str(), "capability" | "feature") || p.id == "store";
+    let admin = p.switches() || p.id == "store";
     if admin && !dh_core::sys::elevated() {
         return Err("administrator".into());
     }
-    let done = |o: String| o.lines().find_map(|l| l.trim().strip_prefix("DHOK|").map(|r| r == "True")).ok_or_else(|| "no answer".to_string());
     match p.kind.as_str() {
-        "capability" => done(crate::ps(&["wu", "capability"], &json!({ "name": p.name }), 3600)?),
-        "feature" => done(crate::ps(&["wu", "feature"], &json!({ "name": p.name, "parent": p.parent, "sxs": sxs.unwrap_or("") }), 3600)?),
+        "capability" => answer(crate::ps(&["wu", "capability"], &json!({ "name": p.name }), 3600)?),
+        "feature" => answer(crate::ps(&["wu", "feature"], &json!({ "name": p.name, "parent": p.parent, "sxs": sxs.unwrap_or("") }), 3600)?),
         "store" => {
             match winget::install(&p.store_id, &live.stop, &mut |l| live.line(l)) {
                 winget::Outcome::Cancelled => return Err("cancelled".into()),
@@ -145,9 +168,9 @@ fn install_one(p: &Part, sxs: Option<&str>, live: &Live) -> Result<bool, String>
                 _ => {}
             }
             // winget's word is not enough: is the package there?
-            if done(crate::ps(&["hasAppx"], &json!({ "name": p.appx }), 120)?)? { Ok(false) } else { Err(live.last_line()) }
+            if answer(crate::ps(&["hasAppx"], &json!({ "name": p.appx }), 120)?)? { Ok(false) } else { Err(live.last_line()) }
         }
-        _ if p.id == "store" => done(crate::ps(&["msstore"], &Value::Null, 900)?),
+        _ if p.id == "store" => answer(crate::ps(&["msstore"], &Value::Null, 900)?),
         _ => {
             let d = crate::stage::Dir::new()?;
             let (b, z) = (d.path().join("winget.msixbundle"), d.path().join("deps.zip"));
@@ -161,7 +184,7 @@ fn install_one(p: &Part, sxs: Option<&str>, live: &Live) -> Result<bool, String>
             let mut c = dh_core::proc::hidden(Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\tar.exe"));
             c.arg("-xf").arg(&z).arg("-C").arg(&out);
             dh_core::proc::output(c, std::time::Duration::from_secs(300))?;
-            done(crate::ps(&["wingetSetup"], &json!({ "dir": out.display().to_string(), "bundle": b.display().to_string() }), 900)?)
+            answer(crate::ps(&["wingetSetup"], &json!({ "dir": out.display().to_string(), "bundle": b.display().to_string() }), 900)?)
         }
     }
 }
@@ -199,6 +222,16 @@ mod tests {
         assert_eq!(ps(&format!("{set}\n{look}")), "0|2|True|True");
         assert_eq!(ps(&format!("{set}\n{look}")), "0|2|True|True");
         assert_eq!(ps(&format!("Restore-DhWu\n{look}")), "1||False|False");
+    }
+    /// What Build-Golden-Offline takes out of the image has to be here, or nobody can bring it back.
+    #[test]
+    fn what_the_darkos_image_takes_out_comes_back() {
+        for n in ["App.StepsRecorder", "Browser.InternetExplorer", "Language.Handwriting~~~pt-BR", "Language.Speech~~~pt-BR", "MathRecognizer", "Microsoft.Windows.PowerShell.ISE", "Print.Fax.Scan", "WorkFolders-Client", "Printing-Foundation-InternetPrinting-Client", "MSRDC-Infrastructure"] {
+            assert!(parts().iter().any(|p| p.name == n && p.switches()), "{n}");
+        }
+        let v = json!({ "capabilities": [{ "name": "Language.Speech~~~af-ZA~0.0.1.0", "state": "Installed" }, { "name": "Language.Speech~~~pt-BR~0.0.1.0", "state": "NotPresent" }], "features": {}, "appx": [] });
+        assert_eq!(states(&v)["speech"], State::Missing, "of the language of the image, not the first one");
+        assert!(remove(parts().iter().find(|p| p.id == "photos").unwrap()).is_err());
     }
     #[test]
     fn every_part_can_be_installed_by_its_kind() {

@@ -568,7 +568,7 @@ pub fn read_piece(p: &str) -> Read {
     }
 }
 
-fn write_piece(p: &str, to: &str) -> Result<(), String> {
+pub fn write_piece(p: &str, to: &str) -> Result<(), String> {
     let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
     match p.split_once(':').unwrap_or((p, "")) {
         ("power", _) => set_plan(to),

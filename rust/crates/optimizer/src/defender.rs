@@ -1,7 +1,7 @@
 //! Real-time protection of Microsoft Defender, only through what Microsoft documents (preference and policy). Tamper Protection
 //! is never worked around: while it is on, DarkHub changes nothing and says where the user can turn it off.
 //! `restore` brings Defender back where a Windows image switched it off; every screen that offers that calls it.
-use crate::engine::Engine;
+use crate::engine::{Engine, Val};
 use crate::win;
 use dh_core::{proc, settings};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,17 @@ const BLOCKS: [(&str, &[&str]); 3] = [
     (REAL_TIME, &["DisableRealtimeMonitoring", "DisableBehaviorMonitoring", "DisableOnAccessProtection", "DisableScanOnRealtimeEnable", "DisableIOAVProtection", "DisableScriptScanning", "DisableIntrusionPreventionSystem", "DisableInformationProtectionControl", "DisableRawWriteNotification"]),
     (DARKOS, &["DefenderRemovedOffline"]),
 ];
+/// The rest of what the DarkOS image set: only undone where that image says so, elsewhere these are choices of the person.
+const IMAGE: [(&str, &[&str]); 2] = [
+    (r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet", &["SpynetReporting", "SubmitSamplesConsent"]),
+    (r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender Security Center\Notifications", &["DisableNotifications"]),
+];
+/// Its scheduled tasks, which the image switched off as well.
+const TASKS: [&str; 4] = ["Windows Defender Cache Maintenance", "Windows Defender Cleanup", "Windows Defender Scheduled Scan", "Windows Defender Verification"];
+/// The tasks `restore` switched on, in the data folder.
+const TASKS_ON: &str = "defender-tasks";
+/// The icon beside the clock, which the image took out of the start of Windows.
+const TRAY: (&str, &str, &str) = (r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "SecurityHealth", r"%windir%\system32\SecurityHealthSystray.exe");
 /// What was there before `restore`, in the data folder.
 const RECORD: &str = "defender-before";
 
@@ -172,7 +183,7 @@ impl Value {
     /// The record is in the folder of the person: only what `restore` changes goes back into the registry.
     fn ours(&self) -> bool {
         let start = self.name == "Start" && self.data.is_some_and(|v| v <= 4) && SERVICES.iter().any(|s| service(s.0) == self.key);
-        start || BLOCKS.iter().any(|b| b.0 == self.key && b.1.contains(&&*self.name))
+        start || BLOCKS.iter().chain(&IMAGE).any(|b| b.0 == self.key && b.1.contains(&&*self.name))
     }
 }
 
@@ -196,7 +207,8 @@ fn needed() -> Vec<Value> {
         let kept = win::dword(&format!(r"{DARKOS}\DefenderServiceStart"), name).filter(|v| *v < 4);
         (now.data == Some(4)).then(|| Value { data: kept.or(Some(*usual)), ..now })
     };
-    let blocks = BLOCKS.iter().flat_map(|(key, names)| names.iter().map(|n| Value::now(key, n))).filter(|v| v.data.is_some()).map(|v| Value { data: None, ..v });
+    let image = win::dword(DARKOS, "DefenderRemovedOffline") == Some(1);
+    let blocks = BLOCKS.iter().chain(IMAGE.iter().filter(|_| image)).flat_map(|(key, names)| names.iter().map(|n| Value::now(key, n))).filter(|v| v.data.is_some()).map(|v| Value { data: None, ..v });
     SERVICES.iter().filter_map(start).chain(blocks).collect()
 }
 
@@ -204,6 +216,35 @@ fn record() -> Vec<Value> {
     let mut l: Vec<Value> = settings::load(RECORD);
     l.retain(Value::ours);
     l
+}
+
+fn task(name: &str) -> String {
+    format!(r"task:\Microsoft\Windows\Windows Defender\{name}")
+}
+
+/// What goes with the services. None of it keeps the protection from working, so what fails here stops nothing.
+fn companions(on: bool) {
+    if on {
+        let off = |n: &&str| win::read_piece(&task(n)).is_ok_and(|v| v == Some(Val::Text("off".into())));
+        let mut done: Vec<String> = settings::load(TASKS_ON);
+        done.extend(TASKS.iter().filter(|n| off(n) && win::write_piece(&task(n), "on").is_ok()).map(|n| n.to_string()));
+        if !done.is_empty() {
+            let _ = settings::save(TASKS_ON, &done);
+        }
+        if win::text(TRAY.0, TRAY.1).is_none() && let Some(k) = split_key(TRAY.0) {
+            let line: Vec<u8> = TRAY.2.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            let _ = reg::set_raw(&k, TRAY.1, 2, &line);
+        }
+        return;
+    }
+    let done: Vec<String> = settings::load(TASKS_ON);
+    for n in TASKS.iter().filter(|n| done.iter().any(|d| d == *n)) {
+        let _ = win::write_piece(&task(n), "off");
+    }
+    if !done.is_empty() {
+        let _ = split_key(TRAY.0).map(|k| reg::delete_value(&k, TRAY.1));
+        let _ = settings::save(TASKS_ON, &Vec::<String>::new());
+    }
 }
 
 /// Is there something for `undo`? Reads the disk.
@@ -229,6 +270,7 @@ pub fn restore() -> Result<bool, String> {
             return Err(e);
         }
     }
+    companions(true);
     if was_off {
         return Ok(true);
     }
@@ -253,6 +295,7 @@ pub fn undo() -> Result<(), String> {
         return Err("tamper".into());
     }
     put(&old)?;
+    companions(false);
     settings::save(RECORD, &Vec::<Value>::new()).map_err(|e| e.to_string())
 }
 
@@ -302,7 +345,7 @@ mod tests {
     #[test]
     fn a_changed_record_reaches_nothing_else() {
         let v = |key: &str, name: &str, data| Value { key: key.into(), name: name.into(), data }.ours();
-        assert!(v(&service("WinDefend"), "Start", Some(4)) && v(POLICY, "DisableAntiSpyware", Some(1)) && v(REAL_TIME, "DisableIOAVProtection", None));
+        assert!(v(&service("WinDefend"), "Start", Some(4)) && v(POLICY, "DisableAntiSpyware", Some(1)) && v(REAL_TIME, "DisableIOAVProtection", None) && v(IMAGE[0].0, "SpynetReporting", Some(0)));
         assert!(!v(&service("WinDefend"), "ImagePath", Some(4)) && !v(&service("WinDefend"), "Start", Some(9)) && !v(&service("Schedule"), "Start", Some(4)) && !v(r"HKLM\SOFTWARE\x", "Start", Some(4)) && !v(POLICY, "Exclusions", Some(1)));
     }
 

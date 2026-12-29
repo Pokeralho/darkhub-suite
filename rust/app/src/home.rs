@@ -23,7 +23,7 @@ fn eye(ui: &Ui, id: Id, card: Rect, c: Pos2, value: Option<f32>, alarm: f32, lab
     let woke = motion::on(ctx, id.with("woke"), value.is_some_and(|v| v >= alarm), motion::SLOW);
     let edge = |v: f32| (v / 34.0).clamp(0.0, 1.0);
     let light = |q: Pos2| ((q.x - card.left() - card.width() * 0.30) / (card.width() * 0.42)).clamp(0.0, 1.0).powi(2) * edge(card.right() - q.x) * edge(q.y - card.top()) * edge(card.bottom() - q.y);
-    let p = eclipse::eye(ui, card, c, &eclipse::Eye { pupil: PUPIL, turn, open, woke }, light);
+    let p = eclipse::eye(ui, card, c, &eclipse::Eye { pupil: PUPIL, turn, open, woke, alive: 0.0 }, light);
     for (y, text, font, color) in [(-27.0, label.to_string(), FontId::proportional(11.0), P.soft.lerp_to_gamma(P.corona, hot)), (-1.0, value.map_or("--".into(), |v| format!("{v:.0}%")), theme::display(34.0), P.strong), (25.0, detail.to_string(), theme::mono(10.0), P.soft)] {
         p.text(c + vec2(0.0, y), egui::Align2::CENTER_CENTER, text, font, color);
     }

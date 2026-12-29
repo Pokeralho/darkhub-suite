@@ -451,9 +451,7 @@
         "category":  "appx",
         "component":  "appx",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -674,9 +672,7 @@
         "category":  "appx",
         "component":  "appx",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -706,9 +702,7 @@
         "category":  "appx",
         "component":  "appx",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -2144,13 +2138,11 @@
     },
     {
         "id":  "ui.accent.blue",
-        "description":  "Definir a cor de destaque como #3b82f6 (azul DarkOS).",
+        "description":  "[substituido por ui.accent.eclipse] Definir a cor de destaque como #3b82f6 (azul DarkOS).",
         "category":  "ui",
         "component":  "registry",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "defaultUser",
         "securityRelated":  false,
@@ -2211,7 +2203,7 @@
                                           "path":  "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Explorer",
                                           "name":  "ConfigureStartPins",
                                           "type":  "String",
-                                          "value":  "{\"pinnedList\":[{\"desktopAppLink\":\"%ALLUSERSPROFILE%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\DarkHub.lnk\"},{\"desktopAppLink\":\"%ALLUSERSPROFILE%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Zen.lnk\"},{\"packagedAppId\":\"Microsoft.WindowsTerminal_8wekyb3d8bbwe!App\"},{\"packagedAppId\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"desktopAppLink\":\"%APPDATA%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\System Tools\\\\File Explorer.lnk\"}]}"
+                                          "value":  "{\"applyOnce\":true,\"pinnedList\":[{\"desktopAppLink\":\"%ALLUSERSPROFILE%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\DarkHub.lnk\"},{\"desktopAppLink\":\"%ALLUSERSPROFILE%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Zen Browser.lnk\"},{\"packagedAppId\":\"Microsoft.WindowsTerminal_8wekyb3d8bbwe!App\"},{\"packagedAppId\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"desktopAppLink\":\"%APPDATA%\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\System Tools\\\\File Explorer.lnk\"}]}"
                                       }
                                   ]
                   },
@@ -2283,10 +2275,7 @@
         "description":  "Desativar aplicativos em segundo plano (UWP) por politica de maquina.",
         "category":  "power",
         "component":  "registry",
-        "profiles":  [
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -2507,7 +2496,7 @@
     },
     {
         "id":  "assoc.zen.default",
-        "description":  "Definir o Zen como navegador padrao para NOVOS usuarios via DISM /Import-DefaultAppAssociations (metodo suportado). Nao altera usuarios existentes.",
+        "description":  "Definir o Zen como navegador padrao para NOVOS usuarios via DISM /Import-DefaultAppAssociations (metodo suportado). Quem ja usa este PC troca o navegador em Configuracoes > Aplicativos padrao.",
         "category":  "ui",
         "component":  "defaultassoc",
         "profiles":  [
@@ -2527,7 +2516,7 @@
         "validation":  {
 
                        },
-        "reversible":  "nonReversible"
+        "reversible":  "reversible"
     },
     {
         "id":  "ui.taskbar.endtask",
@@ -2711,9 +2700,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -3010,11 +2997,7 @@
         "description":  "Aquisicao de Imagens do Windows (WIA) como Manual.",
         "category":  "services",
         "component":  "service",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -3143,8 +3126,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -3422,13 +3404,11 @@
     },
     {
         "id":  "task.appexperience.pcapatchdb.disabled",
-        "description":  "Tarefa Application Experience\\PcaPatchDbTask desativada.",
+        "description":  "[retirado na 1.1: o Windows liga de novo com o assistente de compatibilidade] Tarefa Application Experience\\PcaPatchDbTask desativada.",
         "category":  "tasks",
         "component":  "task",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -3916,7 +3896,8 @@
                                           "path":  "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location",
                                           "name":  "Value",
                                           "type":  "String",
-                                          "value":  "Deny"
+                                          "value":  "Deny",
+                                          "off":  "Allow"
                                       }
                                   ]
                   },
@@ -4009,8 +3990,7 @@
         "category":  "gaming",
         "component":  "registry",
         "profiles":  [
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "defaultUser",
         "securityRelated":  false,
@@ -4092,6 +4072,55 @@
         "reversible":  "reversible"
     },
     {
+        "id":  "ui.light",
+        "description":  "Visual leve para PC com pouca memoria ou processador modesto: sem transparencia nem animacoes nas janelas. O DarkOS liga sozinho nesses PCs. Vale depois de sair e entrar de novo.",
+        "category":  "ui",
+        "component":  "registry",
+        "profiles":  [
+
+                     ],
+        "scope":  "machine",
+        "securityRelated":  false,
+        "requiresConfirmation":  false,
+        "rebootRequired":  true,
+        "explorerRestart":  false,
+        "dependsOn":  [
+
+                      ],
+        "apply":  {
+                      "entries":  [
+                                      {
+                                          "path":  "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                                          "name":  "EnableTransparency",
+                                          "type":  "DWord",
+                                          "value":  0
+                                      },
+                                      {
+                                          "path":  "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+                                          "name":  "TaskbarAnimations",
+                                          "type":  "DWord",
+                                          "value":  0
+                                      },
+                                      {
+                                          "path":  "HKCU:\\Control Panel\\Desktop\\WindowMetrics",
+                                          "name":  "MinAnimate",
+                                          "type":  "String",
+                                          "value":  "0"
+                                      },
+                                      {
+                                          "path":  "HKCU:\\Control Panel\\Desktop",
+                                          "name":  "UserPreferencesMask",
+                                          "type":  "Binary",
+                                          "value":  [144, 18, 3, 128, 16, 0, 0, 0]
+                                      }
+                                  ]
+                  },
+        "validation":  {
+
+                       },
+        "reversible":  "reversible"
+    },
+    {
         "id":  "ui.transparency.on",
         "description":  "Efeitos de transparencia ligados (visual premium do tema DarkOS; custo de GPU desprezivel).",
         "category":  "ui",
@@ -4115,7 +4144,8 @@
                                           "path":  "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                                           "name":  "EnableTransparency",
                                           "type":  "DWord",
-                                          "value":  1
+                                          "value":  1,
+                                          "off":  0
                                       }
                                   ]
                   },
@@ -4162,11 +4192,7 @@
         "description":  "Apps da Store nao rodam em segundo plano (politica LetAppsRunInBackground=2).",
         "category":  "power",
         "component":  "registry",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -4224,9 +4250,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4252,9 +4276,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4280,9 +4302,7 @@
         "category":  "services",
         "component":  "registry",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4313,9 +4333,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4341,9 +4359,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4369,9 +4385,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4397,9 +4411,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4425,9 +4437,7 @@
         "category":  "appx",
         "component":  "appx",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4457,9 +4467,7 @@
         "category":  "appx",
         "component":  "appx",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4488,9 +4496,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4516,9 +4522,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4544,9 +4548,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4572,9 +4574,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4600,9 +4600,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4684,9 +4682,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4712,9 +4708,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4768,9 +4762,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4852,9 +4844,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4880,9 +4870,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -4908,9 +4896,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -5020,9 +5006,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -5132,9 +5116,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -5160,9 +5142,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -5188,9 +5168,7 @@
         "category":  "services",
         "component":  "service",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -5248,11 +5226,7 @@
         "description":  "Indexacao de contatos por usuario desativada.",
         "category":  "services",
         "component":  "registry",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -5281,11 +5255,7 @@
         "description":  "Armazenamento de dados de usuario (Contatos/Calendario) desativado.",
         "category":  "services",
         "component":  "registry",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -5314,11 +5284,7 @@
         "description":  "Acesso a dados de usuario (Contatos/Calendario) desativado.",
         "category":  "services",
         "component":  "registry",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -5446,11 +5412,7 @@
         "description":  "Captura de tela por OneCore desativada (Ferramenta de Captura continua funcionando).",
         "category":  "services",
         "component":  "registry",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -5479,11 +5441,7 @@
         "description":  "Fluxo de dispositivos (Swift Pair) por usuario desativado.",
         "category":  "services",
         "component":  "registry",
-        "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
-                     ],
+        "profiles": [],
         "scope":  "machine",
         "securityRelated":  false,
         "requiresConfirmation":  false,
@@ -5662,12 +5620,6 @@
                                           "name":  "EnableFirstLogonAnimation",
                                           "type":  "DWord",
                                           "value":  0
-                                      },
-                                      {
-                                          "path":  "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
-                                          "name":  "EnableFirstLogonAnimation",
-                                          "type":  "DWord",
-                                          "value":  0
                                       }
                                   ]
                   },
@@ -5678,13 +5630,11 @@
     },
     {
         "id":  "input.dataQueueSize.20",
-        "description":  "Fila de dados de mouse e teclado em 20 (padrao 100): menos buffer entre o driver e o jogo.",
+        "description":  "[retirado na 1.1: perde movimentos em mouse de 4000 e 8000 Hz] Fila de dados de mouse e teclado em 20 (padrao 100): menos buffer entre o driver e o jogo.",
         "category":  "gaming",
         "component":  "registry",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -5915,6 +5865,195 @@
                                       {
                                           "path":  "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CrossDeviceResume\\Configuration",
                                           "name":  "IsResumeAllowed",
+                                          "type":  "DWord",
+                                          "value":  0
+                                      }
+                                  ]
+                  },
+        "validation":  {
+
+                       },
+        "reversible":  "reversible"
+    },
+    {
+        "id":  "ui.accent.eclipse",
+        "description":  "Definir a cor de destaque como #efe5d0 (marfim do tema Eclipse).",
+        "category":  "ui",
+        "component":  "registry",
+        "profiles":  [
+                         "darkosDefault",
+                         "competitive",
+                         "maxPerformance"
+                     ],
+        "scope":  "defaultUser",
+        "securityRelated":  false,
+        "requiresConfirmation":  false,
+        "rebootRequired":  false,
+        "explorerRestart":  false,
+        "dependsOn":  [
+
+                      ],
+        "apply":  {
+                      "entries":  [
+                                      {
+                                          "path":  "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+                                          "name":  "AccentColorMenu",
+                                          "type":  "DWord",
+                                          "value":  4291880431
+                                      },
+                                      {
+                                          "path":  "HKCU:\\Software\\Microsoft\\Windows\\DWM",
+                                          "name":  "AccentColor",
+                                          "type":  "DWord",
+                                          "value":  4291880431
+                                      },
+                                      {
+                                          "path":  "HKCU:\\Software\\Microsoft\\Windows\\DWM",
+                                          "name":  "ColorPrevalence",
+                                          "type":  "DWord",
+                                          "value":  0
+                                      }
+                                  ]
+                  },
+        "validation":  {
+
+                       },
+        "reversible":  "reversible"
+    },
+    {
+        "id":  "gaming.gameBar.noPopup",
+        "description":  "Sem a janela que pede um app para abrir o link ms-gamingoverlay quando um jogo ou controle chama a Game Bar removida.",
+        "category":  "gaming",
+        "component":  "registry",
+        "profiles":  [
+                         "darkosDefault",
+                         "competitive",
+                         "maxPerformance"
+                     ],
+        "scope":  "machine",
+        "securityRelated":  false,
+        "requiresConfirmation":  false,
+        "rebootRequired":  false,
+        "explorerRestart":  false,
+        "dependsOn":  [
+
+                      ],
+        "apply":  {
+                      "entries":  [
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebar",
+                                          "name":  "(default)",
+                                          "type":  "String",
+                                          "value":  "URL:ms-gamebar"
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebar",
+                                          "name":  "URL Protocol",
+                                          "type":  "String",
+                                          "value":  ""
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebar",
+                                          "name":  "NoOpenWith",
+                                          "type":  "String",
+                                          "value":  ""
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebar\\shell\\open\\command",
+                                          "name":  "(default)",
+                                          "type":  "String",
+                                          "value":  "C:\\Windows\\System32\\systray.exe"
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebarservices",
+                                          "name":  "(default)",
+                                          "type":  "String",
+                                          "value":  "URL:ms-gamebarservices"
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebarservices",
+                                          "name":  "URL Protocol",
+                                          "type":  "String",
+                                          "value":  ""
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebarservices",
+                                          "name":  "NoOpenWith",
+                                          "type":  "String",
+                                          "value":  ""
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamebarservices\\shell\\open\\command",
+                                          "name":  "(default)",
+                                          "type":  "String",
+                                          "value":  "C:\\Windows\\System32\\systray.exe"
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamingoverlay",
+                                          "name":  "(default)",
+                                          "type":  "String",
+                                          "value":  "URL:ms-gamingoverlay"
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamingoverlay",
+                                          "name":  "URL Protocol",
+                                          "type":  "String",
+                                          "value":  ""
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamingoverlay",
+                                          "name":  "NoOpenWith",
+                                          "type":  "String",
+                                          "value":  ""
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Classes\\ms-gamingoverlay\\shell\\open\\command",
+                                          "name":  "(default)",
+                                          "type":  "String",
+                                          "value":  "C:\\Windows\\System32\\systray.exe"
+                                      }
+                                  ]
+                  },
+        "validation":  {
+
+                       },
+        "reversible":  "reversible"
+    },
+    {
+        "id":  "edge.webview.updates",
+        "description":  "Permitir que o WebView2 (usado por varios programas) seja instalado e atualizado, com o navegador Edge ainda bloqueado.",
+        "category":  "privacy",
+        "component":  "registry",
+        "profiles":  [
+                         "darkosDefault",
+                         "competitive",
+                         "maxPerformance"
+                     ],
+        "scope":  "machine",
+        "securityRelated":  false,
+        "requiresConfirmation":  false,
+        "rebootRequired":  false,
+        "explorerRestart":  false,
+        "dependsOn":  [
+
+                      ],
+        "apply":  {
+                      "entries":  [
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+                                          "name":  "Install{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+                                          "type":  "DWord",
+                                          "value":  1
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+                                          "name":  "Update{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+                                          "type":  "DWord",
+                                          "value":  1
+                                      },
+                                      {
+                                          "path":  "HKLM:\\SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+                                          "name":  "Install{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}",
                                           "type":  "DWord",
                                           "value":  0
                                       }

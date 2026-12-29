@@ -90,6 +90,10 @@ pub fn to(ctx: &Context, id: Id, goal: f32, secs: f32) -> f32 {
     tween(ctx, id, goal, goal, secs)
 }
 
+/// Whether Windows lets things move.
+pub fn full(ctx: &Context) -> bool {
+    level(ctx) == Level::Full
+}
 /// Whether something may move all the time: a chart that glides. Not while another window is in use, a game for one.
 pub fn flows(ctx: &Context) -> bool {
     level(ctx) == Level::Full && ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false))
