@@ -1,0 +1,104 @@
+{
+  "$schema": "https://darkhub.ink/schema/desk-v1.json",
+  "schemaVersion": 1,
+  "type": "theme",
+  "id": "pokeralho.eclipse",
+  "version": "0.1.0",
+  "name": { "pt-BR": "Eclipse", "en-US": "Eclipse" },
+  "description": {
+    "pt-BR": "O tema do DarkHub: grafite, uma luz marfim e uma íris que acorda. Feito para quem programa e para quem joga.",
+    "en-US": "The theme of DarkHub: graphite, one ivory light and an iris that wakes up. Made for people who code and people who play."
+  },
+  "author": { "github": "pokeralho" },
+  "license": "MIT",
+  "windows": { "min": 19041 },
+  "permissions": ["media.read", "media.control", "audio.spectrum", "sensors", "darkhub.read", "darkhub.actions", "git.read", "ports.read"],
+  "network": ["https://lrclib.net"],
+
+  "tokens": {
+    "color": {
+      "ground": "oklch(0.128 0.003 80)",
+      "panel": "oklch(0.158 0.004 80)",
+      "raised": "oklch(0.245 0.005 80)",
+      "line": "oklch(0.285 0.005 80)",
+      "muted": "oklch(0.63 0.006 80)",
+      "text": "oklch(0.885 0.003 80)",
+      "strong": "oklch(0.975 0.002 80)",
+      "corona": "oklch(0.925 0.029 88)",
+      "iris": "oklch(0.60 0.225 22)",
+      "ok": "oklch(0.79 0.15 153)",
+      "warn": "oklch(0.83 0.15 80)",
+      "bad": "oklch(0.71 0.17 22)"
+    },
+    "font": { "text": "Red Hat Text", "display": "Red Hat Display", "mono": "Red Hat Mono" },
+    "radius": { "control": 8, "block": 10, "panel": 14, "dock": 20 },
+    "motion": { "fast": 120, "base": 180, "slow": 260, "spring": { "damping": 0.82, "period": 60 } }
+  },
+
+  "tones": [
+    { "id": "ivory", "name": { "pt-BR": "Marfim", "en-US": "Ivory" }, "color": { "iris": "oklch(0.86 0.032 88)" } }
+  ],
+
+  "windowsLook": {
+    "mode": "dark",
+    "accent": "corona",
+    "cursors": "cursors",
+    "sounds": "sounds",
+    "titleBar": "panel",
+    "border": { "active": "corona", "inactive": "line" },
+    "corners": "round",
+    "backdrop": "none"
+  },
+
+  "wallpaper": {
+    "shader": "eclipse.wgsl",
+    "mode": "auto",
+    "live": { "fps": 60, "rest": 15, "period": 24, "reach": 0.43 },
+    "baked": { "fps": 30 },
+    "still": { "when": ["battery", "highContrast", "remoteSession"] },
+    "place": { "landscape": [0.5, 0.40], "portrait": [0.5, 0.30], "radius": 0.15 },
+    "wake": ["media.playing"]
+  },
+
+  "surfaces": [
+    {
+      "id": "top", "kind": "bar", "edge": "top", "size": 32, "monitors": "all", "reserve": true, "fill": "ground/0.72",
+      "start": [{ "use": "mark", "opens": "launcher" }, { "use": "active-app" }],
+      "center": [{ "use": "profiles" }],
+      "end": [{ "use": "tray" }, { "use": "media-mini" }, { "use": "network" }, { "use": "volume" }, { "use": "battery", "if": "battery" }, { "use": "clock", "format": "ddd D MMM HH:mm" }, { "use": "notifications" }]
+    },
+    {
+      "id": "dock", "kind": "dock", "edge": "bottom", "monitors": "primary", "float": 10, "icon": 48, "reserve": "smart",
+      "magnify": { "to": 1.4, "reach": 2.5 },
+      "running": "bead", "badges": true, "previews": true, "fill": "panel/0.82",
+      "items": [{ "use": "launcher" }, { "use": "pinned" }, { "use": "separator" }, { "use": "running" }, { "use": "separator" }, { "use": "recycle-bin" }]
+    }
+  ],
+
+  "profiles": [
+    {
+      "id": "code", "icon": "Code", "name": { "pt-BR": "Código", "en-US": "Code" },
+      "widgets": [
+        { "use": "repos", "at": "left top", "size": [320, 0], "props": { "show": 3 } },
+        { "use": "ports", "at": "left", "size": [320, 0] },
+        { "use": "machine", "at": "right top", "size": [320, 0] },
+        { "use": "clips-text", "at": "right", "size": [320, 0], "props": { "show": 3 } },
+        { "script": "player.luau", "at": "bottom", "size": [460, 0], "props": { "lyrics": true, "visualizer": true, "bars": 48 } }
+      ]
+    },
+    {
+      "id": "play", "icon": "Gamepad2", "name": { "pt-BR": "Jogo", "en-US": "Play" },
+      "widgets": [
+        { "use": "library", "at": "left top", "size": [320, 0], "props": { "show": 4 } },
+        { "use": "last-session", "at": "left", "size": [320, 0] },
+        { "use": "gpu", "at": "right top", "size": [320, 0] },
+        { "script": "player.luau", "at": "bottom", "size": [460, 0], "props": { "lyrics": false, "visualizer": true, "bars": 48 } }
+      ]
+    },
+    {
+      "id": "calm", "icon": "Moon", "name": { "pt-BR": "Foco", "en-US": "Focus" },
+      "surfaces": { "dock": { "reserve": "hide" } },
+      "widgets": []
+    }
+  ]
+}

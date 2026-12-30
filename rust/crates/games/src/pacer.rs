@@ -312,6 +312,16 @@ impl dh_core::Page for Page {
         Some(Box::new(move || drop(j.join())))
     }
     fn open_tab(&mut self, id: &str) {
+        // a limit for the open game only: it is not written, and what the person chose comes back
+        if let Some(f) = id.strip_prefix("hold:") {
+            self.load();
+            let c = match f.parse() {
+                Ok(fps) => Config { fps, ..saved() }.checked(),
+                Err(_) => saved(),
+            };
+            self.config = Some(c.clone());
+            return self.engine.set(c);
+        }
         self.want = id.strip_prefix("game:").filter(|g| !g.is_empty()).map(String::from);
     }
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {

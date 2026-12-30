@@ -405,6 +405,9 @@ fn run(g: &Game, exe: &Path, way: Way, mut failed: Vec<Fail>, opened: impl FnOnc
     note(&session(&count));
     // stubs and launchers close early and leave the real game running in the same folder
     let (mut at, mut quiet, mut most, mut noted, mut pauses) = (pid, 0, patience(Duration::ZERO), since, 0);
+    // Windows gives a program that is still starting its usual priority back, so it is raised once more when it is up
+    let up = || Instant::now() + Duration::from_secs(3);
+    let mut again = pid.filter(|_| high).map(|_| up());
     while quiet < most && !left() {
         let own = child.as_ref().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         let there = own || told() && (at.is_some() || !high);
@@ -417,10 +420,15 @@ fn run(g: &Game, exe: &Path, way: Way, mut failed: Vec<Fail>, opened: impl FnOnc
                 if let Some(p) = p.filter(|p| *p > 0 && at != Some(*p)) {
                     if high {
                         let _ = raise(p); // the first process already told whether this works
+                        again = Some(up());
                     }
                     at = Some(p);
                 }
             }
+        }
+        if again.is_some_and(|t| Instant::now() >= t) {
+            again = None;
+            let _ = at.map(raise);
         }
         if noted.elapsed() >= Duration::from_secs(60) {
             noted = Instant::now();

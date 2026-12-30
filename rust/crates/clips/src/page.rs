@@ -535,9 +535,14 @@ impl dh_core::Page for Page {
     fn start(&mut self, ctx: &egui::Context) {
         self.open(ctx, true);
     }
-    #[cfg(debug_assertions)]
-    fn open_tab(&mut self, tab: &str) {
-        self.demo = (!tab.is_empty()).then(|| tab.into());
+    fn open_tab(&mut self, _tab: &str) {
+        if let Some(Ok(e)) = self.load.poll() {
+            self.e = Some(e);
+        }
+        #[cfg(debug_assertions)]
+        {
+            self.demo = (!_tab.is_empty()).then(|| _tab.into());
+        }
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;

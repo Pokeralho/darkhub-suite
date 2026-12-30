@@ -7,13 +7,13 @@ $root = Split-Path $PSScriptRoot
 if (-not $Vendor) { $Vendor = Join-Path $root 'vendor' }
 Push-Location $PSScriptRoot
 try {
-  cargo build --release -p darkhub -p darkhub_setup --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
+  cargo build --release -p darkhub -p darkhub_setup -p desk_engine -p dh_files --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
   if ($LASTEXITCODE) { throw 'cargo build failed' }
   $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\w.-]+)"').Groups[1].Value
   $stage = Join-Path $PSScriptRoot 'dist\DarkHub'
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   $res = New-Item -ItemType Directory -Force (Join-Path $stage 'resources')
-  Copy-Item target\release\DarkHub.exe $stage
+  Copy-Item target\release\DarkHub.exe, target\release\DarkHubDesk.exe, target\release\DarkHubFiles.exe $stage
   Copy-Item target\release\DarkHub-Setup.exe (Join-Path $stage 'Remove.exe') # the window of the uninstaller
   Copy-Item angle\*.dll, angle\ANGLE-LICENSE.txt $stage # drawing where Windows has no OpenGL 2 (no graphics driver, virtual machine)
   Copy-Item (Join-Path $root 'LICENSE') $stage
@@ -25,11 +25,13 @@ try {
   }
   # what the program opens at run time; the rest of the Electron services is compiled in
   $files = 'browser-extension', 'node_modules\ffmpeg-static\ffmpeg.exe', 'node_modules\ffmpeg-static\ffmpeg.exe.LICENSE', 'node_modules\exiftool-vendored.exe\bin', 'node_modules\exiftool-vendored.exe\LICENSE'
+  $files += Get-ChildItem (Join-Path $PSScriptRoot 'desk\themes') -Directory | ForEach-Object { "rust\desk\themes\$($_.Name)" }
   $files += 'integrity.json', 'darkos', 'hwsensors', 'lowlatency' | ForEach-Object { "electron\services\$_" }
   $files += 'FrameLimiter.exe', 'PacerHook.x64.dll', 'PacerHook.x86.dll', 'PacerInject.x86.exe', 'GpuBench.exe', 'HotkeyWatch.exe', 'Mcp.exe', 'SysOps.exe', 'VaultBridgeHost.exe' | ForEach-Object { "electron\services\DarkHub.$_" }
   foreach ($f in $files) { Add-Item2 (Join-Path $root $f) $f }
   foreach ($v in 'imagetools', 'libreoffice', 'realesrgan') { Add-Item2 (Join-Path $Vendor $v) $v }
   Add-Item2 (Join-Path $root 'vendor\tesseract') 'tesseract' # crates\media\fetch-tesseract.ps1 puts it there
+  Add-Item2 (Join-Path $root 'vendor\7zip') '7zip' # files\fetch-7zip.ps1 puts it there
   # texconv and LibRaw need the Visual C++ runtime, which a new Windows does not have; LibreOffice brings it
   foreach ($d in 'msvcp140', 'vcruntime140', 'vcruntime140_1') { Copy-Item (Join-Path $res "libreoffice\program\$d.dll") (Join-Path $res 'imagetools') }
   # texconv also needs OpenMP, which only comes with Visual Studio

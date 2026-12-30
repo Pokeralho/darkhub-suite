@@ -1032,6 +1032,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "codespan-reporting"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "color"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1395,11 +1404,12 @@ dependencies = [
 
 [[package]]
 name = "darkhub"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "dh_clips",
  "dh_core",
+ "dh_desk",
  "dh_devices",
  "dh_games",
  "dh_hardware",
@@ -1455,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "darkhub_setup"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1478,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "darkos_setup"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1617,8 +1627,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "desk_engine"
+version = "1.2.0"
+dependencies = [
+ "desk_model",
+ "image",
+ "naga",
+ "resvg",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+ "windows-numerics 0.3.1",
+ "winreg",
+ "winresource",
+]
+
+[[package]]
+name = "desk_model"
+version = "1.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dh_clips"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1635,8 +1669,9 @@ dependencies = [
 
 [[package]]
 name = "dh_core"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
+ "desk_model",
  "eframe",
  "egui_extras",
  "egui_kittest",
@@ -1654,8 +1689,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dh_desk"
+version = "1.2.0"
+dependencies = [
+ "desk_model",
+ "dh_core",
+ "dh_games",
+ "eframe",
+ "egui_extras",
+ "egui_kittest",
+ "image",
+ "serde_json",
+ "windows 0.62.2",
+ "winreg",
+]
+
+[[package]]
 name = "dh_devices"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1668,8 +1719,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dh_files"
+version = "1.2.0"
+dependencies = [
+ "chrono",
+ "dh_core",
+ "eframe",
+ "egui_extras",
+ "egui_kittest",
+ "image",
+ "raw-window-handle",
+ "serde",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "winresource",
+]
+
+[[package]]
 name = "dh_games"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1693,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "dh_hardware"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1716,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "dh_media"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -1752,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "dh_network"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1791,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "dh_optimizer"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "darkhub_sysops",
  "dh_core",
@@ -1810,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "dh_system"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1832,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tools"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -1871,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tuning"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "dh_core",
  "dh_optimizer",
@@ -3185,6 +3253,7 @@ checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
  "cfg-if",
  "crunchy",
+ "num-traits",
  "zerocopy",
 ]
 
@@ -4029,6 +4098,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4300,6 +4375,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "naga"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17ba9a16a6cd50901d4f029de1ad351bd014bcc23d883c66f1911b0f27b7f508"
+dependencies = [
+ "arrayvec",
+ "bit-set 0.11.1",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "codespan-reporting",
+ "half",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "libm",
+ "log",
+ "naga-types",
+ "num-traits",
+ "once_cell",
+ "rustc-hash 1.1.0",
+ "thiserror 2.0.21",
+ "unicode-ident",
+]
+
+[[package]]
+name = "naga-types"
+version = "31.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2428c828d90a9e4a88a0ad1a1e963136a5ae7e852c3bd9c120d6e0cdafa80cc3"
+dependencies = [
+ "bytemuck",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "rustc-hash 1.1.0",
+]
+
+[[package]]
 name = "native-tls"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4434,6 +4546,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
+ "libm",
 ]
 
 [[package]]
@@ -5967,6 +6080,12 @@ dependencies = [
 
 [[package]]
 name = "rustc-hash"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
+
+[[package]]
+name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
@@ -6158,7 +6277,7 @@ dependencies = [
  "log",
  "new_debug_unreachable",
  "precomputed-hash",
- "rustc-hash",
+ "rustc-hash 2.1.5",
  "servo_arc",
  "smallvec",
 ]

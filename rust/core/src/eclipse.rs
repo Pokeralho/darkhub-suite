@@ -90,7 +90,7 @@ fn centred(ui: &Ui, text: &str, font: egui::FontId, color: egui::Color32, wide: 
 /// The bar at the top: the mark, the name and the version, and it moves the window. Its buttons, from the right: the icon, the
 /// name, and what a click sends.
 pub fn title_bar(ui: &mut Ui, version: &str, max: bool, buttons: &[(&'static str, &str, egui::ViewportCommand)]) {
-    use egui::{Align, Layout, RichText, Sense, ViewportCommand, WidgetInfo};
+    use egui::{Align, Layout, RichText, Sense, ViewportCommand};
     let bar = ui.max_rect();
     let r = ui.interact(bar, ui.scope_id().with("drag"), Sense::CLICK | Sense::DRAG); // not a stop of the Tab key, nor are its buttons: Alt+F4
     if r.drag_started() {
@@ -104,18 +104,49 @@ pub fn title_bar(ui: &mut Ui, version: &str, max: bool, buttons: &[(&'static str
         ui::icon(ui, "DarkHubMark", 18.0, P.corona);
         ui.label(RichText::new("DarkHub").font(crate::theme::display(14.0)).color(P.strong));
         ui.label(RichText::new(version).font(crate::theme::mono(10.5)).color(P.muted));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (icon, name, cmd) in buttons {
-                let (rect, r) = ui.allocate_exact_size(vec2(46.0, bar.height()), Sense::CLICK);
-                r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, *name));
-                let h = motion::on(ui.ctx(), r.id, r.hovered(), motion::FAST);
-                ui.painter().rect_filled(rect, 0.0, (if *cmd == ViewportCommand::Close { egui::Color32::from_rgb(196, 43, 28) } else { P.raised }).gamma_multiply(h));
-                ui::icon_at(ui, icon, rect.center(), if matches!(*icon, "Square" | "Restore") { 12.0 } else { 14.0 }, P.muted.lerp_to_gamma(P.strong, h));
-                if r.clicked() {
-                    ui.ctx().send_viewport_cmd(cmd.clone());
-                }
-            }
-        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| window_buttons(ui, bar.height(), buttons));
     });
+}
+/// From the right.
+pub fn window_buttons(ui: &mut Ui, tall: f32, buttons: &[(&'static str, &str, egui::ViewportCommand)]) {
+    use egui::{Sense, ViewportCommand, WidgetInfo};
+    ui.spacing_mut().item_spacing.x = 0.0;
+    for (icon, name, cmd) in buttons {
+        let (rect, r) = ui.allocate_exact_size(vec2(46.0, tall), Sense::CLICK);
+        r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, *name));
+        let h = motion::on(ui.ctx(), r.id, r.hovered(), motion::FAST);
+        ui.painter().rect_filled(rect, 0.0, (if *cmd == ViewportCommand::Close { egui::Color32::from_rgb(196, 43, 28) } else { P.raised }).gamma_multiply(h));
+        ui::icon_at(ui, icon, rect.center(), if matches!(*icon, "Square" | "Restore") { 12.0 } else { 14.0 }, P.muted.lerp_to_gamma(P.strong, h));
+        if r.clicked() {
+            ui.ctx().send_viewport_cmd(cmd.clone());
+        }
+    }
+}
+/// A window without the system frame has no resize border of its own.
+pub fn resize_border(ui: &Ui) {
+    use egui::viewport::{ResizeDirection as D, ViewportCommand};
+    use egui::CursorIcon;
+    let ctx = ui.ctx();
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let r = ctx.content_rect();
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let e = 5.0;
+    let (w, ea, n, s) = (p.x < r.left() + e, p.x > r.right() - e, p.y < r.top() + e, p.y > r.bottom() - e);
+    let (dir, cur) = match (n, s, w, ea) {
+        (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNwSe),
+        (true, _, _, true) => (D::NorthEast, CursorIcon::ResizeNeSw),
+        (_, true, true, _) => (D::SouthWest, CursorIcon::ResizeNeSw),
+        (_, true, _, true) => (D::SouthEast, CursorIcon::ResizeNwSe),
+        (true, ..) => (D::North, CursorIcon::ResizeVertical),
+        (_, true, ..) => (D::South, CursorIcon::ResizeVertical),
+        (_, _, true, _) => (D::West, CursorIcon::ResizeHorizontal),
+        (_, _, _, true) => (D::East, CursorIcon::ResizeHorizontal),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cur);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+    }
 }

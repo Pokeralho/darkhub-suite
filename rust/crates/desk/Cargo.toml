@@ -1,0 +1,19 @@
+[package]
+name = "dh_desk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+desk_model.workspace = true
+dh_core.workspace = true
+dh_games.workspace = true
+eframe.workspace = true
+image = { workspace = true, features = ["gif"] }
+serde_json.workspace = true
+winreg.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+egui_extras.workspace = true
+egui_kittest.workspace = true

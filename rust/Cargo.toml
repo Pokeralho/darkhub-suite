@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["app", "core", "setup", "osetup", "crates/*"]
+members = ["app", "core", "setup", "osetup", "crates/*", "desk/model", "desk/engine", "files"]
 
 [workspace.package]
-version = "1.1.2"
+version = "1.2.0"
 edition = "2024"
 publish = false
 
@@ -19,6 +19,8 @@ dh_media = { path = "crates/media" }
 dh_tools = { path = "crates/tools" }
 dh_devices = { path = "crates/devices" }
 dh_clips = { path = "crates/clips" }
+dh_desk = { path = "crates/desk" }
+desk_model = { path = "desk/model" }
 darkhub_cleaner = { path = "../native_cleaner" }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 egui_extras = { version = "0.38", features = ["svg", "image"] }

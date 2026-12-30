@@ -508,7 +508,12 @@ impl Page for LatencyPage {
 
     /// "advanced": the tweaks one by one.
     fn open_tab(&mut self, tab: &str) {
-        self.inside = tab == "advanced";
+        match tab {
+            // with a game, whatever program it waits for
+            "now" => guard().order(Order::On),
+            "off" => guard().order(Order::Off(true)),
+            _ => self.inside = tab == "advanced",
+        }
     }
 
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {

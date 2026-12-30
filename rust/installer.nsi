@@ -99,7 +99,7 @@ Function SkipOnUpdate
 FunctionEnd
 
 ; Only what runs from this folder. It is asked to close and gets SECONDS to leave by itself: the program gives back the
-; temporary settings of low latency on the way out.
+; temporary settings of low latency on the way out, and the file explorer ends the copy it is making.
 !macro Close DIR SECONDS
   System::Call 'kernel32::OpenEventW(i 2, i 0, w "Local\DarkHubNative.Quit") p.R8'
   ${If} $R8 P<> 0
@@ -107,7 +107,7 @@ FunctionEnd
     System::Call 'kernel32::CloseHandle(p R8)'
   ${EndIf}
   ; sysnative: this installer is 32-bit, and the 32-bit PowerShell cannot see where a 64-bit program runs from
-  nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "$$d='${DIR}\'; function Get-Ours { Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') } }; for ($$i=0; $$i -lt ${SECONDS} -and (Get-Ours | Where-Object Name -eq 'DarkHub'); $$i++) { Start-Sleep 1 }; Get-Ours | Stop-Process -Force"`
+  nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "$$d='${DIR}\'; function Get-Ours { Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') } }; Get-Ours | Where-Object Name -eq 'DarkHubFiles' | ForEach-Object { $$null = $$_.CloseMainWindow() }; for ($$i=0; $$i -lt ${SECONDS} -and (Get-Ours | Where-Object Name -in 'DarkHub','DarkHubFiles'); $$i++) { Start-Sleep 1 }; Get-Ours | Stop-Process -Force"`
   Pop $0
   Sleep 500
 !macroend
@@ -254,6 +254,7 @@ Section
   ${Next}
 
   CreateShortcut "$SMPROGRAMS\DarkHub.lnk" "$INSTDIR\DarkHub.exe"
+  CreateShortcut "$SMPROGRAMS\DarkHub Files.lnk" "$INSTDIR\DarkHubFiles.exe"
   ReadRegStr $0 HKLM "${KEY}" "DisplayVersion"
   ; on an update a desktop icon the user deleted does not come back
   ${If} $0 == ""
@@ -329,9 +330,11 @@ Section Uninstall
   nsExec::Exec /TIMEOUT=150000 '"$INSTDIR.old\DarkHub.exe" --give-back'
   Pop $0
   Delete "$SMPROGRAMS\DarkHub.lnk"
+  Delete "$SMPROGRAMS\DarkHub Files.lnk"
   Delete "$DESKTOP\DarkHub.lnk"
   DeleteRegKey HKLM "${KEY}"
   DeleteRegValue HKCU "${RUN}" "DarkHub Native"
+  DeleteRegValue HKCU "${RUN}" "DarkHub Desk"
   ; one for each account of the PC that asked for it (app/src/shell.rs)
   nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "Get-ScheduledTask -TaskName 'DarkHub Autostart*' | Unregister-ScheduledTask -Confirm:$$false"`
   Pop $0

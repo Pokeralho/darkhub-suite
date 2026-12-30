@@ -29,11 +29,11 @@ impl Default for Settings {
     }
 }
 
-/// A test leaves the files of the person alone: cargo runs it from `out` (`deps` in older ones). The ones for the VM work on a whole DarkHub.
-#[cfg(debug_assertions)]
+/// A test leaves the files of the person alone, in any profile: cargo runs it from `out` (`deps` in older ones), as `name-<16 digits>`.
+/// The ones for the VM work on a whole DarkHub.
 static TEST: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
     let exe = std::env::current_exe().ok()?;
-    if !["deps", "out"].iter().any(|d| exe.parent().is_some_and(|p| p.ends_with(d))) || std::path::Path::new(r"C:\dh\vm-ok").exists() {
+    if !["deps", "out"].iter().any(|d| exe.parent().is_some_and(|p| p.ends_with(d))) || !of_cargo(&exe) || std::path::Path::new(r"C:\dh\vm-ok").exists() {
         return None;
     }
     let dir = std::env::temp_dir().join("DarkHub-tests").join(exe.file_stem()?);
@@ -41,8 +41,11 @@ static TEST: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| 
     Some(dir)
 });
 
+fn of_cargo(exe: &std::path::Path) -> bool {
+    exe.file_stem().and_then(|s| s.to_str()?.rsplit_once('-')).is_some_and(|(_, x)| x.len() == 16 && x.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn data_dir() -> PathBuf {
-    #[cfg(debug_assertions)]
     if let Some(d) = &*TEST {
         return d.clone();
     }
@@ -180,4 +183,11 @@ mod tests {
         assert_eq!(super::read(&f).unwrap().unwrap(), b"1");
         std::fs::remove_file(f).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tests_leave_the_files_of_the_person_alone() {
+    assert!(data_dir().starts_with(std::env::temp_dir().join("DarkHub-tests")), "{:?}", data_dir());
+    assert!([r"C:\out\DarkHub.exe", r"C:\out\DarkHub-Setup.exe"].iter().all(|e| !of_cargo(std::path::Path::new(e))));
 }

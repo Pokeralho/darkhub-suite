@@ -1,0 +1,317 @@
+//! What the person changes over a theme: sizes, places, light, what is on the bar and which widgets there are. A number out of
+//! its place is brought back to it, so a file written by hand breaks nothing.
+use crate::files::Config;
+use crate::shell::{Edge, Item, Kind, Layout, On, Surface, WIDGETS, Widget, single};
+use crate::theme::Theme;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+
+/// How far each number goes. The page has the same ones.
+pub const RING: RangeInclusive<f32> = 0.6..=1.5;
+pub const LINES: RangeInclusive<f32> = 0.0..=1.6;
+pub const BAR: RangeInclusive<f32> = 0.8..=1.5;
+pub const DOCK: RangeInclusive<f32> = 0.65..=1.4;
+pub const GROW: RangeInclusive<f32> = 1.0..=1.8;
+pub const WIDGET: RangeInclusive<f32> = 0.8..=1.4;
+/// What may leave the bar and the dock. The programs and the button of the menu may not: nothing else opens them.
+pub const HIDES: [&str; 10] = ["mark", "active-app", "profiles", "tray", "media-mini", "network", "volume", "clock", "notifications", "recycle-bin"];
+
+/// Where the hour is written inside the ring.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Clock {
+    #[default]
+    Main,
+    All,
+    Off,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Custom {
+    /// The size of the ring, in times of the one of the theme, and where it is on every monitor.
+    pub ring: f32,
+    pub place: Option<[f32; 2]>,
+    /// How strong the lines answer to the sound.
+    pub lines: f32,
+    pub clock: Clock,
+    /// 3:05 PM and not 15:05.
+    pub half_day: bool,
+
+    pub bar_size: f32,
+    /// How much of what is behind it a bar hides. None: as the theme says.
+    pub bar_fill: Option<f32>,
+    pub bar_main: bool,
+    /// The only bar stands at the top.
+    pub bar_top: bool,
+    /// The programs are in the middle of the only bar.
+    pub bar_center: bool,
+    pub hide: Vec<String>,
+
+    pub dock_size: f32,
+    pub dock_grow: Option<f32>,
+    pub dock_fill: Option<f32>,
+    pub dock_all: bool,
+
+    /// Profile, widget and its side: `left`, `right`, `bottom`, or nothing when it is not there. A profile that is not here is as in the theme.
+    pub widgets: BTreeMap<String, BTreeMap<String, String>>,
+    pub widget_size: f32,
+    pub widget_fill: Option<f32>,
+}
+impl Default for Custom {
+    fn default() -> Self {
+        Self {
+            ring: 1.0, place: None, lines: 1.0, clock: Clock::Main, half_day: false,
+            bar_size: 1.0, bar_fill: None, bar_main: false, bar_top: false, bar_center: false, hide: vec![],
+            dock_size: 1.0, dock_grow: None, dock_fill: None, dock_all: false,
+            widgets: BTreeMap::new(), widget_size: 1.0, widget_fill: None,
+        }
+    }
+}
+/// Where a widget begins so as not to be over the ring: where it was, or under it.
+pub fn past(ring: [f32; 4], at: [f32; 4]) -> f32 {
+    let over = at[0] < ring[2] && at[2] > ring[0] && at[1] < ring[3] && at[3] > ring[1];
+    if over { ring[3] + (ring[3] - ring[1]) * 0.08 } else { at[1] }
+}
+fn within(v: f32, r: &RangeInclusive<f32>) -> f32 {
+    if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 1.0 }
+}
+fn light(fill: &mut String, a: Option<f32>) {
+    if let Some(a) = a {
+        *fill = format!("{}/{:.2}", fill.split('/').next().unwrap_or("panel"), within(a, &(0.0..=1.0)));
+    }
+}
+impl Custom {
+    /// What changes the drawing itself: another one is another picture. Empty: nothing.
+    pub fn drawing(&self) -> String {
+        if self.ring == 1.0 && self.place.is_none() { String::new() } else { format!("{:.3} {:?}", self.ring, self.place) }
+    }
+    /// The picture and the widgets. The bars are asked for with `surfaces`.
+    pub fn theme(&self, t: &mut Theme) {
+        let w = &mut t.wallpaper;
+        let was = w.place.radius;
+        w.place.radius = (was * within(self.ring, &RING)).clamp(0.05, 0.3);
+        if w.live.reach > 0.0 {
+            // the lines begin further away from the middle, and are as long as before
+            w.live.reach = (w.live.reach + (w.place.radius - was) * 1.2).clamp(0.05, 2.0);
+        }
+        if let Some(p) = self.place {
+            let p = p.map(|x| if x.is_finite() { x.clamp(0.1, 0.9) } else { 0.5 });
+            (w.place.landscape, w.place.portrait) = (p, p);
+        }
+        w.live.lines = within(self.lines, &LINES);
+        for p in &mut t.profiles {
+            if let Some(chosen) = self.widgets.get(&p.id) {
+                let had = std::mem::take(&mut p.widgets);
+                p.widgets = WIDGETS.iter().filter_map(|name| {
+                    let side = chosen.get(*name).filter(|s| ["left", "right", "bottom"].contains(&s.as_str()))?;
+                    // the player only has a place at the bottom, and the others only at the sides
+                    let side = if *name == "player" { "bottom" } else if side == "bottom" { "left" } else { side };
+                    let mut w = had.iter().find(|w| w.name() == *name).cloned().unwrap_or_else(|| Widget::plain(name));
+                    w.at = side.into();
+                    Some(w)
+                }).collect();
+            }
+        }
+    }
+    /// The side of a widget now: of the person, or of the theme.
+    pub fn side(&self, t: &Theme, profile: &str, name: &str) -> String {
+        if let Some(l) = self.widgets.get(profile) {
+            return l.get(name).cloned().unwrap_or_default();
+        }
+        let p = t.profiles.iter().find(|p| p.id == profile);
+        p.and_then(|p| p.widgets.iter().find(|w| w.name() == name)).map_or(String::new(), |w| w.at.split(' ').next().unwrap_or("left").into())
+    }
+    /// Every widget of the profile is written down, or the ones that were not touched would leave.
+    pub fn put(&mut self, t: &Theme, profile: &str, name: &str, side: &str) {
+        let mut all: BTreeMap<String, String> = WIDGETS.iter().map(|w| ((*w).to_string(), self.side(t, profile, w))).collect();
+        all.insert(name.into(), side.into());
+        self.widgets.insert(profile.into(), all);
+    }
+    /// The bars and the dock of a layout, as the person wants them.
+    pub fn surfaces(&self, layout: Layout, theme: &[Surface]) -> Vec<Surface> {
+        let mut l = match layout {
+            Layout::Theme => theme.to_vec(),
+            Layout::Dock => theme.iter().filter(|s| s.kind == Kind::Dock).cloned().collect(),
+            Layout::Single => single(),
+            Layout::Windows => return vec![],
+        };
+        if layout == Layout::Single {
+            for s in &mut l {
+                if self.bar_top {
+                    s.edge = Edge::Top;
+                }
+                if self.bar_center {
+                    let (programs, rest): (Vec<Item>, Vec<Item>) = std::mem::take(&mut s.start).into_iter().partition(|i| ["launcher", "pinned", "running"].contains(&i.what.as_str()));
+                    (s.center, s.start) = (programs, rest);
+                    s.start.retain(|i| i.what != "separator");
+                    let n = s.end.iter().position(|i| i.what == "profiles");
+                    s.start.extend(n.map(|n| s.end.remove(n)));
+                    // nothing before the line any more
+                    while s.end.first().is_some_and(|i| i.what == "separator") {
+                        s.end.remove(0);
+                    }
+                }
+            }
+        }
+        for s in &mut l {
+            for items in [&mut s.start, &mut s.center, &mut s.end, &mut s.items] {
+                items.retain(|i| !self.hide.contains(&i.what) || !HIDES.contains(&i.what.as_str()));
+            }
+            if s.kind == Kind::Dock {
+                let k = within(self.dock_size, &DOCK);
+                s.icon = (s.icon * k).round().clamp(16.0, 96.0);
+                s.magnify.to = self.dock_grow.map_or(s.magnify.to, |g| within(g, &GROW));
+                light(&mut s.fill, self.dock_fill);
+                if self.dock_all {
+                    s.monitors = On::All;
+                }
+            } else {
+                let k = within(self.bar_size, &BAR);
+                (s.size, s.icon) = ((s.size * k).round().clamp(20.0, 96.0), (s.icon * k).round().clamp(16.0, 96.0));
+                light(&mut s.fill, self.bar_fill);
+                if self.bar_main {
+                    s.monitors = On::Primary;
+                }
+            }
+        }
+        l
+    }
+}
+
+/// A whole desktop in one click: which bars there are and how they are. The colour, the picture and the widgets stay as chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Set {
+    Eclipse,
+    Mac,
+    Gnome,
+    Kde,
+    Eleven,
+    Bare,
+    Theirs,
+}
+pub const SETS: [Set; 7] = [Set::Eclipse, Set::Mac, Set::Gnome, Set::Kde, Set::Eleven, Set::Bare, Set::Theirs];
+impl Set {
+    pub fn wear(self, c: &mut Config) {
+        let was = std::mem::take(&mut c.custom);
+        // only what is of the bars is of the set
+        c.custom = Custom { ring: was.ring, place: was.place, lines: was.lines, clock: was.clock, half_day: was.half_day, widgets: was.widgets, widget_size: was.widget_size, widget_fill: was.widget_fill, ..Default::default() };
+        (c.bars, c.dock_hides) = (Layout::Theme, false);
+        let hide = |l: &[&str]| l.iter().map(|x| (*x).to_string()).collect();
+        let u = &mut c.custom;
+        match self {
+            Self::Eclipse => {}
+            Self::Mac => {
+                (u.bar_fill, u.bar_size, u.dock_fill) = (Some(0.35), 0.9, Some(0.55));
+                (u.dock_grow, u.dock_size) = (Some(1.7), 1.1);
+            }
+            Self::Gnome => {
+                (u.bar_fill, u.bar_size, u.dock_fill, u.dock_grow) = (Some(1.0), 0.95, Some(0.95), Some(1.0));
+                u.hide = hide(&["media-mini", "recycle-bin"]);
+                c.dock_hides = true;
+            }
+            Self::Kde => {
+                c.bars = Layout::Single;
+                (u.bar_fill, u.bar_size) = (Some(0.92), 0.95);
+            }
+            Self::Eleven => {
+                c.bars = Layout::Single;
+                (u.bar_center, u.bar_fill) = (true, Some(0.85));
+            }
+            Self::Bare => {
+                c.bars = Layout::Dock;
+                (u.dock_size, u.dock_fill) = (0.85, Some(0.5));
+                c.dock_hides = true;
+            }
+            Self::Theirs => c.bars = Layout::Windows,
+        }
+    }
+    /// The one that is on, when the person changed nothing after it.
+    pub fn of(c: &Config) -> Option<Self> {
+        SETS.into_iter().find(|s| {
+            let mut x = c.clone();
+            s.wear(&mut x);
+            // with the bar of Windows there is nothing of ours to compare
+            x == *c || *s == Self::Theirs && c.bars == Layout::Windows
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn theme() -> Theme {
+        Theme::read(include_str!("../../themes/pokeralho.eclipse/darkhub-theme.json")).unwrap()
+    }
+    fn names(l: &[Item]) -> Vec<&str> {
+        l.iter().map(|i| i.what.as_str()).collect()
+    }
+    #[test]
+    fn nothing_chosen_is_the_theme() {
+        let (t, mut mine) = (theme(), theme());
+        let c = Custom::default();
+        c.theme(&mut mine);
+        assert_eq!((mine.wallpaper.place.radius, mine.wallpaper.live.reach, &mine.profiles), (t.wallpaper.place.radius, t.wallpaper.live.reach, &t.profiles));
+        assert_eq!(c.surfaces(Layout::Theme, &t.surfaces), t.surfaces);
+        assert_eq!(c.surfaces(Layout::Single, &t.surfaces), single());
+        assert!(c.drawing().is_empty() && c.surfaces(Layout::Windows, &t.surfaces).is_empty());
+        // a file of before has none of this
+        assert_eq!(serde_json::from_str::<Config>(r#"{"on":true}"#).unwrap().custom, c);
+    }
+    #[test]
+    fn a_widget_is_never_over_the_ring() {
+        let ring = [300.0, 400.0, 700.0, 800.0];
+        assert_eq!(past(ring, [28.0, 60.0, 348.0, 210.0]), 60.0);
+        assert_eq!(past(ring, [28.0, 500.0, 290.0, 650.0]), 500.0);
+        assert!(past(ring, [28.0, 300.0, 348.0, 450.0]) > 800.0);
+    }
+    #[test]
+    fn a_file_written_by_hand_breaks_nothing() {
+        let mut t = theme();
+        let c: Custom = serde_json::from_str(r#"{"ring":99,"place":[-4,7],"lines":-1,"barSize":0,"barFill":9,"dockSize":50,"dockGrow":9,"hide":["launcher","clock","x"],"widgets":{"code":{"player":"left","gpu":"bottom","repos":"up","x":"left"}}}"#).unwrap();
+        c.theme(&mut t);
+        assert!(t.wallpaper.place.radius <= 0.3 && t.wallpaper.live.reach <= 2.0 && t.wallpaper.place.portrait == [0.1, 0.9] && t.wallpaper.live.lines == 0.0);
+        let code: Vec<(&str, &str)> = t.profiles[0].widgets.iter().map(|w| (w.name(), w.at.as_str())).collect();
+        assert_eq!(code, [("gpu", "left"), ("player", "bottom")]);
+        let l = c.surfaces(Layout::Theme, &t.surfaces);
+        let mut wrong = vec![];
+        crate::shell::check(&l, &t.profiles, &t.tokens.color, |ok, w| if !ok { wrong.push(w) });
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert!(l[1].items.iter().any(|i| i.what == "launcher") && !l[0].end.iter().any(|i| i.what == "clock"));
+    }
+    #[test]
+    fn a_widget_changes_its_side_and_the_others_stay() {
+        let t = theme();
+        let mut c = Custom::default();
+        assert_eq!((c.side(&t, "code", "repos").as_str(), c.side(&t, "code", "gpu").as_str(), c.side(&t, "code", "player").as_str()), ("left", "", "bottom"));
+        c.put(&t, "code", "repos", "right");
+        c.put(&t, "code", "ports", "");
+        let mut mine = t.clone();
+        c.theme(&mut mine);
+        let l: Vec<(&str, &str)> = mine.profiles[0].widgets.iter().map(|w| (w.name(), w.at.as_str())).collect();
+        assert_eq!(l, [("repos", "right"), ("machine", "right"), ("clips-text", "right"), ("player", "bottom")]);
+        // what the theme said of them is still there
+        assert!(mine.profiles[0].widgets[3].flag("lyrics") && mine.profiles[0].widgets[0].number("show", 9) == 3);
+        assert_eq!(mine.profiles[1], t.profiles[1]);
+    }
+    #[test]
+    fn each_set_is_known_after_it_is_chosen() {
+        let t = theme();
+        let mut c = Config::default();
+        assert_eq!(Set::of(&c), Some(Set::Eclipse));
+        c.custom.ring = 1.2;
+        for s in SETS {
+            s.wear(&mut c);
+            assert_eq!(Set::of(&c), Some(s));
+            assert_eq!(c.custom.ring, 1.2);
+            let l = c.custom.surfaces(c.bars, &t.surfaces);
+            // somewhere there is the button of the menu and the programs
+            assert!(s == Set::Theirs || l.iter().any(|s| [&s.start, &s.center, &s.items].iter().any(|i| ["launcher", "pinned", "running"].iter().all(|n| names(i).contains(n)))), "{s:?}");
+        }
+        Set::Eleven.wear(&mut c);
+        let l = c.custom.surfaces(c.bars, &t.surfaces);
+        assert_eq!((names(&l[0].start), names(&l[0].center)), (vec!["profiles"], vec!["launcher", "pinned", "running"]));
+        c.custom.bar_size = 1.4;
+        assert_eq!(Set::of(&c), None);
+    }
+}

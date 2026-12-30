@@ -255,6 +255,35 @@ pub static TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        id: "desk",
+        what: tx(
+            "Troca a barra de tarefas por uma barra e uma dock, põe widgets de quem programa e joga na área de trabalho, um papel de parede que se mexe atrás deles e as cores do tema no Windows. O tema de fábrica é o Eclipse, com a marca do DarkHub como relógio.",
+            "Puts a bar and a dock in place of the taskbar, widgets for who codes and plays on the desktop, a wallpaper that moves behind them and the colours of the theme in Windows. The theme that comes with it is Eclipse, with the mark of DarkHub as a clock.",
+        ),
+        when: tx(
+            "Você quer uma área de trabalho viva sem pagar por isso em jogo: ela para sozinha quando um jogo abre.",
+            "You want a live desktop without paying for it in a game: it stops by itself when a game opens.",
+        ),
+        safe: tx(
+            "A barra, o papel de parede e os ajustes de antes ficam guardados e voltam ao desligar. Ctrl + Alt + Shift + D devolve a barra do Windows na hora. Se algo cair três vezes seguidas, tudo se desliga sozinho. No Windows 10 é experimental: foi preparado para ele, mas não testado.",
+            "The taskbar, the wallpaper and the settings from before are kept and come back when it is turned off. Ctrl + Alt + Shift + D gives the bar of Windows back at once. If something falls three times in a row, everything turns itself off. On Windows 10 it is experimental: made ready for it, but not tested.",
+        ),
+        parts: &[
+            p(tx("Ligar na área de trabalho", "Put it on the desktop"), tx("Testa este PC, prepara a imagem e começa. O mesmo botão desliga e devolve o Windows.", "Tests this PC, prepares the picture and starts. The same button turns it off and gives Windows back."), "wallpaper"),
+            p(tx("Barra de tarefas", "Taskbar"), tx("Barra com dock, uma barra só, ou a do Windows. O que estava preso nela já vem para a dock: arraste para mudar a ordem; o botão direito prende, fecha ou finaliza.", "A bar with a dock, one bar only, or the one of Windows. What was pinned there already comes to the dock: drag to change the order; the right button pins, closes or ends."), "bars"),
+            p(tx("Widgets na área de trabalho", "Widgets on the desktop"), tx("Código, Jogo e Foco, cada um com os widgets que você escolher e do lado que quiser. A letra da música vem de lrclib.net só se você aceitar.", "Code, Play and Focus, each with the widgets you choose and on the side you want. The words of the song come from lrclib.net only if you agree."), "bars"),
+            p(tx("O que aparece", "What is shown"), tx("O tema Eclipse, um vídeo ou GIF seu, ou os vídeos que o Wallpaper Engine já baixou.", "The Eclipse theme, a video or GIF of yours, or the videos that Wallpaper Engine already downloaded."), "wallpaper"),
+            p(tx("Estilos prontos", "Ready styles"), tx("Barra e dock como no macOS, GNOME, KDE ou Windows 11 em um clique, com a cor da luz, o tamanho e o lugar do anel e o ritmo da animação.", "Bar and dock like macOS, GNOME, KDE or Windows 11 in one click, with the colour of the light, the size and place of the ring and the pace."), "style"),
+            p(tx("Como se mexe", "How it moves"), tx("Ao vivo, em vídeo pronto, parado ou automático, que escolhe pela placa de vídeo.", "Live, as a ready video, still or automatic, which chooses by the graphics card."), "wallpaper"),
+            p(tx("Reagir ao som do PC", "Answer to the sound of the PC"), tx("A imagem acompanha o volume do que toca. Nada é gravado.", "The picture follows the volume of what is playing. Nothing is recorded."), "wallpaper"),
+            p(tx("Windows no tom do tema", "Windows in the tone of the theme"), tx("Modo escuro, cor de destaque, ponteiros do mouse e sons, cada um com a sua chave.", "Dark mode, accent colour, mouse pointers and sounds, each with its own switch."), "windows"),
+            p(tx("Janelas dos programas", "Windows of the programs"), tx("Cantos, linha em volta e cor do título, com uma lista do que não tocar. Só no Windows 11 e fora dos jogos.", "Corners, line around and colour of the title, with a list of what not to touch. Only on Windows 11 and not on games."), "windows"),
+            p(tx("Usar o explorador do DarkHub", "Use the explorer of DarkHub"), tx("Explorador próprio, com abas, busca, prévia e desfazer. As pastas do PC passam a abrir nele, venham de onde vierem.", "An explorer of its own, with tabs, search, preview and undo. The folders of the PC open in it, wherever they come from."), "windows"),
+            p(tx("Menu do botão direito", "Menu of the right button"), tx("O menu da área de trabalho é outro em cada conjunto: no Jogo abre o jogo já otimizado, no Código abre um projeto. Shift abre o do Windows.", "The menu of the desktop is another in each set: in Play it opens a game already optimized, in Code a project. Shift opens the one of Windows."), "windows"),
+            p(tx("Autoteste", "Self-test"), tx("Mostra o que funciona neste Windows e copia um relatório sem dados seus.", "Shows what works on this Windows and copies a report with nothing of yours."), "test"),
+        ],
+    },
+    Tool {
         id: "darkos",
         what: tx(
             "Cuida do DarkOS, o Windows 11 Pro enxuto feito para jogar: mostra cada ajuste dele, troca de perfil e traz de volta o que foi removido. Em um Windows comum, os mesmos ajustes podem ser aplicados um a um.",

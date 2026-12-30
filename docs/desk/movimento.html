@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movimento do DarkHub: hoje e proposto</title>
+<style>
+:root{--ground:oklch(.128 .003 80);--panel:oklch(.158 .004 80);--card:oklch(.195 .004 80);--raised:oklch(.245 .005 80);--line:oklch(.285 .005 80);--muted:oklch(.67 .006 80);--text:oklch(.885 .003 80);--strong:oklch(.975 .002 80);--corona:oklch(.925 .029 88)}
+*{box-sizing:border-box;margin:0}
+body{background:var(--ground);color:var(--text);font:15px/1.5 "Red Hat Text",system-ui,sans-serif;padding:32px 20px 64px}
+main{max-width:1080px;margin:auto;display:grid;gap:36px}
+h1{font-size:26px;color:var(--strong);letter-spacing:-.01em}h2{font-size:18px;color:var(--strong)}
+p{color:var(--muted);max-width:68ch}
+button{font:inherit;color:var(--text);background:var(--raised);border:1px solid var(--line);border-radius:9px;padding:7px 14px;cursor:pointer}
+button:hover{color:var(--strong)}button:focus-visible{outline:2px solid var(--corona);outline-offset:2px}
+button[aria-pressed=true]{background:var(--corona);color:#111;border-color:transparent}
+#set{position:sticky;top:0;z-index:9;background:var(--ground);padding:12px 0;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;border-bottom:1px solid var(--line)}
+#set div{display:flex;gap:6px;align-items:center}
+section{display:grid;gap:12px}.do{display:flex;gap:8px;flex-wrap:wrap}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:760px){.two{grid-template-columns:1fr}}
+.box{position:relative;height:250px;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.box>i{position:absolute;left:14px;top:10px;font-style:normal;font-size:13px;color:var(--muted);z-index:3}
+.dock{position:absolute;bottom:14px;left:50%;height:62px;border:1px solid var(--line);background:var(--card);border-radius:18px}
+.dock b,.tile{position:absolute;bottom:10px;border-radius:11px;background:var(--raised);border:1px solid var(--line)}
+.dock b.new{background:var(--corona)}
+.pop{position:absolute;left:50%;bottom:86px;width:260px;height:128px;margin-left:-130px;border-radius:14px;background:var(--card);border:1px solid var(--line);opacity:0;padding:14px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;transform-origin:50% 100%}
+.pop u,.c{background:var(--raised);border-radius:9px;border:1px solid var(--line)}
+.rail{position:absolute;left:24px;right:24px;top:100px;height:52px;border-radius:14px;background:var(--card)}
+.pill{position:absolute;left:4px;top:4px;height:44px;width:30%;border-radius:11px;background:var(--corona)}
+.grid{position:absolute;inset:40px 16px 16px;display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Movimento do DarkHub: hoje e proposto</h1>
+<p>Os dois lados respondem ao mesmo gesto. O esquerdo usa os números que estão no código hoje. O direito usa molas que continuam com a velocidade que já tinham.</p></header>
+<div id="set"><div>Velocidade <button data-v="1" aria-pressed="true">normal</button><button data-v=".2" aria-pressed="false">5x mais lenta</button></div>
+<div>Dock de hoje em <button data-hz="60" aria-pressed="false">60 Hz</button><button data-hz="165" aria-pressed="true">165 Hz</button></div>
+<div><button id="calm" aria-pressed="false">Sem animação do Windows</button></div></div>
+
+<section><h2>1. Dock sob o mouse</h2><p>Passe o mouse em qualquer um dos lados. Hoje o tempo muda com o monitor: compare 60 e 165 Hz. Na proposta ele é sempre o mesmo.</p><div class="two" id="d"></div></section>
+<section><h2>2. Abrir e fechar o menu</h2><p>Hoje ele sobe ao abrir e some de uma vez ao fechar. Clique rápido para inverter no meio.</p><div class="do"><button id="menu">Abrir ou fechar</button></div><div class="two" id="m"></div></section>
+<section><h2>3. Mudar de ideia no meio</h2><p>Clique várias vezes seguidas. Hoje cada clique recomeça a curva na velocidade máxima, e isso se sente como um tranco.</p><div class="do"><button id="flip">Ir e voltar</button><button id="auto">Três cliques rápidos</button></div><div class="two" id="p"></div></section>
+<section><h2>4. Abrir um programa</h2><p>Hoje a dock muda de largura num quadro só. Na proposta ela abre espaço e o ícone chega.</p><div class="do"><button id="app">Abrir ou fechar programa</button></div><div class="two" id="a"></div></section>
+<section><h2>5. Trocar de aba</h2><p>Hoje os dez cartões levam 0,53 s para terminar, a cada troca. Na proposta, 0,28 s na primeira visita e só um esmaecer depois.</p><div class="do"><button id="first">Primeira visita</button><button id="again">Troca de aba</button></div><div class="two" id="c"></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s), ease=(t,n)=>1-(1-Math.min(Math.max(t,0),1))**n;
+let slow=1, hz=165, calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+// mola: `T` é a resposta em segundos, `z` o amortecimento (1 = sem quicar). Passos de 1 ms: igual em qualquer monitor.
+class Spring{constructor(x=0,T=.28,z=1){Object.assign(this,{x,v:0,to:x,T,z})}
+ step(dt){if(calm){this.x=this.to;this.v=0;return}const w=2*Math.PI/this.T;for(let n=Math.max(1,Math.ceil(dt/.001)),h=dt/n;n--;){this.v+=(w*w*(this.to-this.x)-2*this.z*w*this.v)*h;this.x+=this.v*h}}}
+// a curva do core/src/motion.rs: recomeça do lugar onde está, sem a velocidade
+class Tween{constructor(x,D,n){Object.assign(this,{x,from:x,to:x,t:1,D,n})}
+ go(to){if(to!==this.to){this.from=this.x;this.to=to;this.t=0}}
+ step(dt){this.t=calm?1:Math.min(1,this.t+dt/this.D);this.x=this.from+(this.to-this.from)*ease(this.t,this.n)}}
+const box=(id,html)=>{$(id).innerHTML=['Hoje','Proposto'].map(n=>`<div class="box"><i>${n}</i>${html}</div>`).join('');return [...$(id).children]};
+const all=[];
+
+// 1 e 4: docks
+const N=7,ICON=42,GAP=8;
+function dock(el,sizes,slots,spread){let w=0;const xs=sizes.map((s,i)=>{const x=w;w+=(ICON*s+GAP)*slots[i];return x});
+ el.style.width=w+GAP+12+'px';el.style.marginLeft=-(w+GAP+12)/2+'px';[...el.children].forEach((b,i)=>{b.style.left=xs[i]+10+'px';b.style.width=b.style.height=ICON*sizes[i]*(spread?spread[i]:1)+'px';b.style.opacity=Math.min(1,slots[i]*(spread?spread[i]:1))})}
+{const bs=box('#d',`<div class="dock">${'<b></b>'.repeat(N)}</div>`);let over=false,x=0;
+ bs.forEach(b=>{b.onpointermove=e=>{const r=b.getBoundingClientRect();x=e.clientX-r.left-r.width/2;over=e.clientY>r.bottom-100};b.onpointerleave=()=>over=false});
+ let up=0,left=0;const wake=new Spring(0,.22),at=new Spring(0,.09);
+ const wave=(u,x)=>Array.from({length:N},(_,i)=>{const d=Math.min(Math.abs(i-(N-1)/2-x/(ICON+GAP))/2.6,1);return 1+.42*(.5+.5*Math.cos(d*Math.PI))*u});
+ all.push(dt=>{left+=dt*hz;for(;left>=1;left--){const to=+over;up=calm||Math.abs(up-to)<.01?to:up+(to-up)*.28}
+  wake.to=+over;wake.T=over?.22:.34;wake.step(dt);if(wake.x<.02)at.x=x;at.to=x;at.step(dt);
+  dock(bs[0].querySelector('.dock'),wave(up,x),Array(N).fill(1));dock(bs[1].querySelector('.dock'),wave(Math.max(0,wake.x),at.x),Array(N).fill(1))})}
+{const bs=box('#a',`<div class="dock">${'<b></b>'.repeat(4)}<b class="new"></b><b></b></div>`);let on=0;const s=new Spring(0,.3),g=new Spring(0,.36,.72);
+ $('#app').onclick=()=>on=1-on;
+ all.push(dt=>{s.to=on;g.to=on;g.z=on?.72:1;s.step(dt);g.step(dt);const f=(v,k)=>[1,1,1,1,v,1];
+  dock(bs[0].querySelector('.dock'),Array(6).fill(1),f(on));dock(bs[1].querySelector('.dock'),Array(6).fill(1),f(Math.max(0,s.x)),[1,1,1,1,Math.max(0,g.x),1])})}
+// 2: menu
+{const bs=box('#m',`<div class="pop">${'<u></u>'.repeat(8)}</div><div class="dock" style="width:260px;margin-left:-130px"></div>`).map(b=>b.querySelector('.pop'));
+ let on=0,t=1;const s=new Spring(0,.26),o=new Tween(0,.09,1);$('#menu').onclick=()=>{on=1-on;t=0};
+ all.push(dt=>{t=calm?1:Math.min(1,t+dt/.14);bs[0].style.opacity=on?ease(t,3):0;bs[0].style.transform=`translateY(${on?14*(1-ease(t,3)):0}px)`;
+  s.to=on;s.T=on?.26:.2;s.step(dt);o.D=on?.09:.12;o.go(on);o.step(dt);bs[1].style.opacity=o.x;bs[1].style.transform=`translateY(${12*(1-s.x)}px) scale(${.94+.06*s.x})`})}
+// 3: pílula
+{const bs=box('#p','<div class="rail"><div class="pill"></div></div>').map(b=>b.querySelector('.pill'));let on=0;const a=new Tween(0,.18,5),b=new Spring(0,.26);
+ const flip=()=>{on=1-on;a.go(on);b.to=on};$('#flip').onclick=flip;$('#auto').onclick=()=>[0,70,140].forEach(d=>setTimeout(flip,d/slow));
+ all.push(dt=>{a.step(dt);b.step(dt);[a,b].forEach((k,i)=>{const w=bs[i].parentNode.clientWidth;bs[i].style.transform=`translateX(${k.x*(w*.7-8)}px)`})})}
+// 5: cartões
+{const bs=box('#c',`<div class="grid">${'<div class="c"></div>'.repeat(10)}</div>`).map(b=>[...b.querySelectorAll('.c')]);let t=9,first=true;
+ $('#first').onclick=()=>{t=0;first=true};$('#again').onclick=()=>{t=0;first=false};
+ all.push(dt=>{t+=dt;bs[0].forEach((c,i)=>{const e=ease((t-i*.03)/.26,5);c.style.opacity=e;c.style.transform=calm?'':`translateY(${10*(1-e)}px)`});
+  bs[1].forEach((c,i)=>{const e=first?ease((t-Math.min(i,5)*.016)/.2,3):ease(t/.09,1);c.style.opacity=e;c.style.transform=calm||!first?'':`translateY(${8*(1-e)}px)`})})}
+
+const press=(s,b)=>document.querySelectorAll(s).forEach(x=>x.setAttribute('aria-pressed',x===b));
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{slow=+b.dataset.v;press('[data-v]',b)});
+document.querySelectorAll('[data-hz]').forEach(b=>b.onclick=()=>{hz=+b.dataset.hz;press('[data-hz]',b)});
+const c=$('#calm');c.onclick=()=>{calm=!calm;c.setAttribute('aria-pressed',calm)};c.setAttribute('aria-pressed',calm);
+let last=performance.now();(function frame(now){const dt=Math.min((now-last)/1000,.05)*slow;last=now;all.forEach(f=>f(Math.max(0,dt)));requestAnimationFrame(frame)})(last);
+</script>
+</body>
+</html>

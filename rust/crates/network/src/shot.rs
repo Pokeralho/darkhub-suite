@@ -3,6 +3,7 @@ use crate::{Say, say};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -49,6 +50,26 @@ fn cover(mode: &str, all: &[Display], mouse: POINT) -> Option<RECT> {
             let name = key.rsplit_once('@').map_or(key, |k| k.0);
             all.iter().find(|d| d.key == key).or(all.iter().find(|d| d.name == name)).or(under()).or(primary()).map(|d| d.at)
         }
+    }
+}
+
+/// The mode of `take` for the window in use.
+pub const WINDOW: &str = "window";
+/// Where the window in use is, without its shadow, on the monitors. None: the desktop itself is in front.
+fn front(all: &[Display]) -> Option<RECT> {
+    let (mut r, mut on) = (RECT::default(), RECT::default());
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(h, &mut name) as usize;
+        if h.is_invalid() || ["Progman", "WorkerW"].contains(&String::from_utf16_lossy(&name[..n]).as_str()) {
+            return None;
+        }
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(h, &mut r).ok()?;
+        }
+        let all = cover("all", all, POINT::default())?;
+        IntersectRect(&mut on, &r, &all).as_bool().then_some(on)
     }
 }
 
@@ -141,7 +162,8 @@ pub fn take(mode: &str, area: bool, without: isize) -> Result<Option<RgbaImage>,
     real_pixels();
     let mut mouse = POINT::default();
     unsafe { _ = GetCursorPos(&mut mouse) };
-    let r = cover(mode, &displays(), mouse).ok_or_else(|| say!("O Windows não informou nenhum monitor.", "Windows reported no monitor."))?;
+    let all = displays();
+    let r = if mode == WINDOW { front(&all).or_else(|| cover("cursor", &all, mouse)) } else { cover(mode, &all, mouse) }.ok_or_else(|| say!("O Windows não informou nenhum monitor.", "Windows reported no monitor."))?;
     let mut d = {
         let _out = Unseen::new(without);
         grab(r)?

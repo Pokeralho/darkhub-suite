@@ -10,6 +10,7 @@ mod kakugan;
 mod net;
 mod networktools;
 mod picture;
+mod print;
 mod share;
 mod shot;
 mod sites;

@@ -129,12 +129,25 @@ pub fn take_link() -> Option<String> {
     let _ = std::fs::remove_file(link_file());
     is_package(&id).then_some(id)
 }
+/// What the menus of the desktop ask, in the place of a package: `page.<tool>`, `flip.<tool>` or a game to open
+/// (`desk_model::files::ORDER`). Only from the line of a program of this PC, never from a link.
+pub fn is_order(id: &str) -> bool {
+    is_package(id) && ["page.", "flip.", "play."].iter().any(|k| id.starts_with(k))
+}
+pub fn order(args: &[String]) -> Option<String> {
+    args.get(1).filter(|o| args[0] == "--desk" && is_order(o)).cloned()
+}
+/// The orders that have nothing to show: the window stays as it is.
+pub static ORDERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+pub fn quiet(id: &str) -> bool {
+    is_order(id) && !id.starts_with("page.")
+}
 /// The package of a `darkhub://` link. Any site may open one, so only this exact form is understood.
 pub fn package(url: &str) -> Option<String> {
     let rest = url.get(..14).filter(|p| p.eq_ignore_ascii_case("darkhub://hub/")).map(|_| &url[14..])?;
     let id = rest.strip_prefix("install").map(|r| r.trim_start_matches('/'))?.strip_prefix("?id=")?;
     let id = id.split('&').next()?;
-    is_package(id).then(|| id.to_string())
+    (is_package(id) && !is_order(id)).then(|| id.to_string())
 }
 fn is_package(id: &str) -> bool {
     // author.name, as the catalogue makes them
@@ -401,8 +414,12 @@ pub fn tray(ctx: &egui::Context, w: Window, t: &I18n, hidden: bool) -> Option<Tr
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             while unsafe { WaitForSingleObject(HANDLE(e as *mut _), INFINITE) } == WAIT_OBJECT_0 && SHOW.load(Relaxed) != 0 {
-                w.show();
-                LINK.store(true, Relaxed);
+                if std::fs::read_to_string(link_file()).is_ok_and(|l| quiet(&l)) {
+                    ORDERS.lock().unwrap_or_else(|e| e.into_inner()).extend(take_link());
+                } else {
+                    w.show();
+                    LINK.store(true, Relaxed);
+                }
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
             let _ = unsafe { CloseHandle(HANDLE(e as *mut _)) };
@@ -522,9 +539,12 @@ mod tests {
     }
     #[test]
     fn only_package_links_are_understood() {
+        let line = |l: &str| super::order(&l.split(' ').map(String::from).collect::<Vec<_>>());
+        assert_eq!((line("--desk page.desk"), line("--desk play.xwl141-g18f --tray"), line("--desk ana.tema"), line("page.desk --desk"), line("--desk")), (Some("page.desk".into()), Some("play.xwl141-g18f".into()), None, None, None));
+        assert!(super::quiet("flip.overlay") && !super::quiet("page.library") && !super::quiet("ana.tema"));
         assert_eq!(super::package("darkhub://hub/install?id=ana.tema-azul").as_deref(), Some("ana.tema-azul"));
         assert_eq!(super::package("darkhub://hub/install/?id=ana.xy&v=1").as_deref(), Some("ana.xy"));
-        for bad in ["", "darkhub://", "--page", "darkhub://hub/install?id=", "darkhub://hub/install?id=a b", "darkhub://hub/install?id=a\"b", "darkhub://other/install?id=a", "https://hub/install?id=a", "ação://hub/install"] {
+        for bad in ["", "darkhub://", "--page", "darkhub://hub/install?id=", "darkhub://hub/install?id=a b", "darkhub://hub/install?id=a\"b", "darkhub://hub/install?id=page.desk", "darkhub://hub/install?id=play.xw0-g1", "darkhub://other/install?id=a", "https://hub/install?id=a", "ação://hub/install"] {
             assert_eq!(super::package(bad), None, "{bad}");
         }
     }

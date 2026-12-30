@@ -141,6 +141,7 @@ vendor/realesrgan/
 vendor/libreoffice/
 vendor/imagetools/
 vendor/tesseract/
+vendor/7zip/
 
 # compiled shaders are committed: building the engine does not need the Windows SDK
 !native_gpubench/shaders/out/

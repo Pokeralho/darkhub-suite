@@ -31,13 +31,17 @@ fn main() -> eframe::Result {
     // and the browsers stop calling the vault
     #[cfg(feature = "dh_optimizer")]
     if args.first().map(String::as_str) == Some("--give-back") {
+        #[cfg(feature = "dh_desk")]
+        let desk = std::thread::spawn(dh_desk::give_back);
         dh_optimizer::latency::give_back(std::time::Duration::from_secs(120));
+        #[cfg(feature = "dh_desk")]
+        let _ = desk.join();
         #[cfg(feature = "dh_tools")]
         dh_tools::leave_browsers();
         return Ok(());
     }
     // `darkhub://hub/install?id=<package>`: the "Install in DarkHub" button of the site. It only opens the preview
-    let link = args.first().and_then(|a| shell::package(a));
+    let link = args.first().and_then(|a| shell::package(a)).or_else(|| shell::order(&args));
     // the installer hands over: DarkHub opens where its window is
     let at = args.iter().position(|a| a == dh_core::window::AT).and_then(|n| dh_core::window::parse(args.get(n + 1)?));
     let tray = args.iter().any(|a| a == "--tray");
@@ -51,7 +55,7 @@ fn main() -> eframe::Result {
             if args.iter().any(|a| a == shell::ASKED) {
                 shell::no_admin(); // Windows said yes and this copy still is not administrator: asking again would never end
             } else if !shell::call_open(link.as_deref()) {
-                shell::elevate(&link.map_or_else(|| if tray { "--tray".into() } else if drivers { shell::DRIVERS.into() } else { String::new() }, |l| format!("darkhub://hub/install?id={l}")));
+                shell::elevate(&link.map_or_else(|| if tray { "--tray".into() } else if drivers { shell::DRIVERS.into() } else { String::new() }, |l| if shell::is_order(&l) { format!("--desk {l}{}", if tray { " --tray" } else { "" }) } else { format!("darkhub://hub/install?id={l}") }));
             }
             return Ok(());
         }

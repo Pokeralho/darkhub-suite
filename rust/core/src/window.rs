@@ -51,7 +51,23 @@ pub fn put(window: isize, [left, top, right, bottom]: [i32; 4]) -> bool {
         }
     }
     let p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, showCmd: SW_HIDE.0 as u32, rcNormalPosition: r, ..Default::default() };
-    unsafe { SetWindowPlacement(h, &p) }.is_ok()
+    unsafe { SetWindowPlacement(h, &p) }.is_ok() && clear(h)
+}
+
+/// Not under a bar at the top or at the left, as the one of the desktop of DarkHub: Windows does not always count from there.
+fn clear(h: HWND) -> bool {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    let (mut r, mut i) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        if GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() {
+            let to = inside(r, i.rcWork);
+            if to != r {
+                let _ = SetWindowPos(h, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+    true
 }
 
 /// The same rectangle, moved and cut to be all on `room`.

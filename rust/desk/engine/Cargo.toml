@@ -1,0 +1,30 @@
+# DarkHubDesk.exe: what is drawn on the desktop. It never runs as administrator and does not depend on dh_core, which brings egui.
+[package]
+name = "desk_engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "DarkHub Desk"
+
+[[bin]]
+name = "DarkHubDesk"
+path = "src/main.rs"
+
+[dependencies]
+desk_model.workspace = true
+image.workspace = true
+resvg = { version = "0.50", default-features = false }
+naga = { version = "31", features = ["wgsl-in", "hlsl-out"] }
+serde.workspace = true
+serde_json.workspace = true
+winreg.workspace = true
+windows = { workspace = true, features = [
+    "Foundation_Collections", "Media_Control", "Storage_Streams", "Web_Http", "Wdk_Graphics_Direct3D", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Storage_EnhancedStorage", "Win32_System_DataExchange", "Win32_System_Shutdown", "Win32_UI_Controls", "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_MediaFoundation",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Shell_Common", "Win32_UI_HiDpi",
+] }
+
+windows-numerics = "0.3"
+
+[build-dependencies]
+winresource = "0.1.34"

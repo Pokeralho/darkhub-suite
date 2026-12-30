@@ -2,6 +2,7 @@
 //! Nothing leaves the PC without a click on send, or without the automatic sending the user turned on.
 use crate::hotkey::Recorder;
 use crate::picture::{From as Pic, Pictures};
+use crate::print::{self, Print, Way};
 use crate::{Say, lock, notify, say, shot};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use dh_core::i18n::I18n;
@@ -26,6 +27,8 @@ const NEWS: Duration = Duration::from_secs(8);
 struct Config {
     /// The hotkeys work, with any program in front.
     watch: bool,
+    /// PrintScreen, Win+Shift+S and the others of Windows open the capture of DarkHub.
+    replace: bool,
     hotkey: String,
     region_hotkey: String,
     folder: PathBuf,
@@ -47,7 +50,7 @@ impl Default for Config {
     fn default() -> Self {
         let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
         let s = String::from;
-        Self { watch: true, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: home.join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
+        Self { watch: true, replace: false, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: home.join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
     }
 }
 
@@ -102,6 +105,7 @@ struct State {
     ai: Vec<(PathBuf, f32)>,
     msg: Option<(Instant, Result<Say, Say>)>,
     keys: Option<Keys>,
+    print: Option<Print>,
     taking: bool,
     /// How many pictures were taken: an older one that is still being sent leaves the clipboard to the newest.
     taken: u64,
@@ -112,7 +116,10 @@ struct State {
 impl State {
     /// The hotkeys are being watched.
     fn alive(&mut self) -> bool {
-        self.keys.as_mut().is_some_and(|k| matches!(k.child.try_wait(), Ok(None)))
+        let none = |k: &str| k.is_empty();
+        let keys = self.keys.as_mut().is_some_and(|k| matches!(k.child.try_wait(), Ok(None)));
+        let c = &self.d.config;
+        (keys || none(&c.hotkey) && none(&c.region_hotkey)) && (!c.replace || self.print.as_ref().is_some_and(Print::alive))
     }
 }
 
@@ -506,7 +513,7 @@ impl Share {
         let was = std::mem::replace(&mut lock(&self.s).d.config, c.clone());
         self.change(|_| {});
         let me = self.clone();
-        if (&c.hotkey, &c.region_hotkey, c.watch) != (&was.hotkey, &was.region_hotkey, was.watch) {
+        if (&c.hotkey, &c.region_hotkey, c.watch, c.replace) != (&was.hotkey, &was.region_hotkey, was.watch, was.replace) {
             std::thread::spawn(move || me.bind());
         }
         if c.folder != was.folder {
@@ -529,7 +536,23 @@ impl Share {
 
     fn bind(self: &Arc<Self>) {
         let _one = lock(&self.binding);
-        let (old, c) = { let mut s = lock(&self.s); (s.keys.take(), s.d.config.clone()) };
+        let (old, c) = {
+            let mut s = lock(&self.s);
+            s.print = None;
+            (s.keys.take(), s.d.config.clone())
+        };
+        if c.watch && c.replace {
+            let (tell, told) = std::sync::mpsc::channel();
+            let me = Arc::downgrade(self);
+            std::thread::spawn(move || {
+                for w in told {
+                    let Some(me) = me.upgrade() else { return };
+                    me.take(w, false);
+                }
+            });
+            let p = Print::new([&c.region_hotkey, &c.hotkey].map(|k| hotkey(k).unwrap_or_default()), move |w| _ = tell.send(w));
+            lock(&self.s).print = Some(p);
+        }
         drop(old); // it waits for the program to end, so not with the lock
         if !c.watch || c.hotkey.is_empty() && c.region_hotkey.is_empty() {
             return (self.wake)();
@@ -553,7 +576,7 @@ impl Share {
                         && let Some(me) = me.upgrade()
                         && lock(&me.s).quiet.is_none_or(|q| q < Instant::now())
                     {
-                        me.take(v["id"] == "shotRegion", false);
+                        me.take(if v["id"] == "shotRegion" { Way::Region } else { Way::Screen }, false);
                     }
                 }
             });
@@ -565,14 +588,14 @@ impl Share {
     }
 
     /// `click`: asked for on the page of DarkHub, which then stays out of the picture.
-    fn take(self: &Arc<Self>, region: bool, click: bool) {
+    fn take(self: &Arc<Self>, way: Way, click: bool) {
         // the hotkey pressed twice opens one selection only
         if std::mem::replace(&mut lock(&self.s).taking, true) {
             return;
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            let r = me.picture(region, click);
+            let r = me.picture(way, click);
             (me.wake)();
             if let Err(e) = r {
                 notify("DarkHub", me.say(&e));
@@ -580,9 +603,14 @@ impl Share {
             }
         });
     }
-    fn picture(self: &Arc<Self>, region: bool, click: bool) -> Result<(), Say> {
+    fn picture(self: &Arc<Self>, way: Way, click: bool) -> Result<(), Say> {
+        let region = way == Way::Region;
         let c = lock(&self.s).d.config.clone();
-        let i = shot::take(if region { &c.region_monitor } else { &c.monitor }, region, if click { sys::window() } else { 0 });
+        let i = shot::take(match way {
+            Way::Region => &c.region_monitor,
+            Way::Screen => &c.monitor,
+            Way::Window => shot::WINDOW,
+        }, region, if click { sys::window() } else { 0 });
         // the next one does not wait for the AI nor for the upload of this one
         let turn = {
             let mut s = lock(&self.s);
@@ -858,7 +886,7 @@ impl Page {
             ui::grid(ui, 170.0, 2, |ui, n| {
                 let (icon, title, line, label) = if n == 0 { ("ScreenRegion", t.t("share.captureRegion"), t.tx("arraste sobre a tela", "drag over the screen"), "share.regionHotkey") } else { ("Monitor", t.t("share.captureNow"), t.tx("na resolução real", "in its real resolution"), "share.hotkey") };
                 if ui.add_enabled_ui(!taking, |ui| big(ui, icon, title, line)).inner.clicked() {
-                    e.take(n == 0, true);
+                    e.take(if n == 0 { Way::Region } else { Way::Screen }, true);
                 }
                 let (now, other) = if n == 0 { (&mut c.region_hotkey, &c.hotkey) } else { (&mut c.hotkey, &c.region_hotkey) };
                 if let Some(k) = self.rec.field(ui, t, n, t.t(label), now) {
@@ -873,8 +901,9 @@ impl Page {
             });
             if self.rec.on() {
                 lock(&e.s).quiet = Some(Instant::now() + Duration::from_millis(500));
+                print::quiet(500);
             }
-            if c.watch && !keys && !(c.hotkey.is_empty() && c.region_hotkey.is_empty()) {
+            if c.watch && !keys {
                 ui.horizontal(|ui| {
                     ui::icon(ui, "AlertTriangle", 15.0, P.warn);
                     ui.label(RichText::new(t.tx("Os atalhos estão parados.", "The hotkeys stopped.")).color(P.warn));
@@ -889,6 +918,13 @@ impl Page {
                         });
                     }
                 });
+            }
+            ui.add_space(6.0);
+            let name = t.tx("Usar no lugar do print do Windows", "Use in place of the screenshot of Windows");
+            let mut on = c.replace && c.watch;
+            if ui::setting(ui, "Camera", name, t.tx("PrintScreen e Win+Shift+S: área. Win+PrintScreen: tela. Alt+PrintScreen: janela em uso. Com o DarkHub fechado, volta o do Windows.", "PrintScreen and Win+Shift+S: area. Win+PrintScreen: screen. Alt+PrintScreen: window in use. With DarkHub closed, the one of Windows is back."), |ui| ui::switch(ui, &mut on, name)).changed() {
+                // without the hotkeys on there is nobody to hear them
+                (c.replace, c.watch) = (on, c.watch || on);
             }
             ui.add_space(6.0);
             ui::setting(ui, "Upload", t.tx("Enviar cada captura sozinho", "Send every capture by itself"), t.tx("Vai para o Susuya na hora. Quem tiver o link pode abrir.", "Goes to Susuya at once. Whoever has the link can open it."), |ui| {
@@ -1316,9 +1352,9 @@ impl dh_core::Page for Page {
     }
     fn background(&self, t: &I18n) -> Option<Background> {
         let mut s = lock(&self.e.as_ref()?.s);
-        let on = s.d.config.watch && s.alive();
+        let on = s.d.config.watch && (s.keys.is_some() || s.print.is_some()) && s.alive();
         let c = &s.d.config;
-        let keys = [&c.region_hotkey, &c.hotkey].into_iter().filter(|k| !k.is_empty()).map(|k| dh_core::keyname::shown(k)).collect::<Vec<_>>().join(", ");
+        let keys = [&c.region_hotkey, &c.hotkey].into_iter().map(String::as_str).chain(c.replace.then_some("PrintScreen")).filter(|k| !k.is_empty()).map(dh_core::keyname::shown).collect::<Vec<_>>().join(", ");
         let line = if keys.is_empty() { t.tx("Nenhum atalho escolhido em Susuya.", "No hotkey chosen in Susuya.").into() } else { format!("{}: {keys}", t.tx("Captura a tela por atalho em qualquer programa", "Captures the screen by hotkey in any program")) };
         Some(Background { on, line })
     }

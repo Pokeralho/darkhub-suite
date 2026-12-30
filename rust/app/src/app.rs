@@ -6,7 +6,7 @@ use dh_core::sensors::Sensors;
 use dh_core::settings::{self, Settings};
 use dh_core::theme::{self, P};
 use dh_core::{Cx, Page, eclipse, guide, nav, ui};
-use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -106,6 +106,8 @@ fn pages() -> Pages {
     all.extend(dh_devices::pages());
     #[cfg(feature = "dh_clips")]
     all.extend(dh_clips::pages());
+    #[cfg(feature = "dh_desk")]
+    all.extend(dh_desk::pages());
     all.insert("guide", Box::new(guide_page::Page::default()));
     all.into_iter().map(|(id, page)| (id, Box::new(Safe { page, stopped: Cell::new(false) }) as Box<dyn Page>)).collect()
 }
@@ -208,6 +210,12 @@ pub struct App {
     leave: bool,
     /// The user asked to check: also say when there is nothing new or it failed.
     asked: bool,
+    boost: Option<Boost>,
+}
+/// What was turned on with the game that the menu of the desktop opened, to be turned off with it.
+struct Boost {
+    on: Vec<&'static str>,
+    over: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl App {
@@ -230,7 +238,15 @@ impl App {
         }
         let ctx = cc.egui_ctx.clone();
         let mut pages = pages();
-        let mut page = if link.is_some() { "presets" } else if drivers { "driver" } else { "home" };
+        let asked = link.as_deref().and_then(|l| l.strip_prefix("page.")).and_then(known);
+        let link = match link {
+            Some(o) if shell::quiet(&o) => {
+                shell::ORDERS.lock().unwrap_or_else(|e| e.into_inner()).push(o);
+                None
+            }
+            l => l.filter(|l| !shell::is_order(l)),
+        };
+        let mut page = if let Some(p) = asked { p } else if link.is_some() { "presets" } else if drivers { "driver" } else { "home" };
         if let Some(s) = &shot {
             page = known(&s.page).unwrap_or("home");
             if std::env::var_os("DARKHUB_EN").is_some() {
@@ -289,14 +305,14 @@ impl App {
         let film = shot.as_ref().map_or_else(|| crate::film::Film::live(birth), |s| crate::film::Film::from_env(s.after));
         let intro = match &shot {
             Some(s) => (s.page == "welcome").then_some(false),
-            None if !settings.welcomed && link.is_none() && !drivers => Some(false),
+            None if !settings.welcomed && link.is_none() && asked.is_none() && !drivers => Some(false),
             None => at.map(|_| true), // an update: the picture of the installer goes away over the page
         };
         Self {
             #[cfg(debug_assertions)]
             film,
             intro,
-            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
+            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, boost: None, leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
     /// The switch of every page that has one, not older than a moment.
@@ -304,6 +320,63 @@ impl App {
         let fresh = self.on.take().filter(|o| o.0.elapsed() < std::time::Duration::from_millis(250));
         let read = || (std::time::Instant::now(), self.pages.iter().filter_map(|(id, p)| Some((*id, p.background(&self.t)?.on))).collect());
         self.on.insert(fresh.unwrap_or_else(read)).1.clone()
+    }
+
+    /// From the menus of the desktop: nothing of it needs the window.
+    fn order(&mut self, ctx: &egui::Context, o: &str) {
+        if let Some(p) = self.pages.get_mut("clips") {
+            p.open_tab(""); // what it read at the start is only taken by its page, which may never have been seen
+        }
+        if let Some(id) = o.strip_prefix("flip.").and_then(known) {
+            if let Some(p) = self.pages.get_mut(id) && let Some(b) = p.background(&self.t) {
+                p.set_background(!b.on, ctx);
+            }
+        }
+        #[cfg(all(feature = "dh_desk", feature = "dh_games"))]
+        if let Some((with, game)) = dh_desk::Play::read(o) {
+            let again = self.boost.is_some();
+            if !again {
+                self.on = None;
+                let now = self.switches();
+                let on: Vec<_> = [(with.latency, "ultra-latency"), (with.overlay, "overlay"), (with.clips, "clips"), (with.fps > 0, "darkpacer")].into_iter().filter(|w| w.0 && now.contains(&(w.1, false))).map(|w| w.1).collect();
+                if with.fps > 0 && let Some(p) = self.pages.get_mut("darkpacer") {
+                    p.open_tab(&format!("hold:{}", with.fps));
+                }
+                for id in &on {
+                    if let Some(p) = self.pages.get_mut(id) {
+                        // the page itself only arms it, when it waits for another game
+                        if *id == "ultra-latency" { p.open_tab("now") } else { p.set_background(true, ctx) }
+                    }
+                }
+                self.boost = Some(Boost { on, over: Default::default() });
+            }
+            let over = self.boost.as_ref().map(|b| b.over.clone()).unwrap_or_default();
+            let (c, gpu) = (ctx.clone(), self.sensors.snapshot().main_gpu().map_or(String::new(), |g| g.name.clone()));
+            let r = dh_games::play(game, with.windows, &gpu, move || {
+                over.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.request_repaint_of(egui::ViewportId::ROOT);
+            });
+            if let Err([pt, en]) = r {
+                dh_core::sys::notify("DarkHub", self.t.tx(&pt, &en), true);
+                if !again {
+                    self.unboost(ctx);
+                }
+            }
+        }
+        self.on = None;
+        ctx.request_repaint_after(std::time::Duration::from_millis(600)); // what was asked is on by then, and the menus know
+    }
+    fn unboost(&mut self, ctx: &egui::Context) {
+        let Some(b) = self.boost.take() else { return };
+        for id in b.on {
+            if let Some(p) = self.pages.get_mut(id) {
+                if id == "ultra-latency" { p.open_tab("off") } else { p.set_background(false, ctx) }
+            }
+        }
+        if let Some(p) = self.pages.get_mut("darkpacer") {
+            p.open_tab("hold:");
+        }
+        self.on = None;
     }
 
     fn ask_to_leave(&mut self, ctx: &egui::Context) {
@@ -828,34 +901,6 @@ fn scroll_keys(ui: &Ui) {
     }
 }
 
-/// A window without the system frame has no resize border of its own.
-fn resize_border(ui: &Ui) {
-    use egui::viewport::ResizeDirection as D;
-    let ctx = ui.ctx();
-    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
-        return;
-    }
-    let r = ctx.content_rect();
-    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
-    let e = 5.0;
-    let (w, ea, n, s) = (p.x < r.left() + e, p.x > r.right() - e, p.y < r.top() + e, p.y > r.bottom() - e);
-    let (dir, cur) = match (n, s, w, ea) {
-        (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNwSe),
-        (true, _, _, true) => (D::NorthEast, CursorIcon::ResizeNeSw),
-        (_, true, true, _) => (D::SouthWest, CursorIcon::ResizeNeSw),
-        (_, true, _, true) => (D::SouthEast, CursorIcon::ResizeNwSe),
-        (true, ..) => (D::North, CursorIcon::ResizeVertical),
-        (_, true, ..) => (D::South, CursorIcon::ResizeVertical),
-        (_, _, true, _) => (D::West, CursorIcon::ResizeHorizontal),
-        (_, _, _, true) => (D::East, CursorIcon::ResizeHorizontal),
-        _ => return,
-    };
-    ctx.set_cursor_icon(cur);
-    if ctx.input(|i| i.pointer.primary_pressed()) {
-        ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
-    }
-}
-
 impl eframe::App for App {
     /// Pages give back what they changed for a while (latency settings, PresentMon), all at once, with the window already gone.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -864,6 +909,7 @@ impl eframe::App for App {
             let _ = std::process::Command::new(exe).arg(shell::AGAIN).spawn();
         }
         let from = std::time::Instant::now();
+        self.unboost(&egui::Context::default());
         self.tray = None;
         self.keep_place();
         if let Some(w) = self.window {
@@ -925,12 +971,21 @@ impl eframe::App for App {
                 self.on = None;
             }
         }
+        let orders = std::mem::take(&mut *shell::ORDERS.lock().unwrap_or_else(|e| e.into_inner()));
+        orders.iter().for_each(|o| self.order(ctx, o));
+        if self.boost.as_ref().is_some_and(|b| b.over.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.unboost(ctx);
+        }
         // minimised, near the clock or behind a game
         let unseen = self.shot.is_none() && ctx.input(|i| i.viewport().visible()) == Some(false);
         self.sensors.unseen(unseen);
         #[cfg(feature = "dh_network")]
         dh_network::web::covered(unseen);
         let on = self.switches();
+        #[cfg(feature = "dh_desk")]
+        if self.shot.is_none() {
+            dh_desk::tell(&on);
+        }
         if let Some(tray) = &self.tray {
             // also when it was not possible: the mark in the menu follows what really is
             tray.follow(|id| Some(on.iter().any(|s| *s == (id, true))));
@@ -992,9 +1047,15 @@ impl eframe::App for App {
         *shell::PAGE.lock().unwrap_or_else(|e| e.into_inner()) = self.page;
         shell::DRAWN.store((frame.info().cpu_usage.unwrap_or(0.0) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
         if let Some(id) = shell::LINK.swap(false, std::sync::atomic::Ordering::Relaxed).then(shell::take_link).flatten() {
-            self.open("presets");
-            if let Some(p) = self.pages.get_mut("presets") {
-                p.open_tab(&format!("install:{id}"));
+            if shell::is_order(&id) {
+                if let Some(p) = id.strip_prefix("page.").and_then(known) {
+                    self.open(p);
+                }
+            } else {
+                self.open("presets");
+                if let Some(p) = self.pages.get_mut("presets") {
+                    p.open_tab(&format!("install:{id}"));
+                }
             }
         }
         if let Some(r) = self.installing.poll() {
@@ -1055,7 +1116,7 @@ impl eframe::App for App {
                 self.save_settings();
                 ctx.request_repaint();
             }
-            resize_border(ui);
+            eclipse::resize_border(ui);
             return self.take_shot(&ctx);
         }
         egui::Panel::left("rail").exact_size(76.0).resizable(false).show_separator_line(false).frame(bare.inner_margin(Margin { left: 8, right: 4, top: 2, bottom: 8 })).show(ui, |ui| self.rail(ui));
@@ -1115,7 +1176,7 @@ impl eframe::App for App {
                 scroll_keys(ui);
             });
         });
-        resize_border(ui);
+        eclipse::resize_border(ui);
         #[cfg(debug_assertions)]
         if let Some(f) = &mut self.film {
             f.trace(self.page, began, frame.info().cpu_usage);
@@ -1336,6 +1397,7 @@ mod tests {
         let mut all = String::new();
         rust(&root.join("app/src"), &mut all);
         rust(&root.join("core/src"), &mut all);
+        rust(&root.join("files/src"), &mut all);
         for c in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
             rust(&c.path().join("src"), &mut all);
         }

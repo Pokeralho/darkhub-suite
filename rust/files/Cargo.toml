@@ -1,0 +1,28 @@
+# DarkHubFiles.exe: the file explorer. A program of its own because it never runs as administrator.
+[package]
+name = "dh_files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "DarkHub Files"
+
+[[bin]]
+name = "DarkHubFiles"
+path = "src/main.rs"
+
+[dependencies]
+dh_core.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+chrono.workspace = true
+image.workspace = true
+raw-window-handle = "0.6"
+windows-core = "0.62"
+windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_SystemServices", "Win32_UI_Shell_Common"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[build-dependencies]
+winresource = "0.1.34"

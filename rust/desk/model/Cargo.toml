@@ -1,0 +1,10 @@
+# What a theme is and what the desktop does with it. Nothing of Windows here: every rule can be tested anywhere.
+[package]
+name = "desk_model"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

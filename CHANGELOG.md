@@ -6,6 +6,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Desktop** (new page): a bar and a dock of DarkHub in place of the taskbar, or one bar only, with its own Start menu.
+  What was pinned to the taskbar comes along. The right button on a program opens it as administrator, shows its file, closes it
+  or ends its task. It is off until you turn it on, and turning it off gives Windows back as it was.
+- **Eclipse**, the theme that comes with it, in red or in ivory: a wallpaper that moves and can follow the sound of the PC, with
+  the mark of DarkHub as a clock. It can also show a video or GIF of yours, or the videos Wallpaper Engine already downloaded.
+- **Your own style**: seven ready ones (Eclipse, like macOS, GNOME, KDE or Windows 11, minimal, or the bar of Windows) and then
+  everything by hand, seen at once: any colour for the light, size and place of the ring, strength of the lines, height and
+  background of the bar and the dock, what is on them, which widgets there are in each set, on which side and how large, and the
+  pace of the animation.
+- **Widgets** for who codes and who plays, in three sets: Code, Play and Focus. The music player shows the words of the song
+  only if you agree, because they come from lrclib.net.
+- **Windows in the tone of the theme**: dark mode, accent colour, mouse pointers and sounds, each with its switch. On Windows 11
+  also the corners, the line around and the title colour of the windows of other programs, with a list of what not to touch.
+- **DarkHub Files**: a file explorer with tabs, search, preview, git branch and undo. With the desktop on, the folders of the PC
+  open in it, wherever they come from. The Recycle Bin and Control Panel stay with the explorer of Windows.
+- **Extract and compress** in DarkHub Files, with 7-Zip inside: extract here, to a folder with its name or to another one, and make
+  a ZIP or 7z, with or without a password. What came from the internet keeps the warning of Windows after it is extracted.
+- **Folders arranged as in the explorer of Windows**: six views, sort and group by name, date, kind or size, and each folder keeps
+  its own way. Hidden files and the end of the name are always in sight, and a program that passes for a picture or a document,
+  like `photo.jpg.exe`, is marked in red.
+- **A menu of its own on the right button** of the desktop, with every level of the one of Windows inside it, also what other
+  programs add. In the Play set it is another one: opens a game with Windows made ready for it and with what you choose turned on
+  (Ultra Low Latency, overlay, FPS limit, clip of the last minutes), and gives all back when the game closes. In the Code set it
+  opens your projects. Shift opens the menu of Windows.
+- The theme stays while a game is open, also on the other monitors, drawing nothing and giving its memory back. The bar leaves only
+  the monitor that the game or a video fills, and everything is there as soon as you are on the desktop again. The desktop can start with Windows, and Ctrl+Alt+Shift+D gives the taskbar of Windows back.
+
+- **Screenshots in place of the ones of Windows** (Susuya): a switch makes PrintScreen and Win+Shift+S open the capture of DarkHub,
+  Win+PrintScreen take the screen and Alt+PrintScreen the window in use. Nothing in Windows is changed.
+
+### Changed
+- The movements of DarkHub turn around on the way instead of starting over.
+- A window of DarkHub no longer opens under a bar at the top or at the left of the screen.
+
 ## [1.1.2] - 2026-12-29
 
 ### Fixed

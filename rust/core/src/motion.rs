@@ -1,5 +1,6 @@
 //! Movement. Short, easing out, and always starting from where things are, so a change of mind never jumps.
 //! Follows Windows' "Animation effects": with it off things still fade but nothing travels.
+use desk_model::motion::{Feel, Spring};
 use eframe::egui::{self, Context, Id, LayerId, Order, Pos2, Rect, Ui, emath::TSTransform, epaint::ClippedShape, layers::ShapeIdx, pos2, vec2};
 
 pub const FAST: f32 = 0.12;
@@ -41,12 +42,20 @@ pub fn out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(5)
 }
 
+/// The same springs as on the desktop: told to go back on the way, it slows down and turns instead of starting over.
 #[derive(Clone, Copy)]
 struct Tween {
-    from: f32,
+    at: Spring,
     to: f32,
-    t: f32,
+    /// How far it had to go when it was told to.
+    span: f32,
+    moving: bool,
     pass: u64,
+}
+impl Tween {
+    fn rest(at: f32, pass: u64) -> Self {
+        Self { at: Spring::at(at), to: at, span: 0.0, moving: false, pass }
+    }
 }
 
 /// A slow frame (a page opening) must not swallow the movement that starts with it.
@@ -60,20 +69,19 @@ fn tween(ctx: &Context, id: Id, goal: f32, rest: f32, secs: f32) -> f32 {
     let (v, moving) = ctx.data_mut(|d| {
         let old = d.get_temp::<Tween>(id).filter(|a| a.pass + 1 >= pass);
         if old.is_none() && goal == rest {
-            d.insert_temp(id, Tween { from: goal, to: goal, t: 1.0, pass });
+            d.insert_temp(id, Tween::rest(goal, pass));
             return (goal, false);
         }
-        let mut a = old.unwrap_or(Tween { from: rest, to: rest, t: 1.0, pass });
+        let mut a = old.unwrap_or(Tween::rest(rest, pass));
         if a.pass != pass {
-            a.t = (a.t + dt / secs).min(1.0);
+            a.moving = a.moving && a.at.step(a.to, Feel { time: secs, calm: 1.0 }, dt, a.span * 0.004);
             a.pass = pass;
         }
-        let v = a.from + (a.to - a.from) * out(a.t);
         if a.to != goal {
-            a = Tween { from: v, to: goal, t: 0.0, pass };
+            (a.to, a.span, a.moving) = (goal, (goal - a.at.x).abs().max(a.at.v.abs() * secs * 0.1), true);
         }
         d.insert_temp(id, a);
-        (v, a.t < 1.0)
+        (a.at.x, a.moving)
     });
     if moving {
         ctx.request_repaint();
@@ -88,7 +96,7 @@ pub fn to(ctx: &Context, id: Id, goal: f32, secs: f32) -> f32 {
     }
     if secs <= 0.0 {
         let pass = ctx.cumulative_pass_nr();
-        ctx.data_mut(|d| d.insert_temp(id, Tween { from: goal, to: goal, t: 1.0, pass }));
+        ctx.data_mut(|d| d.insert_temp(id, Tween::rest(goal, pass)));
         return goal;
     }
     tween(ctx, id, goal, goal, secs)
@@ -107,12 +115,12 @@ pub fn flows(ctx: &Context) -> bool {
 pub fn on(ctx: &Context, id: Id, on: bool, secs: f32) -> f32 {
     let goal = f32::from(u8::from(on));
     // most widgets are never touched: nothing to remember about them
-    if level(ctx) == Level::Off || (!on && ctx.data(|d| d.get_temp::<Tween>(id).is_none())) { goal } else { tween(ctx, id, goal, 0.0, secs) }
+    if level(ctx) == Level::Off || (!on && ctx.data(|d| d.get_temp::<Tween>(id).is_none())) { goal } else { tween(ctx, id, goal, 0.0, secs).clamp(0.0, 1.0) }
 }
 
 /// 0..1 since it came on screen.
 pub fn enter(ctx: &Context, id: Id, secs: f32) -> f32 {
-    if level(ctx) == Level::Off { 1.0 } else { tween(ctx, id, 1.0, 0.0, secs) }
+    if level(ctx) == Level::Off { 1.0 } else { tween(ctx, id, 1.0, 0.0, secs).clamp(0.0, 1.0) }
 }
 
 /// The same for something that grows or turns: there at once when Windows' animation effects are off.
