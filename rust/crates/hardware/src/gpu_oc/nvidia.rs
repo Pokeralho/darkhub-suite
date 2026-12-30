@@ -1,9 +1,12 @@
 //! NVIDIA. Clocks, power and fans go through the public library of the driver (NVML). The voltage has no public door: it
 //! goes through the functions of NVAPI that MSI Afterburner and the others use, and a card without them just has no voltage.
+//!
+//! The clocks, the power and the fans of NVML came late: a GTX 600 or 700, whose last driver is an old one, has them only in
+//! NVAPI. Each number that NVML does not have is looked for there.
 use super::{Card, Driver, No, Power, Tune, Volts};
 use crate::fps::Maker;
 use nvml_wrapper::enum_wrappers::device::{Clock, PerformanceState, TemperatureSensor};
-use nvml_wrapper::enums::device::GpuLockedClocksSetting;
+use nvml_wrapper::enums::device::{DeviceArchitecture, GpuLockedClocksSetting};
 use nvml_wrapper::error::NvmlError;
 use nvml_wrapper::{Device, Nvml};
 
@@ -32,39 +35,75 @@ fn with<T>(c: &Card, f: impl FnOnce(&mut Device) -> Result<T, No>) -> Result<T, 
     f(&mut d)
 }
 
+fn bus(d: &Device) -> Option<u32> {
+    d.pci_info().ok().map(|p| p.bus)
+}
+fn times(k: &Clock) -> i32 {
+    if matches!(k, Clock::Memory) { TWICE } else { 1 }
+}
+/// How much over the normal a clock is, and how far it goes, in MHz as Afterburner counts them.
+fn shift(d: &Device, k: Clock) -> Option<(i32, i32, i32)> {
+    let by = times(&k);
+    match d.clock_offset(k.clone(), PerformanceState::Zero) {
+        Ok(o) => Some((o.clock_offset_mhz / by, o.min_clock_offset_mhz / by, o.max_clock_offset_mhz / by)),
+        Err(_) => volts::shift(bus(d)?, by == TWICE),
+    }.filter(|o| o.1 < o.2)
+}
+fn set_shift(d: &mut Device, k: Clock, mhz: i32) -> Result<(), No> {
+    let by = times(&k);
+    if d.clock_offset(k.clone(), PerformanceState::Zero).is_ok() {
+        return d.set_clock_offset(k, PerformanceState::Zero, mhz * by).map_err(no);
+    }
+    let bus = bus(d).ok_or(No::NotThere)?;
+    volts::set_shift(bus, by == TWICE, mhz).map_err(refused)?;
+    // the old drivers say yes also to what they leave as it was
+    if volts::shift(bus, by == TWICE).is_some_and(|o| (o.0 - mhz).abs() > 13) { Err(No::Ignored) } else { Ok(()) }
+}
+fn refused(e: i32) -> No {
+    No::Refused(format!("NVAPI {e}"))
+}
+
 pub struct Nvidia;
 impl Nvidia {
     fn read(d: &Device) -> Result<Card, No> {
-        let of = |k| d.clock_offset(k, PerformanceState::Zero).ok();
-        let (core, memory) = (of(Clock::Graphics), of(Clock::Memory));
+        let (core, memory) = (shift(d, Clock::Graphics), shift(d, Clock::Memory));
         let power = d.power_management_limit_constraints().ok().zip(d.power_management_limit_default().ok()).map(|(c, n)| Power { min: c.min_limit.div_ceil(1000), normal: n / 1000, max: c.max_limit / 1000, unit: "W" }).filter(|p| p.max > p.min);
         let limit = d.power_management_limit().ok().map(|w| w / 1000);
-        let bus = d.pci_info().ok().map(|p| p.bus);
+        let bus = bus(d);
+        // percent of the normal, on the cards that do not take watts
+        let (limit, power) = match (power, bus.and_then(volts::power)) {
+            (None, Some((now, p))) => (Some(now), Some(p)),
+            _ => (limit, power),
+        };
         let boost = bus.and_then(volts::boost);
-        let shift = core.as_ref().map_or(0, |o| o.clock_offset_mhz);
+        let made = d.architecture();
+        let kepler = matches!(made, Ok(DeviceArchitecture::Kepler));
+        let locks = !matches!(made, Ok(DeviceArchitecture::Kepler | DeviceArchitecture::Maxwell | DeviceArchitecture::Pascal)) && (made.is_ok() || d.clock_offset(Clock::Graphics, PerformanceState::Zero).is_ok());
+        let fan = d.num_fans().ok().filter(|n| *n > 0 && !kepler).and_then(|_| d.min_max_fan_speed().ok()).map(|(a, b)| (a.min(100) as u8, b.min(100) as u8));
         Ok(Card {
             uuid: d.uuid().map_err(no)?,
             name: d.name().map_err(no)?,
             maker: Maker::Nvidia,
             now: Tune {
-                core: shift,
-                memory: memory.as_ref().map_or(0, |o| o.clock_offset_mhz / TWICE),
+                core: core.map_or(0, |o| o.0),
+                memory: memory.map_or(0, |o| o.0),
                 volts: boost.unwrap_or(0),
                 power: limit.zip(power).filter(|(w, p)| *w != p.normal).map(|x| x.0),
                 // the driver does not say which ones are set: the tuner remembers what DarkHub put
                 cap: None,
                 fan: None,
             },
-            core: core.map(|o| (o.min_clock_offset_mhz, o.max_clock_offset_mhz)).filter(|r| r.0 < r.1),
-            memory: memory.map(|o| (o.min_clock_offset_mhz / TWICE, o.max_clock_offset_mhz / TWICE)).filter(|r| r.0 < r.1),
+            core: core.map(|o| (o.1, o.2)),
+            memory: memory.map(|o| (o.1, o.2)),
             memory_unit: "MHz",
             power,
             volts: boost.map(|_| Volts { min: 0, max: 100, step: 5, unit: "%" }),
-            fan: d.num_fans().ok().filter(|n| *n > 0).and_then(|_| d.min_max_fan_speed().ok()).map(|(a, b)| (a.min(100) as u8, b.min(100) as u8)).filter(|r| r.0 < r.1),
+            fan: fan.or_else(|| bus.and_then(volts::fan)).filter(|r| r.0 < r.1),
             own_fan: true,
             keeps: false,
-            top: d.max_clock_info(Clock::Graphics).unwrap_or(0),
-            points: bus.map(|b| volts::curve(b, shift)).unwrap_or_default(),
+            // the driver holds the clock of a card under a top only from the GTX 16 and the RTX 20 on
+            top: if locks { d.max_clock_info(Clock::Graphics).unwrap_or(0) } else { 0 },
+            points: bus.map(|b| volts::curve(b, core.map_or(0, |o| o.0))).unwrap_or_default(),
         })
     }
 }
@@ -79,22 +118,22 @@ impl Driver for Nvidia {
     fn put(&self, c: &Card, t: Tune) -> Result<(), No> {
         with(c, |d| {
             // less first: clocks that go down do it before the cap leaves, and the others rise only with the power and the cap in place
-            let below = |kind, v: i32| d.clock_offset(kind, PerformanceState::Zero).is_ok_and(|o| v < o.clock_offset_mhz);
-            let (core, memory) = (c.core.is_some() && below(Clock::Graphics, t.core), c.memory.is_some() && below(Clock::Memory, t.memory * TWICE));
-            let offset = |d: &mut Device, kind, v| d.set_clock_offset(kind, PerformanceState::Zero, v).map_err(no);
+            let below = |kind, v: i32| shift(d, kind).is_some_and(|o| v < o.0);
+            let (core, memory) = (c.core.is_some() && below(Clock::Graphics, t.core), c.memory.is_some() && below(Clock::Memory, t.memory));
             // what takes load off is tried to the end, even after one that refused
             let mut l = vec![];
             if core {
-                l.push(offset(d, Clock::Graphics, t.core));
+                l.push(set_shift(d, Clock::Graphics, t.core));
             }
             if memory {
-                l.push(offset(d, Clock::Memory, t.memory * TWICE));
+                l.push(set_shift(d, Clock::Memory, t.memory));
             }
             if c.volts.is_some() {
-                l.push(d.pci_info().map_err(no).and_then(|p| if volts::boost(p.bus) == Some(t.volts) { Ok(()) } else { volts::set_boost(p.bus, t.volts).map_err(|e| No::Refused(format!("NVAPI {e}"))) }));
+                l.push(d.pci_info().map_err(no).and_then(|p| if volts::boost(p.bus) == Some(t.volts) { Ok(()) } else { volts::set_boost(p.bus, t.volts).map_err(refused) }));
             }
             if let Some(p) = c.power {
-                l.push(d.set_power_management_limit(t.power.unwrap_or(p.normal) * 1000).map_err(no));
+                let w = t.power.unwrap_or(p.normal);
+                l.push(if p.unit == "%" { bus(d).ok_or(No::NotThere).and_then(|b| volts::set_power(b, w).map_err(refused)) } else { d.set_power_management_limit(w * 1000).map_err(no) });
             }
             if let Some(m) = t.cap {
                 l.push(d.set_gpu_locked_clocks(GpuLockedClocksSetting::Numeric { min_clock_mhz: 0, max_clock_mhz: m }).map_err(no));
@@ -106,10 +145,10 @@ impl Driver for Nvidia {
                 let _ = d.reset_gpu_locked_clocks();
             }
             if c.core.is_some() && !core {
-                offset(d, Clock::Graphics, t.core)?;
+                set_shift(d, Clock::Graphics, t.core)?;
             }
             if c.memory.is_some() && !memory {
-                offset(d, Clock::Memory, t.memory * TWICE)?;
+                set_shift(d, Clock::Memory, t.memory)?;
             }
             Ok(())
         })
@@ -120,11 +159,14 @@ impl Driver for Nvidia {
     fn spin(&self, c: &Card, percent: Option<u8>) -> Result<(), No> {
         with(c, |d| {
             // every one of them, even after one that refused: none stays forgotten at a low speed
-            let r: Vec<_> = (0..d.num_fans().map_err(no)?).map(|i| match percent {
+            let r: Vec<_> = (0..d.num_fans().unwrap_or(1).max(1)).map(|i| match percent {
                 Some(p) => d.set_fan_speed(i, u32::from(p)),
                 None => d.set_default_fan_speed(i),
             }).collect();
-            r.into_iter().collect::<Result<(), _>>().map_err(no)
+            match r.into_iter().collect::<Result<(), _>>().map_err(no) {
+                Err(No::NotThere) => volts::spin(bus(d).ok_or(No::NotThere)?, percent).map_err(refused),
+                r => r,
+            }
         })
     }
     fn volts(&self, c: &Card) -> Option<f32> {
@@ -135,8 +177,9 @@ impl Driver for Nvidia {
 /// The private functions, by the names that the community gave them. Each structure begins with its size and its version, and
 /// the driver refuses one that it does not know: a change in a new driver takes the control away, it does not break the card.
 mod volts {
+    use super::Power;
     use std::ffi::c_void;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
     use windows::core::{s, w};
 
     const INITIALIZE: u32 = 0x0150_e828;
@@ -147,6 +190,13 @@ mod volts {
     const SET_BOOST: u32 = 0xb930_6d9b;
     const POINTS: u32 = 0x507b_4b59;
     const CURVE: u32 = 0x2153_7ad4;
+    const GET_STATES: u32 = 0x6ff8_1213;
+    const SET_STATES: u32 = 0x0f4d_ae6b;
+    const POWER_INFO: u32 = 0x3420_6d86;
+    const GET_POWER: u32 = 0x7091_6171;
+    const SET_POWER: u32 = 0xad95_f5ed;
+    const GET_COOLERS: u32 = 0xda14_1340;
+    const SET_COOLERS: u32 = 0x891f_a0ae;
 
     #[derive(Clone, Copy)]
     struct Api(unsafe extern "C" fn(u32) -> *const c_void);
@@ -154,7 +204,7 @@ mod volts {
         fn load() -> Option<Self> {
             static ONE: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
             *ONE.get_or_init(|| unsafe {
-                let lib = LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+                let lib = super::super::library(w!("nvapi64.dll"), "nvapi64.dll")?;
                 let f = GetProcAddress(lib, s!("nvapi_QueryInterface"))?;
                 let me = Api(std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(u32) -> *const c_void>(f));
                 me.call(INITIALIZE, 0, 0).ok()?;
@@ -164,12 +214,18 @@ mod volts {
         /// # Safety
         /// `a` and `b` must be what the function `id` expects.
         unsafe fn call(self, id: u32, a: usize, b: usize) -> Result<(), i32> {
+            // a third number that the function does not look at is no harm in this calling convention
+            unsafe { self.call_of(id, a, b, 0) }
+        }
+        /// # Safety
+        /// `a`, `b` and `c` must be what the function `id` expects.
+        unsafe fn call_of(self, id: u32, a: usize, b: usize, c: usize) -> Result<(), i32> {
             unsafe {
                 let f = (self.0)(id);
                 if f.is_null() {
                     return Err(-3); // NVAPI_NO_IMPLEMENTATION
                 }
-                match std::mem::transmute::<*const c_void, unsafe extern "C" fn(usize, usize) -> i32>(f)(a, b) {
+                match std::mem::transmute::<*const c_void, unsafe extern "C" fn(usize, usize, usize) -> i32>(f)(a, b, c) {
                     0 => Ok(()),
                     e => Err(e),
                 }
@@ -194,6 +250,101 @@ mod volts {
     }
     const fn version(words: usize) -> u32 {
         (words * 4) as u32 | 1 << 16
+    }
+
+    /// The states of the card, of rest (8) to of games (0), as the public `NV_GPU_PERF_PSTATES20_INFO` has them: five words, and for each state
+    /// its number, a flag, eight clocks of eleven words and four voltages of six. The second version has voltages at the end.
+    const STATE: usize = 2 + 8 * 11 + 4 * 6;
+    const STATES: usize = 5 + 16 * STATE;
+    const STATES_2: usize = STATES + 1 + 4 * 6;
+    fn states(a: Api, card: usize) -> Result<Vec<u32>, i32> {
+        let ask = |words: usize, v: u32| {
+            let mut b = vec![0u32; words];
+            b[0] = (words * 4) as u32 | v << 16;
+            unsafe { a.call(GET_STATES, card, b.as_mut_ptr() as usize) }.map(|()| b)
+        };
+        ask(STATES_2, 2).or_else(|_| ask(STATES, 1))
+    }
+    /// Where the clock `domain` of the state of games is.
+    fn place(b: &[u32], domain: u32) -> Option<usize> {
+        let state = (0..b[2].min(16) as usize).map(|i| 5 + i * STATE).find(|s| b[*s] == 0)?;
+        (0..b[3].min(8) as usize).map(|i| state + 2 + i * 11).find(|c| b[*c] == domain)
+    }
+    fn domain(memory: bool) -> u32 {
+        if memory { 4 } else { 0 }
+    }
+    fn offset(b: &[u32], memory: bool) -> Option<(i32, i32, i32)> {
+        let c = place(b, domain(memory)).filter(|c| b[c + 2] & 1 != 0)?;
+        Some((b[c + 3] as i32 / 1000, b[c + 4] as i32 / 1000, b[c + 5] as i32 / 1000))
+    }
+    /// Over the normal, the least and the most, in MHz.
+    pub fn shift(bus: u32, memory: bool) -> Option<(i32, i32, i32)> {
+        let a = Api::load()?;
+        offset(&states(a, a.card(bus)?).ok()?, memory)
+    }
+    pub fn set_shift(bus: u32, memory: bool, mhz: i32) -> Result<(), i32> {
+        let a = Api::load().ok_or(-3)?;
+        let card = a.card(bus).ok_or(-3)?;
+        let now = states(a, card)?;
+        // only this clock of this state, in the version that the driver knows
+        let mut b = vec![0u32; now.len()];
+        (b[0], b[2], b[3]) = (now[0], 1, 1);
+        (b[7], b[10]) = (domain(memory), (mhz * 1000) as u32);
+        unsafe { a.call(SET_STATES, card, b.as_ptr() as usize) }
+    }
+    /// What is on and what it may be, in percent of the normal.
+    pub fn power(bus: u32) -> Option<(u32, Power)> {
+        let a = Api::load()?;
+        let c = a.card(bus)?;
+        let (i, now) = (a.get::<46>(POWER_INFO, c, &[]).ok()?, a.get::<18>(GET_POWER, c, &[]).ok()?);
+        let p = Power { min: i[5].div_ceil(1000), normal: i[8] / 1000, max: i[11] / 1000, unit: "%" };
+        // the first byte says whether the rest is worth something
+        (i[1] & 0xff != 0 && now[1] > 0 && p.min < p.max && (p.min..=p.max).contains(&p.normal) && p.max < 1000).then_some((now[4] / 1000, p))
+    }
+    pub fn set_power(bus: u32, percent: u32) -> Result<(), i32> {
+        let a = Api::load().ok_or(-3)?;
+        let mut b = [0u32; 18];
+        (b[0], b[1], b[4]) = (version(18), 1, percent * 1000);
+        unsafe { a.call(SET_POWER, a.card(bus).ok_or(-3)?, b.as_ptr() as usize) }
+    }
+    /// The least and the most percent of the fans.
+    pub fn fan(bus: u32) -> Option<(u8, u8)> {
+        let a = Api::load()?;
+        // up to twenty coolers of twelve numbers
+        let mut b = [0u32; 2 + 20 * 12];
+        b[0] = (b.len() * 4) as u32 | 2 << 16;
+        unsafe { a.call_of(GET_COOLERS, a.card(bus)?, 0, b.as_mut_ptr() as usize) }.ok()?;
+        let r = (b[4].min(100) as u8, b[5].min(100) as u8);
+        (b[1] > 0 && r.0 < r.1).then_some(r)
+    }
+    pub fn spin(bus: u32, percent: Option<u8>) -> Result<(), i32> {
+        const BY_HAND: u32 = 1;
+        const BY_ITSELF: u32 = 32;
+        let a = Api::load().ok_or(-3)?;
+        let mut b = [0u32; 1 + 20 * 2];
+        b[0] = version(b.len());
+        (b[1], b[2]) = percent.map_or((0, BY_ITSELF), |p| (p.into(), BY_HAND));
+        unsafe { a.call_of(SET_COOLERS, a.card(bus).ok_or(-3)?, 0, b.as_ptr() as usize) }
+    }
+
+    /// Over a driver of paper with a GTX 670 (`paper/build.ps1`).
+    #[test]
+    fn paper_old_geforce() {
+        if std::env::var_os("DH_PAPER_DRIVERS").is_none() {
+            return;
+        }
+        const BUS: u32 = 7;
+        assert_eq!((shift(BUS, false), shift(BUS, true)), (Some((0, -135, 549)), Some((0, -1000, 3000))));
+        set_shift(BUS, false, 65).unwrap();
+        set_shift(BUS, true, -200).unwrap();
+        assert_eq!((shift(BUS, false).unwrap().0, shift(BUS, true).unwrap().0), (65, -200));
+        assert_eq!(power(BUS), Some((100, Power { min: 45, normal: 100, max: 122, unit: "%" })));
+        set_power(BUS, 115).unwrap();
+        assert_eq!(power(BUS).unwrap().0, 115);
+        assert_eq!(fan(BUS), Some((30, 95)));
+        spin(BUS, Some(60)).unwrap();
+        spin(BUS, None).unwrap();
+        assert_eq!((boost(BUS), shift(9, false)), (None, None), "a voltage that this card does not have, a card that is not there");
     }
 
     /// What the core gets now, in volts.
@@ -250,6 +401,8 @@ mod volts {
 fn reads_the_card() {
     for c in Nvidia.cards().unwrap_or_default() {
         println!("{} core {:?} memory {:?} power {:?} volts {:?} fan {:?} top {} now {:?}", c.name, c.core, c.memory, c.power, c.volts, c.fan, c.top, c.now);
+        let old = nvml().and_then(|n| n.device_by_uuid(c.uuid.as_str()).ok()).and_then(|d| bus(&d)).map(|b| (volts::shift(b, false), volts::shift(b, true), volts::power(b), volts::fan(b)));
+        println!("the old way: {old:?}");
         println!("{} points, {:?} to {:?}; {:?} V at {:?} C", c.points.len(), c.points.first(), c.points.last(), Nvidia.volts(&c), Nvidia.heat(&c));
     }
 }

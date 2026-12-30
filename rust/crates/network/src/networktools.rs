@@ -249,7 +249,7 @@ enum Beat {
     Wrong(Say),
 }
 
-/// The page was on screen a moment ago. One that is minimised or behind a game is not drawn, and nobody tells it so.
+/// The page was on screen a moment ago. One that is minimized or behind a game is not drawn, and nobody tells it so.
 fn looked(seen: &AtomicU64, birth: Instant) -> bool {
     (birth.elapsed().as_millis() as u64).saturating_sub(seen.load(Relaxed)) < 2500
 }
@@ -1778,7 +1778,7 @@ mod tests {
         assert_eq!([looked(), looked(), looked()], [true, false, false], "the window was back before the other one asked");
     }
 
-    /// Minimised or behind a game the page is not drawn: the questions end by themselves, before the next one.
+    /// Minimized or behind a game the page is not drawn: the questions end by themselves, before the next one.
     #[test]
     fn it_stops_asking_when_nobody_looks() {
         let (birth, seen) = (Instant::now() - Duration::from_secs(60), AtomicU64::new(58_500));

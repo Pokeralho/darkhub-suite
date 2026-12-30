@@ -154,8 +154,15 @@ pub fn listen(told: impl Fn() + Send + 'static) -> Icons {
     });
     icons
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Click {
+    Left,
+    /// The second of two.
+    Twice,
+    Right,
+}
 /// A click on it, told to its program as Windows would. `[x, y]`: where on the screen.
-pub fn click(i: &Icon, right: bool, [x, y]: [i32; 2]) {
+pub fn click(i: &Icon, how: Click, [x, y]: [i32; 2]) {
     let h = HWND(i.owner as _);
     let word = |a: i32, b: i32| ((b as u32 & 0xFFFF) << 16 | a as u32 & 0xFFFF) as usize;
     let tell = |m: u32| {
@@ -167,14 +174,14 @@ pub fn click(i: &Icon, right: bool, [x, y]: [i32; 2]) {
         GetWindowThreadProcessId(h, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid); // or its menu would not close by itself
     }
-    if right {
+    if how == Click::Right {
         tell(WM_RBUTTONDOWN);
         tell(WM_RBUTTONUP);
         if i.version >= 3 {
             tell(WM_CONTEXTMENU);
         }
     } else {
-        tell(WM_LBUTTONDOWN);
+        tell(if how == Click::Twice { WM_LBUTTONDBLCLK } else { WM_LBUTTONDOWN });
         tell(WM_LBUTTONUP);
         if i.version >= 3 {
             tell(NIN_SELECT);

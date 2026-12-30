@@ -1,7 +1,7 @@
 //! What the pages setup, PowerShell and DarkOS draw in the same way, on top of the pieces of the core.
 use dh_core::theme::{self, P};
 use dh_core::{motion, ui};
-use eframe::egui::{self, Align, Color32, FontId, Key, Label, Layout, PointerButton, Rect, Response, RichText, Role, Sense, Shape, Stroke, TextureId, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Color32, FontId, Label, Layout, Rect, Response, RichText, Role, Sense, Shape, Stroke, TextureId, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 
 /// The number in a sentence that has one form for one and another for many.
 pub fn many(n: usize, one: &str, more: &str) -> String {
@@ -120,7 +120,7 @@ pub fn hero(ui: &mut Ui, tint: Color32, icon: &'static str, ring: Option<(f32, &
 pub use ui::inner;
 /// The keys that mean "back", when nothing else is waiting for them.
 pub fn goes_back(ui: &Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.pointer.button_pressed(PointerButton::Extra1) || i.key_pressed(Key::Escape)) && !ui.ctx().egui_wants_keyboard_input()
+    ui::back_keys(ui)
 }
 /// To the top of the page, with the margin above the header: first thing when the view changes.
 pub fn to_top(ui: &Ui) {

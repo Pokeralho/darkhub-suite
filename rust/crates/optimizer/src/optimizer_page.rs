@@ -14,7 +14,7 @@ use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
 use dh_core::work::{Stream, each};
 use dh_core::{Cx, Page, activity, motion, nav, proc, sys};
-use eframe::egui::{self, Align, Color32, FontId, Id, Key, Layout, Margin, PointerButton, Rect, Response, RichText, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Color32, FontId, Id, Layout, Margin, Rect, Response, RichText, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,8 +44,9 @@ impl Default for Source {
 
 /// What the reading thread hands over, the quick things first.
 enum Part {
-    /// What can be undone; and: the record was damaged, another window holds it, this is DarkOS.
-    Record(Vec<String>, [bool; 4]),
+    /// What can be undone; and: the record was damaged, another window holds it, this is DarkOS, it was not read, and
+    /// DarkHub runs as another account than the one at the desktop.
+    Record(Vec<String>, [bool; 5]),
     States(All),
     /// The active power plan; what the first versions left in the network settings: still there, and taken away; and whether
     /// this is a processor that rests one of its two dies during a game.
@@ -114,7 +115,7 @@ pub struct OptimizerPage {
     pub all: All,
     /// What DarkHub can undo, newest first. None: not read yet.
     pub applied: Option<Vec<String>>,
-    flags: [bool; 4],
+    flags: [bool; 5],
     plan: String,
     old_tcp: (Vec<&'static str>, Vec<String>),
     one_die: bool,
@@ -161,7 +162,7 @@ pub use ui::inner;
 
 /// The keys that mean "back", when nothing else is waiting for them.
 pub fn goes_back(ui: &Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.pointer.button_pressed(PointerButton::Extra1) || i.key_pressed(Key::Escape)) && !ui.ctx().egui_wants_keyboard_input()
+    ui::back_keys(ui)
 }
 
 /// To the top of the page, with the margin above the header: first thing when the view changes.
@@ -327,7 +328,7 @@ pub fn result(r: &Result<Note, String>, t: &I18n) -> (Color32, String) {
         Ok(Note::Ram(_, 0)) => (P.ok, t.tx("Já estava tudo em uso", "All of it was in use").into()),
         Ok(Note::Ram(_, b)) => (P.ok, format!("{} {}", t.bytes(*b as f64), t.tx("a mais livres", "more free"))),
         Ok(Note::Text(s)) => (P.ok, s.clone()),
-        Ok(Note::Point) => (P.ok, t.tx("Criado. O Windows mostra como DarkHub Optimizer Checkpoint", "Created. Windows shows it as DarkHub Optimizer Checkpoint").into()),
+        Ok(Note::Point) => (P.ok, t.tx("Criado: DarkHub Optimizer Checkpoint. A Proteção do Sistema fica ligada", "Created: DarkHub Optimizer Checkpoint. System Protection stays on").into()),
         Ok(Note::Partly(f)) => (P.warn, format!("{}: {}", t.tx("Feito em parte; o Windows recusou", "Partly done; Windows refused"), f.iter().map(|(s, e)| format!("{s} ({})", why(t, e))).collect::<Vec<_>>().join("; "))),
         Ok(Note::Left(l, _)) => (P.ok, many(l.len(), t.tx("Desinstalado; ficou {n} sobra", "Uninstalled; {n} leftover"), t.tx("Desinstalado; ficaram {n} sobras", "Uninstalled; {n} leftovers"))),
         Err(e) => (P.bad, reason(t, e)),
@@ -413,6 +414,10 @@ fn not_here<'a>(i: &Item, one_die: bool, t: &'a I18n) -> &'a str {
         t.tx("Não há nada disso neste PC, e é assim que deve ser", "There is none of it on this PC, which is how it should be")
     } else if i.id == "tweak:cpuMitigations" {
         t.tx("Este processador não tem a falha, ou o Windows não soube dizer", "This processor does not have the flaw, or Windows could not tell")
+    } else if i.dynamic == "battery" {
+        t.tx("Este PC não tem bateria, ou o Windows é outro", "This PC has no battery, or runs another Windows")
+    } else if i.dynamic == "standby" {
+        t.tx("Este PC já dorme sem internet", "This PC already sleeps without internet")
     } else if i.id == "tweak:nicGreen" {
         t.tx("Nenhuma placa de rede em uso oferece isto", "No network card in use offers this")
     } else if id.contains("nvidia") {
@@ -444,7 +449,7 @@ impl OptimizerPage {
         self.fresh = Some(Instant::now());
         self.load.start(ctx, move |out| {
             let e = source();
-            out.send(Part::Record(changes(e), [e.broken, e.other_open, sys::is_darkos(), e.unread]));
+            out.send(Part::Record(changes(e), [e.broken, e.other_open, sys::is_darkos(), e.unread, !dh_core::user::is_at_desktop()]));
             let facts = e.sys.facts();
             let late = Mutex::new(vec![]);
             each(Area::ALL.to_vec(), 3, |a| {
@@ -801,6 +806,9 @@ impl OptimizerPage {
         }
         if self.flags[1] {
             ui::notice(ui, P.warn, t.tx("Outra janela do DarkHub está aberta. Feche-a e abra o DarkHub de novo para mudar algo aqui.", "Another DarkHub window is open. Close it and open DarkHub again to change anything here."));
+        }
+        if self.flags[4] {
+            ui::notice(ui, P.warn, t.tx("O DarkHub foi aberto com a senha de outra conta. Barra de tarefas, Explorador, tema, mouse e o que mais é de cada conta mudaria nela, e não na sua. Para mudar a sua, entre no Windows com uma conta de administrador.", "DarkHub was opened with the password of another account. The taskbar, Explorer, theme, mouse and whatever else belongs to each account would change there, not in yours. To change yours, sign in to Windows with an administrator account."));
         }
         if self.flags[3] {
             ui::notice(ui, P.warn, t.tx("Não deu para ler a lista do que o DarkHub mudou, então nada muda por aqui. Feche o DarkHub e abra de novo.", "The list of what DarkHub changed could not be read, so nothing changes here. Close DarkHub and open it again."));
@@ -1836,6 +1844,49 @@ mod tests {
         assert!(same());
     }
 
+    /// Escape and the side button of the mouse leave a view, a question first; a word that is nowhere says so; and undoing
+    /// everything leaves Windows as it was, with a choice of the person's own among the values.
+    #[test]
+    fn back_a_strange_word_and_undo_everything() {
+        static ENGINE: OnceLock<&'static Engine> = OnceLock::new();
+        let dir = Dir::new("back");
+        let f = Fake::new(26100);
+        f.put(r"HKCU\Control Panel\Desktop", "MenuShowDelay", crate::latency::sz("250"));
+        let before = f.w.lock().unwrap().clone();
+        assert!(ENGINE.set(Box::leak(Box::new(dir.engine(&f)))).is_ok());
+        for id in ["tweak:fasterMenus", "tweak:showFileExtensions"] {
+            ENGINE.get().unwrap().apply(id).unwrap();
+        }
+        let mut h = harness(OptimizerPage { source: Source(|| ENGINE.get().unwrap()), ..Default::default() }, Lang::Pt);
+        h.step();
+        wait(&mut h, "the states", |h| !h.state().load.running());
+        h.state_mut().open_tab("network");
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        wait(&mut h, "home by the key", |h| h.state().view == View::Home);
+        h.state_mut().open_tab("dns");
+        h.run_steps(3);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: egui::pos2(500.0, 700.0), button: egui::PointerButton::Extra1, pressed, modifiers: Default::default() });
+            h.run_steps(2);
+        }
+        wait(&mut h, "home by the mouse", |h| h.state().view == View::Home);
+        h.state_mut().query = "zzxq".into();
+        wait(&mut h, "nothing found", |h| h.query_by_label_contains("Nada com esse nome").is_some());
+        h.state_mut().query.clear();
+        wait(&mut h, "the button", |h| h.query_by_label("Desfazer tudo (2)").is_some());
+        click(&mut h, "Desfazer tudo (2)");
+        wait(&mut h, "it asks", |h| h.state().ask.is_some());
+        h.key_press(egui::Key::Escape);
+        wait(&mut h, "no", |h| h.state().ask.is_none());
+        assert_eq!(ENGINE.get().unwrap().applied().len(), 2);
+        click(&mut h, "Desfazer tudo (2)");
+        wait(&mut h, "it asks again", |h| h.state().ask.is_some());
+        click(&mut h, "Desfazer 2");
+        wait(&mut h, "all undone", |h| h.state().applied.as_deref() == Some(&[]));
+        assert_eq!(*f.w.lock().unwrap(), before);
+    }
+
     /// Every view, at once and again with everything read, in both languages: nothing fails and each has its name on top.
     #[test]
     fn every_view_draws() {
@@ -1868,6 +1919,18 @@ mod tests {
             h.state_mut().open_tab("tweak:disableIPv6");
             let last = t.tx("Nome técnico:", "Technical name:");
             wait(&mut h, "the line that a link opened", |h| h.query_by_label_contains(last).is_some_and(|n| n.rect().top() > 24.0 && n.rect().bottom() < 420.0) && h.state().open.as_ref().is_some_and(|o| !o.fresh));
+        }
+    }
+
+    /// Opened with the password of an administrator: what belongs to an account would go to the wrong one, and the page says so.
+    #[test]
+    fn another_account_is_told() {
+        for (lang, what) in [(Lang::Pt, "senha de outra conta"), (Lang::En, "password of another account")] {
+            for other in [false, true] {
+                let mut h = harness(OptimizerPage { shown: true, fresh: Some(Instant::now()), applied: Some(vec![]), flags: [false, false, false, false, other], ..Default::default() }, lang);
+                h.run_steps(3);
+                assert_eq!(h.query_all_by_label_contains(what).count() > 0, other);
+            }
         }
     }
 

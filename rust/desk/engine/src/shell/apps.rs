@@ -96,8 +96,12 @@ impl Open {
             let (_, key, exe) = known.unwrap_or_else(|| {
                 let exe = exe_of(h);
                 let id = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(h) }.ok().and_then(|p| text(&p, &PKEY_AppUserModel_ID));
+                // the frame of the ones of the Store is there before it is known whose it is: asked again the next time
+                let sure = id.is_some() || !exe.to_lowercase().ends_with(r"\applicationframehost.exe");
                 let x = (pid, id.map_or_else(|| exe.to_lowercase(), |i| i.to_lowercase()), exe);
-                self.0.insert(h.0 as isize, x.clone());
+                if sure {
+                    self.0.insert(h.0 as isize, x.clone());
+                }
                 x
             });
             l.push(Win { h: h.0 as isize, key, exe, title: String::from_utf16_lossy(&b[..n]) });
@@ -513,5 +517,38 @@ mod tests {
         assert_eq!(filled(draw(0, 0, 77), [128, 128]).1, [128, 128]);
         // only looks: whatever is open on this PC
         assert!(Open::default().look().iter().all(|w| !w.key.is_empty() || w.exe.is_empty()));
+    }
+    /// What a day of use asks for again and again, on the programs of this PC. Only looks.
+    #[test]
+    fn asking_again_keeps_nothing() {
+        // alone in a process: the other tests open theirs meanwhile
+        if std::env::var_os("DESK_ALONE").is_none() {
+            let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "shell::apps::tests::asking_again_keeps_nothing", "--nocapture"]).env("DESK_ALONE", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout);
+            assert!(o.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&o.stderr));
+            return;
+        }
+        use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount};
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let exe = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap());
+        let turn = || {
+            assert!(face(&exe, 48).1.is_some());
+            Open::default().look();
+            super::super::desktop::look();
+            win::monitors();
+            win::program_of(std::process::id()).unwrap();
+        };
+        let count = || unsafe {
+            let (me, mut n) = (GetCurrentProcess(), 0);
+            GetProcessHandleCount(me, &mut n).unwrap();
+            [n, GetGuiResources(me, GR_GDIOBJECTS), GetGuiResources(me, GR_USEROBJECTS)]
+        };
+        (0..20).for_each(|_| turn());
+        let was = count();
+        (0..300).for_each(|_| turn());
+        let now = count();
+        println!("handles, GDI, windows: {was:?} {now:?}");
+        // one kept in each turn would be 300
+        assert!(now.iter().zip(was).all(|(now, was)| *now < was + 50), "{was:?} {now:?}");
     }
 }

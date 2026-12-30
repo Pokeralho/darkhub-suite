@@ -32,8 +32,8 @@ impl Section {
         match self.id {
             "boost" => t.tx("Tudo o que dá mais FPS e menos atraso", "Everything for more FPS and less lag"),
             "gaming" => t.tx("Biblioteca, overlay, clipes e saves", "Library, overlay, clips and saves"),
-            "hardware" => t.tx("Sensores, discos, tela, som e controles", "Sensors, drives, display, sound and controllers"),
-            "system" => t.tx("Proteção, consertos e programas", "Protection, repairs and programs"),
+            "hardware" => t.tx("Sensores, discos, tela, som, controles", "Sensors, drives, display, sound, input"),
+            "system" => t.tx("Proteção, reparos e programas", "Protection, repairs and programs"),
             "utilities" => t.tx("Arquivos, vídeo, imagem e texto", "Files, video, pictures and text"),
             _ => t.tx("Rede, servidores e nossos serviços", "Network, servers and our services"),
         }
@@ -83,6 +83,8 @@ pub static SECTIONS: &[Section] = &[
     ] },
     Section { id: "hardware", icon: "Chip", items: &[
         i("monitor", "nav.monitor", "Thermometer", "sensores temperatura cpu gpu ram memoria memory ventoinha hardware processos sensors temperature fan"),
+        i("fans", "nav.fans", "Fan", "ventoinha fan cooler curva pwm rpm cpu gabinete bomba aio pump case barulho noise fancontrol"),
+        i("rgb", "nav.rgb", "Lightbulb", "argb luz luzes led fita cor cores iluminacao aura mystic light fusion openrgb arco-iris lighting strip"),
         i("gpubench", "nav.gpubench", "Gpu", "placa de video teste graphics card stress"),
         i("disk-rescue", "nav.diskrescue", "HardDrive", "disco saude health particao recuperar arquivos apagados formatar clonar ssd hd smart partition recover deleted files clone"),
         i("spacesniffer", "nav.diskmap", "Treemap", "espaco em disco pastas grandes space folders"),
@@ -137,6 +139,8 @@ pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
         "darkpacer" => "DarkPacer",
         "optiscaler" => "Upscale",
         "maxfps" => t.tx("FPS máximo", "Max FPS"),
+        "fans" => t.tx("Ventoinhas", "Fans"),
+        "rgb" => t.tx("Iluminação RGB", "RGB lighting"),
         "gpuoc" => t.tx("Overclock da GPU", "GPU overclock"),
         "tuning" => t.tx("Ajuste fino", "Fine tuning"),
         "ultra-latency" => "Ultra Low Latency",
@@ -186,6 +190,8 @@ pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
         "darkpacer" => t.tx("Trava o FPS e deixa os quadros estáveis", "Locks the FPS and evens out the frames"),
         "optiscaler" => t.tx("DLSS, FSR e XeSS em dia em cada jogo", "DLSS, FSR and XeSS up to date in each game"),
         "maxfps" => t.tx("O que falta ligar, overclock e BIOS do seu PC", "What is still off, overclock and BIOS of your PC"),
+        "fans" => t.tx("CPU, gabinete e bomba, pela temperatura", "CPU, case and pump, by the temperature"),
+        "rgb" => t.tx("Cores da placa-mãe, memórias, fitas e teclado", "Colours of the board, memory, strips and more"),
         "gpuoc" => t.tx("Clock, tensão, energia e ventoinhas da placa", "Clock, voltage, power and fans of the card"),
         "tuning" => t.tx("Núcleos por jogo, interrupções, energia e NVIDIA", "Cores per game, interrupts, power and NVIDIA"),
         "ultra-latency" => t.tx("Prepara o Windows para o jogo e depois desfaz", "Readies Windows for the game, then undoes it"),

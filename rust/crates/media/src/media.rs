@@ -83,13 +83,26 @@ pub struct Video {
     fps: f64,
     cover: bool,
     hdr: bool,
+    /// The file says that the player turns the picture: nearly every video of a phone.
+    turned: bool,
+    /// Turned by a quarter: what is seen has the two sides changed.
+    quarter: bool,
+}
+#[derive(Debug, Default)]
+struct Sound {
+    index: u32,
+    codec: String,
+    rate: u32,
+    /// "stereo", "5.1(side)", "6 channels".
+    layout: String,
+    /// More than 16 bits, and none of them made up by a lossy codec.
+    deep: bool,
 }
 #[derive(Debug, Default)]
 pub struct Probe {
     pub seconds: f64,
     videos: Vec<Video>,
-    /// Stream and codec.
-    audio: Vec<(u32, String)>,
+    audio: Vec<Sound>,
     subs: Vec<(u32, String)>,
     attachments: bool,
 }
@@ -97,8 +110,9 @@ impl Probe {
     fn video(&self) -> Option<&Video> {
         self.videos.iter().find(|v| !v.cover)
     }
+    /// As it is seen.
     pub fn size(&self) -> Option<(u32, u32)> {
-        self.video().map(|v| (v.width, v.height)).filter(|s| s.0 > 0)
+        self.video().map(|v| if v.quarter { (v.height, v.width) } else { (v.width, v.height) }).filter(|s| s.0 > 0)
     }
 }
 /// The stream list that `ffmpeg -i` prints.
@@ -111,7 +125,9 @@ pub fn parse(text: &str) -> Probe {
     }
     // the pixel format follows the codec's own descriptions and has commas inside its brackets
     let (pix, size, fps) = (re(r"^[\w-]+(?: \([^)]*\))*, ([a-z0-9_]+)"), re(r", (\d{2,5}x\d{2,5})"), re(r", ([\d.]+) fps"));
-    for c in re(r"Stream #0:(\d+)(?:\[[^\]]*\])?(?:\([^)]*\))?: (Video|Audio|Subtitle|Attachment): ([^\r\n]*)").captures_iter(text) {
+    let (heard, turn) = (re(r", (\d+) Hz, ([^,\s]+(?: channels)?)"), re(r"displaymatrix: rotation of (-?[\d.]+)"));
+    let all: Vec<_> = re(r"Stream #0:(\d+)(?:\[[^\]]*\])?(?:\([^)]*\))?: (Video|Audio|Subtitle|Attachment|Data): ([^\r\n]*)").captures_iter(text).collect();
+    for (n, c) in all.iter().enumerate() {
         let index = c[1].parse().unwrap_or(0);
         let rest = &c[3];
         let codec: String = rest.chars().take_while(|c| c.is_alphanumeric() || "_-".contains(*c)).collect();
@@ -120,11 +136,19 @@ pub fn parse(text: &str) -> Probe {
             "Video" => {
                 let size = get(&size);
                 let (w, h) = size.split_once('x').map_or((0, 0), |(w, h)| (w.parse().unwrap_or(0), h.parse().unwrap_or(0)));
-                p.videos.push(Video { index, codec, pix: get(&pix), width: w, height: h, odd: (w | h) & 1 == 1, fps: get(&fps).parse().unwrap_or(0.0), cover: rest.contains("(attached pic)"), hdr: rest.contains("smpte2084") || rest.contains("arib-std-b67") });
+                // told in the lines under the stream, before the next one
+                let under = &text[c.get(0).map_or(0, |m| m.end())..all.get(n + 1).and_then(|c| c.get(0)).map_or(text.len(), |m| m.start())];
+                let turn = turn.captures(under).map(|c| c[1].parse::<f64>().unwrap_or(0.0));
+                p.videos.push(Video { turned: turn.is_some(), quarter: turn.is_some_and(|t| (t.abs() - 90.0).abs() < 45.0 || (t.abs() - 270.0).abs() < 45.0), index, codec, pix: get(&pix), width: w, height: h, odd: (w | h) & 1 == 1, fps: get(&fps).parse().unwrap_or(0.0), cover: rest.contains("(attached pic)"), hdr: rest.contains("smpte2084") || rest.contains("arib-std-b67") });
             }
-            "Audio" => p.audio.push((index, codec)),
+            "Audio" => {
+                let whole = ["pcm_", "flac", "alac", "ape", "wavpack", "tta", "truehd", "mlp"].iter().any(|c| codec.starts_with(c));
+                let (rate, layout) = heard.captures(rest).map_or((0, String::new()), |c| (c[1].parse().unwrap_or(0), c[2].to_string()));
+                p.audio.push(Sound { index, rate, layout, deep: whole && [", s32", ", flt", ", dbl"].iter().any(|b| rest.contains(b)), codec });
+            }
             "Subtitle" => p.subs.push((index, codec)),
-            _ => p.attachments = true,
+            "Attachment" => p.attachments = true,
+            _ => {}
         }
     }
     p
@@ -143,6 +167,21 @@ pub fn hardware() -> &'static [&'static str] {
             tool::run(c, vec![], Duration::from_secs(20), &AtomicBool::new(false)).is_ok_and(|o| o.ok())
         }).collect()
     })
+}
+
+/// What did not come along, for the list to say it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lost {
+    /// Subtitles that have no place in the format.
+    Subtitles,
+    /// The cover of a song.
+    Cover,
+    /// Only the first picture of an animation.
+    Frames,
+    /// The file ends before its time: the seconds that came, and how many it says it has.
+    End(f64, f64),
+    /// Links of Linux inside an archive.
+    Links,
 }
 
 /// One way of doing it, tried in order.
@@ -197,6 +236,18 @@ fn encoder(codec: &str, enc: &str, preset: &str, threads: usize) -> Vec<String> 
     }
     a
 }
+/// The speakers and the rate that an encoder takes, as a filter; `None` when it takes them as they are.
+fn hall(codec: &str, s: &Sound) -> Option<String> {
+    let all = match codec {
+        // it only knows the surround with the speakers at the back, and films have them at the sides
+        "opus" => "mono|stereo|3.0|quad|5.0|5.1|6.1|7.1",
+        "aac" => "mono|stereo|3.0|4.0|5.0|5.1|7.1",
+        "wmav2" => "mono|stereo",
+        _ => return None,
+    };
+    let fast = codec == "wmav2" && s.rate > 48000;
+    (fast || !["mono", "stereo", ""].contains(&s.layout.as_str())).then(|| format!("aformat=channel_layouts={all}{}", if fast { ":sample_rates=48000" } else { "" }))
+}
 /// What comes after `-c:a:N`.
 fn sound(codec: &str, kbps: u32) -> Vec<String> {
     let (enc, max) = match codec {
@@ -228,8 +279,8 @@ fn small(file: &Path, p: &Probe, o: &Options, threads: usize) -> R<Plan> {
     let (v, sound) = (p.video().ok_or("no-video")?, p.audio.first());
     let bytes = o.limit * 1e6;
     let mut a = vec!["-i".to_string(), file.display().to_string(), "-map".into(), format!("0:{}", v.index)];
-    a.extend(sound.iter().flat_map(|s| ["-map".to_string(), format!("0:{}", s.0)]));
-    let ready = v.codec == "h264" && v.pix.starts_with("yuv420p") && sound.is_none_or(|s| s.1 == "aac") && file.metadata().is_ok_and(|m| m.len() as f64 <= bytes);
+    a.extend(sound.iter().flat_map(|s| ["-map".to_string(), format!("0:{}", s.index)]));
+    let ready = v.codec == "h264" && v.pix.starts_with("yuv420p") && sound.is_none_or(|s| s.codec == "aac") && file.metadata().is_ok_and(|m| m.len() as f64 <= bytes);
     if ready && o.copy {
         a.extend(strings(["-c", "copy"]));
     } else {
@@ -253,7 +304,7 @@ fn small(file: &Path, p: &Probe, o: &Options, threads: usize) -> R<Plan> {
         }
     }
     a.extend(strings(["-movflags", "+faststart", "-map_metadata", "-1", "-map_chapters", "-1"]));
-    Ok(Plan { ext: "mp4".into(), lost: false, attempts: vec![Attempt { how: if ready && o.copy { "copy" } else { "libx264" }.into(), gpu: false, args: a }] })
+    Ok(Plan { ext: "mp4".into(), lost: !p.subs.is_empty(), attempts: vec![Attempt { how: if ready && o.copy { "copy" } else { "libx264" }.into(), gpu: false, args: a }] })
 }
 
 /// Everything before the output file. `hw`: the encoders that work.
@@ -265,31 +316,40 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
     let one = |how: &str, args, ext: &str| Ok(Plan { ext: ext.into(), lost: false, attempts: vec![Attempt { how: how.into(), gpu: false, args }] });
 
     if AUDIO_OUT.contains(&to) {
-        let (index, codec) = p.audio.first().ok_or("no-audio")?;
+        let from_sound = p.audio.first().ok_or("no-audio")?;
+        let codec = &from_sound.codec;
         let kbps = o.bitrate.clamp(32, 512);
         let copies: &[&str] = match to {
-            "wav" => &["pcm_s16le"],
-            "aiff" => &["pcm_s16be"],
+            "wav" => &["pcm_s16le", "pcm_s24le"],
+            "aiff" => &["pcm_s16be", "pcm_s24be"],
             "m4a" => &["aac", "alac"],
-            "ogg" => &["vorbis", "opus"],
+            "ogg" => &["vorbis"], // what games and mods can read
             "wma" => &["wmav2"],
             _ => &[to],
         };
         let copy = o.copy && from != to && copies.contains(&codec.as_str());
-        let mut a = [input, map(*index).to_vec()].concat();
+        let mut a = [input, map(from_sound.index).to_vec()].concat();
         // the cover goes along where the format has a place for it
         let cover = p.videos.iter().find(|v| v.cover && ["mjpeg", "png"].contains(&v.codec.as_str())).filter(|_| ["mp3", "flac", "m4a", "alac"].contains(&to));
+        let lost = cover.is_none() && p.videos.iter().any(|v| v.cover);
         match cover {
             Some(v) => a.extend(map(v.index).into_iter().chain(strings(["-c:v", "copy", "-disposition:v:0", "attached_pic"]))),
             None => a.push("-vn".into()),
         }
-        a.extend(strings(["-sn", "-dn", "-map_metadata", "0", "-c:a"]));
+        a.extend(strings(["-sn", "-dn", "-map_metadata", "0"]));
+        if ["ogg", "oga", "opus"].contains(&from.as_str()) {
+            // these keep the name of the song and of the artist with the sound, and not with the file
+            a.extend(["-map_metadata:g".into(), format!("0:s:{}", from_sound.index)]);
+        }
+        let hall = hall(match to { "m4a" => "aac", "wma" => "wmav2", t => t }, from_sound).filter(|_| !copy);
+        a.extend(hall.into_iter().flat_map(|f| ["-af".to_string(), f]));
+        a.push("-c:a".into());
         a.extend(if copy {
             strings(["copy"])
         } else {
             match to {
-                "wav" => strings(["pcm_s16le"]),
-                "aiff" => strings(["pcm_s16be"]),
+                "wav" => strings([if from_sound.deep { "pcm_s24le" } else { "pcm_s16le" }]),
+                "aiff" => strings([if from_sound.deep { "pcm_s24be" } else { "pcm_s16be" }]),
                 "flac" => strings(["flac", "-compression_level", "8"]),
                 "alac" => strings(["alac"]),
                 // by quality: a bitrate that mono or a low sample rate cannot have makes Vorbis refuse the file
@@ -306,7 +366,7 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
             "aiff" => a.extend(strings(["-write_id3v2", "1"])),
             _ => {}
         }
-        return one(if copy { "copy" } else { "" }, a, if to == "alac" { "m4a" } else { to });
+        return one(if copy { "copy" } else { "" }, a, if to == "alac" { "m4a" } else { to }).map(|o| Plan { lost, ..o });
     }
 
     if to == "discord" {
@@ -317,7 +377,8 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
         // never wider than the video, nor with more frames than it has
         let fps = if v.fps > 0.0 { v.fps.min(f64::from(o.gif_fps.max(1))) } else { f64::from(o.gif_fps.max(1)) };
         let tone = if v.hdr { format!("{TONE},format=yuv444p,") } else { String::new() };
-        let f = format!("fps={fps},scale='min({},iw)':-2:flags=lanczos,{tone}split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", o.gif_width.max(16));
+        // a GIF only has square points, and the ones of a DVD are not
+        let f = format!("fps={fps},scale='trunc(min({},iw*sar)/2)*2':'trunc(ow/dar/2)*2':flags=lanczos,setsar=1,{tone}split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle", o.gif_width.max(16));
         let mut a = [input, map(v.index).to_vec(), strings(["-an", "-sn", "-dn", "-vf", &f])].concat();
         if threads > 0 {
             a.extend(["-threads".into(), threads.to_string()]);
@@ -325,25 +386,31 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
         return one("gif", a, "gif");
     }
     let t = target(to).ok_or("format")?;
-    let scale = if o.height > 0 && v.height > o.height { o.height } else { 0 };
+    // "1080p" is the shorter side, also of a video that stands
+    let (wide, tall) = p.size().unwrap_or((v.width, v.height));
+    let scale = if o.height > 0 && wide.min(tall) > o.height { o.height } else { 0 };
+    let to_size = if tall > wide { format!("{scale}:-2") } else { format!("-2:{scale}") };
     let fps = o.fps > 0 && v.fps > f64::from(o.fps) + 0.5;
     let wanted = Some(o.codec.as_str()).filter(|c| t.video.contains(c));
 
     let mut maps = map(v.index).to_vec();
     let mut tail = vec![];
-    for (i, (index, codec)) in p.audio.iter().enumerate() {
-        maps.extend(map(*index));
+    for (i, s) in p.audio.iter().enumerate() {
+        maps.extend(map(s.index));
         tail.push(format!("-c:a:{i}"));
-        if o.copy && takes(t.copy_audio, codec) {
+        if o.copy && takes(t.copy_audio, &s.codec) {
             tail.push("copy".into());
         } else {
-            let mut s = sound(t.audio, 192);
-            s[1] = format!("-b:a:{i}");
-            tail.extend(s);
+            let mut a = sound(t.audio, if t.audio == "mp3" || ["mono", "stereo", ""].contains(&s.layout.as_str()) { 192 } else { 384 });
+            a[1] = format!("-b:a:{i}");
+            tail.extend(a);
+            tail.extend(hall(t.audio, s).into_iter().flat_map(|f| [format!("-filter:a:{i}"), f]));
         }
     }
+    // Matroska has no place for the ones of television, nor for the ones of a camera
+    let films = ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"];
     let text = ["subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"];
-    let subs = p.subs.iter().filter(|s| t.subs == "copy" || (!t.subs.is_empty() && text.contains(&s.1.as_str()))).collect::<Vec<_>>();
+    let subs = p.subs.iter().filter(|s| (t.subs == "copy" && films.contains(&s.1.as_str())) || (!t.subs.is_empty() && text.contains(&s.1.as_str()))).collect::<Vec<_>>();
     let lost = subs.len() < p.subs.len();
     for (i, (index, codec)) in subs.into_iter().enumerate() {
         maps.extend(map(*index));
@@ -361,7 +428,9 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
     let tag = |c: &str| if c == "hevc" && t.mp4 { strings(["-tag:v", "hvc1"]) } else { vec![] };
 
     let mut attempts = vec![];
-    if o.copy && from != to && scale == 0 && !fps && takes(t.copy_video, &v.codec) && wanted.is_none_or(|w| w == v.codec) {
+    // the others do not write that it is turned: copied, it would lie on its side
+    let stands = !v.turned || t.mp4 || to == "mkv";
+    if o.copy && from != to && scale == 0 && !fps && stands && takes(t.copy_video, &v.codec) && wanted.is_none_or(|w| w == v.codec) {
         attempts.push(Attempt { how: "copy".into(), gpu: false, args: [input.clone(), maps.clone(), strings(["-c:v", "copy"]), tag(&v.codec), tail.clone()].concat() });
     }
     let find = |codec: &str| (o.encoder != "cpu").then(|| HARDWARE.iter().find(|h| h.0 == codec)?.1.iter().copied().find(|e| hw.contains(e))).flatten();
@@ -392,7 +461,7 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
             f.push(format!("fps={}", o.fps));
         }
         if scale > 0 {
-            f.push(if stays { format!("scale_cuda=-2:{scale}") } else { format!("scale=-2:{scale}:flags=lanczos") });
+            f.push(if stays { format!("scale_cuda={to_size}") } else { format!("scale={to_size}:flags=lanczos") });
         }
         if v.odd && scale == 0 {
             f.push("crop=trunc(iw/2)*2:trunc(ih/2)*2".into());
@@ -415,7 +484,8 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
     if let Some(e) = card {
         if e.ends_with("_nvenc") {
             // decoded, scaled and encoded without leaving the card
-            if decodes && !tone && (["yuv420p", "yuvj420p", "nv12"].contains(&v.pix.as_str()) || keep_ten) {
+            // it does not turn a picture there
+            if decodes && !tone && !v.turned && (["yuv420p", "yuvj420p", "nv12"].contains(&v.pix.as_str()) || keep_ten) {
                 add(e, true, Some("cuda"), true);
             }
             add(e, true, decodes.then_some("cuda"), false);
@@ -448,10 +518,11 @@ pub fn look(file: &Path, side: u32, cancel: &AtomicBool) -> R<(Probe, Option<ima
     let ff = tool::ffmpeg().ok_or("ffmpeg?")?;
     let (mut p, mut picture) = (Probe::default(), None);
     // two seconds in, because many videos start black; covers and very short ones have only the beginning
-    for at in ["2", "0"] {
+    for at in [&["-ss", "2"][..], &[]] {
         let mut c = tool::gentle(&ff);
-        c.args(["-hide_banner", "-nostdin", "-ss", at, "-i"]).arg(file);
-        c.args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf", &format!("scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease"), "-c:v", "png", "-f", "image2pipe", "-"]);
+        // from the beginning is without a jump: a jump to zero in an FLV goes past its only key frame
+        c.args(["-hide_banner", "-nostdin"]).args(at).arg("-i").arg(file);
+        c.args(["-an", "-sn", "-dn", "-frames:v", "1", "-vf", &format!("scale=iw*sar:ih,setsar=1,scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease"), "-c:v", "png", "-f", "image2pipe", "-"]);
         let o = tool::run(c, vec![], Duration::from_secs(60), cancel)?;
         p = parse(&o.stderr);
         if p.videos.is_empty() && p.audio.is_empty() {
@@ -464,25 +535,35 @@ pub fn look(file: &Path, side: u32, cancel: &AtomicBool) -> R<(Probe, Option<ima
     }
     Ok((p, picture))
 }
-/// One file, whole, into `dir`: what was made, how, and whether subtitles stayed out.
-pub fn convert(file: &Path, to: &str, o: &Options, hw: &[&str], dir: &Path, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<(std::path::PathBuf, Attempt, bool)> {
+/// One file, whole, into `dir`: what was made, how, and what did not come along.
+pub fn convert(file: &Path, to: &str, o: &Options, hw: &[&str], dir: &Path, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<(std::path::PathBuf, Attempt, Option<Lost>)> {
     let p = probe(file, cancel)?;
     let mut now = o.clone();
     loop {
         let plan = plan(file, &p, to, &now, hw)?;
         let out = dir.join(format!("out.{}", plan.ext));
-        let how = run(&plan, p.seconds, &out, o.gentle, cancel, &mut tell)?;
+        let (how, end) = match run(&plan, p.seconds, &out, o.gentle, cancel, &mut tell) {
+            // a sound that the program copies and the format does not take stops every attempt: once more with nothing copied
+            Err(e) if now.copy && !cancel.load(Relaxed) && plan.attempts.iter().any(|a| a.args.iter().any(|x| x == "copy")) => {
+                now.copy = false;
+                let again = self::plan(file, &p, to, &now, hw)?;
+                run(&again, p.seconds, &out, o.gentle, cancel, &mut tell).map_err(|_| e)?
+            }
+            r => r?,
+        };
+        let lost = end.map(|at| Lost::End(at, p.seconds)).or(plan.lost.then_some(if AUDIO_OUT.contains(&to) { Lost::Cover } else { Lost::Subtitles }));
         let part = out.metadata().map_or(0.0, |m| m.len() as f64) / (o.limit * 1e6);
         if to != "discord" || part <= 1.0 {
-            return Ok((out, how, plan.lost));
+            return Ok((out, how, lost));
         }
         // the encoder missed: again with less, until it fits or is too little for a picture
         now.limit *= 0.95 / part;
     }
 }
 
-/// Runs the attempts until one works. `tell(how, on the GPU, fraction, speed)`.
-pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<Attempt> {
+/// Runs the attempts until one works. `tell(how, on the GPU, fraction, speed)`. With the second of the end when the file is cut:
+/// ffmpeg is content with what there is.
+pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<(Attempt, Option<f64>)> {
     let ff = tool::ffmpeg().ok_or("ffmpeg?")?;
     let mut why = String::new();
     for a in &plan.attempts {
@@ -490,11 +571,15 @@ pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicB
         c.args(["-hide_banner", "-nostdin", "-y"]).args(&a.args).args(["-progress", "pipe:1", "-nostats", "-loglevel", "error"]).arg(out);
         let live = Live::default();
         let stop = AtomicBool::new(false);
+        let mut end = 0.0;
         tell(a, None, 0.0);
         let r = std::thread::scope(|s| {
             s.spawn(|| {
-                while !stop.load(Relaxed) {
-                    std::thread::sleep(Duration::from_millis(200));
+                let mut last = false;
+                while !std::mem::replace(&mut last, stop.load(Relaxed)) {
+                    if !last {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
                     let mut b = live[0].lock().unwrap_or_else(|e| e.into_inner());
                     let text = String::from_utf8_lossy(&b).into_owned();
                     if text.contains("progress=") {
@@ -502,6 +587,7 @@ pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicB
                     }
                     drop(b);
                     if let Some((at, speed)) = progress(&text) {
+                        end = at;
                         tell(a, (seconds > 0.0).then(|| (at / seconds).min(0.995) as f32), speed);
                     }
                 }
@@ -510,10 +596,11 @@ pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicB
             stop.store(true, Relaxed);
             r
         });
-        if r? == Some(0) {
-            return Ok(a.clone());
-        }
         why = tool::last_lines(&String::from_utf8_lossy(&live[1].lock().unwrap_or_else(|e| e.into_inner())), 3);
+        if r? == Some(0) {
+            // it also complains of small things, and a sound shorter than the film is no damage
+            return Ok((a.clone(), Some(end).filter(|e| !why.is_empty() && *e + 1.0 < seconds * 0.97)));
+        }
         let _ = std::fs::remove_file(out);
     }
     Err(why)
@@ -537,7 +624,7 @@ mod tests {
         let o = Options::default();
         // only the container changes: copied, with the encoders ready in case it fails
         let m = say(&plan(f, &p, "mp4", &o, &nv).unwrap());
-        assert!(m[0].contains("-c:v copy -tag:v hvc1 -c:a:0 copy -c:a:1 aac -b:a:1 192k -c:s:0 mov_text -movflags +faststart"), "{}", m[0]);
+        assert!(m[0].contains("-c:v copy -tag:v hvc1 -c:a:0 copy -c:a:1 aac -b:a:1 320k -filter:a:1 aformat=channel_layouts=mono|stereo|3.0|4.0|5.0|5.1|7.1 -c:s:0 mov_text -movflags +faststart"), "{}", m[0]);
         assert!(!m[0].contains("0:4") && !m[0].contains("0:5"));
         assert!(m[1].starts_with("-hwaccel cuda -hwaccel_output_format cuda") && m[1].contains("hevc_nvenc") && m[3].contains("libx265"), "{m:?}");
         let small = say(&plan(f, &p, "mp4", &Options { height: 1080, fps: 30, codec: "h264".into(), ..o.clone() }, &nv).unwrap());
@@ -610,7 +697,7 @@ mod tests {
         let p = probe(&out, &no).unwrap();
         println!("{} bytes, {:?}", out.metadata().unwrap().len(), p.size());
         assert!(out.metadata().unwrap().len() <= 400_000 && how.how == "libx264");
-        assert!(p.video().unwrap().codec == "h264" && p.audio[0].1 == "aac" && (p.seconds - 4.0).abs() < 0.3 && p.size().unwrap().0 <= 640);
+        assert!(p.video().unwrap().codec == "h264" && p.audio[0].codec == "aac" && (p.seconds - 4.0).abs() < 0.3 && p.size().unwrap().0 <= 640);
         assert!(seen.into_inner().unwrap().iter().all(|p| (0.0..1.0).contains(p)));
         // one that already fits is only copied, without the place where it was taken
         std::fs::copy(&out, t.0.join("small.mp4")).unwrap();
@@ -630,6 +717,82 @@ mod tests {
         let stop = AtomicBool::new(false);
         let e = convert(&f, "webm", &Options { copy: false, encoder: "cpu".into(), preset: "high".into(), ..Default::default() }, &[], &t.0, &stop, |_, _, _| stop.store(true, Relaxed)).unwrap_err();
         assert_eq!(e, "cancelled");
+    }
+    /// A phone writes the picture lying down and says how to turn it: it comes out standing in every format, also from the graphics card.
+    #[test]
+    fn a_video_of_a_phone_stands() {
+        let no = AtomicBool::new(false);
+        let t = tool::Temp::new().unwrap();
+        // the left half is white: turned, it is the lower one
+        make(&t.0, &["-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=1", "-vf", "drawbox=w=320:h=360:c=white:t=fill", "-pix_fmt", "yuv420p", "-c:v", "libx264", "lie.mp4"]);
+        make(&t.0, &["-display_rotation", "90", "-i", "lie.mp4", "-c", "copy", "phone.mp4"]);
+        let f = t.0.join("phone.mp4");
+        let p = probe(&f, &no).unwrap();
+        assert_eq!(p.size(), Some((360, 640)));
+        for to in ["mp4", "mkv", "mov", "ts", "avi", "flv", "webm", "wmv", "discord", "gif"] {
+            for o in [Options::default(), Options { copy: false, ..Default::default() }, Options { copy: false, encoder: "cpu".into(), height: 180, ..Default::default() }] {
+                let (out, how, _) = convert(&f, to, &o, hardware(), &t.0, &no, |_, _, _| {}).unwrap_or_else(|e| panic!("{to}: {e}"));
+                let (q, i) = look(&out, 100, &no).unwrap();
+                let i = i.unwrap_or_else(|| panic!("{to} {o:?} {}: no picture", how.how)).to_luma8();
+                assert!(i.height() > i.width() && i.get_pixel(20, 10).0[0] < 60 && i.get_pixel(20, 85).0[0] > 190, "{to} {}: {:?}", how.how, q.size());
+                // "180p" is its shorter side
+                if o.height == 180 && !["discord", "gif"].contains(&to) {
+                    assert_eq!(q.size(), Some((180, 320)), "{to}");
+                }
+                std::fs::remove_file(out).unwrap();
+            }
+        }
+    }
+    /// Films have six speakers, and records more than 16 bits and 48 kHz.
+    #[test]
+    fn surround_and_studio_sound() {
+        let no = AtomicBool::new(false);
+        let t = tool::Temp::new().unwrap();
+        make(&t.0, &["-f", "lavfi", "-i", "sine=d=1:r=48000", "-f", "lavfi", "-i", "testsrc=s=320x240:d=1", "-af", "pan=5.1(side)|FL=c0|FR=c0|FC=c0|LFE=c0|SL=c0|SR=c0", "-c:a", "ac3", "-c:v", "libx264", "film.mkv"]);
+        make(&t.0, &["-f", "lavfi", "-i", "sine=d=1:r=192000", "-sample_fmt", "s32", "-metadata", "title=Olá", "-metadata", "artist=Zé", "hi.flac"]);
+        for (src, list) in [("film.mkv", AUDIO_OUT), ("film.mkv", &["mp4", "webm", "wmv", "avi", "mkv", "flv"]), ("hi.flac", AUDIO_OUT)] {
+            for to in list {
+                let o = Options { copy: false, encoder: "cpu".into(), preset: "fast".into(), ..Default::default() };
+                let (out, ..) = convert(&t.0.join(src), to, &o, &[], &t.0, &no, |_, _, _| {}).unwrap_or_else(|e| panic!("{src} {to}: {e}"));
+                let s = &probe(&out, &no).unwrap().audio[0];
+                let six = src == "film.mkv" && !["mp3", "wma", "wmv", "avi"].contains(to);
+                assert_eq!(s.layout.starts_with("5.1"), six, "{src} {to}: {}", s.layout);
+                if src == "hi.flac" {
+                    assert_eq!(s.deep, ["flac", "wav", "aiff", "alac"].contains(to), "{to}: the 24 bits");
+                }
+            }
+        }
+        // the name and the artist of a song survive the way there and back
+        for by in ["ogg", "opus"] {
+            let o = Options::default();
+            let (a, ..) = convert(&t.0.join("hi.flac"), by, &o, &[], &t.0, &no, |_, _, _| {}).unwrap();
+            let a = { let b = t.0.join(format!("song.{by}")); std::fs::rename(a, &b).unwrap(); b };
+            for to in ["mp3", "flac", "m4a", "wma"] {
+                let (b, ..) = convert(&a, to, &o, &[], &t.0, &no, |_, _, _| {}).unwrap();
+                let mut c = tool::gentle(&tool::ffmpeg().unwrap());
+                c.args(["-hide_banner", "-i"]).arg(b);
+                let said = tool::run(c, vec![], Duration::from_secs(60), &no).unwrap().stderr;
+                assert!(said.contains(": Olá") && said.contains(": Zé"), "{by} {to}: {said}");
+            }
+        }
+    }
+    /// A download that stopped half way opens, and ffmpeg is content with what there is.
+    #[test]
+    fn a_file_that_ends_too_soon_is_told() {
+        let no = AtomicBool::new(false);
+        let t = tool::Temp::new().unwrap();
+        make(&t.0, &["-f", "lavfi", "-i", "testsrc=s=320x240:r=30:d=10", "-f", "lavfi", "-i", "sine=d=10", "-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", "all.mp4"]);
+        let b = std::fs::read(t.0.join("all.mp4")).unwrap();
+        std::fs::write(t.0.join("half.mp4"), &b[..b.len() / 2]).unwrap();
+        for (o, to) in [(Options::default(), "mkv"), (Options { copy: false, encoder: "cpu".into(), ..Default::default() }, "mov"), (Options::default(), "mp3")] {
+            let (.., lost) = convert(&t.0.join("half.mp4"), to, &o, &[], &t.0, &no, |_, _, _| {}).unwrap();
+            assert!(matches!(lost, Some(Lost::End(at, all)) if at > 2.0 && at < 7.0 && (all - 10.0).abs() < 0.2), "{to}: {lost:?}");
+            assert_eq!(convert(&t.0.join("all.mp4"), to, &o, &[], &t.0, &no, |_, _, _| {}).unwrap().2, None, "{to}");
+        }
+        // the points of a DVD are not square, and the ones of a GIF are
+        make(&t.0, &["-f", "lavfi", "-i", "testsrc=s=720x480:r=10:d=1", "-vf", "setsar=32/27", "-c:v", "mpeg2video", "dvd.mpg"]);
+        let (g, ..) = convert(&t.0.join("dvd.mpg"), "gif", &Options::default(), &[], &t.0, &no, |_, _, _| {}).unwrap();
+        assert_eq!(probe(&g, &no).unwrap().size(), Some((480, 270)));
     }
     /// Every output format, with the real ffmpeg, from a small video with sound, subtitles and a cover.
     #[test]
@@ -657,7 +820,7 @@ mod tests {
         for encoder in ["cpu", "auto"] {
             let pl = plan(&odd, &p, "mp4", &Options { encoder: encoder.into(), ..Default::default() }, hardware()).unwrap();
             let out = t.0.join("odd.mp4");
-            let a = run(&pl, p.seconds, &out, true, &no, |_, _, _| {}).unwrap();
+            let a = run(&pl, p.seconds, &out, true, &no, |_, _, _| {}).unwrap().0;
             assert_eq!((a.how, probe(&out, &no).unwrap().video().unwrap().height), (pl.attempts[0].how.clone(), 240));
         }
         let hw = hardware();
@@ -669,7 +832,7 @@ mod tests {
                 for o in [Options::default(), Options { copy: false, height: 120, fps: 24, encoder: "cpu".into(), preset: "fast".into(), ..Default::default() }] {
                     let pl = plan(&f, &p, to, &o, hw).unwrap();
                     let out = t.0.join(format!("out.{}", pl.ext));
-                    let a = run(&pl, p.seconds, &out, true, &no, |_, _, _| {}).unwrap_or_else(|e| panic!("{src} {to}: {e}"));
+                    let a = run(&pl, p.seconds, &out, true, &no, |_, _, _| {}).unwrap_or_else(|e| panic!("{src} {to}: {e}")).0;
                     let q = probe(&out, &no).unwrap();
                     println!("{to}: {} ({}) {:?}", a.how, pl.attempts[0].how, q.video().map(|v| (&v.codec, v.height, v.fps)));
                     // AVI refuses H.264 without all its times, and is encoded then
@@ -679,6 +842,7 @@ mod tests {
                     assert!((q.seconds - 1.0).abs() < 0.3 || *to == "aac", "{to}: {} s", q.seconds); // bare AAC has no duration to read
                     if src == "song.flac" {
                         assert_eq!(q.videos.len(), usize::from(["mp3", "flac", "m4a", "alac"].contains(to)), "{to} cover");
+                        assert_eq!(pl.lost, q.videos.is_empty(), "{to}: a cover that stays out is told");
                     } else if ["mp4", "mkv", "mov", "webm"].contains(to) {
                         assert_eq!(q.subs.len(), 1, "{to} subtitles");
                     }

@@ -104,8 +104,13 @@ pub fn set(g: GUID) -> Result<(), String> {
     activate(&c)
 }
 
+/// The plan of before may have been deleted since: then the usual one of Windows, as in the Optimizer.
+fn way_back(was: GUID, there: &[GUID]) -> GUID {
+    if there.contains(&was) || !there.contains(&BALANCED) { was } else { BALANCED }
+}
+
 pub fn restore() -> Result<(), String> {
-    let g = previous().ok_or("nothing to restore")?;
+    let g = way_back(previous().ok_or("nothing to restore")?, &plans());
     activate(&g)?;
     // the copy made for Ultimate is of no use anymore
     if let Some(m) = saved("power-ultimate").filter(|m| *m != g) {
@@ -118,6 +123,14 @@ pub fn restore() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_plan_that_was_deleted_does_not_hold_the_way_back() {
+        let mine = GUID::from_u128(7);
+        assert_eq!(way_back(mine, &[BALANCED, HIGH, mine]), mine);
+        assert_eq!(way_back(mine, &[HIGH, BALANCED]), BALANCED);
+        assert_eq!(way_back(mine, &[HIGH]), mine, "without either one Windows says it");
+        assert!(plans().contains(&active().unwrap()), "the list of this PC has the one in use");
+    }
     #[test]
     fn reads_the_same_plan_as_powercfg() {
         let mut c = dh_core::proc::hidden("powercfg.exe");

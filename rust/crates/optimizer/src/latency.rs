@@ -142,6 +142,8 @@ pub struct Here {
     pub nic: Option<String>,
     /// The connection has IPv6 DNS servers.
     pub six: bool,
+    /// The DNS servers of Cloudflare answer from here.
+    pub cloudflare: bool,
 }
 
 pub(crate) fn sz(s: &str) -> Val {
@@ -171,6 +173,7 @@ fn wants(id: &str, exe: &str, here: &Here) -> Result<Vec<Want>, String> {
             let h: String = Sha1::digest(exe.as_bytes()).iter().take(5).map(|b| format!("{b:02x}")).collect();
             vec![piece(format!("qos:DarkHub-ULLM-{h}"), exe)]
         }
+        "dnsCloudflare" if !here.cloudflare => return Err("the server does not answer".into()),
         "dnsCloudflare" => vec![dns::want(&nic()?, &["1.1.1.1", "1.0.0.1"], here.six)],
         "tcpStack" => [("timestamps", "disabled"), ("ecncapability", "disabled"), ("rss", "enabled"), ("rsc", "disabled"), ("maxsynretransmissions", "2"), ("fastopen", "enabled")].map(|(n, v)| piece(format!("tcp:{n}"), v)).into(),
         _ => return Err("unknown".into()),
@@ -422,7 +425,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
         let chosen = c.chosen();
         let exe = if apps::valid_exe(&c.game) { c.game.clone() } else { String::new() };
         let nic = win::primary_nic().map(|n| n.0);
-        let here = Here { fast_plan: win::active_plan().ok().and_then(|p| win::plan_personality(&p)) == Some(1), nic: nic.clone(), six: nic.is_some_and(|n| !win::dns_servers6(&n).is_empty()) };
+        let here = Here { fast_plan: win::active_plan().ok().and_then(|p| win::plan_personality(&p)) == Some(1), nic: nic.clone(), six: nic.is_some_and(|n| !win::dns_servers6(&n).is_empty()), cloudflare: chosen.iter().any(|c| c == "dnsCloudflare") && dns::alive(["1.1.1.1", "1.0.0.1"]) };
         let mut steps = apply(engine(), &chosen, &exe, &here);
         if chosen.iter().any(|t| t == "timerResolution05") {
             let global = win::dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests") == Some(1);
@@ -625,7 +628,7 @@ mod tests {
         let dir = Dir::new("ultra");
         let f = Fake::new(26100);
         let exe = r"C:\Games\game.exe";
-        let here = Here { fast_plan: false, nic: Some("{11111111-2222-3333-4444-555555555555}".into()), six: true };
+        let here = Here { fast_plan: false, nic: Some("{11111111-2222-3333-4444-555555555555}".into()), six: true, cloudflare: true };
         {
             let mut w = f.w.lock().unwrap();
             for (k, v) in [("power", "a1841308-3541-4fab-bc81-f71556f20b4a"), ("dns:{11111111-2222-3333-4444-555555555555}", "auto"), ("tcp:timestamps", "allowed"), ("tcp:ecncapability", "enabled"), ("tcp:rss", "enabled"), ("tcp:rsc", "enabled"), ("tcp:maxsynretransmissions", "4"), ("tcp:fastopen", "disabled")] {
@@ -652,9 +655,14 @@ mod tests {
             assert_eq!(restore(&e), []);
             assert_eq!(*f.w.lock().unwrap(), before);
         }
+        // a provider that blocks Cloudflare: the DNS stays, and the rest goes on
+        let e = dir.engine(&f);
+        let s = apply(&e, &["dnsCloudflare".into(), "disableMouseAcceleration".into()], "", &Here { cloudflare: false, ..here });
+        assert_eq!((&s[0].1, &s[1].1), (&Step::Failed("the server does not answer".into()), &Step::Ok));
+        assert_eq!(restore(&e), []);
         // the plan is fast already and no game was chosen
         let e = dir.engine(&f);
-        let s = apply(&e, &["powerPlanHigh".into(), "gpuHighPerformance".into()], "", &Here { fast_plan: true, nic: None, six: false });
+        let s = apply(&e, &["powerPlanHigh".into(), "gpuHighPerformance".into()], "", &Here { fast_plan: true, nic: None, six: false, cloudflare: true });
         assert_eq!((&s[0].1, &s[1].1), (&Step::Ok, &Step::NeedsGame));
         assert!(e.applied().is_empty());
     }
@@ -666,7 +674,7 @@ mod tests {
         let f = Fake::new(26100);
         let before = f.w.lock().unwrap().clone();
         let e = dir.engine(&f);
-        let here = Here { fast_plan: true, nic: None, six: false };
+        let here = Here { fast_plan: true, nic: None, six: false, cloudflare: true };
         apply(&e, &["disableMouseAcceleration".into()], "", &here);
         *f.writes_left.lock().unwrap() = 1;
         let failed = restore(&e);
@@ -674,6 +682,37 @@ mod tests {
         *f.writes_left.lock().unwrap() = usize::MAX;
         assert_eq!(restore(&dir.engine(&f)), []);
         assert_eq!(*f.w.lock().unwrap(), before);
+    }
+
+    /// Everything on, DarkHub killed, and given back by the next start. `DH_STEP=on` ends with it on, as a killed DarkHub leaves it;
+    /// restart the VM, then `DH_STEP=back`. Without a step both come one after the other. `DH_GAME`: the .exe of a program.
+    #[test]
+    #[ignore = "changes Windows: only in the test VM"]
+    fn vm_ultra_killed_and_back() {
+        dh_core::sys::only_in_vm();
+        let (e, step) = (crate::vm::engine(), std::env::var("DH_STEP").unwrap_or_default());
+        let exe = std::env::var("DH_GAME").unwrap_or_else(|_| r"C:\Windows\notepad.exe".into());
+        let file = Path::new(crate::vm::PLACE).join("ultra-before.json");
+        let nic = win::primary_nic().map(|n| n.0);
+        let here = Here { fast_plan: false, six: nic.as_ref().is_some_and(|n| !win::dns_servers6(n).is_empty()), nic, cloudflare: true };
+        let all: Vec<String> = TWEAKS.iter().map(|t| t.0.to_string()).filter(|t| t != "killBackground").collect();
+        let look = || -> Vec<String> { all.iter().flat_map(|id| wants(id, &exe, &here).unwrap_or_default()).map(|w| format!("{}: {}", w.on, crate::vm::outside(&w.on))).collect() };
+        if step != "back" {
+            assert!(e.owners(crate::engine::TEMPORARY).is_empty(), "left from another run");
+            let before = look();
+            std::fs::write(&file, serde_json::to_vec(&before).unwrap()).unwrap();
+            let steps = apply(&e, &all, &exe, &here);
+            println!("{steps:#?}");
+            assert!(steps.iter().all(|s| s.1 == Step::Ok) && look() != before);
+            // a second time never takes the changed values for the first ones
+            assert!(apply(&e, &all, &exe, &here).iter().all(|s| matches!(&s.1, Step::Failed(w) if w == "previous-restore-pending")));
+        }
+        if step != "on" {
+            assert_eq!(restore(&e), []);
+            let before: Vec<String> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(look(), before);
+            assert!(e.owners(crate::engine::TEMPORARY).is_empty());
+        }
     }
 
     #[test]

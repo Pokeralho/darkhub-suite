@@ -3,7 +3,7 @@
 //!
 //! Its objects are tables of functions; the numbers here are the places in them, from the C headers of the SDK. New
 //! functions go to new tables, so a place never changes.
-use super::{Card, Driver, HEAT, No, Power, Tune, Volts, fan_at, library, reach};
+use super::{Card, Driver, amd_old, HEAT, No, Power, Tune, Volts, fan_at, library, reach};
 use crate::fps::Maker;
 use dh_core::settings;
 use std::collections::BTreeMap;
@@ -465,9 +465,28 @@ fn all<T>(f: impl Fn(Vec<Gpu>) -> Result<T, No>) -> Result<T, No> {
 pub struct Amd;
 impl Driver for Amd {
     fn cards(&self) -> Result<Vec<Card>, No> {
-        all(|l| Ok(l.iter().map(|g| g.card(g.seen())).collect()))
+        let new = all(|l| Ok(l.iter().map(|g| g.card(g.seen())).collect::<Vec<_>>()));
+        // what ADLX does not know, or knows and cannot change, may still answer to the library from before it
+        let Ok(old) = amd_old::cards() else { return new };
+        let mut l = new.unwrap_or_default();
+        let (some, none): (Vec<_>, Vec<_>) = old.into_iter().filter(|o| !l.iter().any(|c| c.has_something() && c.name == o.name)).partition(Card::has_something);
+        l.retain(|c| c.has_something() || !some.iter().any(|o| o.name == c.name));
+        l.extend(some);
+        if l.is_empty() {
+            l = none;
+        }
+        Ok(l)
+    }
+    fn heat(&self, c: &Card) -> Option<f32> {
+        amd_old::mine(c).then(|| amd_old::heat(c))?
+    }
+    fn spin(&self, c: &Card, percent: Option<u8>) -> Result<(), No> {
+        if amd_old::mine(c) { amd_old::spin(c, percent) } else { Err(No::NotThere) }
     }
     fn put(&self, c: &Card, t: Tune) -> Result<(), No> {
+        if amd_old::mine(c) {
+            return amd_old::put(c, t);
+        }
         all(|l| l.iter().find(|x| x.uuid == c.uuid).ok_or(No::NoDriver)?.put(t))
     }
 }
@@ -483,7 +502,7 @@ fn paper_radeon() {
     let get = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(i32) -> i32>(windows::Win32::System::LibraryLoader::GetProcAddress(lib, s!("paper_get")).unwrap()) };
     let is = |n| unsafe { get(n) };
     let l = Amd.cards().unwrap();
-    assert_eq!(l.iter().map(|c| (c.name.as_str(), c.has_something())).collect::<Vec<_>>(), [("AMD Radeon RX 7800 XT", true), ("AMD Radeon(TM) Graphics", false)]);
+    assert_eq!(l.iter().map(|c| (c.name.as_str(), c.has_something())).collect::<Vec<_>>(), [("AMD Radeon RX 7800 XT", true), ("AMD Radeon(TM) Graphics", false), ("AMD Radeon R5 220", true), ("AMD Radeon R7 260X", true)]);
     let c = &l[0];
     assert_eq!((c.uuid.as_str(), c.core, c.memory, c.fan), ("PCI\\VEN_1002&DEV_747E", Some((-2300, 500)), Some((0, 250)), Some((15, 100))));
     assert_eq!(c.volts, Some(Volts { min: -450, max: 0, step: 5, unit: "mV" }));

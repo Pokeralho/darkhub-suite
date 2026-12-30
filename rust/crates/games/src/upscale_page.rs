@@ -12,7 +12,7 @@ use dh_core::theme::{self, P};
 use dh_core::ui::{self, Ask, Job};
 use dh_core::work::Stream;
 use dh_core::{Cx, activity, motion, nav, settings, sys};
-use eframe::egui::{self, Align, Color32, FontId, Key, Layout, Rect, RichText, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -1074,7 +1074,7 @@ impl Page {
             // with the margin of the page above it
             ui.scroll_to_rect(Rect::from_min_size(ui.cursor().min - vec2(0.0, 60.0), vec2(1.0, 1.0)), Some(Align::TOP));
         }
-        let esc = self.ask.is_none() && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Escape));
+        let esc = self.ask.is_none() && ui::back_keys(ui);
         let r = ui::act(ui, "ArrowLeft", t.tx("Todos os jogos", "All games"), true).clicked() || esc;
         ui.add_space(8.0);
         r
@@ -1701,7 +1701,7 @@ mod tests {
         h.get_by_label("Mine. Em dia. DLSS 310.9.16").click();
         until(&mut h, "Voltar atrás");
         h.get_by_label("Tudo em dia");
-        h.key_press(Key::Escape);
+        h.key_press(egui::Key::Escape);
         until(&mut h, "DLSS mais novo");
         // as the library opens it, by the program
         dh_core::Page::open_tab(h.state_mut(), &format!("game:{}", l.dir.join("game.exe").display()));

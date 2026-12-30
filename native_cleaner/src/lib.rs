@@ -89,8 +89,12 @@ fn read_winapp2(a: &Args) -> R<Option<String>> {
 }
 
 fn read_ids(a: &Args) -> R<Vec<String>> {
-    let f = a.get("ids-file").ok_or_else(|| Fail::new("bad_args", "falta --ids-file"))?;
-    let v: Value = serde_json::from_slice(&std::fs::read(f)?).map_err(|e| Fail::new("bad_args", format!("ids-file inválido: {e}")))?;
+    // who has the engine inside gives them here: a file would stay behind when it is closed in the middle
+    let list = match a.get("ids") {
+        Some(l) => l.as_bytes().to_vec(),
+        None => std::fs::read(a.get("ids-file").ok_or_else(|| Fail::new("bad_args", "falta --ids-file"))?)?,
+    };
+    let v: Value = serde_json::from_slice(&list).map_err(|e| Fail::new("bad_args", format!("ids-file inválido: {e}")))?;
     Ok(v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())
 }
 

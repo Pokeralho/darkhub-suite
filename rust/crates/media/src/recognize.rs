@@ -172,6 +172,36 @@ fn framed(g: &GrayImage) -> GrayImage {
     f
 }
 
+/// The pieces of a picture that is too tall to be read at once, by their rows: a whole conversation in one strip would
+/// be made so small that nobody could read it. They are cut where there is nothing written.
+fn cuts(i: &DynamicImage, contrast: bool, max: u32) -> Vec<(u32, u32)> {
+    let (w, h) = (i.width(), i.height());
+    let k = if contrast && w < 1600 { (2400.0 / w as f32).min(3.0) } else { 1.0 }.min(max as f32 / w as f32);
+    if max as f32 / h as f32 >= k * 0.75 {
+        return vec![(0, h)];
+    }
+    let tall = ((max as f32 / k) as u32).max(200);
+    let g = i.to_luma8();
+    // how much there is in a row
+    let ink = |y: u32| (1..w).map(|x| u64::from(g.get_pixel(x, y).0[0].abs_diff(g.get_pixel(x - 1, y).0[0]))).sum::<u64>();
+    let (mut v, mut from) = (vec![], 0);
+    while h - from > tall {
+        let (mut best, mut run) = ((0, u64::MAX, from + tall), 0);
+        for y in from + tall * 3 / 4..from + tall {
+            let n = ink(y);
+            // the middle of the tallest gap, else the emptiest row
+            run = if n <= u64::from(w) / 8 { run + 1 } else { 0 };
+            if run > best.0 || best.0 == 0 && n < best.1 {
+                best = (run, n, y + 1 - run / 2);
+            }
+        }
+        v.push((from, best.2));
+        from = best.2;
+    }
+    v.push((from, h));
+    v
+}
+
 type Line = Vec<Word>;
 /// The lines as Windows gives them. `None` when it has no recognizer for the language.
 fn lines(g: &GrayImage, lang: &str) -> Result<Option<Vec<Line>>, String> {
@@ -280,25 +310,60 @@ pub fn place(words: &mut [Word], text: &str) {
 
 /// One picture, with what was chosen. `loading`: a file of the language on its way: name, bytes, all of them.
 fn picture(i: &DynamicImage, o: &Options, t: &I18n, stop: &std::sync::atomic::AtomicBool, mut loading: impl FnMut(Option<(String, u64, u64)>)) -> Result<Found, String> {
-    let (mut f, size) = if o.tess {
-        // far bigger than any screen, and still a picture it can take
-        let g = prepare(i, o.contrast, 10_000);
-        let f = tesseract::read(&g, &o.tess_lang, o.tess_layout, stop, |name, n, all| loading((n < all).then(|| (name.into(), n, all)))).map_err(|e| e.text(t))?;
-        loading(None);
-        (f, g.dimensions())
+    dh_core::sys::keep_com();
+    // for Tesseract, far bigger than any screen and still a picture it can take
+    let max = if o.tess { 10_000 } else { OcrEngine::MaxImageDimension().map_err(|e| e.message())?.saturating_sub(2 * EDGE) };
+    let (wide, high) = (i.width() as f32, i.height() as f32);
+    let all = cuts(i, o.contrast, max);
+    let (mut found, mut whole) = (Found::default(), vec![]);
+    let (mut sum, mut count) = (0.0, 0.0);
+    for (a, b) in &all {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(tesseract::Fail::Cancelled.text(t));
+        }
+        let piece = (all.len() > 1).then(|| i.crop_imm(0, *a, i.width(), b - a));
+        let g = prepare(piece.as_ref().unwrap_or(i), o.contrast, max);
+        // from the pixels of the piece to the ones of the picture
+        let k = vec2(wide / g.width() as f32, (b - a) as f32 / g.height() as f32);
+        let back = |w: &mut Word| w.r = Rect::from_min_max((w.r.min.to_vec2() * k).to_pos2(), (w.r.max.to_vec2() * k).to_pos2()).translate(vec2(0.0, *a as f32));
+        if o.tess {
+            let mut f = tesseract::read(&g, &o.tess_lang, o.tess_layout, stop, |name, n, all| loading((n < all).then(|| (name.into(), n, all)))).map_err(|e| e.text(t))?;
+            loading(None);
+            if f.text.is_empty() {
+                continue;
+            }
+            if !found.text.is_empty() {
+                found.text.push('\n');
+            }
+            let from = found.text.chars().count();
+            f.words.iter_mut().for_each(|w| {
+                back(w);
+                if !w.at.is_empty() {
+                    w.at = w.at.start + from..w.at.end + from;
+                }
+            });
+            if let Some(n) = f.sure {
+                (sum, count) = (sum + f32::from(n) * f.words.len() as f32, count + f.words.len() as f32);
+            }
+            found.text += &f.text;
+            found.words.append(&mut f.words);
+        } else {
+            let mut l = lines(&g, &o.lang)?.ok_or(t.tx("Este Windows não tem reconhecimento de texto para o idioma escolhido.", "This Windows has no text recognition for the chosen language."))?;
+            l.iter_mut().flatten().for_each(back);
+            whole.append(&mut l);
+        }
+    }
+    if o.tess {
+        found.sure = (count > 0.0).then(|| (sum / count).round() as u8);
     } else {
-        dh_core::sys::keep_com();
-        let g = prepare(i, o.contrast, OcrEngine::MaxImageDimension().map_err(|e| e.message())?.saturating_sub(2 * EDGE));
-        let l = lines(&g, &o.lang)?.ok_or(t.tx("Este Windows não tem reconhecimento de texto para o idioma escolhido.", "This Windows has no text recognition for the chosen language."))?;
-        let (text, mut words) = text(l, o.flow);
-        place(&mut words, &text);
-        (Found { text, words, sure: None }, g.dimensions())
-    };
-    let size = vec2(size.0 as f32, size.1 as f32);
-    for w in &mut f.words {
+        (found.text, found.words) = text(whole, o.flow);
+        place(&mut found.words, &found.text);
+    }
+    let size = vec2(wide, high);
+    for w in &mut found.words {
         w.r = Rect::from_min_max((w.r.min.to_vec2() / size).to_pos2(), (w.r.max.to_vec2() / size).to_pos2());
     }
-    Ok(f)
+    Ok(found)
 }
 
 /// What to read.
@@ -532,6 +597,24 @@ mod tests {
         }
         assert_eq!(windows(&drawing(r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>"#), &o).unwrap(), Found::default());
         assert!(windows(&page("#fff", "#000"), &Options { lang: "xx-XX".into(), ..o }).is_err());
+    }
+
+    /// A whole conversation in one strip: every line of it is read, and none is cut in two.
+    #[test]
+    fn a_very_tall_strip_is_read_whole() {
+        let Some((lang, _)) = languages().into_iter().next() else { return };
+        let n = 270;
+        let body: String = (0..n).map(|n| format!(r#"<text x="30" y="{}">Mensagem numero {} da conversa</text>"#, 40 + n * 60, 1000 + n)).collect();
+        let i = drawing(&format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="{0}" font-family="Segoe UI" font-size="21"><rect width="720" height="{0}" fill="#fff"/>{body}</svg>"##, n * 60));
+        assert_eq!(i.height(), n * 60);
+        let all = cuts(&i, true, 9880);
+        assert!(all.len() > 3 && all.windows(2).all(|w| w[0].1 == w[1].0) && all[0].0 == 0 && all[all.len() - 1].1 == i.height(), "{all:?}");
+        assert_eq!(cuts(&DynamicImage::new_rgb8(1080, 2400), true, 9880), [(0, 2400)]);
+        let f = windows(&i, &Options { lang, ..Default::default() }).unwrap();
+        let read = (0..n).filter(|n| f.text.contains(&(1000 + n).to_string())).count();
+        assert!(read as u32 > n * 97 / 100, "{read} of {n}: {}", f.text);
+        let w = f.words.iter().find(|w| w.text.contains("1250")).unwrap();
+        assert!((w.r.max.y - (40.0 + 250.0 * 60.0) / (n * 60) as f32).abs() < 0.001, "{w:?}");
     }
 
     #[test]

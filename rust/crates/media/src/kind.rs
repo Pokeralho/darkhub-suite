@@ -41,7 +41,8 @@ const TYPES: &[Type] = &[
     ty("mp3", Audio, "MP3", "audio/mpeg", &["mp3"]),
     ty("flac", Audio, "FLAC", "audio/flac", &["flac"]),
     ty("ogg", Audio, "Ogg (Vorbis/Opus)", "audio/ogg", &["ogg", "oga", "opus"]),
-    ty("m4a", Audio, "M4A/AAC (MP4)", "audio/mp4", &["m4a", "m4b", "m4p", "aac"]),
+    ty("m4a", Audio, "M4A/AAC (MP4)", "audio/mp4", &["m4a", "m4b", "m4p"]),
+    ty("aac", Audio, "AAC (ADTS)", "audio/aac", &["aac"]),
     ty("wav", Audio, "WAV", "audio/wav", &["wav"]),
     ty("mp4", Video, "MP4", "video/mp4", &["mp4", "m4v", "3gp", "3g2"]),
     ty("mov", Video, "QuickTime MOV", "video/quicktime", &["mov", "qt"]),
@@ -100,6 +101,8 @@ pub fn detect(b: &[u8], ext: &str, tail: &[u8]) -> &'static Type {
         "avi"
     } else if at(0, b"II*\0") || at(0, b"MM\0*") || at(0, b"II+\0") || at(0, b"MM\0+") {
         if RAW_EXT.contains(&ext) { "raw" } else { "tiff" }
+    } else if at(0, b"IIRO") || at(0, b"IIRS") || at(0, b"MMOR") || at(0, b"IIU\0") || at(0, b"FUJIFILMCCD-RAW") || at(4, b"ftypcrx ") {
+        "raw" // Olympus, Panasonic, Fujifilm and the newest of Canon, which is no video
     } else if at(4, b"ftyp") {
         let end = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
         let brands = b.get(8..end.clamp(16, 256).min(b.len())).unwrap_or(b"");
@@ -114,8 +117,10 @@ pub fn detect(b: &[u8], ext: &str, tail: &[u8]) -> &'static Type {
                 _ => "mp4",
             },
         }
-    } else if at(0, b"ID3") || (b.len() > 1 && b[0] == 0xff && b[1] & 0xe0 == 0xe0 && b[1] & 6 != 0) {
+    } else if at(0, b"ID3") || (b.len() > 1 && b[0] == 0xff && b[1] & 0xe0 == 0xe0 && b[1] & 6 != 0 && b[1] != 0xfe) {
         "mp3"
+    } else if b.len() > 1 && b[0] == 0xff && b[1] & 0xf6 == 0xf0 {
+        "aac"
     } else if at(0, b"fLaC") {
         "flac"
     } else if at(0, b"OggS") {
@@ -156,7 +161,7 @@ pub fn detect(b: &[u8], ext: &str, tail: &[u8]) -> &'static Type {
         let text = String::from_utf8_lossy(b).trim_start_matches('\u{feff}').trim_start().to_lowercase();
         if text.starts_with("<svg") || (text.starts_with('<') && (text.contains("<svg") || ext == "svg")) {
             "svg"
-        } else if !b.is_empty() && !b.contains(&0) {
+        } else if (!b.is_empty() && !b.contains(&0)) || (at(0, b"\xff\xfe") || at(0, b"\xfe\xff")) && String::from_utf16(&b[2..].chunks_exact(2).map(|c| if b[0] == 0xff { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).filter(|c| !(0xd800..0xe000).contains(c)).collect::<Vec<_>>()).is_ok_and(|s| !s.contains('\0')) {
             "text"
         } else {
             "unknown"
@@ -196,6 +201,9 @@ mod tests {
             (&b"\xff\xd8\xff\xe0"[..], "png", "jpeg"), (b"II*\0....", "nef", "raw"), (b"II*\0....", "tif", "tiff"),
             (b"\0\0\0\x18ftypmif1\0\0\0\0avifmiaf", "", "avif"), (b"\0\0\0\x14ftypisom\0\0\0\0", "mp4", "mp4"), (b"\0\0\0\x14ftyp", "", "mp4"),
             (b"PK\x03\x04", "docx", "zip"), (b"MZ\x90", "exe", "pe"), (b"<?xml version='1.0'?><svg>", "", "svg"), (b"ola", "txt", "text"), (b"", "", "unknown"),
+            // a CR3 taken for a video would come out of ffmpeg without the photo
+            (b"\0\0\0\x18ftypcrx \0\0\0\x01", "cr3", "raw"), (b"IIRO\x08\0", "orf", "raw"), (b"IIU\0\x18", "rw2", "raw"), (b"\xff\xf1\x50\x80", "aac", "aac"), (b"\xff\xfb\x90\0", "mp3", "mp3"),
+            (b"\xff\xfeo\0l\0", "txt", "text"), (b"\xff\xfe\0\0\0\0", "", "unknown"),
         ] {
             assert_eq!(detect(b, e, b"").id, id, "{b:?}");
         }

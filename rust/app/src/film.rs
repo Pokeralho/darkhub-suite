@@ -106,6 +106,11 @@ impl Film {
             "double" => {
                 raw.events.extend([Event::PointerMoved(at()), button(at(), true), button(at(), false), button(at(), true), button(at(), false)]);
             }
+            // the side buttons of the mouse: `side:back`, `side:next`
+            "side" => {
+                let b = |pressed| Event::PointerButton { pos: pos2(600.0, 300.0), button: if arg == "next" { PointerButton::Extra2 } else { PointerButton::Extra1 }, pressed, modifiers: Modifiers::NONE };
+                raw.events.extend([Event::PointerMoved(pos2(600.0, 300.0)), b(true), b(false)]);
+            }
             "text" => raw.events.push(Event::Text(arg.into())),
             "key" => {
                 if let Some(key) = egui::Key::from_name(arg) {

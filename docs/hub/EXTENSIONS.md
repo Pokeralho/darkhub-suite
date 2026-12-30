@@ -80,7 +80,7 @@ Every page gets `window.darkhub`. Calls return promises; a call without its perm
 | `darkhub.t(pt, en)` | none | the text for the app's language |
 | `darkhub.lang` | none | `"pt-BR"` or `"en-US"` |
 | `darkhub.app.info()` | none | `{ id, version, appVersion, permissions }` |
-| `darkhub.app.toast(text)` | none | shows a short message in DarkHub |
+| `darkhub.app.toast(text)` | none | shows a short message with the name of the extension (since 1.0, as a Windows notification, at most one every 3 seconds) |
 | `darkhub.app.navigate(page)` | none | opens a DarkHub screen (`"optimizer"`, `"dashboard"`, or `"ext__<id with _ for .>__<page>"`) |
 | `darkhub.app.openExternal(url)` | none | opens an `https://` link in the browser |
 | `darkhub.storage.get(key)` / `set(key, value)` / `delete(key)` / `keys()` | `storage` | JSON values, 1 MB per extension, removed on uninstall |

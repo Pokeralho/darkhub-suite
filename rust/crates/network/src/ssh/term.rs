@@ -177,6 +177,7 @@ pub fn theme_tile(ui: &mut Ui, th: &Theme, on: bool) -> Response {
 /// How a pane looks at its session.
 #[derive(Default)]
 pub struct View {
+    /// With the lines counted from the oldest one kept.
     sel: Option<(At, At)>,
     /// Lines above the bottom.
     pub back: usize,
@@ -188,6 +189,21 @@ pub struct View {
     found: Option<At>,
     pressed: Option<u8>,
     cell: (u16, u16),
+}
+
+impl View {
+    /// Who is reading the history stays on the same lines while output arrives. `len`: lines kept above the screen.
+    fn follow(&mut self, scrolled: usize, len: usize) {
+        if scrolled < self.seen {
+            // connected again: another session, with a history of its own
+            *self = Self { zoom: self.zoom, ..Default::default() };
+        }
+        if self.back > 0 {
+            self.back += scrolled - self.seen;
+        }
+        self.seen = scrolled;
+        self.back = self.back.min(len);
+    }
 }
 
 /// What the page must do after drawing the terminal.
@@ -375,12 +391,7 @@ pub fn show(ui: &mut Ui, t: &I18n, session: &Session, v: &mut View, set: &TermSe
     let mut st = lock(&session.s);
     let open = st.status == Status::Open;
     let len = st.p.screen().scrollback_len();
-    if v.back > 0 {
-        // who is reading the history stays on the same lines while output arrives
-        v.back += st.scrolled - v.seen;
-    }
-    v.seen = st.scrolled;
-    v.back = v.back.min(len);
+    v.follow(st.scrolled, len);
     let top = len - v.back;
     let s = st.p.screen();
     let (mouse, enc, alt, app) = (s.mouse_protocol_mode(), s.mouse_protocol_encoding(), s.alternate_screen(), s.application_cursor());
@@ -724,6 +735,16 @@ mod tests {
         assert_eq!(paste_bytes("a\r\nb\x1b[201~c", true), b"\x1b[200~a\rb[201~c\x1b[201~");
         assert_eq!(paste_bytes("\x1b[20\x1b[201~1~\tls\x03\u{9b}\n", true), b"\x1b[200~[20[201~1~\tls\r\x1b[201~", "no key hidden in the text");
         assert!(runs("ls\n", false) && !runs("ls\n", true) && !runs("ls", false) && runs("a\nb", true));
+    }
+
+    #[test]
+    fn reading_the_history_while_output_arrives() {
+        let mut v = View { back: 10, seen: 40, zoom: 2.0, sel: Some(((1, 0), (2, 3))), ..Default::default() };
+        v.follow(45, 100);
+        assert_eq!((v.back, v.seen, v.sel.is_some()), (15, 45, true));
+        // the same pane connected again: its session counts from zero
+        v.follow(2, 2);
+        assert_eq!((v.back, v.seen, v.zoom, v.sel), (0, 2, 2.0, None));
     }
 
     #[test]

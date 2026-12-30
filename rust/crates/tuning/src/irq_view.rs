@@ -12,6 +12,8 @@ use eframe::egui::{Color32, Label, RichText, Ui, vec2};
 pub struct View {
     pub part: Part<Look>,
     asking: Option<bool>,
+    /// Put back while DarkHub is open: that also waits for a restart, and nothing in the files says so any more.
+    undone: bool,
 }
 pub struct Look {
     devices: Vec<Device>,
@@ -119,7 +121,7 @@ impl View {
             if !l.advice.is_empty() && !l.advice.iter().any(|x| x.1.contains(&Change::Messages)) {
                 small(ui, t.tx("O que mais importa já está certo: as peças que podem usam mensagens. O que resta dá um ganho pequeno, e só com o processador muito ocupado.", "What matters most is already right: the parts that can use messages. What is left gives a small gain, and only with a very busy processor."), P.soft);
             }
-            if l.mine.waits {
+            if l.mine.waits || self.undone && !l.mine.any && !busy {
                 ui::notice(ui, P.warn, t.tx("Reinicie o PC para valer: o Windows só lê isto quando a peça liga.", "Restart the PC for it to count: Windows only reads this when the part starts."));
             }
             if cpu.spare().is_none() {
@@ -186,6 +188,7 @@ impl View {
         self.asking = asking;
         if let Some(what) = go {
             let root = doors.root.clone();
+            self.undone = what.is_none();
             self.part.run(&ctx, move || what.map_or_else(|| irq::back(&root), |l| irq::apply(&root, &l)));
         }
     }

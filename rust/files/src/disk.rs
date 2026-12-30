@@ -28,13 +28,13 @@ impl Kind {
     pub fn of(name: &str) -> Self {
         let ext = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_lowercase());
         match &*ext {
-            "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "ico" | "svg" | "tif" | "tiff" | "heic" | "avif" | "psd" | "dds" | "tga" | "raw" | "cr2" | "nef" => Self::Image,
-            "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" | "flv" | "mpg" | "mpeg" => Self::Video,
-            "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "mid" => Self::Music,
+            "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "ico" | "svg" | "tif" | "tiff" | "heic" | "avif" | "psd" | "dds" | "tga" | "heif" | "jxl" | "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" => Self::Image,
+            "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" | "flv" | "mpg" | "mpeg" | "m2ts" | "3gp" | "vob" | "ogv" => Self::Video,
+            "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" | "mid" | "aif" | "aiff" => Self::Music,
             "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "xz" | "txz" | "bz2" | "tbz2" | "zst" | "lzma" | "lzh" | "arj" | "cab" | "001" => Self::Archive,
-            "rs" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "py" | "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "go" | "java" | "kt" | "swift" | "php" | "rb" | "lua" | "sh" | "ps1" | "psm1" | "bat" | "cmd" | "sql" | "html" | "css" | "scss" | "vue" | "svelte" | "json" | "toml" | "yaml" | "yml" | "xml" | "wgsl" | "hlsl" | "glsl" | "dart" | "zig" => Self::Code,
-            "txt" | "md" | "log" | "ini" | "cfg" | "conf" | "csv" | "pdf" | "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ppt" | "pptx" | "epub" | "srt" => Self::Text,
-            "exe" | "msi" | "lnk" | "url" | "appref-ms" => Self::App,
+            "rs" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "py" | "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "go" | "java" | "kt" | "swift" | "php" | "rb" | "lua" | "sh" | "ps1" | "psm1" | "bat" | "cmd" | "vbs" | "vbe" | "jse" | "wsf" | "reg" | "sql" | "htm" | "html" | "css" | "scss" | "vue" | "svelte" | "json" | "toml" | "yaml" | "yml" | "xml" | "wgsl" | "hlsl" | "glsl" | "dart" | "zig" => Self::Code,
+            "txt" | "md" | "log" | "ini" | "cfg" | "conf" | "csv" | "pdf" | "doc" | "docx" | "odt" | "ods" | "odp" | "rtf" | "xls" | "xlsx" | "xlsm" | "docm" | "ppt" | "pps" | "pptx" | "eml" | "msg" | "epub" | "srt" => Self::Text,
+            "exe" | "msi" | "msix" | "appx" | "scr" | "com" | "pif" | "cpl" | "hta" | "jar" | "lnk" | "url" | "appref-ms" => Self::App,
             "iso" | "img" | "vhd" | "vhdx" => Self::Disc,
             _ => Self::Other,
         }
@@ -83,6 +83,8 @@ pub struct Entry {
     pub hidden: bool,
     /// Only in the cloud: reading it would download it.
     pub away: bool,
+    /// It leads somewhere else: what is seen in it is not in it.
+    pub link: bool,
     pub kind: Kind,
     /// Of a search: the folder it is in, from where the search began.
     pub inside: String,
@@ -90,27 +92,39 @@ pub struct Entry {
 }
 impl Entry {
     fn new(e: &std::fs::DirEntry) -> Option<Self> {
-        let m = e.metadata().ok()?; // comes with the listing: the disk is not asked again
-        let (name, a) = (e.file_name().to_string_lossy().into_owned(), m.file_attributes());
+        Some(Self::of(e.path(), &e.metadata().ok()?)) // comes with the listing: the disk is not asked again
+    }
+    /// One that a search from `root` found before, as it is now. None: it is not there any more.
+    pub fn again(p: &Path, root: &Path) -> Option<Self> {
+        let mut e = Self::of(p.into(), &std::fs::symlink_metadata(p).ok()?);
+        e.inside = p.parent()?.strip_prefix(root).ok()?.display().to_string();
+        Some(e)
+    }
+    pub fn now(p: &Path) -> Option<Self> {
+        Some(Self::of(p.into(), &std::fs::symlink_metadata(p).ok()?))
+    }
+    fn of(path: PathBuf, m: &std::fs::Metadata) -> Self {
+        let (name, a) = (path.file_name().unwrap_or_default().to_string_lossy().into_owned(), m.file_attributes());
         let dir = a & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        Some(Self {
-            path: e.path(),
+        Self {
+            path,
             dir,
             size: if dir { 0 } else { m.file_size() },
             time: m.last_write_time(),
             hidden: a & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0,
             away: a & (FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0) != 0,
+            link: m.file_type().is_symlink(),
             kind: if dir { Kind::Folder } else { Kind::of(&name) },
             name,
             inside: String::new(),
             on: false,
-        })
+        }
     }
     pub fn ext(&self) -> &str {
         if self.dir { "" } else { self.name.rsplit_once('.').map_or("", |(_, e)| e) }
     }
-    pub fn when(&self) -> String {
-        self.at().map_or(String::new(), |t| t.format("%d/%m/%Y %H:%M").to_string())
+    pub fn when(&self, t: &dh_core::i18n::I18n) -> String {
+        self.at().map_or(String::new(), |d| d.format(t.tx("%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M")).to_string())
     }
     fn at(&self) -> Option<chrono::DateTime<chrono::Local>> {
         chrono::DateTime::from_timestamp((self.time / 10_000_000) as i64 - 11_644_473_600, 0).filter(|_| self.time > 0).map(|t| t.with_timezone(&chrono::Local))
@@ -155,12 +169,17 @@ pub fn split(name: &str) -> (&str, &str) {
         _ => (name, ""),
     }
 }
+/// What runs with a double click.
+const RUNS: [&str; 27] = [".exe", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1", ".hta", ".msi", ".msix", ".appx", ".msc", ".cpl", ".reg", ".chm", ".jar", ".scf", ".url", ".appref-ms", ".application", ".lnk"];
 /// A program that wants to be taken for something else: `foto.jpg.exe`, or signs that turn the letters around.
 pub fn trick(name: &str) -> bool {
     let (a, end) = split(name);
-    let runs = [".exe", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs", ".vbe", ".jse", ".wsf", ".hta", ".msi", ".cpl", ".lnk"].contains(&end.to_lowercase().as_str());
-    let turned = name.chars().any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
-    runs && (turned || matches!(Kind::of(a.trim_end()), Kind::Image | Kind::Video | Kind::Music | Kind::Text) && a.contains('.'))
+    if !RUNS.contains(&end.to_lowercase().as_str()) {
+        return false;
+    }
+    let a = a.trim_end();
+    let page = split(a).1.to_lowercase();
+    name.chars().any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')) || matches!(Kind::of(a), Kind::Image | Kind::Video | Kind::Music | Kind::Text | Kind::Archive | Kind::Disc) || page == ".html" || page == ".htm"
 }
 
 /// Which part of the list it is in, when they are together by this. The names of the parts are in `view::part_name`.
@@ -223,10 +242,10 @@ pub fn sort(l: &mut [Entry], o: Order) {
                 if self.5 != o.5 {
                     return self.5.cmp(&o.5);
                 }
-                let name = unsafe { StrCmpLogicalW(PCWSTR(self.3.as_ptr()), PCWSTR(o.3.as_ptr())) }.cmp(&0);
+                let name = || unsafe { StrCmpLogicalW(PCWSTR(self.3.as_ptr()), PCWSTR(o.3.as_ptr())) }.cmp(&0);
                 let c = self.1.cmp(&o.1).then_with(|| self.2.cmp(&o.2));
                 // the same kind or size: the names still go from A to Z
-                let c = if c.is_eq() && (self.1 != 0 || !self.2.is_empty()) { return self.0.cmp(&o.0).then(name) } else { c.then(name) };
+                let c = if c.is_eq() && (self.1 != 0 || !self.2.is_empty()) { return self.0.cmp(&o.0).then_with(name) } else { c.then_with(name) };
                 self.0.cmp(&o.0).then(if self.4 { c.reverse() } else { c })
             }
         }
@@ -237,7 +256,19 @@ pub fn sort(l: &mut [Entry], o: Order) {
 
 /// Everything in a folder, in no order.
 pub fn read(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
-    Ok(std::fs::read_dir(dir)?.flatten().filter_map(|e| Entry::new(&e)).filter(|e| hidden || !e.hidden).collect())
+    let mut l = vec![];
+    for e in std::fs::read_dir(dir)? {
+        // a disk that was taken out in the middle: a part of the list is not the list
+        l.extend(Entry::new(&e?).filter(|e| hidden || !e.hidden));
+    }
+    Ok(l)
+}
+/// What is in a folder, until its end or the first error: Windows tells the one of a disk that was taken out for ever.
+pub fn inside(dir: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
+    until(std::fs::read_dir(dir).into_iter().flatten())
+}
+fn until<T>(l: impl Iterator<Item = std::io::Result<T>>) -> impl Iterator<Item = T> {
+    l.map_while(Result::ok)
 }
 /// Changes when a folder does.
 pub fn print(l: &[Entry]) -> u64 {
@@ -249,15 +280,19 @@ pub fn print(l: &[Entry]) -> u64 {
     })
 }
 
-/// Without accents and capitals.
-pub use dh_core::nav::plain;
+/// Without accents and capitals. A Mac writes the accent after the letter.
+pub fn plain(s: &str) -> String {
+    let s = dh_core::nav::plain(s);
+    if s.is_ascii() { s } else { s.chars().filter(|c| !('\u{300}'..='\u{36F}').contains(c)).collect() }
+}
 
 /// Every file and folder under `root` with these words in the name, some at a time. Links are not followed.
-pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut found: impl FnMut(Vec<Entry>)) {
+/// True: there were too many, and it did not look at everything.
+pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut found: impl FnMut(Vec<Entry>)) -> bool {
     const MOST: usize = 5000;
     let want: Vec<String> = plain(words).split_whitespace().map(Into::into).collect();
     if want.is_empty() {
-        return;
+        return false;
     }
     // the nearest folders first
     let (mut next, mut n, mut l, mut told) = (std::collections::VecDeque::from([root.to_path_buf()]), 0, vec![], std::time::Instant::now());
@@ -265,9 +300,9 @@ pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut fou
         if stop.load(Relaxed) || n >= MOST {
             break;
         }
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in inside(&d) {
             let Some(mut e2) = Entry::new(&e).filter(|e| hidden || !e.hidden) else { continue };
-            if e2.dir && !e.file_type().is_ok_and(|t| t.is_symlink()) {
+            if e2.dir && !e2.link {
                 next.push_back(e2.path.clone());
             }
             let name = plain(&e2.name);
@@ -285,13 +320,14 @@ pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut fou
     if !stop.load(Relaxed) {
         found(l);
     }
+    !next.is_empty() && n >= MOST
 }
 
 /// Files, folders and bytes inside.
 pub fn weigh(dir: &Path, stop: &AtomicBool) -> Option<(u64, u64, u64)> {
     let (mut next, mut n) = (vec![dir.to_path_buf()], (0, 0, 0));
     while let Some(d) = next.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in inside(&d) {
             let Ok(m) = e.metadata() else { continue };
             if m.is_dir() {
                 n.1 += 1;
@@ -314,10 +350,16 @@ pub struct Drive {
     pub icon: &'static str,
     pub all: u64,
     pub free: u64,
+    /// It is there and cannot be read: locked, or another computer that does not answer.
+    pub shut: bool,
 }
-/// Of the ones with something in them. It may wait for another computer.
-pub fn drives() -> Vec<Drive> {
-    let on = unsafe { GetLogicalDrives() };
+/// Which letters are taken, without asking any disk.
+pub fn letters() -> u32 {
+    unsafe { GetLogicalDrives() }
+}
+/// The disks of this PC with something in them, or (`net`) the ones of other computers, which may take half a minute to answer.
+pub fn drives(net: bool) -> Vec<Drive> {
+    let on = letters();
     (0..26).filter(|n| on >> n & 1 == 1).filter_map(|n| {
         let letter = (b'A' + n) as char;
         let root = HSTRING::from(format!("{letter}:\\"));
@@ -327,13 +369,20 @@ pub fn drives() -> Vec<Drive> {
             5 => "Disc",
             _ => "HardDrive",
         };
+        if net != (icon == "Network") {
+            return None;
+        }
         let (mut name, mut all, mut free) = ([0u16; 64], 0, 0);
-        unsafe {
-            GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut all), None).ok()?;
-            let _ = GetVolumeInformationW(&root, Some(&mut name), None, None, None, None);
+        let shut = match unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut all), None) } {
+            Ok(()) => false,
+            Err(e) if net || e.code() == windows::Win32::Foundation::FVE_E_LOCKED_VOLUME => true,
+            Err(_) => return None, // a reader without a card
+        };
+        if !shut {
+            let _ = unsafe { GetVolumeInformationW(&root, Some(&mut name), None, None, None, None) };
         }
         let name = String::from_utf16_lossy(&name[..name.iter().position(|c| *c == 0).unwrap_or(0)]);
-        Some(Drive { root: PathBuf::from(format!("{letter}:\\")), name, icon, all, free })
+        Some(Drive { root: PathBuf::from(format!("{letter}:\\")), name, icon, all, free, shut })
     }).collect()
 }
 
@@ -351,7 +400,20 @@ fn known(id: &windows::core::GUID) -> Option<PathBuf> {
     }
 }
 
-/// What a person writes or another program sends: `%APPDATA%`, `shell:Downloads`, quotes. Relative ones start at `from`.
+/// With the letters as they are on the disk: the `d:\fotos` that somebody writes is the same folder as `D:\Fotos`.
+pub fn real(p: PathBuf) -> PathBuf {
+    let mut b = vec![0u16; 33_000];
+    let n = unsafe { GetLongPathNameW(&HSTRING::from(p.as_os_str()), Some(&mut b)) } as usize;
+    if n == 0 || n >= b.len() {
+        return p;
+    }
+    if b[1] == u16::from(b':') && let Ok(c) = u8::try_from(b[0]) {
+        b[0] = c.to_ascii_uppercase().into();
+    }
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&b[..n]).into()
+}
+/// What a person writes or another program sends: `~`, `%APPDATA%`, `shell:Downloads`, quotes. Relative ones start at `from`.
 pub fn place(s: &str, from: Option<&Path>) -> Option<PathBuf> {
     let s = s.trim().trim_matches('"').trim();
     if s.is_empty() {
@@ -376,7 +438,12 @@ pub fn place(s: &str, from: Option<&Path>) -> Option<PathBuf> {
         }
     }
     out += rest;
-    let mut p = PathBuf::from(out.replace('/', "\\"));
+    let out = out.replace('/', "\\");
+    // as this window itself writes the folder of the person
+    let mut p = match out.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with('\\')) {
+        Some(r) => PathBuf::from(std::env::var("USERPROFILE").ok()? + r),
+        None => PathBuf::from(out),
+    };
     if p.as_os_str().encode_wide().count() == 2 && p.to_string_lossy().ends_with(':') {
         p.push("\\"); // `D:` alone is where the program is on that drive
     }
@@ -395,7 +462,12 @@ pub fn branch(dir: &Path) -> Option<String> {
     let git = dir.ancestors().map(|d| d.join(".git")).find(|g| g.exists())?;
     let git = if git.is_dir() { git } else {
         let t = std::fs::read_to_string(&git).ok()?;
-        git.parent()?.join(t.strip_prefix("gitdir:")?.trim())
+        let to = t.strip_prefix("gitdir:")?.trim().replace('/', "\\");
+        // a folder that came from somebody does not send this PC, and who is using it, to another computer
+        if to.starts_with(r"\\") {
+            return None;
+        }
+        git.parent()?.join(to)
     };
     let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
     let head = head.trim();
@@ -407,12 +479,33 @@ pub fn text(p: &Path) -> Option<String> {
     use std::io::Read;
     let mut b = vec![];
     std::fs::File::open(p).ok()?.take(24_000).read_to_end(&mut b).ok()?;
-    let b = dh_core::settings::no_bom(&b);
-    if b.is_empty() || b.contains(&0) {
+    let s = letters_of(&b)?;
+    Some(s.lines().take(160).map(|l| l.chars().take(240).collect::<String>().replace('\t', "    ")).collect::<Vec<_>>().join("\n"))
+}
+/// UTF-8, UTF-16 with its mark, or the old letters of Windows, as many subtitles and tables still have. None: not a text.
+fn letters_of(b: &[u8]) -> Option<String> {
+    let wide = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    if let Some(b) = b.strip_prefix(&[0xFF, 0xFE]) {
+        return Some(wide(b, u16::from_le_bytes));
+    }
+    if let Some(b) = b.strip_prefix(&[0xFE, 0xFF]) {
+        return Some(wide(b, u16::from_be_bytes));
+    }
+    let b = dh_core::settings::no_bom(b);
+    if b.is_empty() || b.starts_with(b"%PDF") || b.iter().any(|c| *c < 32 && !matches!(c, b'\t' | b'\n' | b'\r' | 12 | 27)) {
         return None;
     }
-    let s = String::from_utf8_lossy(b);
-    (s.chars().filter(|c| *c == '\u{FFFD}').count() * 50 < s.len()).then(|| s.lines().take(160).map(|l| l.chars().take(240).collect::<String>().replace('\t', "    ")).collect::<Vec<_>>().join("\n"))
+    match std::str::from_utf8(b) {
+        Ok(s) => Some(s.into()),
+        // only cut in the middle of the last letter
+        Err(e) if e.error_len().is_none() => Some(String::from_utf8_lossy(&b[..e.valid_up_to()]).into_owned()),
+        Err(_) => {
+            use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+            let mut w = vec![0u16; b.len()];
+            let n = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w)) };
+            (n > 0).then(|| String::from_utf16_lossy(&w[..n as usize]))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -479,10 +572,10 @@ pub mod tests {
     }
     #[test]
     fn a_program_that_hides_what_it_is() {
-        for bad in ["foto.jpg.exe", "nota.pdf      .scr", "video.MP4.lnk", "fatura\u{202E}fdp.exe"] {
+        for bad in ["foto.jpg.exe", "nota.pdf      .scr", "video.MP4.lnk", "fatura\u{202E}fdp.exe", "nota.pdf.js", "boleto.pdf.ps1", "fotos.zip.scr", "pagina.html.hta", "a\u{202E}gpj.bat"] {
             assert!(trick(bad), "{bad}");
         }
-        for good in ["foto.jpg", "setup.exe", "app 1.2.3.exe", "x.tar.gz", "main.min.js", ".gitignore", "txt.exe"] {
+        for good in ["foto.jpg", "setup.exe", "app 1.2.3.exe", "x.tar.gz", "main.min.js", ".gitignore", "txt.exe", "style.css.js", "Node.js.lnk", "x.zip", "fatura\u{202E}fdp.txt"] {
             assert!(!trick(good), "{good}");
         }
     }
@@ -504,6 +597,26 @@ pub mod tests {
         assert_eq!(names(&l), ["nova cancao.txt", "Canção nova.mp3"]);
         assert_eq!(l[1].inside, r"sub\deep");
         assert_eq!(weigh(&t.0, &stop).unwrap().0, 3);
+        // as a Mac writes them
+        std::fs::write(t.0.join("cancao\u{303}o.txt"), "").unwrap();
+        l.clear();
+        assert!(!search(&t.0, "canção", false, &stop, |x| l.extend(x)));
+        assert_eq!(l.len(), 3, "{:?}", names(&l));
+        // one of them again, as it is now
+        let e = Entry::again(&t.0.join(r"sub\deep\Canção nova.mp3"), &t.0).unwrap();
+        assert_eq!((e.inside.as_str(), e.dir, e.size > 0), (r"sub\deep", false, true));
+        assert!(Entry::again(&t.0.join("gone"), &t.0).is_none());
+    }
+    #[test]
+    fn a_link_is_told_and_not_followed() {
+        let t = Temp::new("link").with(&["real/", "real/in.txt"]);
+        assert!(dh_core::proc::hidden("cmd").args(["/c", "mklink", "/J"]).arg(t.0.join("real").join("again")).arg(t.0.join("real")).status().unwrap().success());
+        let l = read(&t.0.join("real"), true).unwrap();
+        let e = l.iter().find(|e| e.name == "again").unwrap();
+        assert!(e.link && e.dir);
+        let (stop, mut n) = (AtomicBool::new(false), 0);
+        search(&t.0, "in.txt", true, &stop, |x| n += x.len());
+        assert_eq!((n, weigh(&t.0, &stop)), (1, Some((1, 1, 11))));
     }
     #[test]
     fn what_is_written_becomes_a_place() {
@@ -514,13 +627,41 @@ pub mod tests {
         assert_eq!(place(r"..\x", Some(Path::new(r"C:\a\b"))), Some(r"C:\a\x".into()));
         assert_eq!((place("x", None), place("  ", None)), (None, None));
         assert_eq!(place("100%", Some(Path::new(r"C:\"))), Some(r"C:\100%".into()));
-        assert!(places().len() > 3 && drives().iter().any(|d| d.all > d.free));
+        assert!(places().len() > 3 && drives(false).iter().any(|d| d.all > d.free && !d.shut));
+        let home = PathBuf::from(std::env::var("USERPROFILE").unwrap());
+        assert_eq!((place("~", None), place("~/Documents", None), place("~x", Some(Path::new(r"C:\a")))), (Some(home.clone()), Some(home.join("Documents")), Some(r"C:\a\~x".into())));
+        assert_eq!(real(PathBuf::from(win.to_lowercase()).join("SYSTEM32")).to_string_lossy(), format!(r"{}\System32", real(win.into()).display()));
+        assert_eq!(real(r"C:\nao existe".into()), PathBuf::from(r"C:\nao existe"));
+    }
+    /// A disk taken out in the middle of its list: Windows gives the same error to whoever asks for the next one, for ever.
+    #[test]
+    fn the_end_of_a_disk_is_the_end_of_its_list() {
+        let mut n = 0;
+        let l = std::iter::from_fn(|| { n += 1; Some(if n < 3 { Ok(n) } else { Err(std::io::Error::from_raw_os_error(433)) }) });
+        assert_eq!(until(l).collect::<Vec<_>>(), [1, 2]);
+    }
+    #[test]
+    fn no_date_is_too_strange() {
+        let t = dh_core::i18n::I18n::new(dh_core::i18n::Lang::En);
+        let x = Temp::new("dates").with(&["a.txt"]);
+        let mut l = read(&x.0, true).unwrap();
+        for time in [0, 1, i64::MAX as u64, u64::MAX, 2_650_467_743_990_000_000] {
+            l[0].time = time;
+            l[0].when(&t);
+            sort(&mut l, Order { group: Some(By::Time), ..Default::default() });
+            parts(&l, &[0], Order { group: Some(By::Time), ..Default::default() });
+        }
+        l[0].time = 133_800_000_000_000_000;
+        assert!(l[0].when(&t).starts_with("2024-12-"), "{}", l[0].when(&t));
     }
     #[test]
     fn the_branch_of_a_project() {
         let t = Temp::new("git").with(&[".git/", "src/deep/"]);
         std::fs::write(t.0.join(".git/HEAD"), "ref: refs/heads/feat/x\n").unwrap();
         assert_eq!(branch(&t.0.join("src/deep")).as_deref(), Some("feat/x"));
+        // one that sends to another computer is not followed
+        std::fs::write(t.0.join("src/.git"), "gitdir: //127.0.0.1/none/x").unwrap();
+        assert_eq!(branch(&t.0.join("src/deep")), None);
     }
     #[test]
     fn a_text_is_read_and_a_program_is_not() {
@@ -528,5 +669,13 @@ pub mod tests {
         std::fs::write(t.0.join("b.bin"), [1, 0, 2]).unwrap();
         assert_eq!(text(&t.0.join("a.txt")).as_deref(), Some("a.txt"));
         assert_eq!(text(&t.0.join("b.bin")), None);
+        let of = |b: &[u8]| letters_of(b);
+        assert_eq!(of(b"\xFF\xFEo\0i\0").as_deref(), Some("oi"));
+        assert_eq!(of("ação".as_bytes()).as_deref(), Some("ação"));
+        assert_eq!(of(&"aç".as_bytes()[..2]).as_deref(), Some("a"), "cut in the middle of a letter");
+        if unsafe { windows::Win32::Globalization::GetACP() } == 1252 {
+            assert_eq!(of(b"a\xE7\xE3o").as_deref(), Some("ação"));
+        }
+        assert!(of(b"%PDF-1.7\n\xE2\xE3").is_none() && of(b"MZ\x01\x02").is_none());
     }
 }

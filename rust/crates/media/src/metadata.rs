@@ -102,6 +102,10 @@ fn tells(i: &Info) -> Vec<(About, String)> {
             }));
         }
     }
+    // a track with one place per second, or a place under a name of its own
+    if i.gps > 0 && !v.iter().any(|x| x.0 == Place) {
+        v.push((Place, "GPS".into()));
+    }
     v.sort_by_key(|x| x.0 as u8);
     v
 }
@@ -157,12 +161,16 @@ fn why(t: &I18n, f: &Fail) -> String {
     match f {
         Fail::Cancelled => t.tx("Cancelado.", "Cancelled.").into(),
         Fail::Dates(e) => format!("{} {e}", t.tx("Gravado, mas as datas do arquivo não puderam ser mantidas:", "Saved, but the file dates could not be kept:")),
+        Fail::Folder => t.tx("Isto é uma pasta. Solte os arquivos que estão dentro dela.", "This is a folder. Drop the files that are in it.").into(),
+        Fail::Lost(l) => format!("{} {}", t.tx("Gravado, mas este formato não guardou:", "Saved, but this format did not keep:"), l.join(", ")),
         Fail::ReadOnly => t.t("metax.readOnlyFormat").into(),
         Fail::Date(v) => format!("{}: {v}", t.tx("Data inválida. Use AAAA-MM-DD HH:MM:SS", "Invalid date. Use YYYY-MM-DD HH:MM:SS")),
         Fail::Track(v) => format!("{}: {v}", t.tx("A faixa precisa ser um número, como 3 ou 3/12", "The track must be a number, such as 3 or 3/12")),
         Fail::CoverType => t.tx("A capa precisa ser JPEG ou PNG.", "The cover must be a JPEG or a PNG.").into(),
         Fail::Differs(c) => t.t("metax.verifyFailed").replace("{n}", &c.iter().filter(|c| !c.ok).count().to_string()),
         Fail::Other(e) if tool::denied(e) => t.tx("O Windows não deixou gravar nesta pasta. Use Salvar como e escolha outra.", "Windows did not allow writing in this folder. Use Save as and choose another.").into(),
+        Fail::Other(e) if tool::busy(e) => t.tx("Outro programa está usando este arquivo. Feche-o e salve de novo. O arquivo não mudou.", "Another program is using this file. Close it and save again. The file did not change.").into(),
+        Fail::Other(e) if tool::full(e) => t.tx("O disco está cheio. Libere espaço e salve de novo. O arquivo não mudou.", "The disk is full. Free some space and save again. The file did not change.").into(),
         Fail::Other(e) => e.clone(),
     }
 }
@@ -180,6 +188,10 @@ fn checks(ui: &mut Ui, t: &I18n, c: &[meta::Check]) {
             ui.label(if c.ok { short(&c.want) } else { format!("{} / {}", short(&c.want), short(&c.got)) });
         });
     }
+}
+/// The new file is there, even when something about it has to be told.
+fn written(f: &Option<Fail>) -> bool {
+    matches!(f, None | Some(Fail::Dates(_) | Fail::Lost(_)))
 }
 fn saving() -> Busy {
     Busy::new("a gravação de metadados", "saving metadata")
@@ -200,7 +212,7 @@ fn apply(files: Vec<PathBuf>, e: &Edit, copy: Option<&str>, done: &AtomicUsize, 
         let r = meta::write(&f, &e, stop);
         let fail = match r {
             Ok(s) if s.checks.is_empty() => Some(Fail::Other(String::new())),
-            Ok(s) => s.dates.map(Fail::Dates),
+            Ok(s) => s.dates.map(Fail::Dates).or((!s.lost.is_empty()).then_some(Fail::Lost(s.lost))),
             Err(e) => Some(e),
         };
         done.fetch_add(1, Relaxed);
@@ -264,6 +276,9 @@ impl Page {
     }
     fn reload(&mut self, p: PathBuf, ctx: &egui::Context) {
         self.read.start(ctx, move || {
+            if p.is_dir() {
+                return Err("folder".into());
+            }
             let i = meta::read(&p)?;
             let kind = match i.kind.ty.family { Family::Image => Some(converter::Kind::Image), Family::Video => Some(converter::Kind::Video), Family::Audio => Some(converter::Kind::Audio), _ => None };
             let (line, picture) = kind.map(|k| converter::look(&p, k, 320, &AtomicBool::new(false))).unwrap_or_default();
@@ -365,11 +380,11 @@ impl Page {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (n, f) in self.many.iter().enumerate() {
                     let name = tool::name(f);
-                    let how = self.batched.iter().find(|b| b.0 == *f).map(|b| &b.1);
+                    let how = self.batched.get(n).filter(|b| b.0 == *f).map(|b| &b.1);
                     let (word, color, line) = match how {
                         None => ("", P.muted, String::new()),
                         Some(None) => (t.tx("Limpo", "Clean"), P.ok, String::new()),
-                        Some(Some(f @ Fail::Dates(_))) => (t.tx("Limpo", "Clean"), P.warn, why(t, f)),
+                        Some(Some(f @ (Fail::Dates(_) | Fail::Lost(_)))) => (t.tx("Limpo", "Clean"), P.warn, why(t, f)),
                         Some(Some(Fail::Cancelled)) => (t.tx("Cancelado", "Cancelled"), P.muted, String::new()),
                         Some(Some(Fail::Other(e))) if e.is_empty() => (t.tx("Nada a tirar", "Nothing to remove"), P.muted, String::new()),
                         Some(Some(f)) => (t.tx("Não mudou", "Not changed"), P.bad, why(t, f)),
@@ -411,7 +426,7 @@ impl Page {
             });
             let n = self.many.len();
             if ended {
-                let ok = self.batched.iter().filter(|b| matches!(b.1, None | Some(Fail::Dates(_)))).count();
+                let ok = self.batched.iter().filter(|b| written(&b.1)).count();
                 ui::badge(ui, &t.t("metax.batchDone").replace("{ok}", &ok.to_string()).replace("{n}", &n.to_string()), if ok == n { P.ok } else { P.warn });
             } else {
                 ui.label(RichText::new(format!("{n} {}", t.tx("arquivos", "files"))).color(P.text));
@@ -466,6 +481,7 @@ impl Page {
                             Family::Pdf => t.t("metax.stripPdfNote"),
                             Family::Image => t.tx("Tira todos os metadados. A rotação e o perfil de cor ficam. Em RAW ficam também a marca e o modelo da câmera: sem eles os programas não abrem a foto. Em TIFF podem sobrar dados técnicos.", "Takes out all metadata. The rotation and the colour profile stay. In RAW so do the camera make and model: without them programs cannot open the photo. In TIFF technical data may remain."),
                             Family::Audio => t.tx("Tira todos os campos, também o título, o artista e a capa.", "Takes out all fields, the title, artist and cover too."),
+                            Family::Video => t.tx("Tira todos os campos, os nomes dos capítulos e das faixas e o que a câmera gravou ao lado da imagem, como o lugar. O vídeo, o som, as legendas e os idiomas ficam.", "Takes out all fields, the names of chapters and tracks, and what the camera recorded beside the picture, such as the place. The video, the sound, the subtitles and the languages stay."),
                             _ => t.tx("Tira todos os campos, e não muda o conteúdo.", "Takes out all fields, and does not change the content."),
                         });
                         if tells.is_empty() {
@@ -624,6 +640,9 @@ impl Page {
                     }
                     ui::fold(t.t("metax.verification")).id_salt("meta-ok").show(ui, |ui| checks(ui, t, &s.checks));
                 });
+                if !s.lost.is_empty() {
+                    ui::notice(ui, P.warn, &why(t, &Fail::Lost(s.lost.clone())));
+                }
                 if let Some(e) = &s.dates {
                     ui::notice(ui, P.warn, &why(t, &Fail::Dates(e.clone())));
                 }
@@ -640,7 +659,7 @@ impl Page {
         if !self.batched.is_empty() && self.open.is_some() {
             let cancelled = self.batched.iter().filter(|x| x.1 == Some(Fail::Cancelled)).count();
             let bad: Vec<_> = self.batched.iter().filter_map(|(p, f)| Some((p, f.as_ref().filter(|f| **f != Fail::Cancelled)?))).collect();
-            let written = self.batched.iter().filter(|x| matches!(x.1, None | Some(Fail::Dates(_)))).count();
+            let written = self.batched.iter().filter(|b| written(&b.1)).count();
             let n = self.batched.len();
             ui::notice(ui, if bad.is_empty() && cancelled == 0 { P.ok } else { P.warn }, &t.t("metax.batchDone").replace("{ok}", &written.to_string()).replace("{n}", &n.to_string()));
             if cancelled > 0 {
@@ -779,6 +798,7 @@ impl Page {
                     o.picture = picture.map(|p| ctx.load_texture("meta-picture", p, Default::default()));
                     self.open = Some(o);
                 }
+                Ok(Err(e)) if e == "folder" => self.error = Some(why(t, &Fail::Folder)),
                 Ok(Err(e)) => self.error = Some(if tool::denied(&e) { t.tx("O Windows não deixou ler este arquivo.", "Windows did not allow reading this file.").into() } else { e }),
                 Err(()) => self.error = Some(t.tx("A leitura parou por um erro interno.", "Reading stopped on an internal error.").into()),
             }
@@ -937,7 +957,13 @@ impl dh_core::Page for Page {
             "bytes" => self.tab = Tab::Hex,
             f => {
                 let l: Vec<PathBuf> = f.strip_prefix("file:").unwrap_or(f).split('|').map(PathBuf::from).filter(|p| p.is_absolute()).collect();
-                if l.len() > 1 { self.many = l } else { self.next = l.into_iter().next().map(Next::File) }
+                if l.len() > 1 {
+                    self.many = l;
+                    self.batched.clear();
+                    if self.open.as_ref().is_none_or(|o| o.pending().changes() == 0) {
+                        self.open = None;
+                    }
+                } else { self.next = l.into_iter().next().map(Next::File) }
             }
         }
     }

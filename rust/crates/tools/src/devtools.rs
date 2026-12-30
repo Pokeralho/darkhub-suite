@@ -98,6 +98,10 @@ fn reindent(s: &str, by: usize) -> Result<String, serde_json::Error> {
                 out.push_str(&s[from..i]);
             }
             c @ (b'{' | b'[') => {
+                // each level makes every line inside it longer: a few thousand would take all the memory
+                if by > 0 && depth == 500 {
+                    return Err(serde::de::Error::custom("more than 500 levels"));
+                }
                 out.push(c as char);
                 while b[i].is_ascii_whitespace() {
                     i += 1;
@@ -160,11 +164,11 @@ fn save_qr(q: &egui::ColorImage, to: &std::path::Path) -> Result<(), String> {
     image::save_buffer_with_format(to, &grey, q.resolution()[0] as u32, q.resolution()[1] as u32, image::ColorType::L8, image::ImageFormat::Png).map_err(|e| e.to_string())
 }
 
-/// Bits if every character were random: length x log2 of the kinds used.
+/// Bits if every character were random: length x log2 of the kinds used. What repeats or only counts up does not add to the length.
 fn entropy(p: &str) -> f64 {
     let has = |f: fn(char) -> bool| p.chars().any(f);
     let n: u32 = [(has(|c| c.is_ascii_lowercase()), 26), (has(|c| c.is_ascii_uppercase()), 26), (has(|c| c.is_ascii_digit()), 10), (has(|c| !c.is_ascii_alphanumeric()), 33)].iter().filter(|x| x.0).map(|x| x.1).sum();
-    if n == 0 { 0.0 } else { p.chars().count() as f64 * f64::from(n).log2() }
+    if n == 0 { 0.0 } else { crate::vault::telling(p) as f64 * f64::from(n).log2() }
 }
 
 /// Remembers the last result: `show` runs up to 60 times a second.
@@ -201,7 +205,7 @@ const TOOLS: [(&str, &[Tool]); 3] = [
         ("diff", "FileDiff", ("O que mudou entre dois textos", "What changed between two texts")),
         ("regex", "Search", ("Testa a expressão enquanto digita", "Tries the pattern as you type")),
         ("lorem", "Type", ("Texto para preencher espaço", "Text to fill space")),
-        ("qr", "QrCode", ("Link ou texto para ler com o celular", "A link or text to read with a phone")),
+        ("qr", "QrCode", ("Link ou texto para o celular ler", "A link or text to read with a phone")),
     ]),
     ("dev", &[
         ("jwt", "Key", ("O que há dentro do token", "What is inside the token")),
@@ -321,6 +325,8 @@ pub struct Page {
     len: usize,
     sets: [bool; 4],
     password: String,
+    /// What copies a secret.
+    copy: fn(&str) -> bool,
     lorem: (usize, usize, String),
     tidy: Memo<(String, bool), Result<String, String>>,
     hashed: Memo<(String, String), Vec<(&'static str, String)>>,
@@ -338,7 +344,7 @@ impl Default for Page {
             tool: "", paste: String::new(), cat: "length", units: ("km", "mi"), value: s("1"), bases: ["255", "FF", "11111111", "377"].map(s), time: [now.to_string(), convert::iso(now * 1000).unwrap_or_default()], millis: false, three: ["100", "50", "80"].map(s), inverse: false,
             hsv: [45.0, 0.13, 0.94], alpha: 1.0, typed: String::new(), second: s("#101010"), saved: vec![], dropper: ui::Job::default(), forget: false, note: None,
             input: String::new(), compact: false, encoding: "base64", decode: false, key: String::new(), old: String::new(), new: String::new(), pattern: String::new(), flags: [false; 4], token: String::new(), visit: 0, qr: Memo::default(), qr_file: ui::Ask::default(), qr_said: None, cron: s("*/15 9-18 * * 1-5"),
-            ids: ("UUID v4", 5, String::new()), ulid: String::new(), len: 20, sets: [true; 4], password: String::new(), lorem: (3, 5, String::new()), tidy: Memo::default(), hashed: Memo::default(), diffed: Memo::default(), matched: Memo::default(), runs: Memo::default(),
+            ids: ("UUID v4", 5, String::new()), ulid: String::new(), len: 20, sets: [true; 4], password: String::new(), copy: crate::passwords::copy_secret, lorem: (3, 5, String::new()), tidy: Memo::default(), hashed: Memo::default(), diffed: Memo::default(), matched: Memo::default(), runs: Memo::default(),
         }
     }
 }
@@ -1307,7 +1313,13 @@ impl Page {
                         self.password = crate::vault::generate(self.len, self.sets).to_string();
                     }
                     if !self.password.is_empty() {
-                        copy(ui, t, &self.password);
+                        // like the vault: out of the history of Windows and of the cloud, and it goes away by itself
+                        let id = ui.next_auto_id().with("copied");
+                        let on = just(ui, id, false);
+                        let r = ui::act(ui, if on { "Check" } else { "Copy" }, if on { t.tx("Copiado", "Copied") } else { t.t("devx.copy") }, true);
+                        if r.on_hover_text(t.tx("Some sozinha da área de transferência em 20 segundos e fica fora do histórico do Windows (Win+V).", "It leaves the clipboard by itself in 20 seconds and stays out of the Windows history (Win+V).")).clicked() && (self.copy)(&self.password) {
+                            just(ui, id, true);
+                        }
                     }
                 });
                 ui.horizontal_top(|ui| {
@@ -1464,6 +1476,8 @@ mod tests {
         assert!(p.starts_with("{\n  \"z\": 12345678901234567890123,\n") && p.ends_with("    {\n      \"b\": null\n    }\n  ]\n}"), "{p}");
         assert_eq!(reindent(&p, 0).unwrap(), min);
         assert!(reindent("{\"a\":}", 2).is_err() && reindent("", 2).is_err() && reindent(&"[".repeat(100_000), 2).is_err());
+        let deep = |n| "[".repeat(n) + "1" + &"]".repeat(n);
+        assert!(reindent(&deep(400), 2).is_ok() && reindent(&deep(100_000), 2).is_err() && reindent(&deep(100_000), 0).unwrap() == deep(100_000));
     }
     #[test]
     fn ids() {
@@ -1495,6 +1509,7 @@ mod tests {
         let l = lorem(2, 3);
         assert!(l.starts_with("Lorem ipsum ") && l.split("\n\n").count() == 2 && l.matches('.').count() == 6);
         assert!((entropy("aA1!") - 4.0 * 95f64.log2()).abs() < 1e-9 && entropy("") == 0.0);
+        assert!(entropy("aaaaaaaaaaaaaaaaaaaa") < 28.0 && entropy("12345678901234567890") < 28.0);
     }
 
     #[test]

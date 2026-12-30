@@ -101,7 +101,7 @@ impl Custom {
         }
         w.live.lines = within(self.lines, &LINES);
         for p in &mut t.profiles {
-            if let Some(chosen) = self.widgets.get(&p.id) {
+            if let Some(chosen) = self.chosen(&p.id) {
                 let had = std::mem::take(&mut p.widgets);
                 p.widgets = WIDGETS.iter().filter_map(|name| {
                     let side = chosen.get(*name).filter(|s| ["left", "right", "bottom"].contains(&s.as_str()))?;
@@ -114,9 +114,13 @@ impl Custom {
             }
         }
     }
+    fn chosen(&self, profile: &str) -> Option<&BTreeMap<String, String>> {
+        // until 1.2.0 the page wrote `focus`, and no profile has that name
+        self.widgets.get(profile).or_else(|| self.widgets.get("focus").filter(|_| profile == "calm"))
+    }
     /// The side of a widget now: of the person, or of the theme.
     pub fn side(&self, t: &Theme, profile: &str, name: &str) -> String {
-        if let Some(l) = self.widgets.get(profile) {
+        if let Some(l) = self.chosen(profile) {
             return l.get(name).cloned().unwrap_or_default();
         }
         let p = t.profiles.iter().find(|p| p.id == profile);
@@ -127,6 +131,9 @@ impl Custom {
         let mut all: BTreeMap<String, String> = WIDGETS.iter().map(|w| ((*w).to_string(), self.side(t, profile, w))).collect();
         all.insert(name.into(), side.into());
         self.widgets.insert(profile.into(), all);
+        if profile == "calm" {
+            self.widgets.remove("focus");
+        }
     }
     /// The bars and the dock of a layout, as the person wants them.
     pub fn surfaces(&self, layout: Layout, theme: &[Surface]) -> Vec<Surface> {
@@ -293,6 +300,13 @@ mod tests {
         // what the theme said of them is still there
         assert!(mine.profiles[0].widgets[3].flag("lyrics") && mine.profiles[0].widgets[0].number("show", 9) == 3);
         assert_eq!(mine.profiles[1], t.profiles[1]);
+        // of 1.2.0, when the page called it by another name
+        c.widgets.insert("focus".into(), [("gpu".to_string(), "right".to_string())].into());
+        assert_eq!(c.side(&t, "calm", "gpu"), "right");
+        c.put(&t, "calm", "player", "bottom");
+        c.theme(&mut mine);
+        assert_eq!(mine.profiles[2].widgets.iter().map(Widget::name).collect::<Vec<_>>(), ["gpu", "player"]);
+        assert!(!c.widgets.contains_key("focus"));
     }
     #[test]
     fn each_set_is_known_after_it_is_chosen() {

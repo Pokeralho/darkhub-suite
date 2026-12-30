@@ -353,7 +353,8 @@ impl Hub {
         }
         d.packages.insert(id.into(), rec);
         d.seen.insert(mark(id, r));
-        _ = self.write(&d); // not saved: read again next time
+        drop(d);
+        _ = self.write(); // not saved: read again next time
     }
 }
 fn mark(id: &str, r: &Value) -> String {

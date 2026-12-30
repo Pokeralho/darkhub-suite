@@ -169,12 +169,13 @@ fn vm_optimizer() {
     std::process::Command::new("taskkill").args(["/f", "/pid", &l[0].pid.to_string()]).output().unwrap();
     l[1..].iter().for_each(|p| drop(ps(&format!("(Get-Process -Id {}).ProcessorAffinity = 1", p.pid)))); // room for all
     e.follow();
-    wait("let go when it eases", 90, &|| { e.follow(); e.live.lock().unwrap().as_ref().is_some_and(|l| l.held == 0) });
+    // others may still be held by the rules that come with DarkHub, like OneDrive
+    wait("let go when it eases", 90, &|| { e.follow(); e.live.lock().unwrap().as_ref().is_some_and(|l| l.heavy.iter().any(|h| h.name == "dh-busy.exe") && !l.heavy.iter().any(|h| h.name == "dh-busy.exe" && h.state == pulse::State::Held)) });
     println!("{:?}", mine().iter().map(class).collect::<Vec<_>>());
     close();
     // the memory
     let (free, all) = memory::available().unwrap();
-    let each = (free.saturating_sub(all * 3 / 10) >> 20) / 2;
+    let each = ((free.saturating_sub(all * 3 / 10) >> 20) / 2).max(300); // smaller ones are not touched
     (0..2).for_each(|_| open(&format!("$a = New-Object byte[] {each}MB; for ($i = 0; $i -lt $a.Length; $i += 4096) {{ $a[$i] = 1 }}; Start-Sleep 900")));
     wait("freed", 240, &|| !said("trim").is_empty());
     println!("{:?} {:?} -> {:?}", said("trim"), free, memory::available());

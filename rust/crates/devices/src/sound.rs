@@ -47,6 +47,8 @@ pub struct Page {
     tone_failed: Arc<Mutex<Option<String>>>,
     /// What was asked and not yet done: the handle stays under the finger.
     asked: HashMap<String, (u64, f32)>,
+    /// A device that was chosen: the order, and what goes to the history when Windows did it.
+    swap: Option<(u64, String)>,
     /// The microphone being tested and how loud it was, moment by moment.
     test: Option<(String, Instant)>,
     heard: VecDeque<(f64, f32)>,
@@ -254,10 +256,9 @@ impl Page {
             });
         });
         if resp.clicked() && !pressed {
-            for calls in [false, true] {
-                e.send(Order::Prefer { id: d.id.clone(), calls });
-            }
-            activity::add("sound", if d.input { t.tx("Microfone trocado", "Microphone changed") } else { t.tx("Saída de som trocada", "Sound output changed") }, &format!("{}, {}", d.name, d.card));
+            let n = e.send(Order::Prefer { id: d.id.clone(), calls: false });
+            e.send(Order::Prefer { id: d.id.clone(), calls: true });
+            self.swap = Some((n, d.id.clone()));
         }
     }
 
@@ -447,6 +448,14 @@ impl Page {
         self.icons.keep(ui.ctx());
     }
 
+    /// The history tells what Windows did, not what was asked.
+    fn swapped(&mut self, t: &I18n, s: &State) -> bool {
+        let Some((_, id)) = self.swap.take_if(|x| s.done >= x.0) else { return false };
+        let Some(d) = s.devices.iter().find(|d| d.id == id && d.main) else { return false };
+        activity::add("sound", if d.input { t.tx("Microfone trocado", "Microphone changed") } else { t.tx("Saída de som trocada", "Sound output changed") }, &format!("{}, {}", d.name, d.card));
+        true
+    }
+
     fn shortcut(&mut self, ui: &mut Ui, t: &I18n) {
         if !self.hearing {
             if ui::act(ui, "Keyboard", &self.prefs.keys, true).on_hover_text(t.tx("Clique e aperte outras teclas", "Click and press other keys")).clicked() {
@@ -572,6 +581,7 @@ impl dh_core::Page for Page {
                 sys::open_settings("ms-settings:sound");
             }
         });
+        self.swapped(t, &s);
         let bad = s.failed.clone().map(|f| f.1).or_else(|| self.tone_failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
         if let Some(b) = &bad {
             ui::notice(ui, P.bad, &format!("{} {b}", t.tx("O Windows não fez a mudança:", "Windows did not make the change:")));
@@ -664,6 +674,22 @@ mod tests {
             assert!(h.query_by_label(w).is_some(), "{w}");
         }
         assert!(!h.state().prefs.shortcut && h.state().hotkey.is_none(), "off until it is asked for");
+    }
+    /// Another device goes to the history only when Windows says that it is the one in use.
+    #[test]
+    fn a_refused_device_is_not_in_the_history() {
+        let mut h = harness(Page { engine: Some(Engine::deaf(demo())), ..Default::default() });
+        h.run_steps(3);
+        h.get_by_label("Usar este: Alto-falantes, Realtek(R) Audio").click();
+        h.run_steps(3);
+        assert_eq!(h.state().swap, Some((2, "b".into())), "nothing answered yet");
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        assert!(!h.state_mut().swapped(&t, &State { done: 2, ..demo() }), "the one of before is still in use");
+        assert_eq!(h.state().swap, None);
+        let mut s = State { done: 2, ..demo() };
+        s.devices[1].main = true;
+        h.state_mut().swap = Some((1, "b".into()));
+        assert!(h.state_mut().swapped(&t, &s));
     }
     /// The keys are only read: no shortcut is taken in this PC.
     #[test]

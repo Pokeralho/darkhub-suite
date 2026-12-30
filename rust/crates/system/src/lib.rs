@@ -1,4 +1,5 @@
 //! Dashboard, DarkOS, maintenance, real time, security, post-install and PowerShell tools. See rust/PORTING.md.
+mod acl;
 mod clam;
 mod crashes;
 mod crashes_page;
@@ -126,9 +127,9 @@ fn now() -> i64 {
 }
 
 /// Local date and time, short.
-fn when(ms: i64) -> String {
+fn when(t: &dh_core::i18n::I18n, ms: i64) -> String {
     use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map_or("--".into(), |d| d.format("%d/%m/%Y %H:%M").to_string())
+    chrono::Local.timestamp_millis_opt(ms).single().map_or("--".into(), |d| d.format(t.tx("%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M")).to_string())
 }
 
 fn random_hex<const N: usize>() -> std::io::Result<String> {
@@ -272,7 +273,9 @@ fn explain(t: &dh_core::i18n::I18n, e: &str) -> String {
         "no-module" => t.t("darkos.noModule").into(),
         "NO_RESTORE_POINT" => t.tx("O Windows não criou o ponto de restauração. Confira se a Proteção do Sistema está ligada.", "Windows did not create the restore point. Check that System Protection is on.").into(),
         "system folder" => t.tx("Por segurança, este arquivo não volta sozinho para uma pasta do Windows ou de programas. Escolha outra pasta.", "For safety this file does not go back to a Windows or program folder by itself. Choose another folder.").into(),
-        "other-file" => t.tx("O arquivo que está agora neste lugar não é o que foi reconhecido. Use Analisar arquivos para conferir este.", "The file that is now in this place is not the one that was recognised. Use Check files to check this one.").into(),
+        "iso-inside" => t.tx("A ISO está dentro do pendrive que seria apagado. Copie a ISO para o PC primeiro.", "The ISO is inside the USB drive that would be erased. Copy the ISO to the PC first.").into(),
+        "linked" => t.tx("Este caminho é um atalho para uma pasta do Windows ou de programas. Por segurança, nada foi mudado lá.", "This path is a link to a Windows or program folder. For safety nothing was changed there.").into(),
+        "other-file" => t.tx("O arquivo que está agora neste lugar não é o que foi reconhecido. Use Analisar arquivos para conferir este.", "The file that is now in this place is not the one that was recognized. Use Check files to check this one.").into(),
         "SHA-256" => t.tx("O arquivo não é igual ao original: ficou incompleto ou foi alterado. Tente de novo.", "The file is not the same as the original: it is incomplete or was changed. Try again.").into(),
         "nothing to restore" => t.tx("Não há plano de energia anterior para restaurar.", "There is no previous power plan to restore.").into(),
         "" => t.tx("Não funcionou, e o Windows não disse o motivo.", "It did not work, and Windows gave no reason.").into(),

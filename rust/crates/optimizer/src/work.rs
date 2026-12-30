@@ -131,6 +131,7 @@ pub fn run(e: &Engine, act: Act) -> Result<Note, String> {
             Ok(match out.parse::<u64>() {
                 Ok(b) if id == "cleanupComponentStore" => Note::Freed(b),
                 _ if out.is_empty() => Note::Done,
+                _ if out == "restart" => Note::Restart,
                 _ => Note::Text(out),
             })
         }
@@ -405,6 +406,7 @@ pub fn why(t: &I18n, e: &str) -> String {
         "audiodg.exe is not running" => t.tx("o Windows só liga este processo enquanto há som tocando", "Windows only runs this process while sound is playing"),
         "the shader cache is in use" => t.tx("um jogo ou programa está usando o cache; feche os jogos e tente de novo", "a game or program is using the cache; close the games and try again"),
         "no network adapter in use" => t.tx("nenhuma placa de rede em uso", "no network adapter in use"),
+        "the server does not answer" => t.tx("este servidor não respondeu daqui, então nada mudou. Ele pode ter fechado, ou o seu provedor só aceita o próprio DNS", "this server did not answer from here, so nothing changed. It may have closed, or your provider only accepts its own DNS"),
         "invalid server" => t.tx("endereço de servidor inválido", "invalid server address"),
         "not a program" => t.tx("escolha um arquivo .exe que exista", "choose an .exe file that exists"),
         "not installed on this PC" => t.tx("isto não existe neste PC, então não há o que mudar", "this is not on this PC, so there is nothing to change"),

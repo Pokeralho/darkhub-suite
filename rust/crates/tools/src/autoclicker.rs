@@ -60,9 +60,10 @@ impl Default for Clicks {
         Self { button: Button::Left, interval_ms: 50 }
     }
 }
+/// F7 and F8 are of the clips.
 impl Default for Macro {
     fn default() -> Self {
-        Self { speed: 1.0, loops: 1, continuous: false, record_hotkey: "Ctrl+Shift+F7".into(), play_hotkey: "Ctrl+Shift+F8".into() }
+        Self { speed: 1.0, loops: 1, continuous: false, record_hotkey: "Ctrl+Shift+F3".into(), play_hotkey: "Ctrl+Shift+F4".into() }
     }
 }
 impl Default for PointOptions {
@@ -500,6 +501,7 @@ impl Page {
             }
             if ui.max_rect().right() - ui.cursor().left() < 130.0 {
                 ui.end_row(); // the words and the number stay together
+                ui.set_row_height(ui.spacing().interact_size.y);
             } else {
                 ui.add_space(12.0);
             }
@@ -602,7 +604,8 @@ impl Page {
                     if mode == Some(Mode::Record) {
                         self.s.keep_recording();
                     }
-                    self.s.engine.play(clicker::from_points(&c.waypoints, c.waypoint_options.human_arc), c.rate());
+                    let (p, curved) = (c.waypoints.clone(), c.waypoint_options.human_arc);
+                    self.s.engine.play_made(move || Arc::new(clicker::from_points(&p, curved)), c.rate());
                 }
                 ui.add_space(8.0);
                 if !points {
@@ -1165,9 +1168,9 @@ mod tests {
         assert_eq!(kept(), (m(1), m(2)));
         // closing in the middle of a recording keeps it, and the macro it replaces
         page.s.engine.record(vec![]);
-        for i in 1..=10 {
+        for i in 1..=15 {
             *io.at.lock().unwrap() = (i, i);
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(40));
         }
         drop(page);
         let (now, before) = kept();
@@ -1207,7 +1210,7 @@ mod tests {
             dh_core::Page::show(p, ui, &mut Cx { t: &I18n::new(Lang::En), sensors: &sensors, go: &mut None });
         }, page);
         let wait = |h: &mut Harness<'_, Page>, what: &str| {
-            for _ in 0..200 {
+            for _ in 0..1000 {
                 h.step();
                 if h.query_by_label(what).is_some() {
                     return h.run_steps(2);
@@ -1229,6 +1232,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         io.hold(&[0x11, 0x10, 0x75]);
         wait(&mut h, "Start");
+        io.hold(&[]); // a macro waits for the keys that started it
         lock(&h.state().s.cfg).waypoints = vec![Point::default(); 3];
         h.get_by_label("Points").click();
         h.run_steps(3);

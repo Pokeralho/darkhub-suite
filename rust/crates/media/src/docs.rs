@@ -320,6 +320,20 @@ fn separator(text: &str) -> u8 {
     }
     n.iter().rev().max_by_key(|x| x.1).filter(|x| x.1 > 0).map_or(b',', |x| x.0)
 }
+/// The columns that a sheet must keep as they are written: a postal code loses its first zero as a number, the number of a
+/// card or of an invoice its last digits, a phone its plus. In the words of the filter of LibreOffice: "column/2".
+fn as_text(s: &str, sep: u8) -> String {
+    let code = |x: &str| {
+        let x = x.trim();
+        let digits = x.strip_prefix('+').unwrap_or(x);
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && (x.starts_with('+') || digits.len() > 1 && digits.starts_with('0') || digits.len() > 15)
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for row in csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(sep).from_reader(s.as_bytes()).records().map_while(Result::ok) {
+        found.extend(row.iter().enumerate().filter(|(_, x)| code(x)).map(|(i, _)| i + 1));
+    }
+    found.iter().map(|i| format!("{i}/2")).collect::<Vec<_>>().join("/")
+}
 fn csv_to_json(s: &str, sep: u8) -> R<Value> {
     let mut r = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(sep).from_reader(s.as_bytes());
     let mut rows = r.records().map(|r| r.map_err(|e| e.to_string()));
@@ -496,7 +510,8 @@ pub fn convert(files: &[PathBuf], to: &str, names: &[PathBuf], home: &Path, canc
                 let (mut src, mut filter) = (Ok(f.clone()), open.to_string());
                 if open == "csv" {
                     src = text_of(f).and_then(|s| {
-                        filter = format!("Text - txt - csv (StarCalc):{},34,76,1", if ext == "tsv" { b'\t' } else { separator(&s) });
+                        let sep = if ext == "tsv" { b'\t' } else { separator(&s) };
+                        filter = format!("Text - txt - csv (StarCalc):{sep},34,76,1,{}", as_text(&s, sep));
                         copy(format!("{}.csv", tool::stem(f)), s)
                     });
                 } else if MARKDOWN.contains(&ext.as_str()) || HTML.contains(&ext.as_str()) {
@@ -564,6 +579,7 @@ pub fn convert(files: &[PathBuf], to: &str, names: &[PathBuf], home: &Path, canc
         for i in items {
             tell(i.n, match collect(&list, i, to, &names[i.n]) {
                 Ok(v) => Event::Done(v),
+                Err(e) if e.is_empty() && secret(&i.src) => Event::Failed("password-office".into()),
                 Err(e) if e.is_empty() => Event::Failed(r.as_ref().map_or_else(Clone::clone, Clone::clone)),
                 Err(e) => Event::Failed(e),
             });
@@ -605,6 +621,17 @@ fn collect(list: &[PathBuf], i: &Item, to: &str, name: &Path) -> R<Vec<PathBuf>>
     if v.is_empty() { Err(String::new()) } else { Ok(v) }
 }
 
+/// Whether a document is closed by a password: Office puts it whole inside another file, and OpenDocument says it in its list.
+fn secret(f: &Path) -> bool {
+    let Ok(mut z) = std::fs::File::open(f) else { return false };
+    let mut b = vec![];
+    if (&mut z).take(8).read_to_end(&mut b).is_ok() && b == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" {
+        let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        return z.take(256 << 20).read_to_end(&mut b).is_ok() && b.windows(name.len()).any(|w| w == name);
+    }
+    let mut s = String::new();
+    zip::ZipArchive::new(z).is_ok_and(|mut z| z.by_name("META-INF/manifest.xml").is_ok_and(|f| f.take(16 << 20).read_to_string(&mut s).is_ok())) && s.contains("encryption-data")
+}
 /// Returns what the program said, for when a file is missing.
 fn office<'a>(files: impl Iterator<Item = &'a Path>, open: &str, out: &str, dir: &Path, home: &Path, cancel: &AtomicBool) -> Result<String, String> {
     static ONE: Mutex<()> = Mutex::new(()); // one at a time for each profile
@@ -695,6 +722,24 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn a_document_with_a_password_says_so() {
+        let t = tool::Temp::new().unwrap();
+        let f = t.0.join("a.docx");
+        let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let head = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+        for (b, is) in [([&head[..], &[0; 600], &name].concat(), true), ([&head[..], &[0; 600]].concat(), false), (b"x".to_vec(), false)] {
+            std::fs::write(&f, b).unwrap();
+            assert_eq!(secret(&f), is);
+        }
+        for (s, is) in [("<manifest:encryption-data/>", true), ("<manifest:file-entry/>", false)] {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&f).unwrap());
+            z.start_file("META-INF/manifest.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, s.as_bytes()).unwrap();
+            z.finish().unwrap();
+            assert_eq!(secret(&f), is);
+        }
+    }
+    #[test]
     fn alike_names_go_apart() {
         assert!(alike("vendas", "vendas-2024") && alike("a_b", "a") && alike("a", "a"));
         // a start of the program has a limit of length
@@ -717,6 +762,7 @@ mod tests {
     #[test]
     fn data_goes_and_comes_back() {
         assert_eq!((separator("a;b;\"c,d,e,f\"\n"), separator("a\tb"), separator("abc")), (b';', b'\t', b','));
+        assert_eq!(as_text("a;b;c;d;e\r\n0,5;01310;10;+5511999998888;0\r\n1;2;4111111111111111;x;-3\r\n", b';'), "2/2/3/2/4/2");
         let v = csv_to_json("nome;idade;nome\r\n\"Zé \"\"X\"\"; Silva\";30;b\r\nAna;\"1\n2\"\r\n", b';').unwrap();
         assert_eq!(v, serde_json::json!([{"nome": "Zé \"X\"; Silva", "idade": "30", "nome_2": "b"}, {"nome": "Ana", "idade": "1\n2", "nome_2": ""}]));
         let c = String::from_utf8(json_to_csv(&serde_json::json!([{"a": 1, "b": [1, 2]}, {"a": "x,y", "c": null}, 5])).unwrap()).unwrap();
@@ -790,7 +836,7 @@ mod tests {
         image::RgbImage::from_pixel(30, 30, image::Rgb([0, 150, 0])).save(src.join("i.png")).unwrap();
         std::fs::write(src.join("b.html"), b"<html><head><meta charset=iso-8859-1></head><h1>Ol\xe1 mundo a\xe7\xe3o</h1><img src=i.png></html>").unwrap();
         std::fs::write(src.join("c.txt"), b"Ol\xe1 mundo a\xe7\xe3o\r\n  dois\r\n").unwrap();
-        std::fs::write(src.join("d.csv"), "nome;valor\r\nOlá mundo ação;1,5\r\n").unwrap();
+        std::fs::write(src.join("d.csv"), "nome;valor;cep;conta\r\nOlá mundo ação;1,5;01310;12345678901234567890\r\n").unwrap();
         std::fs::write(src.join("e.json"), r#"[{"nome":"Olá mundo ação","n":1}]"#).unwrap();
         std::fs::write(src.join("f.yaml"), "nome: Olá mundo ação\n").unwrap();
         book(&src.join("g.epub"));
@@ -852,6 +898,10 @@ mod tests {
                         println!("{} -> {to}: {} file(s), {} bytes", tool::name(&f), v.len(), v[0].metadata().unwrap().len());
                         if !["png", "jpg", "svg", "odg", "rtf"].contains(&to) && !(w.contains(want) || w.contains("Ol\u{e1}")) {
                             bad.push(format!("{} -> {to}: text lost: {}", tool::name(&f), w.chars().take(300).collect::<String>()));
+                        }
+                        // a sheet does not make numbers of codes
+                        if tool::name(&f) == "d.csv" && ["xlsx", "ods", "html"].contains(&to) && !(w.contains("01310") && w.contains("12345678901234567890")) {
+                            bad.push(format!("d.csv -> {to}: a code became a number"));
                         }
                         // the encodings
                         if ["txt", "html", "json", "csv", "xml", "yaml", "pdf", "docx", "odt", "xlsx", "ods", "pptx", "odp"].contains(&to) && want == "mundo" && !w.contains("ção") && !w.contains("&ccedil;") {

@@ -388,7 +388,7 @@ impl Page {
         ui.add_space(4.0);
         self.lists(ui, t, "hash");
         ui.add_space(4.0);
-        ui::help(ui, t.tx("Só reconhece arquivos idênticos aos das listas. Um vírus novo passa: mantenha também um antivírus.", "It only recognises files identical to those of the lists. A new virus gets through: keep an antivirus too."));
+        ui::help(ui, t.tx("Só reconhece arquivos idênticos aos das listas. Um vírus novo passa: mantenha também um antivírus.", "It only recognizes files identical to those of the lists. A new virus gets through: keep an antivirus too."));
         back
     }
 

@@ -2,7 +2,7 @@
 //! so that it can be put back.
 use super::{SERVICES, alone, left_on, lock, windows_dir};
 use crate::undo::{self, Set};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const UNDO: &str = "driver-wu-repair";
@@ -30,14 +30,25 @@ pub fn put_back() -> Result<(), String> {
 
 /// What Windows Update downloaded and its list of what it did. Windows makes both folders again.
 const FOLDERS: [&str; 2] = ["SoftwareDistribution", r"System32\catroot2"];
+/// What was put aside before and is still there.
+fn olds(windows: &Path, f: &str) -> Vec<PathBuf> {
+    let at = windows.join(f).with_added_extension("dh-old");
+    let name = at.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let l = at.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    l.filter(|e| e.file_name().to_string_lossy().to_lowercase().strip_prefix(&name).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))).map(|e| e.path()).collect()
+}
 fn aside(windows: &Path) -> Result<(), String> {
     for (n, f) in FOLDERS.iter().enumerate() {
         let (now, old) = (windows.join(f), windows.join(format!("{f}.dh-old")));
         if !now.exists() {
             continue;
         }
+        // one that does not want to go must not stop this for ever: it takes another name, and is tried again the next time
+        for past in olds(windows, f) {
+            _ = std::fs::remove_dir_all(past);
+        }
         if old.exists() {
-            std::fs::remove_dir_all(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+            _ = std::fs::rename(&old, (1..).map(|i| windows.join(format!("{f}.dh-old{i}"))).find(|p| !p.exists()).expect("numbers do not end"));
         }
         // a service that is closing holds its files for a moment more
         let mut r = Ok(());
@@ -107,6 +118,19 @@ mod tests {
         settle(&w, true);
         assert!(!there("SoftwareDistribution.dh-old") && !there("System32/catroot2.dh-old"));
         aside(&w).unwrap(); // nothing to put aside
+
+        // a leftover that Windows holds does not stop it, and goes the next time
+        use std::os::windows::fs::OpenOptionsExt;
+        let left = w.join("SoftwareDistribution.dh-old/older");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(w.join("SoftwareDistribution/Download")).unwrap();
+        std::fs::create_dir_all(w.join("SoftwareDistribution.dh-older")).unwrap(); // of someone else
+        let held = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(3).open(left.join("log")).unwrap();
+        assert!(aside(&w).is_err() && there("SoftwareDistribution/Download"), "in use for real: nothing is lost");
+        drop(held);
+        std::fs::create_dir_all(w.join("SoftwareDistribution.dh-old7")).unwrap();
+        aside(&w).unwrap();
+        assert!(there("SoftwareDistribution.dh-old/Download") && !there("SoftwareDistribution.dh-old7") && there("SoftwareDistribution.dh-older"));
         std::fs::remove_dir_all(&w).unwrap();
     }
     #[test]

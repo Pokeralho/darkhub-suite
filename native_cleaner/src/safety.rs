@@ -21,7 +21,7 @@ const PROTECTED_FILES: &[&str] = &[
     "bookmarks", "bookmarks.bak", "places.sqlite", "local state", "preferences", "secure preferences", "cert9.db", "wallet.dat",
     "ntuser.dat", "usrclass.dat", "desktop.ini",
 ];
-const PROTECTED_EXT: &[&str] = &[".kdbx", ".kdb", ".pfx", ".p12", ".ovpn", ".wallet"];
+const PROTECTED_EXT: &[&str] = &[".kdbx", ".kdb", ".pfx", ".p12", ".ovpn", ".wallet", ".dhv"];
 /// Deleting these signs people out of sites or loses their history and open tabs. Allowed, but never without saying so.
 const PERSONAL_FILES: &[&str] = &[
     "cookies", "cookies-journal", "cookies.sqlite", "cookies.sqlite-wal", "history", "history-journal", "web data", "visited links", "top sites",
@@ -31,7 +31,7 @@ const PERSONAL_DIRS: &[&str] = &["sessions", "sessionstore-backups", "session st
 /// Folder names that are never entered (shader caches are kept on purpose: rebuilding them causes stutter in games).
 const PROTECTED_DIRS: &[&str] = &[
     "d3dscache", "directxshadercache", "nv_shader_cache", "nvcache", "dxcache", "glcache", "vkcache", "credentials", "protect",
-    "crypto", "systemcertificates", "vault", "darkhub", "darkos", "start menu",
+    "crypto", "systemcertificates", "vault", "darkos", "start menu",
 ];
 
 impl Env {
@@ -162,8 +162,13 @@ impl Env {
         }
         let Some((depth, whole_ok, root_len)) = best else { return Err("fora das pastas permitidas (AppData, Temp, ProgramData, logs do Windows)".into()) };
         // only the part below the root counts (the user name may well be "DarkOS")
-        if let Some(seg) = d[root_len..].split('\\').find(|s| PROTECTED_DIRS.contains(s)) {
+        let below = || d[root_len..].split('\\').filter(|s| !s.is_empty());
+        if let Some(seg) = below().find(|s| is_protected_dir(s)) {
             return Err(format!("pasta protegida ({seg})"));
+        }
+        // Windows opens "Vault." and "VAULT~1" as another name of a folder: what is compared here must be its only name
+        if let Some(seg) = below().find(|s| s.ends_with(['.', ' ']) || short_name(s)) {
+            return Err(format!("nome de pasta que o Windows lê de outro jeito ({seg})"));
         }
         if self.denied_programdata(&d) {
             return Err("pasta do sistema em ProgramData".into());
@@ -209,7 +214,9 @@ impl Env {
 
 pub fn is_protected_file(name: &str) -> bool {
     let n = name.to_lowercase();
-    PROTECTED_FILES.contains(&n.as_str()) || PROTECTED_EXT.iter().any(|e| n.ends_with(e))
+    // what a database did not take in yet is kept in files beside it, and has the newest passwords and bookmarks
+    let n = ["-wal", "-shm", "-journal"].iter().find_map(|t| n.strip_suffix(t)).unwrap_or(&n);
+    PROTECTED_FILES.contains(&n) || PROTECTED_EXT.iter().any(|e| n.ends_with(e))
 }
 
 /// Cookies, history or sessions, by the name of the file or of a folder in its path.
@@ -231,8 +238,15 @@ pub fn is_protected_pattern(p: &str) -> bool {
     !p.starts_with('*') && (is_protected_file(p) || PROTECTED_FILES.iter().any(|f| crate::util::wild_match(p, f)))
 }
 
+/// Every folder of DarkHub too ("DarkHub Native" has the password vault).
 pub fn is_protected_dir(name: &str) -> bool {
-    PROTECTED_DIRS.contains(&name.to_lowercase().as_str())
+    let n = name.to_lowercase();
+    n.starts_with("darkhub") || PROTECTED_DIRS.contains(&n.as_str())
+}
+
+/// "DARKHU~1": the old short name that Windows also gives to a folder.
+fn short_name(s: &str) -> bool {
+    s.split('.').next().and_then(|s| s.rsplit_once('~')).is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What stays in a Temp folder by its name, files and folders: shader caches (games stutter while they are rebuilt) and

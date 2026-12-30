@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading as th;
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Rule {
@@ -162,6 +162,11 @@ pub fn downloads() -> Option<String> {
     known(&FOLDERID_Downloads)
 }
 
+/// Where the things of the person are, also when they were moved to another drive.
+pub fn personal() -> Vec<PathBuf> {
+    [FOLDERID_Documents, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos].iter().filter_map(known).map(PathBuf::from).collect()
+}
+
 fn usual_folders() -> Vec<String> {
     [FOLDERID_Downloads, FOLDERID_Desktop].iter().filter_map(known).collect()
 }
@@ -209,8 +214,8 @@ pub struct Counters {
 pub enum Problem {
     /// This folder cannot be watched, and why.
     Folder(String, String),
-    /// A threat that could not be isolated.
-    File(String, String),
+    /// A threat that could not be isolated: the file, why, what it is and its hash.
+    File(String, String, String, String),
     Clam(String),
 }
 
@@ -374,11 +379,27 @@ impl Engine {
         }
     }
 
-    /// The user isolated a file that was only reported.
-    pub fn isolated(&self, file: &str) {
+    /// A file that was only reported is not in its folder any more: "quarantined", or "gone" when somebody else took it.
+    pub fn settle(&self, file: &str, now: &str) {
         let mut l = lock(&self.log);
-        l.iter_mut().filter(|e| e.kind == "detected" && e.vars.iter().any(|v| v.0 == "f" && v.1 == file)).for_each(|e| e.kind = "quarantined".into());
+        l.iter_mut().filter(|e| e.kind == "detected" && e.vars.iter().any(|v| v.0 == "f" && v.1 == file)).for_each(|e| e.kind = now.into());
         self.keep(&l);
+        drop(l);
+        lock(&self.problem).take_if(|p| matches!(p, Problem::File(f, ..) if f == file));
+    }
+
+    /// Isolates what was recognized there, and nothing else that has its name now.
+    pub fn isolate(&self, file: &str, detection: &str, hash: &str) -> Result<(), String> {
+        let r = if missing(Path::new(file)) { Err("gone".into()) } else { quarantine::add(Path::new(file), "DarkHub", detection, hash).map(drop) };
+        match &r {
+            Ok(()) => self.settle(file, "quarantined"),
+            Err(e) if e == "other-file" || missing(Path::new(file)) => {
+                self.settle(file, "gone");
+                return Err(if e == "other-file" { e.clone() } else { "gone".into() });
+            }
+            Err(_) => {}
+        }
+        r
     }
 
     /// DarkHub is closing.
@@ -741,15 +762,19 @@ impl Engine {
             tell(false);
             return self.event("detected", vars);
         }
-        match quarantine::add(path, engine, detection) {
+        match quarantine::add(path, engine, detection, hash) {
             Ok(_) => {
                 tell(true);
                 self.event("quarantined", vars);
             }
+            // the antivirus or the person was faster
+            Err(_) if missing(path) => self.event("gone", vars),
+            // it changed since it was read: the new content is checked as a new file
+            Err(e) if e == "other-file" => _ = lock(&self.pending).entry(path.into()).or_insert_with(|| Pending { size: 0, time: None, since: Instant::now(), checks: 0, manual: true }),
             Err(e) => {
                 tell(false);
                 self.event("detected", vars);
-                *lock(&self.problem) = Some(Problem::File(path.display().to_string(), e));
+                *lock(&self.problem) = Some(Problem::File(path.display().to_string(), e, detection.into(), hash.into()));
             }
         }
     }
@@ -791,6 +816,10 @@ impl Engine {
         }
         out
     }
+}
+
+fn missing(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// What happens to each program, by name in lower case. The user's rules win over the built-in ones.
@@ -1040,8 +1069,30 @@ mod tests {
         e.event("detected", vec![("d", "X".into()), ("f", r"C:\a.exe".into())]);
         let l: VecDeque<Event> = serde_json::from_slice(&serde_json::to_vec(&*lock(&e.log)).unwrap()).unwrap();
         assert_eq!((l[0].kind.as_str(), l[0].vars[1].1.as_str()), ("detected", r"C:\a.exe"));
-        e.isolated(r"C:\a.exe");
+        let trouble = |f: &str| Problem::File(f.into(), "in use".into(), "X".into(), "0".repeat(64));
+        *lock(&e.problem) = Some(trouble(r"C:\b.exe"));
+        e.settle(r"C:\a.exe", "quarantined");
         assert_eq!(lock(&e.log)[0].kind, "quarantined");
+        assert_eq!(*lock(&e.problem), Some(trouble(r"C:\b.exe")), "the other one is still there");
+    }
+    /// The antivirus or the person took it away: the warning and the word in the history go with it.
+    #[test]
+    fn a_threat_that_is_gone_is_not_a_warning_for_ever() {
+        let e = engine(Config::default());
+        let f = std::env::temp_dir().join(format!("dh-gone-{}.exe", std::process::id())).display().to_string();
+        e.event("detected", vec![("d", "X".into()), ("f", f.clone())]);
+        *lock(&e.problem) = Some(Problem::File(f.clone(), "in use".into(), "X".into(), String::new()));
+        assert_eq!(e.isolate(&f, "X", ""), Err("gone".into()));
+        assert!(lock(&e.log)[0].kind == "gone" && lock(&e.problem).is_none());
+    }
+    #[test]
+    fn the_folders_of_the_person_are_known() {
+        let l = personal();
+        assert!(l.len() >= 5 && l.iter().all(|p| p.is_absolute()), "{l:?}");
+        for p in &l {
+            // as if TEMP pointed at one of them, or the tool for old files did
+            assert!(downloads().is_some_and(|d| Path::new(&d) == p) || crate::pstools::cleaning_refused(p) == Some("system"), "{p:?}");
+        }
     }
     #[test]
     fn it_only_guards_with_something_to_compare_and_somewhere_to_look() {

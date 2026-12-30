@@ -55,27 +55,25 @@ pub fn official(tag: &str, name: &str, stop: &AtomicBool, mut say: impl FnMut(u6
 }
 
 /// Keeps the game's file beside it, once, and swaps in the new one.
-/// `ours`: hash of what DarkHub put here last time, when known.
-fn swap(file: &Path, new: &Path, ours: Option<&str>) -> Res<()> {
+/// `ours`: hashes of what DarkHub put here before, when known.
+fn swap(file: &Path, new: &Path, ours: &[String]) -> Res<()> {
     let k = kept(file);
-    if k.exists() && ours.is_some_and(|h| web::sha256_file(file).is_ok_and(|now| now != h)) {
-        std::fs::remove_file(&k)?; // an update of the game brought its own file: that is the original now
+    if k.exists() && !ours.is_empty() && web::sha256_file(file).is_ok_and(|now| !ours.contains(&now)) {
+        fsx::wipe(&k)?; // an update of the game brought its own file: that is the original now
     }
     let made = !k.exists();
     if made {
-        std::fs::copy(file, &k)?;
+        fsx::place(file, &k)?;
         if web::sha256_file(file)? != web::sha256_file(&k)? {
-            let _ = std::fs::remove_file(&k);
+            let _ = fsx::wipe(&k);
             return Err(fail("A cópia de segurança não ficou igual ao original. Nada foi trocado:", "The backup did not match the original. Nothing was replaced:").with(file.display()));
         }
     }
-    let tmp = PathBuf::from(format!("{}.darkhub-new", file.display()));
-    let r = std::fs::copy(new, &tmp).and_then(|_| std::fs::rename(&tmp, file));
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        if made {
-            let _ = std::fs::remove_file(&k); // nothing changed: do not claim there is something to restore
-        }
+    fsx::step();
+    let r = fsx::place(new, file);
+    fsx::step();
+    if r.is_err() && made {
+        let _ = fsx::wipe(&k); // nothing changed: do not claim there is something to restore
     }
     Ok(r?)
 }
@@ -93,9 +91,22 @@ fn history(dir: &Path) -> Vec<Value> {
     }
     h
 }
-fn last(history: &[Value], file: &Path) -> Option<String> {
+/// Everything DarkHub ever put at this place: an update that was cut leaves the file of the time before.
+fn ours(history: &[Value], file: &Path) -> Vec<String> {
     let f = file.to_string_lossy();
-    history.iter().rev().flat_map(|h| h["updated"].as_array().into_iter().flatten()).find(|u| u["file"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&f)))?["sha256"].as_str().map(String::from)
+    history.iter().flat_map(|h| h["updated"].as_array().into_iter().flatten()).filter(|u| u["file"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(&f))).filter_map(|u| u["sha256"].as_str().map(String::from)).collect()
+}
+fn log(dir: &Path, history: &[Value]) -> Res<()> {
+    if history.is_empty() {
+        return Ok(fsx::wipe(&dir.join(LOG))?);
+    }
+    Ok(settings::write_atomic(&dir.join(LOG), &serde_json::to_vec_pretty(&serde_json::json!({ "tool": "DarkHub", "history": history })).map_err(|e| e.to_string())?)?)
+}
+/// What an update that was cut left half written.
+fn sweep(dir: &Path) {
+    for f in upscale::find(dir, |n| n.starts_with("nvngx_dlss") && n.ends_with(fsx::HALF)) {
+        let _ = fsx::wipe(&f);
+    }
 }
 
 /// Puts NVIDIA's newest files where the game has older ones; `get` brings them. Games with anti-cheat only when `force`.
@@ -105,41 +116,57 @@ pub fn update(dir: &Path, force: bool, known: &Known, get: Get) -> Res<usize> {
         return Err(fail("Este jogo tem anti-cheat, que pode tratar a DLL trocada como trapaça:", "This game has an anti-cheat, which may treat the replaced DLL as cheating:").with(a));
     }
     fsx::close_game(dir)?;
-    let mut done = vec![];
+    sweep(dir);
+    let mut done = 0;
     let mut h = history(dir);
+    let before = h.len();
     let r = upscale::parts(dir).iter().filter(|p| known.behind(p)).try_for_each(|p| {
         let new = get(&Want::Dlss(name_of(&p.file)))?;
         let to = fsx::file_version(&new).unwrap_or_default();
         // a release has one number, but not every file in it is new
         if p.version.as_deref().is_some_and(|v| fsx::older(v, &to)) {
-            swap(&p.file, &new, last(&h, &p.file).as_deref())?;
-            done.push(serde_json::json!({ "file": p.file, "from": p.version, "to": to, "sha256": web::sha256_file(&new)? }));
+            let was = (h.clone(), ours(&h, &p.file));
+            if h.len() == before {
+                h.push(serde_json::json!({ "at": chrono::Utc::now().to_rfc3339(), "updated": [] }));
+            }
+            if let Some(u) = h.last_mut().and_then(|l| l["updated"].as_array_mut()) {
+                u.push(serde_json::json!({ "file": p.file, "from": p.version, "to": to, "sha256": web::sha256_file(&new)? }));
+            }
+            // written first: cut in the middle, the file is still known as ours
+            log(dir, &h)?;
+            fsx::step();
+            if let Err(e) = swap(&p.file, &new, &was.1) {
+                h = was.0;
+                let _ = log(dir, &h);
+                return Err(e);
+            }
+            done += 1;
         }
         Ok(())
     });
-    if !done.is_empty() {
-        h.push(serde_json::json!({ "at": chrono::Utc::now().to_rfc3339(), "updated": done }));
-        // without it a restore still works: it only cannot tell that the game was updated since
-        let _ = std::fs::write(dir.join(LOG), serde_json::to_vec_pretty(&serde_json::json!({ "tool": "DarkHub", "history": h })).unwrap_or_default());
-    }
-    r.map(|()| done.len())
+    r.map(|()| done)
 }
 
 /// Puts every kept original back. Returns how many, and how many stayed because the game has since brought its own.
 pub fn restore(dir: &Path) -> Res<(usize, usize)> {
     let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     fsx::close_game(dir)?;
+    sweep(dir);
     let h = history(dir);
     let (mut n, mut newer) = (0, 0);
     // also when the swapped DLL itself is gone
     for f in upscale::find(dir, |n| n.starts_with("nvngx_dlss") && n.ends_with(KEPT)) {
         let game = PathBuf::from(f.to_string_lossy().strip_suffix(KEPT).unwrap_or_default());
-        if last(&h, &game).is_some_and(|ours| web::sha256_file(&game).is_ok_and(|now| now != ours)) {
-            std::fs::remove_file(&f)?; // an update of the game replaced our file: the kept one is older than it
-            newer += 1;
+        let (put, now) = (ours(&h, &game), web::sha256_file(&game).ok());
+        if !put.is_empty() && now.as_ref().is_some_and(|now| !put.contains(now)) {
+            // an update of the game replaced our file, and the kept one is older than it; or ours never got there
+            let same = web::sha256_file(&f).ok() == now;
+            fsx::wipe(&f)?;
+            if same { n += 1 } else { newer += 1 }
             continue;
         }
-        std::fs::rename(&f, game)?;
+        fsx::step();
+        fsx::over(&f, &game)?;
         n += 1;
     }
     let _ = std::fs::remove_file(dir.join(LOG));
@@ -246,7 +273,7 @@ pub fn old_remove(dir: &Path) -> Res<Vec<String>> {
                 return Some(false);
             }
             std::fs::create_dir_all(to.parent()?).ok()?;
-            std::fs::copy(from, to).ok().map(|_| true)
+            fsx::place(&from, &to).ok().map(|_| true)
         })();
         match ok {
             Some(true) => {}
@@ -317,9 +344,9 @@ mod tests {
         let new = d.join("new.bin");
         std::fs::write(&f, b"game").unwrap();
         std::fs::write(&new, b"nvidia 1").unwrap();
-        swap(&f, &new, None).unwrap();
+        swap(&f, &new, &[]).unwrap();
         std::fs::write(&new, b"nvidia 2").unwrap();
-        swap(&f, &new, None).unwrap(); // the second update must not take over the original
+        swap(&f, &new, &[]).unwrap(); // the second update must not take over the original
         assert_eq!(std::fs::read(&f).unwrap(), b"nvidia 2");
         let s = upscale::parts(&d);
         assert!(s.len() == 1 && s[0].kept.is_some() && s[0].kind == upscale::Kind::Dlss);
@@ -327,26 +354,26 @@ mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"game");
         assert!(upscale::parts(&d)[0].kept.is_none());
         // an update of the game replaced what DarkHub had put: its file is the original now
-        swap(&f, &new, None).unwrap();
-        let ours = web::sha256_file(&new).unwrap();
-        let log = [serde_json::json!({ "updated": [{ "file": f, "sha256": ours }] })];
-        assert_eq!(last(&log, &f), Some(ours.clone()));
-        swap(&f, &new, Some(&ours)).unwrap();
+        swap(&f, &new, &[]).unwrap();
+        let put = web::sha256_file(&new).unwrap();
+        let log = [serde_json::json!({ "updated": [{ "file": f, "sha256": put }] })];
+        assert_eq!(ours(&log, &f), [put.clone()]);
+        swap(&f, &new, std::slice::from_ref(&put)).unwrap();
         assert_eq!(std::fs::read(kept(&f)).unwrap(), b"game");
         std::fs::write(&f, b"game 2").unwrap();
-        swap(&f, &new, Some(&ours)).unwrap();
+        swap(&f, &new, std::slice::from_ref(&put)).unwrap();
         restore(&d).unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"game 2");
         // updated after the last swap: going back would be going back in time
-        swap(&f, &new, None).unwrap();
+        swap(&f, &new, &[]).unwrap();
         std::fs::write(d.join(LOG), serde_json::json!({ "history": log }).to_string()).unwrap();
         std::fs::write(&f, b"game 3").unwrap();
         assert_eq!(restore(&d).unwrap(), (0, 1));
         assert!(std::fs::read(&f).unwrap() == b"game 3" && !kept(&f).exists());
         // the same after the store moved the game to another disk
-        let log = [serde_json::json!({ "updated": [{ "file": Path::new(r"Q:\Games").join(d.file_name().unwrap()).join(r"bin\Content\nvngx_dlss.dll"), "sha256": ours }] })];
+        let log = [serde_json::json!({ "updated": [{ "file": Path::new(r"Q:\Games").join(d.file_name().unwrap()).join(r"bin\Content\nvngx_dlss.dll"), "sha256": put }] })];
         std::fs::write(d.join(LOG), serde_json::json!({ "history": log }).to_string()).unwrap();
-        assert_eq!(last(&history(&d), &f), Some(ours.clone()));
+        assert_eq!(ours(&history(&d), &f), [put.clone()]);
         std::fs::remove_dir_all(d).unwrap();
     }
     /// Only what is older than the file inside the release, and never what OptiScaler alone put there.
@@ -378,6 +405,67 @@ mod tests {
         assert!(update(&d, false, &k, &get).unwrap_err().detail == "BattlEye" && update(&d, true, &k, &get).unwrap() == 1);
         std::fs::remove_dir_all(d).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The PC goes off at every step of an update, of a second one, and of the way back.
+    #[test]
+    fn cut_at_any_moment_the_original_is_not_lost() {
+        let d = temp("dlss-cut");
+        let (game, v1, v2) = (d.join("game"), d.join("v1"), d.join("v2"));
+        let files = ["nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll"];
+        let get = |dir: PathBuf| move |w: &Want| match w {
+            Want::Dlss(n) => Ok(dir.join(n)),
+            Want::Opti(_) => panic!("not asked"),
+        };
+        let known = |v: &str| Known { dlss: upscale::Seen { tag: format!("v{v}"), ..Default::default() }, ..Default::default() };
+        for (dir, v) in [(&v1, 9), (&v2, 11)] {
+            std::fs::create_dir_all(dir).unwrap();
+            files.iter().for_each(|f| std::fs::write(dir.join(f), [fake([310, v, 1, 0]), f.as_bytes().to_vec()].concat()).unwrap());
+        }
+        let own = |f: &str| [fake([310, 2, 1, 0]), format!("game {f}").into_bytes()].concat();
+        let (one, two) = (|| update(&game, false, &known("310.9.1"), &get(v1.clone())).unwrap(), || update(&game, false, &known("310.11.1"), &get(v2.clone())).unwrap());
+        for (what, first, then) in [("update", false, 1), ("second update", true, 2), ("restore", true, 0)] {
+            for n in 0.. {
+                let _ = std::fs::remove_dir_all(&game);
+                std::fs::create_dir_all(&game).unwrap();
+                files.iter().for_each(|f| std::fs::write(game.join(f), own(f)).unwrap());
+                if first {
+                    assert_eq!(one(), 3);
+                }
+                let cut = fsx::cut::at(n, || match then {
+                    0 => _ = restore(&game).unwrap(),
+                    1 => _ = one(),
+                    _ => _ = two(),
+                });
+                if n % 2 == 1 {
+                    two(); // tried again first
+                }
+                let _ = restore(&game).unwrap();
+                for f in files {
+                    assert!(std::fs::read(game.join(f)).unwrap() == own(f), "{what} {n} {f}: {:?}", fsx::file_version(&game.join(f)));
+                }
+                assert_eq!(std::fs::read_dir(&game).unwrap().count(), 3, "{what} {n}");
+                if !cut {
+                    assert!(n > 2);
+                    break;
+                }
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn a_read_only_file_is_changed_and_comes_back_read_only() {
+        let d = temp("dlss-ro");
+        let (f, new) = (d.join("nvngx_dlss.dll"), d.join("new.bin"));
+        std::fs::write(&f, b"game").unwrap();
+        std::fs::write(&new, b"nvidia").unwrap();
+        let mut p = std::fs::metadata(&f).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&f, p).unwrap();
+        swap(&f, &new, &[]).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"nvidia");
+        restore(&d).unwrap();
+        assert!(std::fs::read(&f).unwrap() == b"game" && std::fs::metadata(&f).unwrap().permissions().readonly());
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn only_nvidia_signed_files_pass() {

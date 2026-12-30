@@ -479,6 +479,8 @@ pub fn hashes() -> HashMap<String, String> {
         }
     }
     m.extend(rules().file_hashes.into_iter().map(|h| (h.sha256, if h.name.is_empty() { "JSON".into() } else { h.name })));
+    // a file with nothing in it harms nobody, and some lists have it
+    m.remove("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     // the harmless file every antivirus detects, to test with
     m.insert("275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f".into(), "EICAR-Test-File".into());
     m
@@ -495,6 +497,27 @@ mod tests {
         use_hashes().unwrap();
         println!("{} known, {} loaded", known(), hashes().len());
         assert!(known() > 100 && hashes().len() > 100);
+    }
+    /// The commands of the firewall are fake ones, over a list of names.
+    #[test]
+    fn a_failure_while_barring_leaves_the_rules_of_before() {
+        let fake = r"$script:have=@('old-1','old-2');$script:made=0
+function Get-NetFirewallRule{$script:have|ForEach-Object{[pscustomobject]@{Name=$_}}}
+function New-NetFirewallRule($Name,$DisplayName,$Group,$Direction,$Action,$Profile,$Enabled,$RemoteAddress,$Description){$script:made++;if($script:made -eq $bad){throw 'full'};if($script:have -contains $Name){throw 'exists'};$script:have+=$Name}
+function Remove-NetFirewallRule{param([Parameter(ValueFromPipelineByPropertyName=$true)]$Name) process{$script:have=@($script:have|Where-Object{$_ -ne $Name})}}
+";
+        let run = |bad: u32, times: u32, n: usize| {
+            let list: Vec<String> = (0..n).map(|i| format!("1.0.{}.{}", i / 256, i % 256)).collect();
+            let one = format!("try{{\n{}\n}}catch{{'failed '+$_}}\n", crate::SCRIPTS["firewallApply"]);
+            let s = format!("{fake}$bad={bad}\n{}{}$script:have", crate::script(&[], &serde_json::json!({ "group": "g", "list": list })), one.repeat(times as usize));
+            crate::proc::ps(&s, std::time::Duration::from_secs(60)).unwrap().lines().map(|l| l.trim().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(run(3, 1, 1500), ["failed full", "old-1", "old-2"]);
+        for times in [1, 2] {
+            let l = run(0, times, 1500);
+            assert!(l.len() == 4 && l.iter().all(|n| n.starts_with("DarkHub-Blocklist-")), "{l:?}");
+        }
+        assert!(run(0, 1, 0).is_empty(), "taking them all out");
     }
     fn v(f: &str, t: &str) -> Vec<String> {
         parse(f, t).into_iter().collect()

@@ -328,10 +328,13 @@ pub fn monitor(ui: &Ui, r: Rect, sky: Sky) -> Rect {
     screen
 }
 /// What is behind the overlay, and whether its numbers are real.
-pub fn skies(ui: &mut Ui, t: &I18n, screen: Rect, sky: &mut Sky, live: bool) {
+/// `anchor`: where the layout is. This goes to the other side.
+pub fn skies(ui: &mut Ui, t: &I18n, screen: Rect, sky: &mut Sky, live: bool, anchor: &str) {
     let word = if live { t.tx("Ao vivo", "Live") } else { t.tx("Exemplo", "Sample") };
     let g = ui::text_in(ui, word, theme::medium(11.5), if live { P.ok } else { P.soft }, 120.0, 1);
-    let r = Rect::from_min_size(screen.right_bottom() - vec2(118.0 + g.size().x + 20.0, 36.0), vec2(118.0 + g.size().x + 10.0, 26.0));
+    let size = vec2(118.0 + g.size().x + 10.0, 26.0);
+    let left = if anchor.ends_with('r') { screen.left() + 10.0 } else { screen.right() - 10.0 - size.x };
+    let r = Rect::from_min_size(pos2(left, screen.bottom() - 36.0), size);
     ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(185));
     for (i, (s, name)) in [(Sky::Dusk, t.tx("Entardecer", "Dusk")), (Sky::Day, t.tx("Dia", "Day")), (Sky::Night, t.tx("Noite", "Night"))].into_iter().enumerate() {
         let at = Rect::from_min_size(r.min + vec2(5.0 + i as f32 * 36.0, 4.0), vec2(32.0, 18.0));
@@ -487,7 +490,7 @@ impl Page {
             let look = Look { corner: corner.into(), x: to.x, y: to.y, ..c.look() };
             c.set_look(&look);
         }
-        skies(ui, t, screen, &mut self.sky, live.is_some());
+        skies(ui, t, screen, &mut self.sky, live.is_some(), &c.look().corner);
         ui.painter().add(ui::plate(side, P.card, P.line));
         self.place(&mut ui.new_child(UiBuilder::new().id_salt("place").max_rect(side.shrink2(vec2(16.0, 14.0)))), t, c, &l);
         ui.add_space(2.0);
@@ -521,10 +524,18 @@ impl Page {
         let name = |n: usize, s: &sys::Screen| format!("{}: {} · {}×{}", n + 1, s.name, s.at[2] - s.at[0], s.at[3] - s.at[1]);
         let game = t.tx("Na tela do jogo", "On the game's screen");
         let main = t.tx("Na tela principal", "On the main screen");
+        let mut away = false;
         let now = match m.as_str() {
             "game" => game.to_string(),
             "primary" => main.to_string(),
-            k => self.screens.iter().position(|s| s.key == k).map_or(game.to_string(), |i| name(i, &self.screens[i])),
+            k => match overlay::chosen(k, &self.screens).and_then(|c| self.screens.iter().position(|s| s.id == c.id)) {
+                Some(i) => name(i, &self.screens[i]),
+                None if self.screens.is_empty() => k.split('@').next().unwrap_or(k).to_string(),
+                None => {
+                    away = true;
+                    fill(t.tx("Desconectado: {n}", "Disconnected: {n}"), &[("n", k.split('@').next().unwrap_or(k))])
+                }
+            },
         };
         let r = ui::combo("screen").width(ui.available_width()).truncate().selected_text(&now).show_ui(ui, |ui| {
             ui::choice(ui, m, "game".into(), game);
@@ -534,6 +545,9 @@ impl Page {
             }
         }).response;
         r.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{}: {now}", t.t("ovl.monitor"))));
+        if away {
+            r.on_hover_text(t.tx("Até ele voltar, o overlay fica na tela do jogo.", "Until it is back, the overlay goes on the game's screen."));
+        }
     }
     /// What the layout in use shows, and what can be done with it.
     fn blocks(&mut self, ui: &mut Ui, cx: &mut Cx, c: &mut Config, l: &Layout) {
@@ -1513,6 +1527,20 @@ mod tests {
         let t = I18n::new(Lang::Pt);
         assert_eq!((state(&t, &v, "Ctrl+Shift+F9"), state(&t, &v, "")), ("Escondido em Half-Life 2. Ctrl+Shift+F9 mostra de novo.".into(), "Escondido em Half-Life 2.".into()));
     }
+    /// The monitor that was chosen is not there now: the page says so, and keeps the choice.
+    #[test]
+    fn a_monitor_that_was_unplugged() {
+        use egui_kittest::kittest::Queryable as _;
+        let key = "AOC TEST@-1920,0";
+        let mut p = page("");
+        p.engine.change(|c| c.settings.monitor = key.into());
+        p.screens = vec![sys::Screen { id: 1, key: "DELL@0,0".into(), name: "DELL".into(), at: [0, 0, 1920, 1080], work: [0, 0, 1920, 1040], hz: 60, scale: 1.0, primary: true }];
+        let engine = p.engine.clone();
+        let mut h = crate::testing::harness(p);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Desconectado: AOC TEST").is_some());
+        assert_eq!(engine.config().unwrap().settings.monitor, key);
+    }
     /// The page with a game, without one, and with what can go wrong, as pictures to look at.
     #[test]
     fn pictures() {
@@ -1521,6 +1549,14 @@ mod tests {
         }
         let who = Program { pid: 7, exe: "hl2.exe".into(), name: "Half-Life 2".into() };
         let sensors = dh_core::sensors::Sensors::start(|| {});
+        for (tab, name) in [("", "look"), ("when", "when"), ("sessions", "sessions"), ("power", "power")] {
+            shots::rooms(&format!("ovl-{name}"), "overlay", |_| {
+                let p = page(tab);
+                p.engine.change(|c| (c.settings.on, c.settings.monitor) = (true, "AOC 24G2 long name of a monitor@-1920,0".into()));
+                p.engine.pretend(View { phase: Phase::Armed, ..Default::default() }, vec![]);
+                p
+            }, |p, ui, t| p.show(ui, &mut Cx { t, sensors: &sensors, go: &mut None }));
+        }
         let live = || View { phase: Phase::Live, who: Some(who.clone()), now: SAMPLE.clone(), meter: Meter::Ready(PathBuf::new()), cost: 1050, ..Default::default() };
         let trouble = View { meter: Meter::Failed(fsx::fail("O PresentMon, da Intel, não foi baixado:", "Intel's PresentMon was not downloaded:").with("timeout")), exclusive: Some("Half-Life 2".into()), keys: [Some("ovl.hotkeyInUse"), None], ..live() };
         let states = [

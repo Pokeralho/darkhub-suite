@@ -190,8 +190,10 @@ impl Ssh {
         let mut extra: Option<Box<dyn FnOnce(&mut Ssh)>> = None;
         let last = std::cell::Cell::new(false);
         let fresh = std::mem::take(&mut self.fresh);
-        if let (Form::Key(_, s, _), Some(r)) = (&mut form, self.picked.poll()) {
+        if let (Form::Key(c, s, _), Some(r)) = (&mut form, self.picked.poll()) {
             match r {
+                // the key that was being chosen is not the password of what is typed now
+                _ if c.kind != "ssh_key" => {}
                 Ok(k) => *s = k,
                 Err(e) => self.msg = Some(Err(e)),
             }
@@ -272,11 +274,17 @@ impl Ssh {
                             let old = v.credential(&c.id).is_some();
                             title(ui, if c.kind == "password" { "Lock" } else { "KeyRound" }, t.t(if old { "ssh.key.edit" } else { "ssh.key.new" }));
                             if !old {
+                                let was = c.kind.clone();
                                 ui.horizontal(|ui| {
                                     for (k, icon, l) in [("password", "Lock", "ssh.key.kind.password"), ("ssh_key", "KeyRound", "ssh.key.kind.key"), ("agent", "Fingerprint", "ssh.key.kind.agent")] {
                                         ui::choice(ui, &mut c.kind, k.to_string(), (ui::icon_image(icon, 14.0, P.soft), t.t(l)));
                                     }
                                 });
+                                if was != c.kind {
+                                    // a password would be readable in the field of the key, and a key would go to servers as a password
+                                    text.clear();
+                                    pass.clear();
+                                }
                                 ui.add_space(4.0);
                             }
                             two(ui, 0.5, |ui| {

@@ -30,6 +30,8 @@ pub struct FileDevice {
     file: File,
     size: u64,
     sector: u32,
+    /// Up to where this handle wrote.
+    written: u64,
 }
 
 impl FileDevice {
@@ -39,17 +41,33 @@ impl FileDevice {
         }
         let file = OpenOptions::new().read(true).write(write).open(path)?;
         let size = regular_file_len(&file)?;
-        Ok(Self { file, size, sector })
+        Ok(Self { file, size, sector, written: 0 })
     }
 
     /// Creates an image file of `size` bytes for writing, or reuses one whose whole content will be replaced.
     /// An older image is only touched once the new size is known to fit.
     pub fn create(path: &str, size: u64, sector: u32) -> io::Result<Self> {
         refuse_raw_device(path)?;
+        let new = !std::path::Path::new(path).exists();
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         regular_file_len(&file)?;
-        file.set_len(size)?;
-        Ok(Self { file, size, sector })
+        if let Err(e) = file.set_len(size) {
+            drop(file);
+            if new {
+                let _ = std::fs::remove_file(path); // an empty file with the name of an image
+            }
+            return Err(e);
+        }
+        Ok(Self { file, size, sector, written: 0 })
+    }
+
+    /// The copy stopped halfway: the file keeps what was read, and gives back the room of what never came.
+    /// Gives back how long it is; with nothing written, an older image stays as it is.
+    pub fn keep_written(&mut self) -> u64 {
+        if self.written > 0 && self.file.set_len(self.written).is_ok() {
+            self.size = self.written;
+        }
+        self.written
     }
 }
 
@@ -176,7 +194,9 @@ impl BlockDevice for FileDevice {
         if off + buf.len() as u64 > self.size {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "escrita além do fim da imagem"));
         }
-        write_full(&self.file, off, buf)
+        write_full(&self.file, off, buf)?;
+        self.written = self.written.max(off + buf.len() as u64);
+        Ok(())
     }
     fn flush(&mut self) -> io::Result<()> {
         self.file.sync_all()

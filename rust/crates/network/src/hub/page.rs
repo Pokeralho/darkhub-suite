@@ -77,7 +77,16 @@ fn questions(ui: &mut Ui) {
         _ = q.remove(0).answer.send(yes);
     }
 }
+/// A question comes up over whatever the person is clicking, and another may be right behind it: the first moments do not
+/// count as a yes.
+const READ: f64 = 0.8;
 fn question(ctx: &egui::Context, t: &I18n, a: &super::Ask) -> Option<bool> {
+    let now = ctx.input(|i| i.time);
+    let left = a.since.get().unwrap_or(now) + READ - now;
+    a.since.set(Some(now + left - READ));
+    if left > 0.0 {
+        ctx.request_repaint_after(Duration::from_secs_f64(left));
+    }
     let m = ui::modal(ctx, egui::Id::unique("hub-ask")).show(ctx, |ui| {
         ui.set_width(620.0);
         ui::section(ui, a.title.of(t));
@@ -92,7 +101,7 @@ fn question(ctx: &egui::Context, t: &I18n, a: &super::Ask) -> Option<bool> {
         }
         ui.add_space(8.0);
         // "no" is the easy one: what asks is a program
-        ui.horizontal(|ui| (ui::button(ui, t.t("hub.mcp.deny"), true).clicked(), ui::button(ui, t.t("hub.mcp.allow"), true).clicked())).inner
+        ui.horizontal(|ui| (ui::button(ui, t.t("hub.mcp.deny"), true).clicked(), ui::button(ui, t.t("hub.mcp.allow"), left <= 0.0).clicked())).inner
     });
     // Esc or a click outside is a no, never a yes
     if m.inner.0 || m.should_close() { Some(false) } else { m.inner.1.then_some(true) }
@@ -328,7 +337,7 @@ impl Page {
         if !self.work.running()
             && let Some((f, s)) = self.save.poll()
         {
-            self.run(ui, move |_| Got::Done(std::fs::write(&f, s).map(|()| say!("Salvo em {}", "Saved to {}", f.display())).map_err(Say::from)));
+            self.run(ui, move |_| Got::Done(dh_core::settings::write_atomic(&f, s.as_bytes()).map(|()| say!("Salvo em {}", "Saved to {}", f.display())).map_err(Say::from)));
         }
         if !self.work.running()
             && let Some(f) = self.file.poll()
@@ -390,7 +399,7 @@ impl Page {
     /// The page of one package. It is read before it is there, so the head comes first.
     fn package(&mut self, ui: &mut Ui, t: &I18n) {
         let busy = self.work.running();
-        let mut back = ui::small(ui, (ui::icon_image("ArrowLeft", 14.0, P.soft), t.tx("Voltar", "Back"))).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.memory(|m| m.focused().is_none()) && self.remove.is_none();
+        let mut back = ui::small(ui, (ui::icon_image("ArrowLeft", 14.0, P.soft), t.tx("Voltar", "Back"))).clicked() || self.remove.is_none() && ui::back_keys(ui);
         back &= !busy || self.view.is_none();
         ui.add_space(4.0);
         bits::said(ui, t, &mut self.msg);
@@ -1300,9 +1309,9 @@ mod tests {
     fn questions_need_a_click() {
         let (h, _) = super::super::test_hub("ask");
         let p = h.inspect(&super::super::model::test_pkg(json!([{ "registry": { "path": r"HKCU\Software\DarkHubNativeTestX", "name": "abc", "type": "dword", "value": 5 } }])), false, Lang::En).unwrap_or_else(|e| panic!("{}", model::all(&e).en));
-        for (click, want) in [(Some("hub.mcp.allow"), Some(true)), (Some("hub.mcp.deny"), Some(false)), (None, Some(false))] {
-            let a = super::super::Ask { who: "Claude".into(), title: "Install Teste".to_string().into(), preview: Some(p.clone()), answer: std::sync::mpsc::channel().0, over: Default::default() };
-            let mut s = Harness::builder().with_size([800.0, 600.0]).build_ui_state(move |ui, (got, ready): &mut (Option<bool>, bool)| {
+        for (click, soon, want) in [(Some("hub.mcp.allow"), false, Some(true)), (Some("hub.mcp.allow"), true, None), (Some("hub.mcp.deny"), true, Some(false)), (None, true, Some(false))] {
+            let a = super::super::Ask { who: "Claude".into(), title: "Install Teste".to_string().into(), preview: Some(p.clone()), answer: std::sync::mpsc::channel().0, since: Default::default(), over: Default::default() };
+            let mut s = Harness::builder().with_size([800.0, 600.0]).with_step_dt(0.05).build_ui_state(move |ui, (got, ready): &mut (Option<bool>, bool)| {
                 if !std::mem::replace(ready, true) {
                     egui_extras::install_image_loaders(ui.ctx());
                     dh_core::theme::install(ui.ctx()); // counts from the next frame
@@ -1313,12 +1322,15 @@ mod tests {
             s.run_steps(3);
             assert!(s.state().0.is_none());
             s.get_by_label_contains("DarkHubNativeTestX\\abc");
+            if !soon {
+                s.run_steps(20); // a person who reads it
+            }
             match click {
                 Some(k) => s.get_by_label(I18n::new(Lang::En).t(k)).click(),
                 None => s.key_press(egui::Key::Escape),
             }
             s.run_steps(3);
-            assert_eq!(s.state().0, want, "{click:?}");
+            assert_eq!(s.state().0, want, "{click:?} {soon}");
         }
     }
 }

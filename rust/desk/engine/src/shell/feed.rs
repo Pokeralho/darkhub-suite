@@ -4,7 +4,7 @@ use super::{Lang, tx};
 use crate::{Home, ear, win};
 use desk_model::files;
 use desk_model::shell::lyrics;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -20,6 +20,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Performance::*;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
 use windows::core::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -97,6 +98,8 @@ pub struct News {
     /// The picture of the song, still packed, until it is put on the card.
     pub cover: Option<Vec<u8>>,
     pub sound: Vec<f32>,
+    /// The way out to the network (`view::Pc::net`), and if there is something in the recycle bin.
+    pub pc: (u8, bool),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Press {
@@ -123,7 +126,7 @@ fn lock(n: &Mutex<News>) -> MutexGuard<'_, News> {
 
 impl Feed {
     /// `told`: something is new.
-    pub fn start(home: &Home, told: impl Fn() + Send + Sync + Clone + 'static) -> Self {
+    pub fn start(home: &Home, told: impl Fn() + Send + Clone + 'static) -> Self {
         let (news, wanted) = (Arc::new(Mutex::new(News::default())), Arc::new(Wanted::default()));
         let (player, pressed) = channel();
         let c = home.config();
@@ -173,6 +176,12 @@ fn slow(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), data: &Path, projects:
                 yes
             };
             let mut new = false;
+            if due("pc", 5) {
+                let x = pc();
+                let mut n = lock(news);
+                new |= n.pc != x;
+                n.pc = x;
+            }
             if has(&["machine", "gpu"]) && due("machine", 2) {
                 let x = m.read();
                 let mut n = lock(news);
@@ -211,7 +220,22 @@ fn slow(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), data: &Path, projects:
                 told();
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(if w.still.load(Relaxed) { 1500 } else { 500 }));
+    }
+}
+/// Asked here and not where the bars are drawn: with a disk that sleeps, the recycle bin takes seconds to answer.
+fn pc() -> (u8, bool) {
+    unsafe {
+        let mut n = 0;
+        // no address is called: Windows only says by which way it would go
+        let net = if GetBestInterface(0x0808_0808, &mut n) == 0 {
+            let mut r = MIB_IF_ROW2 { InterfaceIndex: n, ..Default::default() };
+            if GetIfEntry2(&mut r).is_ok() && r.Type == 71 { 2 } else { 1 }
+        } else {
+            0
+        };
+        let mut b = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+        (net, SHQueryRecycleBinW(None, &mut b).is_ok() && b.i64NumItems > 0)
     }
 }
 pub fn now() -> i64 {
@@ -235,7 +259,7 @@ impl Meter {
             if GetSystemTimes(Some(&mut idle), Some(&mut k), Some(&mut u)).is_ok() {
                 let x = (n(idle), n(k) + n(u)); // the time of the kernel already has the idle one in it
                 if let Some(b) = self.before && x.1 > b.1 {
-                    m.cpu = 1.0 - (x.0 - b.0) as f32 / (x.1 - b.1) as f32;
+                    m.cpu = (1.0 - x.0.saturating_sub(b.0) as f32 / (x.1 - b.1) as f32).clamp(0.0, 1.0);
                 }
                 self.before = Some(x);
             }
@@ -353,8 +377,9 @@ fn repositories(own: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut all = vec![];
     let from = Instant::now();
-    let mut next: Vec<(PathBuf, u32)> = roots.into_iter().filter(|r| r.is_dir()).map(|r| (r, 0)).collect();
-    while let Some((d, deep)) = next.pop() {
+    // the near ones first: a big folder does not take the time of the others
+    let mut next: VecDeque<(PathBuf, u32)> = roots.into_iter().filter(|r| r.is_dir()).map(|r| (r, 0)).collect();
+    while let Some((d, deep)) = next.pop_front() {
         if from.elapsed().as_secs() > 4 || !seen.insert(d.to_string_lossy().to_lowercase()) {
             continue;
         }
@@ -436,11 +461,15 @@ pub fn ago(ms: i64, lang: Lang) -> String {
 }
 
 /// Any player that speaks to Windows: Spotify, a browser, RizeTune.
-fn music(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), pressed: &Receiver<Press>, keep: &Path) {
+fn music(news: &Arc<Mutex<News>>, w: &Wanted, told: &(impl Fn() + Clone + Send + 'static), pressed: &Receiver<Press>, keep: &Path) {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let Ok(m) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|r| r.join()) else { return };
+    let mut m = None;
     let (mut shown, mut asked) = (String::new(), String::new());
     loop {
+        // at the start of Windows its service may come after us
+        if m.is_none() {
+            m = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|r| r.join()).ok();
+        }
         let press = pressed.recv_timeout(Duration::from_millis(1000));
         if matches!(press, Err(std::sync::mpsc::RecvTimeoutError::Disconnected)) {
             return;
@@ -448,7 +477,15 @@ fn music(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), pressed: &Receiver<Pr
         if w.still.load(Relaxed) && press.is_err() {
             continue;
         }
-        let s = m.GetCurrentSession().ok();
+        let s = match m.as_ref().map(|m| m.GetCurrentSession()) {
+            Some(Ok(s)) => Some(s),
+            // nobody plays is told as an error that says that all went well; any other is of a service that ended
+            Some(Err(e)) => {
+                m = m.filter(|_| e.code().is_ok());
+                None
+            }
+            None => None,
+        };
         if let (Ok(p), Some(s)) = (press, &s) {
             let _ = match p {
                 Press::Back => s.TrySkipPreviousAsync(),
@@ -481,11 +518,16 @@ fn music(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), pressed: &Receiver<Pr
         }
         if w.lyrics.load(Relaxed) && asked != id {
             asked.clone_from(&id);
-            let l = words(&song, keep);
-            if let Some(s) = &mut lock(news).song && s.id() == id {
-                s.words = l;
-            }
-            told();
+            // apart: a network that does not answer would hold the buttons of the player
+            let (news, told, keep) = (news.clone(), told.clone(), keep.to_path_buf());
+            std::thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let l = words(&song, &keep);
+                if let Some(s) = &mut lock(&news).song && s.id() == id {
+                    s.words = l;
+                }
+                told();
+            });
         } else if !w.lyrics.load(Relaxed) && !asked.is_empty() {
             asked.clear();
             if let Some(s) = &mut lock(news).song {
@@ -555,6 +597,17 @@ mod tests {
         let p = p.unwrap();
         assert_eq!((p.name.as_str(), p.seconds, p.week), ("Rust", 4000, 4000));
         assert_eq!((time(30), time(4000), ago(90_000_000, Lang::Pt), ago(3_700_000, Lang::En)), ("1 min".into(), "1 h 06 min".into(), "ontem".into(), "1 h ago".into()));
+    }
+    #[test]
+    fn the_readings_of_this_pc_make_sense() {
+        let mut m = Meter::default();
+        // the time at rest that Windows tells goes back a little now and then
+        for before in [None, Some((u64::MAX, 1)), Some((0, 1))] {
+            m.before = before;
+            let r = m.read();
+            assert!((0.0..=1.0).contains(&r.cpu) && r.cpu.is_sign_positive() && r.ram > 0.0 && r.ram <= 1.0, "{before:?} {r:?}");
+        }
+        assert!(pc().0 <= 2);
     }
     #[test]
     fn this_repository_is_read() {

@@ -130,6 +130,8 @@ struct State {
     /// Asked and not answered yet.
     open: [bool; 8],
     english: bool,
+    /// Without administrator: the module does not see everything.
+    blind: bool,
     /// None until both the catalogue and the record answered.
     rows: Option<Vec<Row>>,
     apps: Vec<App>,
@@ -164,6 +166,9 @@ impl State {
         let mut r = darkos::rows(&self.said[CATALOG], &self.said[RECORD], &self.said[LIVE]);
         // "[...]" marks what a newer change replaced: only worth showing while it is applied
         r.retain(|r| r.on() || !r.text.starts_with('['));
+        if self.blind {
+            darkos::doubt(&mut r);
+        }
         darkos::translate(&mut r, self.english);
         self.rows = Some(r);
     }
@@ -173,6 +178,16 @@ impl State {
     /// Why there are no rows.
     fn unread(&self) -> Option<&String> {
         self.errors[CATALOG].as_ref().or(self.errors[RECORD].as_ref())
+    }
+    /// A number of the overview and its line, once this answer came; until then nothing is said that nobody knows yet.
+    fn tile(&self, t: &I18n, n: usize, value: usize, line: String) -> (String, String) {
+        let failed = self.errors[n].is_some() || matches!(self.env, Some(Err(_)));
+        match self.said[n].is_null() {
+            false => (value.to_string(), line),
+            true if failed => ("--".into(), t.tx("Não foi lido", "Could not be read").into()),
+            true if self.open[n] || self.env.is_none() => ("...".into(), t.tx("Lendo", "Reading").into()),
+            true => (value.to_string(), line),
+        }
     }
     fn failures(&self) -> Vec<Value> {
         crate::list(&self.said[FAILS])
@@ -554,13 +569,14 @@ impl Page {
         let gone = s.apps.iter().filter(|a| !a.installed).count();
         let saved = if gone == 0 { t.tx("Nenhum saiu daqui", "None left").into() } else { many(s.apps.iter().filter(|a| a.restorable && !a.installed).count(), t.tx("1 com cópia guardada", "1 with a saved copy"), t.tx("{n} com cópia guardada", "{n} with a saved copy")) };
         let snaps = crate::list(&s.said[SNAPS]).len();
-        let n = |open: usize, v: usize| if s.open[open] && s.said[open].is_null() { "...".into() } else { v.to_string() };
-        let (n_snaps, n_apps, n_fails) = (n(SNAPS, snaps), n(APPS, gone), n(FAILS, fails));
+        let (n_snaps, l_snaps) = s.tile(t, SNAPS, snaps, t.tx("Pontos para voltar", "Points to go back to").into());
+        let (n_apps, l_apps) = s.tile(t, APPS, gone, saved);
+        let (n_fails, l_fails) = s.tile(t, FAILS, fails, if fails > 0 { t.tx("Veja o motivo", "See the reason") } else { t.tx("Tudo certo", "All good") }.into());
         let l = [
             (Metric { icon: "Monitor", tint: P.sky, label: t.t("darkos.ov.build"), value: if s.here.build.is_empty() { "--" } else { &s.here.build }, detail: if news { t.tx("Há uma mais nova", "There is a newer one") } else { t.tx("A deste PC", "The one on this PC") }, level: None, alarm: false, link: true }, Tab::Install),
-            (Metric { icon: "Camera", tint: P.teal, label: t.t("darkos.ov.snapshots"), value: &n_snaps, detail: t.tx("Pontos para voltar", "Points to go back to"), level: None, alarm: false, link: true }, Tab::Recovery),
-            (Metric { icon: "Package", tint: P.peach, label: t.t("darkos.ov.removedApps"), value: &n_apps, detail: &saved, level: None, alarm: false, link: true }, Tab::Recovery),
-            (Metric { icon: "AlertTriangle", tint: if fails > 0 { P.bad } else { P.lime }, label: t.t("darkos.ov.failed"), value: &n_fails, detail: if fails > 0 { t.tx("Veja o motivo", "See the reason") } else { t.tx("Tudo certo", "All good") }, level: None, alarm: false, link: true }, Tab::Problems),
+            (Metric { icon: "Camera", tint: P.teal, label: t.t("darkos.ov.snapshots"), value: &n_snaps, detail: &l_snaps, level: None, alarm: false, link: true }, Tab::Recovery),
+            (Metric { icon: "Package", tint: P.peach, label: t.t("darkos.ov.removedApps"), value: &n_apps, detail: &l_apps, level: None, alarm: false, link: true }, Tab::Recovery),
+            (Metric { icon: "AlertTriangle", tint: if fails > 0 { P.bad } else { P.lime }, label: t.t("darkos.ov.failed"), value: &n_fails, detail: &l_fails, level: None, alarm: false, link: true }, Tab::Problems),
         ];
         let mut l = l.map(Some);
         ui::grid(ui, 180.0, 4, |ui, n| if let Some((m, tab)) = l[n].take() && ui::metric(ui, m).clicked() {
@@ -746,7 +762,7 @@ impl Page {
                     ui::at_right(ui, |ui| hit = ui::act(ui, "Restore", button, ready).clicked());
                     ui::glyph(ui, "Camera", P.teal, 30.0);
                     ui.add_space(4.0);
-                    ui::lines(ui, name, &stamp(crate::text(s, "ts")));
+                    ui::lines(ui, name, &stamp(t, crate::text(s, "ts")));
                 });
                 if hit || ready && r.clicked() {
                     ask = Some(Ask::new(name, t.t("darkos.snap.restoreConfirm"), button, Act::Snapshot(id.into())));
@@ -821,7 +837,7 @@ impl Page {
                         if row.is_some_and(|r| !r.profiles.is_empty()) && ui::act(ui, "RefreshCw", t.tx("Tentar de novo", "Try again"), ready).clicked() {
                             again = Some(id.to_string());
                         }
-                        ui.label(RichText::new(stamp(crate::text(f, "ts"))).size(12.0).color(P.muted));
+                        ui.label(RichText::new(stamp(t, crate::text(f, "ts"))).size(12.0).color(P.muted));
                     });
                     ui::icon(ui, "AlertTriangle", 17.0, P.bad);
                     ui.add_space(4.0);
@@ -968,6 +984,9 @@ impl Page {
 
         step(ui, "Zap", P.rose, t.tx("4. Grave e ligue o PC por ele", "4. Write it and start the PC from it"), t.t("darkos.usb.howBoot"), |ui| {
             let (Some(d), Some(iso)) = (self.drive.clone(), self.iso.clone()) else { return };
+            if media::holds(&d, &iso) {
+                return ui::notice(ui, P.warn, &crate::explain(t, "iso-inside"));
+            }
             let q = t.t("darkos.usb.confirm").replace("{d}", &format!("{} {}", d.name, d.letters)).replace("{s}", &t.bytes(d.size as f64));
             ui::check(ui, &mut self.erase, q);
             if ui::risk(ui, "Usb", t.t("darkos.usb.write"), self.erase && !busy).clicked() {
@@ -1239,8 +1258,8 @@ fn list<'a>(ui: &mut Ui, t: &I18n, rows: impl Iterator<Item = &'a Row>, ready: b
     });
 }
 
-fn stamp(s: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(s).map_or(s.to_string(), |d| crate::when(d.timestamp_millis()))
+fn stamp(t: &I18n, s: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(s).map_or(s.to_string(), |d| crate::when(t, d.timestamp_millis()))
 }
 
 impl dh_core::Page for Page {
@@ -1338,6 +1357,7 @@ impl Page {
             self.finished(t, r.unwrap_or_else(|()| Done::Text(Err(String::new()))));
         }
         let english = t.lang == dh_core::i18n::Lang::En;
+        self.state.blind = !sys::elevated();
         if self.state.english != english {
             self.state.english = english;
             self.state.look();
@@ -1422,6 +1442,34 @@ mod tests {
         for one in [json!({ "id": DEFENDER, "ok": false, "error": "no" }), json!({ "results": { "id": DEFENDER, "ok": true } })] {
             assert_eq!(with_defender(one, Ok(false)), Summary { ok: 1, ..Default::default() });
         }
+    }
+    /// Pictures of a DarkHub without administrator said "55 changes are no longer in effect", all of them in effect.
+    #[test]
+    fn what_could_not_be_seen_is_not_lost() {
+        let r = |id: &str, live| Row { id: id.into(), status: "applied".into(), live, ..Default::default() };
+        let mut l = vec![r("a", Some(false)), r("b", Some(true)), r("c", None)];
+        assert_eq!(l.iter().filter(|r| r.undone()).count(), 1);
+        darkos::doubt(&mut l);
+        assert!(l.iter().all(|r| r.in_use() && !r.undone()) && l[1].live == Some(true));
+    }
+    #[test]
+    fn the_overview_says_nothing_that_was_not_read() {
+        let t = I18n::new(Lang::Pt);
+        let mut s = State::default();
+        let see = |s: &State| s.tile(&t, FAILS, s.failures().len(), "Tudo certo".into());
+        assert_eq!(see(&s), ("...".into(), "Lendo".into()), "before anything answered");
+        s.hear(News::Env(Ok(Env { darkos: true, root: PathBuf::new(), cli: PathBuf::new(), version: 1 })));
+        assert_eq!(see(&s).0, "...");
+        s.hear(News::Answer(FAILS, Err("timeout".into())));
+        assert_eq!(see(&s), ("--".into(), "Não foi lido".into()));
+        s.hear(News::Answer(FAILS, Ok(json!([]))));
+        assert_eq!(see(&s), ("0".into(), "Tudo certo".into()));
+        // asked again: the old number stays until the new one comes
+        s.open[FAILS] = true;
+        assert_eq!(see(&s).0, "0");
+        s = State::default();
+        s.hear(News::Env(Err("no-module".into())));
+        assert_eq!(see(&s).0, "--");
     }
     #[test]
     fn a_change_that_weakens_security_needs_the_box() {

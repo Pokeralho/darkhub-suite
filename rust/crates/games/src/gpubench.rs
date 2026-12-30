@@ -4,7 +4,7 @@ use crate::fsx::{self, Res, fail};
 use crate::say::{Say, fill, settle};
 use base64::Engine as _;
 use dh_core::i18n::I18n;
-use dh_core::sensors::Sensors;
+use dh_core::sensors::{Gpu, Sensors, Snapshot};
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
 use dh_core::chart::{self, Line, Look};
@@ -167,6 +167,8 @@ impl Link {
 enum End {
     Cancelled,
     Hot,
+    /// The temperature stopped coming in the middle: the limit that was asked for would hold nothing back
+    Blind,
     Crashed,
     /// Windows draws with the processor: a score would say nothing about a card, and one frame can take minutes
     NoCard,
@@ -183,6 +185,26 @@ struct Engine {
     samples: Vec<Sample>,
     next: Instant,
     limit: Option<f32>,
+    /// When the card last said its temperature.
+    felt: Option<Instant>,
+}
+/// Seconds without the temperature of the card, or without any reading, that still are only a slow answer.
+const BLIND: u64 = 15;
+/// The card of the test among the ones that are read. Another card is not a stand-in: its temperature says nothing of this one.
+fn card<'a>(s: &'a Snapshot, adapter: &str) -> Option<&'a Gpu> {
+    if adapter.is_empty() {
+        return s.main_gpu();
+    }
+    let near = |g: &&Gpu| !g.name.is_empty() && (g.name.contains(adapter) || adapter.contains(&g.name));
+    s.gpus.iter().find(|g| g.name == adapter).or_else(|| s.gpus.iter().find(near)).or_else(|| s.gpus.first().filter(|_| s.gpus.len() == 1))
+}
+/// Whether this reading ends the test. `felt`: how long ago the temperature last came, none if it never did.
+fn too_much(temp: Option<f32>, limit: Option<f32>, felt: Option<Duration>) -> Option<End> {
+    let limit = limit?;
+    match temp {
+        Some(t) => (t >= limit).then_some(End::Hot),
+        None => felt.is_some_and(|f| f.as_secs() >= BLIND).then_some(End::Blind),
+    }
 }
 impl Engine {
     fn start(link: Link, sensors: Sensors, limit: Option<f32>) -> Res<Self> {
@@ -198,7 +220,7 @@ impl Engine {
             }
         });
         let input = child.stdin.take().expect("piped");
-        Ok(Self { _group: proc::Group::new(&child), child, input, lines, link, sensors, adapter: String::new(), samples: vec![], next: Instant::now(), limit })
+        Ok(Self { _group: proc::Group::new(&child), child, input, lines, link, sensors, adapter: String::new(), samples: vec![], next: Instant::now(), limit, felt: None })
     }
     fn sample(&mut self) -> Option<End> {
         if Instant::now() < self.next {
@@ -206,12 +228,17 @@ impl Engine {
         }
         self.next = Instant::now() + Duration::from_secs(1);
         dh_core::sensors::every_second();
-        let s = self.sensors.snapshot();
-        let g = s.gpus.iter().find(|g| !self.adapter.is_empty() && g.name == self.adapter).or(s.main_gpu())?;
-        let x = Sample { clock: g.clock, temp: g.temp, load: g.load, power: g.power };
-        self.samples.push(x);
+        // the sensors may stop too: what they left behind is not a reading of now
+        let last = self.sensors.shared.lock().unwrap_or_else(|e| e.into_inner()).1.span().map(|s| s.1);
+        let s = if last.is_some_and(|l| self.sensors.now() - l < BLIND as f64) { self.sensors.snapshot() } else { Snapshot::default() };
+        let x = card(&s, &self.adapter).map(|g| Sample { clock: g.clock, temp: g.temp, load: g.load, power: g.power });
+        self.samples.extend(x);
+        let x = x.unwrap_or_default();
         self.link.set(|l| l.now = x);
-        (self.limit.is_some() && x.temp >= self.limit).then_some(End::Hot)
+        if x.temp.is_some() {
+            self.felt = Some(Instant::now());
+        }
+        too_much(x.temp, self.limit, self.felt.map(|f| f.elapsed()))
     }
     /// The next answer. Sensors are read and the stop button is watched while waiting.
     fn next(&mut self) -> Result<Value, End> {
@@ -271,7 +298,7 @@ fn gpu_info(r: &Value) -> Value {
 }
 fn why(e: End) -> fsx::Fail {
     match e {
-        End::Cancelled | End::Hot => fail("Cancelado.", "Cancelled."),
+        End::Cancelled | End::Hot | End::Blind => fail("Cancelado.", "Cancelled."),
         End::Crashed => fail("O motor do teste fechou sozinho.", "The test engine closed by itself."),
         End::NoCard => fail("O Windows não encontrou uma placa de vídeo com driver, então o teste não mediria nada. Instale o driver da placa e tente de novo.", "Windows found no graphics card with a driver, so the test would measure nothing. Install the card's driver and try again."),
         End::Error(e) if e == "dxr_unsupported" => fail("Esta placa de vídeo não faz ray tracing. Escolha a carga de rasterização.", "This graphics card does not do ray tracing. Choose the rasterization load."),
@@ -296,7 +323,10 @@ fn bench(link: Link, sensors: Sensors, quick: bool, label: String) -> Res<Value>
             us[i].extend(e.segment(t, seed(), n as i64, SEGMENT_MS).map_err(why)?);
         }
     }
-    let driver = e.ask(json!({ "cmd": "driver" })).unwrap_or_default();
+    let driver = match e.ask(json!({ "cmd": "driver" })) {
+        Err(End::Cancelled) => return Err(why(End::Cancelled)), // also at the last moment: who cancels gets no result
+        r => r.unwrap_or_default(),
+    };
     let raster = frame_stats(&us[0]);
     let mut stats = json!({ "raster": raster });
     let rt = (tests.len() > 1).then(|| frame_stats(&us[1]));
@@ -304,7 +334,7 @@ fn bench(link: Link, sensors: Sensors, quick: bool, label: String) -> Res<Value>
         stats["rt"] = r.clone();
     }
     let f = |v: &Value| v["fps"].as_f64().unwrap_or(0.0);
-    if f(&raster) == 0.0 {
+    if f(&raster) == 0.0 || rt.as_ref().is_some_and(|r| f(r) == 0.0) {
         return Err(fail("O motor não devolveu nenhum quadro medido.", "The engine returned no measured frame."));
     }
     let at = fsx::now_ms();
@@ -352,6 +382,7 @@ fn stress(link: Link, sensors: Sensors, minutes: u64, load: &'static str, limit:
         Err(End::Cancelled) if loops.is_empty() => return Err(why(End::Cancelled)), // nothing measured, nothing to keep
         Err(End::Cancelled) => Some("cancelled"),
         Err(End::Hot) => Some("temp_limit"),
+        Err(End::Blind) => Some("sensor_lost"),
         Err(End::Crashed) => Some("engine_crashed"),
         Err(End::Error(m)) if device_lost(&m) => Some("device_lost"),
         Err(x) => return Err(why(x)),
@@ -385,11 +416,15 @@ pub struct Page {
     /// The result whose details are open, of each kind.
     open: [String; 2],
     delete: Option<(usize, String)>,
+    written: Job<Res<()>>,
+    /// The lists that changed while another one was being written.
+    unwritten: [bool; 2],
     say: Say,
 }
+const FILES: [&str; 2] = ["gpubench", "gpubench-stress"];
 impl Default for Page {
     fn default() -> Self {
-        Self { tab: 0, lists: None, load: Job::default(), label: String::new(), quick: false, minutes: 10, kind: "alternate", limit: 95.0, work: Job::default(), hot: false, link: None, open: Default::default(), delete: None, say: Say::default() }
+        Self { tab: 0, lists: None, load: Job::default(), label: String::new(), quick: false, minutes: 10, kind: "alternate", limit: 95.0, work: Job::default(), hot: false, link: None, open: Default::default(), delete: None, written: Job::default(), unwritten: Default::default(), say: Say::default() }
     }
 }
 
@@ -402,12 +437,17 @@ impl dh_core::Page for Page {
     }
     /// A result that arrived while another page was on the screen is not on the disk yet.
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
-        let Some(Ok(Ok(v))) = self.work.poll() else { return None };
-        let k = self.hot as usize;
-        let mut l = std::mem::take(&mut self.lists.as_mut()?[k]);
-        l.insert(0, v);
-        l.truncate([50, 20][k]);
-        Some(Box::new(move || drop(settings::save(["gpubench", "gpubench-stress"][k], &l))))
+        // nor is what was being written: the thread may not have had its time
+        let mut again = if self.written.running() { [true; 2] } else { self.unwritten };
+        let lists = self.lists.as_mut()?;
+        if let Some(Ok(Ok(v))) = self.work.poll() {
+            let k = self.hot as usize;
+            lists[k].insert(0, v);
+            lists[k].truncate([50, 20][k]);
+            again[k] = true;
+        }
+        let lists = std::mem::take(lists);
+        again.contains(&true).then(|| Box::new(move || (0..2).filter(|k| again[*k]).for_each(|k| drop(settings::save(FILES[k], &lists[k])))) as Box<dyn FnOnce() + Send>)
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
@@ -427,13 +467,21 @@ impl dh_core::Page for Page {
                     let l = &mut self.lists.get_or_insert_default()[k];
                     l.insert(0, v);
                     l.truncate([50, 20][k]);
-                    self.label.clear();
+                    if k == 0 {
+                        self.label.clear();
+                    }
                     self.newest();
-                    self.save(t, k);
+                    self.save(ui.ctx(), k);
                 }
                 Err(_) if asked => {} // the person stopped it: nothing to tell
                 Err(e) => self.say.bad(t, &e),
             }
+        }
+        if let Some(Err(e)) = self.written.poll().map(settle) {
+            self.say.bad(t, &e);
+        }
+        if !self.written.running() && let Some(k) = self.unwritten.iter().position(|u| *u) {
+            self.save(ui.ctx(), k);
         }
         let busy = self.work.running();
         ui.add_enabled_ui(!busy, |ui| ui::tabs_with(ui, &mut self.tab, &[(0, "Gauge", "Benchmark"), (1, "Flame", t.t("stress.title"))]));
@@ -452,7 +500,7 @@ impl dh_core::Page for Page {
                     if let Some(l) = &mut self.lists {
                         l[k].retain(|r| r["id"] != id.as_str());
                     }
-                    self.save(t, k);
+                    self.save(ui.ctx(), k);
                 }
             }
         }
@@ -478,15 +526,22 @@ fn driver_text(t: &I18n, v: &Value) -> Option<String> {
     }
     Some(format!("{}: {}", t.t("gpubench.driver.changed"), l.iter().map(|x| x.trim_start_matches("driver_").replace('_', " ")).collect::<Vec<_>>().join(", ")))
 }
-/// The points of a result, and whether they are of rasterization alone: those are never compared with whole ones.
+/// The points of a result, and whether they are of rasterization alone.
 fn points(r: &Value) -> (f64, bool) {
     let total = r["score"]["total"].as_f64();
     (total.or(r["score"]["raster"].as_f64()).unwrap_or(0.0), total.is_none())
 }
+/// Only results of the same kind stand next to each other: with ray tracing or without, the same scene, and as long. A quick
+/// test ends before the card is hot, and gets points that a full one does not.
+fn sort(r: &Value) -> (bool, u64, bool) {
+    (points(r).1, r["sceneVersion"].as_u64().unwrap_or(1), r["quick"] == true)
+}
 /// How each result stands next to the best one of its kind, 0..1, in the order of the list.
 fn shares(l: &[Value]) -> Vec<f64> {
-    let best = |only: bool| l.iter().map(points).filter(|p| p.1 == only).map(|p| p.0).fold(0.0, f64::max);
-    l.iter().map(|r| { let (p, only) = points(r); if best(only) > 0.0 { p / best(only) } else { 0.0 } }).collect()
+    l.iter().map(|r| {
+        let best = l.iter().filter(|x| sort(x) == sort(r)).map(|x| points(x).0).fold(0.0, f64::max);
+        if best > 0.0 { points(r).0 / best } else { 0.0 }
+    }).collect()
 }
 
 impl Page {
@@ -495,11 +550,15 @@ impl Page {
         let l = self.lists.as_ref();
         self.open = [0, 1].map(|k| l.and_then(|l| l[k].first()).and_then(|r| r["id"].as_str()).unwrap_or("").into());
     }
-    fn save(&mut self, t: &I18n, k: usize) {
-        let Some(l) = &self.lists else { return };
-        if let Err(e) = settings::save(["gpubench", "gpubench-stress"][k], &l[k]) {
-            self.say.bad(t, &e.into());
+    /// On a thread: a slow disk must not hold the window. One at a time, so that the last list is the one that stays.
+    fn save(&mut self, ctx: &egui::Context, k: usize) {
+        self.unwritten[k] = self.lists.is_some();
+        if self.written.running() || !self.unwritten[k] {
+            return;
         }
+        self.unwritten[k] = false;
+        let l = self.lists.as_ref().expect("checked above")[k].clone();
+        self.written.start(ctx, move || Ok(settings::save(FILES[k], &l)?));
     }
     fn begin(&mut self, ui: &Ui, cx: &Cx, hot: bool) {
         self.say.clear();
@@ -543,14 +602,18 @@ impl Page {
         });
         let limit = self.hot.then_some(self.limit);
         ui.add_space(2.0);
-        ui::card(ui, |ui| {
-            ui::section(ui, t.tx("Temperatura da placa", "Card temperature"));
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
-            let seconds = if self.hot { 600.0 } else { 120.0 };
-            let now = cx.sensors.now();
-            let samples = cx.sensors.shared.lock().unwrap_or_else(|e| e.into_inner()).1.window(Metric::GpuTemp, now - seconds - 2.0);
-            chart::paint(ui, r, &resp, t, &Look { now, seconds, least: Some(80.0), limit, axis: seconds > 120.0, say: &|v| opt(t, Some(v), " °C") }, &[Line { samples, tint: theme::part::heat() }]);
-        });
+        let known = !cx.sensors.shared.lock().unwrap_or_else(|e| e.into_inner()).1.window(Metric::GpuTemp, 0.0).is_empty();
+        // a card that does not tell its temperature has no line to draw
+        if known {
+            ui::card(ui, |ui| {
+                ui::section(ui, t.tx("Temperatura da placa", "Card temperature"));
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 130.0), Sense::hover());
+                let seconds = if self.hot { 600.0 } else { 120.0 };
+                let now = cx.sensors.now();
+                let samples = cx.sensors.shared.lock().unwrap_or_else(|e| e.into_inner()).1.window(Metric::GpuTemp, now - seconds - 2.0);
+                chart::paint(ui, r, &resp, t, &Look { now, seconds, least: Some(80.0), limit, axis: seconds > 120.0, say: &|v| opt(t, Some(v), " °C") }, &[Line { samples, tint: theme::part::heat() }]);
+            });
+        }
         if self.hot && !l.loops.is_empty() {
             ui::card(ui, |ui| cycles(ui, t, &l.loops, l.of));
         }
@@ -603,7 +666,7 @@ impl Page {
             for (r, share) in list.iter().zip(shares) {
                 let id = r["id"].as_str().unwrap_or("");
                 let on = self.open[0] == id;
-                let many = list.iter().filter(|x| points(x).1 == points(r).1).count() > 1;
+                let many = list.iter().filter(|x| sort(x) == sort(r)).count() > 1;
                 let hit = self.result(ui, t, r, share, on, many);
                 if hit {
                     self.open[0] = if on { String::new() } else { id.into() };
@@ -621,7 +684,7 @@ impl Page {
         let when = fsx::when(t, r["at"].as_i64().unwrap_or(0));
         let label = r["label"].as_str().filter(|x| !x.is_empty());
         let title = label.unwrap_or(&when).to_string();
-        let line = [label.map(|_| when.as_str()), r["gpu"]["name"].as_str(), (r["quick"] == true).then(|| t.t("bench.quickShort"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let line = [label.map(|_| when.as_str()), r["gpu"]["name"].as_str(), (r["quick"] == true).then(|| t.t("bench.quickShort")), (sort(r).1 != u64::from(SCENE_VERSION)).then(|| t.tx("outra versão do teste", "another version of the test"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let tint = ui::here(ui.ctx()).tint;
         ui::row(ui, id, &format!("{} {title}. {line}", t.num(points, 0)), on, 58.0, |ui| {
             ui::at_right(ui, |ui| {
@@ -637,7 +700,7 @@ impl Page {
                 if many && share >= 1.0 {
                     ui::badge(ui, t.tx("recorde", "best"), P.ok);
                 } else if many {
-                    ui.label(RichText::new(format!("{} %", t.num((share - 1.0) * 100.0, 1))).size(12.5).color(P.soft)).on_hover_text(t.tx("Em relação ao melhor resultado", "Next to the best result"));
+                    ui.label(RichText::new(format!("{} %", t.num((share - 1.0) * 100.0, 1))).size(12.5).color(P.soft)).on_hover_text(t.tx("Em relação ao melhor resultado do mesmo tipo", "Next to the best result of the same kind"));
                 }
             });
             let (p, _) = ui.allocate_exact_size(vec2(84.0, 40.0), Sense::hover());
@@ -746,6 +809,9 @@ impl Page {
             }
             if s["throttled"] == true {
                 say(&fill(t.t("stress.throttled"), &[("n", &n(t, &s["clockDrop"], 1, ""))]));
+            }
+            if s["stop"] == "sensor_lost" {
+                say(t.tx("A placa parou de informar a temperatura no meio do teste. Sem ela o limite não protege, então o teste parou.", "The card stopped reporting its temperature in the middle of the test. Without it the limit protects nothing, so the test stopped."));
             }
             if s["noTempSensor"] == true {
                 ui::notice(ui, P.warn, t.t("stress.noTemp"));
@@ -919,6 +985,56 @@ mod tests {
         assert_eq!(shares(&l), [0.5, 1.0, 1.0, 0.75]); // without ray tracing there is no total, however many the points
         assert_eq!(points(&l[1]), (4000.0, true));
         assert_eq!(shares(&[json!({})]), [0.0]);
+        // nor the points of another scene, or of a test that ended before the card was hot
+        let with = |raster: f64, k: &str, v: Value| { let mut r = r(raster, Some(raster)); r[k] = v; r };
+        let l = [with(100.0, "quick", json!(false)), with(200.0, "quick", json!(true)), with(400.0, "sceneVersion", json!(2)), with(50.0, "sceneVersion", json!(1))];
+        assert_eq!(shares(&l), [1.0, 1.0, 1.0, 0.5]);
+    }
+    /// Both tabs, still and running, as pictures to look at.
+    #[test]
+    fn pictures() {
+        use crate::raster::shots;
+        let card = Gpu { name: "NVIDIA GeForce RTX 5060 Laptop GPU".into(), temp: Some(67.0), clock: Some(2805.0), power: Some(138.0), vram_total: Some(8 << 30), ..Default::default() };
+        let sensors = Sensors::still(Snapshot { ready: true, gpus: vec![card], ..Default::default() }, Default::default());
+        let info = json!({ "name": "NVIDIA GeForce RTX 5060 Laptop GPU", "driver": "32.0.15.7680" });
+        let one = |i: i64, raster: f64, rt: Option<f64>, quick: bool, label: &str| {
+            let s = |fps: f64| json!({ "frames": 900, "fps": fps, "avgMs": 1000.0 / fps, "low1": fps * 0.8 });
+            json!({ "id": format!("g{i}"), "at": 1_766_000_000_000i64 - i * 90_000_000, "label": label, "quick": quick, "sceneVersion": 1 + i / 4, "score": score(raster, rt), "stats": { "raster": s(raster), "rt": rt.map(s) }, "gpu": info, "sensors": { "gpuClockAvg": 2790.0, "gpuPowerAvg": 141.0, "gpuTempMax": 71.0 }, "driver": ["driver_vsync"] })
+        };
+        let results = vec![one(0, 212.4, Some(96.1), false, "Depois do driver novo, com o gabinete aberto e as janelas do quarto fechadas"), one(1, 208.0, Some(97.0), false, ""), one(2, 230.0, Some(99.0), true, ""), one(3, 190.0, None, false, "sem RT"), one(4, 300.0, Some(120.0), false, "")];
+        let loops: Vec<Value> = (0..20).map(|i| json!({ "index": i, "test": if i % 2 == 0 { "raster" } else { "rt" }, "fps": 200.0 - f64::from(i % 7) * 1.5, "clock": 2800.0, "tempMax": 70.0 + f64::from(i) * 0.4, "power": 140.0, "error": (i == 13).then_some("image") })).collect();
+        let stress = |i: i64, stop: Option<&str>| json!({ "id": format!("s{i}"), "at": 1_766_000_000_000i64, "minutes": 10, "gpu": info, "summary": verdict(&loops, stop, 20, 90.0), "loops": loops });
+        for (name, tab, running) in [("bench", 0, false), ("stress", 1, false), ("bench-run", 0, true), ("stress-run", 1, true)] {
+            shots::rooms(&format!("gpu-{name}"), "gpubench", |_| {
+                let mut p = Page { tab, lists: Some([results.clone(), vec![stress(0, Some("sensor_lost")), stress(1, None)]]), ..Default::default() };
+                p.newest();
+                if running {
+                    p.hot = tab == 1;
+                    let live = Live { phase: "run", test: "raster", at: 7, of: 20, fps: Some(187.0), now: Sample { clock: Some(2805.0), temp: Some(67.0), load: Some(99.0), power: Some(141.0) }, loops: loops[..6].to_vec() };
+                    p.link = Some(Link { live: Arc::new(Mutex::new(live)), stop: Arc::default(), ctx: egui::Context::default() });
+                    // one that takes longer than the picture
+                    p.work.start(&egui::Context::default(), || {
+                        std::thread::sleep(Duration::from_secs(20));
+                        Ok(Value::Null)
+                    });
+                }
+                p
+            }, |p, ui, t| dh_core::Page::show(p, ui, &mut Cx { t, sensors: &sensors, go: &mut None }));
+        }
+    }
+    /// The limit of the stress test: the card of the test, and what happens when it stops answering.
+    #[test]
+    fn the_limit_does_not_fail_in_silence() {
+        let g = |n: &str, t| Gpu { name: n.into(), temp: Some(t), vram_total: Some(8 << 30), ..Default::default() };
+        let two = Snapshot { gpus: vec![g("GeForce RTX 5060", 60.0), g("AMD Radeon(TM) Graphics", 40.0)], ..Default::default() };
+        let temp = |s: &Snapshot, a: &str| card(s, a).and_then(|g| g.temp);
+        assert_eq!([temp(&two, "NVIDIA GeForce RTX 5060"), temp(&two, "AMD Radeon(TM) Graphics"), temp(&two, "Intel Arc")], [Some(60.0), Some(40.0), None]);
+        assert_eq!(temp(&Snapshot { gpus: vec![g("RTX", 50.0)], ..Default::default() }, "Something else"), Some(50.0), "the only one there is");
+        let ago = |s| Some(Duration::from_secs(s));
+        assert_eq!([too_much(Some(90.0), Some(90.0), ago(0)), too_much(Some(89.0), Some(90.0), ago(0)), too_much(Some(200.0), None, ago(0))], [Some(End::Hot), None, None]);
+        assert_eq!([too_much(None, Some(90.0), ago(3)), too_much(None, Some(90.0), ago(BLIND)), too_much(None, Some(90.0), None), too_much(None, None, ago(99))], [None, Some(End::Blind), None, None]);
+        let v = verdict(&[l(100.0, Some(2000.0), None)], Some("sensor_lost"), 9, 95.0);
+        assert_eq!((v["verdict"].as_str(), v["stop"].as_str()), (Some("cancelled"), Some("sensor_lost")));
     }
     #[test]
     fn a_result_not_shown_yet_is_kept_on_closing() {
@@ -928,6 +1044,50 @@ mod tests {
         // the answer comes from another thread; `close` asks once
         std::thread::sleep(Duration::from_millis(300));
         assert!(dh_core::Page::close(&mut p).is_some()); // not run: it writes the real history
+    }
+    /// As a person goes: a name is typed, a stress test runs first, then the benchmark; a cancelled one says nothing; one
+    /// result is erased.
+    #[test]
+    fn a_stress_test_and_a_benchmark_one_after_the_other() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = crate::testing::harness(Page { lists: Some(Default::default()), label: "driver novo".into(), ..Default::default() });
+        h.step();
+        let run = |h: &mut egui_kittest::Harness<'_, Page>, hot: bool, stop: bool, r: Res<Value>| {
+            let ctx = h.ctx.clone();
+            let p = h.state_mut();
+            p.hot = hot;
+            p.link = Some(Link { live: Arc::default(), stop: Arc::new(stop.into()), ctx: ctx.clone() });
+            p.work.start(&ctx, move || r);
+            for _ in 0..200 {
+                h.step();
+                if !h.state().work.running() && !h.state().written.running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            h.step();
+        };
+        let loops = vec![l(100.0, Some(2000.0), None)];
+        run(&mut h, true, false, Ok(json!({ "id": "s1", "at": 1, "minutes": 5, "summary": verdict(&loops, None, 1, 95.0), "loops": loops })));
+        assert_eq!((h.state().label.as_str(), h.state().lists.as_ref().unwrap()[1].len()), ("driver novo", 1));
+        run(&mut h, false, true, Err(why(End::Cancelled)));
+        assert!(h.state().label == "driver novo" && !format!("{:?}", h.state().say).contains("ancel"));
+        for (id, fps) in [("g1", 100.0), ("g2", 120.0)] {
+            run(&mut h, false, false, Ok(json!({ "id": id, "at": 2, "label": id, "score": score(fps, None), "stats": {}, "gpu": {} })));
+        }
+        assert!(h.state().label.is_empty() && h.state().open[0] == "g2" && h.state().lists.as_ref().unwrap()[0].len() == 2);
+        // the newest is the first of the list; it asks before it erases
+        h.get_all_by_label(h_delete()).next().unwrap().click_accesskit();
+        (0..5).for_each(|_| h.step());
+        assert_eq!(h.state().delete, Some((0, "g2".into())));
+        assert_eq!(h.state().lists.as_ref().unwrap()[0].len(), 2);
+        h.key_press(egui::Key::Escape);
+        (0..5).for_each(|_| h.step());
+        assert!(h.state().delete.is_none() && h.state().lists.as_ref().unwrap()[0].len() == 2);
+    }
+    fn h_delete() -> &'static str {
+        static T: std::sync::LazyLock<I18n> = std::sync::LazyLock::new(|| I18n::new(dh_core::i18n::Lang::Pt));
+        T.t("gpubench.delete")
     }
     fn l(fps: f64, clock: Option<f64>, error: Option<&str>) -> Value {
         json!({ "test": "raster", "fps": fps, "clock": clock, "tempMax": 70, "power": 200, "error": error })

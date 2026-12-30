@@ -309,7 +309,7 @@ fn setting_of(s: &Scan, l: &[(know::Say, know::Say)], memory: bool) -> Option<&'
         _ => None,
     }).chain(memory.then_some("xmp_expo")).find(|x| has.contains(x))
 }
-/// `what`: the part, as the person should recognise it.
+/// `what`: the part, as the person should recognize it.
 fn for_bios(t: &I18n, setting: &'static str, l: &[(String, String)], what: &str, memory: bool) -> Agree<&'static str> {
     let own = if memory { t.tx("Fiz backup do que importa: memória instável corrompe arquivos.", "I backed up what matters: unstable memory corrupts files.") } else { t.tx("No teste do processador, ele não chega ao limite de temperatura desta tela.", "In the processor test, it does not reach the temperature limit of this page.") };
     let checks = vec![
@@ -786,7 +786,7 @@ impl Page {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.label).desired_width(130.0).char_limit(20).hint_text("ver4.31").font(theme::mono(12.5)));
                     r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, t.tx("Código da etiqueta", "Code on the label")));
                     if !self.label.trim().is_empty() && dies::of_label(&self.label).is_none() {
-                        ui::badge(ui, t.tx("não reconhecido", "not recognised"), P.warn);
+                        ui::badge(ui, t.tx("não reconhecido", "not recognized"), P.warn);
                     }
                 });
             }

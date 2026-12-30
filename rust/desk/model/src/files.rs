@@ -1,5 +1,6 @@
 //! What the page and the engine tell each other, in files with one writer each: the page writes `Config`, the engine writes `State`.
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -38,6 +39,31 @@ pub enum Mode {
     Live,
     Baked,
     Still,
+}
+/// What the graphics card can do, measured with the drawing itself: its name and its memory say little of an old or a shared one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Power {
+    /// No driver of a graphics card: the processor would draw everything.
+    pub soft: bool,
+    /// Milliseconds of the card for one picture of the wallpaper on all the monitors.
+    pub ms: f32,
+}
+impl Power {
+    /// Everything that moves goes in the light pace.
+    pub fn weak(self) -> bool {
+        self.soft || self.ms > 0.8
+    }
+    /// Two measures are never the same: only another card or other monitors are news.
+    pub fn like(self, b: Self) -> bool {
+        self.soft == b.soft && (self.ms.max(b.ms) < 0.4 || self.ms < b.ms * 1.6 && b.ms < self.ms * 1.6)
+    }
+    /// Pictures a second with sound and in silence that take less than a tenth and a thirtieth of the card. None: not even four.
+    pub fn takes(self, (fps, rest): (u32, u32)) -> Option<(u32, u32)> {
+        let ms = self.ms.max(0.001);
+        let slow = rest.min((1000.0 / 30.0 / ms) as u32);
+        (!self.soft && slow >= 4).then(|| (fps.min((100.0 / ms) as u32).max(slow), slow))
+    }
 }
 /// How many pictures a second the desktop draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +142,8 @@ pub struct Config {
     pub tone: String,
     /// A video of the person in place of the drawing of the theme.
     pub video: Option<PathBuf>,
+    /// The last video of their own files, to go back to it without looking for it again.
+    pub own: Option<PathBuf>,
     pub mode: Mode,
     /// Goes on moving without the charger.
     pub battery: bool,
@@ -149,8 +177,29 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { on: false, menu: true, custom: Default::default(), pace: Pace::Auto, free: false, play: Play::default(), startup: false, theme: "pokeralho.eclipse".into(), tone: String::new(), start: true, video: None, mode: Mode::Auto, battery: false, music: true, look: Look { dark: true, accent: true, cursors: true, sounds: false }, frames: Default::default(), files: true, bars: Default::default(), dock_hides: false, tinted: true, widgets: true, icons: false, projects: vec![] }
+        Self { on: false, menu: true, custom: Default::default(), pace: Pace::Auto, free: false, play: Play::default(), startup: false, theme: "pokeralho.eclipse".into(), tone: String::new(), start: true, video: None, own: None, mode: Mode::Auto, battery: false, music: true, look: Look { dark: true, accent: true, cursors: true, sounds: false }, frames: Default::default(), files: true, bars: Default::default(), dock_hides: false, tinted: true, widgets: true, icons: false, projects: vec![] }
     }
+}
+/// The page and the menus of the desktop change the same file. `now`: what is in it; `from`: what who changes it had seen; `to`:
+/// what they made of it. Only what they changed goes to the file.
+pub fn merge(now: &Config, from: &Config, to: &Config) -> Config {
+    fn go(now: &mut Value, from: &Value, to: &Value) {
+        if from == to {
+            return;
+        }
+        let (Value::Object(n), Value::Object(f), Value::Object(t)) = (&mut *now, from, to) else {
+            *now = to.clone();
+            return;
+        };
+        n.retain(|k, _| t.contains_key(k) || !f.contains_key(k));
+        for (k, v) in t {
+            go(n.entry(k.clone()).or_insert(Value::Null), f.get(k).unwrap_or(&Value::Null), v);
+        }
+    }
+    let v = |c: &Config| serde_json::to_value(c).unwrap_or_default();
+    let mut all = v(now);
+    go(&mut all, &v(from), &v(to));
+    serde_json::from_value(all).unwrap_or_else(|_| to.clone())
 }
 
 /// What is turned on while a game is open, and off again when it closes.
@@ -219,6 +268,8 @@ pub enum Why {
     Calm,
     /// Windows has no driver for the graphics card.
     NoCard,
+    /// The graphics card is so slow that even a few pictures a second would be felt.
+    Slow,
     /// Nobody is looking: the screen is locked or off.
     Away,
     /// There is no known place behind the icons.
@@ -273,8 +324,8 @@ pub struct State {
     pub spotlight: bool,
     pub error: String,
     pub report: Report,
-    /// What the card was the last time: `strong` and `soft`. Looked at again a little after each start.
-    pub card: Option<(bool, bool)>,
+    /// What the card was the last time. Looked at again a little after each start.
+    pub power: Option<Power>,
     /// Of the bars and widgets.
     pub shell: u32,
     /// The bars fell three times in a minute: the one of Windows is back until something is changed on the page.
@@ -283,10 +334,29 @@ pub struct State {
     pub picture: Option<PathBuf>,
 }
 
-/// `None`: missing, or not readable now.
+/// `None`: missing, or not readable now. A value that is not understood (written by hand, or by a newer DarkHub) is as new, and
+/// the others stay as they are.
 pub fn load<T: serde::de::DeserializeOwned>(f: &Path) -> Option<T> {
     let b = std::fs::read(f).ok().filter(|b| b.len() < 4 << 20)?;
-    serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()
+    let v: Value = serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()?;
+    T::deserialize(&v).ok().or_else(|| T::deserialize(&mend(v, &|v| T::deserialize(v).is_ok())?).ok())
+}
+/// What is left of `v` that `good` accepts.
+fn mend(v: Value, good: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    if good(&v) {
+        return Some(v);
+    }
+    let Value::Object(all) = v else { return None };
+    let mut kept = serde_json::Map::new();
+    for (name, x) in all {
+        let x = mend(x, &|x| {
+            let mut with = kept.clone();
+            with.insert(name.clone(), x.clone());
+            good(&Value::Object(with))
+        });
+        kept.extend(x.map(|x| (name, x)));
+    }
+    Some(Value::Object(kept)).filter(good)
 }
 /// In one step: who reads never finds half a file.
 pub fn save<T: Serialize>(f: &Path, v: &T) -> std::io::Result<()> {
@@ -352,5 +422,32 @@ mod tests {
         std::fs::write(&f, r#"{"on":true,"look":{"dark":true,"accent":true,"cursors":true,"borders":true}}"#).unwrap();
         assert_eq!(load::<Config>(&f), Some(Config { on: true, ..Default::default() }));
         std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn what_is_not_understood_does_not_take_the_rest() {
+        let f = std::env::temp_dir().join(format!("desk-model-mend-{}.json", std::process::id()));
+        std::fs::write(&f, r##"{"on":true,"tone":"#3b82f6","mode":"hologram","bars":"dock","look":{"dark":false,"accent":"yes","cursors":true,"sounds":true},"custom":{"ring":1.2,"clock":"moon","hide":["volume"]},"later":{"x":1},"projects":["C:/a"]}"##).unwrap();
+        let (c, d) = (load::<Config>(&f).unwrap(), Config::default());
+        assert_eq!((c.on, c.tone.as_str(), c.mode, c.bars, c.projects.len()), (true, "#3b82f6", d.mode, crate::shell::Layout::Dock, 1));
+        assert_eq!((c.look, c.custom.ring, c.custom.clock, c.custom.hide.len()), (Look { dark: false, accent: false, cursors: true, sounds: true }, 1.2, d.custom.clock, 1));
+        for bad in ["", "{", "1", "null", r#"{"on":tr"#] {
+            std::fs::write(&f, bad).unwrap();
+            assert_eq!(load::<Config>(&f), None, "{bad}");
+        }
+        std::fs::remove_file(f).unwrap();
+    }
+    #[test]
+    fn two_that_change_the_file_keep_what_the_other_did() {
+        let from = Config { on: true, ..Default::default() };
+        let mut to = from.clone();
+        to.custom.ring = 1.2;
+        to.custom.widgets.insert("code".into(), [("gpu".to_string(), "left".to_string())].into());
+        // the shortcut gave the bar of Windows back meanwhile
+        let mut now = Config { bars: crate::shell::Layout::Windows, ..from.clone() };
+        now.custom.bar_top = true;
+        let both = merge(&now, &from, &to);
+        assert_eq!((both.bars, both.custom.ring, both.custom.bar_top, both.custom.widgets.len()), (now.bars, 1.2, true, 1));
+        // what was taken away leaves
+        assert!(merge(&both, &to, &from).custom.widgets.is_empty() && merge(&now, &from, &from) == now);
     }
 }

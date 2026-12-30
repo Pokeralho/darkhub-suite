@@ -224,6 +224,33 @@ fn write_sector_cmd(a: &Args) -> R<Value> {
     plan_result(dev.as_mut(), &plan, a, &t)
 }
 
+/// Restoring an image onto the disk that holds its file would erase it halfway.
+fn image_inside(st: &Target, dt: &Target) -> R<()> {
+    #[cfg(windows)]
+    if let (Target::Image(p), Target::Disk(n)) = (st, dt) {
+        if win::disks_of_path(p).is_some_and(|d| d.contains(n)) {
+            return Err(Fail::new("image_inside", "a imagem está guardada no próprio disco de destino"));
+        }
+    }
+    let _ = (st, dt);
+    Ok(())
+}
+
+/// An image that stopped halfway keeps the table of the whole disk: restored, it would look good and have files cut in half.
+/// One of its partitions may still be restored alone, if it is there to its end.
+fn image_cut(src: &mut dyn BlockDevice) -> R<()> {
+    let ss = src.sector_size() as u64;
+    // one partition, or a stick without a table: the file system says how long it is, and its boot code is not a table
+    let ends: Vec<u64> = match parts::detect_vbr(&read_sectors(src, 0, 1)?, 0, ss as u32) {
+        Some(v) => vec![v.sectors],
+        None => parts::partitions(src)?.1.iter().map(|p| p.start_lba.saturating_add(p.sectors)).collect(),
+    };
+    if ends.iter().any(|e| e.checked_mul(ss).is_none_or(|e| e > src.size())) {
+        return Err(Fail::new("image_cut", "o arquivo de imagem termina antes do fim das partições dele"));
+    }
+    Ok(())
+}
+
 /// clone / image-create / image-restore share this: copy a disk or partition onto another disk, partition or file.
 fn clone_cmd(a: &Args, prog: &mut Progress) -> R<Value> {
     let st = a.target("source")?;
@@ -250,8 +277,26 @@ fn clone_cmd(a: &Args, prog: &mut Progress) -> R<Value> {
         if a.flag("dry-run") {
             return Ok(json!({ "dry_run": true, "source": sinfo, "bytes": sr.len }));
         }
-        let mut dst = FileDevice::create(p, sr.len, src.sector_size())?;
-        return finish_copy(a, src.as_mut(), sr, &mut dst, Region { offset: 0, len: sr.len }, sinfo, json!({ "kind": "image", "path": p }), prog, false);
+        let new = !std::path::Path::new(p).exists();
+        // refused before the first byte: an older image with this name is still good
+        let mut dst = FileDevice::create(p, sr.len, src.sector_size()).map_err(|e| match Fail::from(e) {
+            f if f.code == "disk_full" => Fail { code: "no_room", ..f },
+            f => f,
+        })?;
+        let r = finish_copy(a, src.as_mut(), sr, &mut dst, Region { offset: 0, len: sr.len }, sinfo, json!({ "kind": "image", "path": p }), prog, false);
+        if r.as_ref().map_or(true, |v| v["cancelled"] == true && v["bytes"].as_u64() < Some(sr.len)) {
+            // of a disk that is failing, what was read is worth keeping; the rest of the file is only room taken
+            let empty = dst.keep_written() == 0;
+            drop(dst);
+            if new && empty {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        return r;
+    }
+    image_inside(&st, &dt)?;
+    if matches!(st, Target::Image(_)) && a.get("source-part").is_none() {
+        image_cut(src.as_mut())?;
     }
     let mut probe = open(a, "target-id", &dt, false)?;
     if let Target::Disk(n) = &dt {
@@ -401,7 +446,7 @@ fn run(a: &Args, prog: &mut Progress) -> R<Value> {
             }
             bk.check_target(dev.as_mut())?;
             let writes = bk.writes;
-            if let Some(w) = writes.iter().find(|w| (w.lba * ss as u64) + w.data.len() as u64 > dev.size()) {
+            if let Some(w) = writes.iter().find(|w| w.lba.checked_mul(ss as u64).and_then(|a| a.checked_add(w.data.len() as u64)).is_none_or(|end| end > dev.size())) {
                 return Err(Fail::new("layout", format!("o backup grava no LBA {}, fora deste disco", w.lba)));
             }
             let plan = repair::Plan { writes, notes: vec![] };

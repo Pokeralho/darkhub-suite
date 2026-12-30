@@ -140,7 +140,7 @@ impl Shared {
     fn now(&self) -> u64 {
         self.born.elapsed().as_millis() as u64 + 1
     }
-    /// A window that is minimised or behind a game says nothing: it only stops drawing.
+    /// A window that is minimized or behind a game says nothing: it only stops drawing.
     fn watched(&self) -> bool {
         self.fresh(self.seen.load(Relaxed))
     }
@@ -819,7 +819,7 @@ pub mod tests {
         assert_eq!((r.muted, r.away), (s(&["stuck"]), s(&["gone"])));
         assert_eq!(serde_json::from_str::<Record>(r#"{"muted":["a"]}"#).unwrap(), Record { muted: s(&["a"]), away: vec![] }, "the file of before");
     }
-    /// Minimised or behind a game nobody says that the page is gone: it only stops drawing.
+    /// Minimized or behind a game nobody says that the page is gone: it only stops drawing.
     #[test]
     fn it_rests_when_nobody_draws() {
         let (tx, rx) = channel();

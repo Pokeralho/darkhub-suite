@@ -7,6 +7,10 @@ mod disk_page;
 mod driver;
 mod engine_text;
 mod facts;
+mod fan_chart;
+mod fans_page;
+mod rgb;
+mod rgb_page;
 mod fps;
 mod fps_page;
 mod gpu_oc;
@@ -40,6 +44,8 @@ pub fn pages() -> Vec<(&'static str, Box<dyn Page>)> {
         ("disk-rescue", Box::<disk_page::Page>::default()),
         ("maxfps", Box::<fps_page::Page>::default()),
         ("gpuoc", Box::<gpu_page::Page>::default()),
+        ("fans", Box::<fans_page::Page>::default()),
+        ("rgb", Box::<rgb_page::Page>::default()),
         ("driver", Box::<driver::Page>::default()),
         ("startup", Box::<startup_page::Page>::default()),
         ("usb", Box::<usb_page::Page>::default()),
@@ -50,6 +56,8 @@ pub fn pages() -> Vec<(&'static str, Box<dyn Page>)> {
 pub fn ending() {
     gpu_oc::TUNER.ending();
 }
+
+pub use gpu_oc::{HEIR, heir};
 
 /// Screen readers get no name from a list or from a search box with only a hint.
 fn name(r: &eframe::egui::Response, role: eframe::egui::Role, text: &str) {

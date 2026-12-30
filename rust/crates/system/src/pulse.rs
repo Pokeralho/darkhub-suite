@@ -348,9 +348,11 @@ fn growing(g: &mut VecDeque<(f64, u64)>) -> Option<(u64, u32)> {
     // the least of each five minutes is more than before; a program that gives it back is only working
     let least: Vec<u64> = g.make_contiguous().chunks(5).map(|c| c.iter().map(|m| m.1).min().unwrap_or(0)).collect();
     let climbs = least.is_sorted_by(|a, b| a < b);
-    if climbs && last.1 - first.1 >= GROWS {
+    // a program that had given a lot back before it began to climb holds less than at first
+    let more = last.1.saturating_sub(first.1);
+    if climbs && more >= GROWS {
         g.clear();
-        return Some((last.1 - first.1, ((last.0 - first.0) / 60.0).round() as u32));
+        return Some((more, ((last.0 - first.0) / 60.0).round() as u32));
     }
     g.pop_front();
     None
@@ -360,6 +362,13 @@ fn growing(g: &mut VecDeque<(f64, u64)>) -> Option<(u64, u32)> {
 mod tests {
     use super::*;
     const GB: u64 = 1 << 30;
+    /// It held a lot, gave it back and climbs again, but still holds less than at first.
+    #[test]
+    fn a_program_that_gave_memory_back_is_not_a_leak() {
+        let of = |first: u64, more: u64| (0..31).map(|m| (f64::from(m) * 60.0, if m == 0 { first } else { GB + m as u64 * more })).collect::<VecDeque<_>>();
+        assert_eq!(growing(&mut of(10 * GB, 50 << 20)), None);
+        assert!(growing(&mut of(GB, 50 << 20)).is_some());
+    }
     /// A PC of 4 threads, seen every 2 s: who uses how much of the processor, in %.
     struct Pc {
         l: Look,

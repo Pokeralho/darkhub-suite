@@ -136,7 +136,7 @@ fn volume(p: &Path) -> Option<Volume> {
 /// Why an item cannot go to the bin, checked before Windows is asked: where the bin does not take it, Windows would delete it for good.
 fn refusal(g: &Guard, p: &Path, size: u64, t: &I18n) -> Option<String> {
     if g.protects(p) {
-        return Some(t.tx("Pasta do sistema, raiz de disco ou pasta de usuário: o DarkHub não apaga isso daqui.", "System folder, drive root or user folder: DarkHub does not delete it from here.").into());
+        return Some(t.tx("Pasta do sistema, raiz de disco, pasta de usuário ou o lugar onde o DarkHub guarda suas senhas: o DarkHub não apaga isso daqui.", "System folder, drive root, user folder or the place where DarkHub keeps your passwords: DarkHub does not delete it from here.").into());
     }
     match bin_place(p) {
         Some(Bin::Folder) => return Some(t.tx("Esta é a pasta da Lixeira do Windows: esvazie a Lixeira pelo Explorador de Arquivos ou pela Limpeza do DarkHub.", "This is the folder of the Windows Recycle Bin: empty it in File Explorer or in DarkHub's Cleaner.").into()),
@@ -159,6 +159,7 @@ pub fn empty(p: &Path) -> bool {
 pub fn recycle(p: &Path, size: u64, t: &I18n) -> Result<(), String> {
     let mut g = Guard::of(|k| std::env::var_os(k).map(Into::into), std::env::current_exe().ok());
     g.folders.extend(known_folders().iter().map(|p| plain(p)));
+    g.folders.extend(ours(&dh_core::settings::data_dir()));
     if let Some(why) = refusal(&g, p, size, t) {
         return Err(why);
     }
@@ -175,6 +176,10 @@ pub fn recycle(p: &Path, size: u64, t: &I18n) -> Result<(), String> {
     }
     let e = r.err().map(|e| e.message()).unwrap_or_default();
     Err(format!("{} {e}", t.tx("O item continua no disco (em uso ou sem permissão). Parte dele pode ter ido para a Lixeira: analise de novo.", "The item is still on the disk (in use or without permission). Part of it may have gone to the Recycle Bin: scan again.")))
+}
+/// The folder where DarkHub keeps what the person made, and the vault in it: one click must not take all the passwords away.
+fn ours(data: &Path) -> [String; 2] {
+    [plain(data), plain(&data.join("vault.dhv"))]
 }
 /// The map also shows names that end in a point or a space, but the bin is asked in the way of Windows that drops both: "a." would be "a".
 fn renamed(p: &Path) -> bool {
@@ -217,6 +222,12 @@ mod tests {
         }
         for p in ["C:\\Users\\me\\file", "C:\\Users\\me\\AppData\\Local\\App", "C:\\Users\\me\\Documents\\x", "C:\\WindowsOld", "E:\\Homes\\me\\x", "D:\\Games", "\\\\nas\\share\\x", "F:\\Tools\\other"] {
             assert!(!g.refuses(Path::new(p)), "{p}");
+        }
+        // what DarkHub keeps: the folder and the vault, not the rest that is in it
+        let mut g = g;
+        g.folders.extend(ours(Path::new("E:\\Homes\\me\\AppData\\Roaming\\DarkHub Native")));
+        for (p, no) in [("", true), ("\\DarkHub Native", true), ("\\darkhub native\\VAULT.dhv", true), ("\\DarkHub Native\\clips", false), ("\\DarkHub Native\\vault.dhv.bak-x", false), ("\\DarkHub", false)] {
+            assert_eq!(g.refuses(Path::new(&format!("E:\\Homes\\me\\AppData\\Roaming{p}"))), no, "{p}");
         }
         let t = I18n::new(Lang::En);
         for (p, odd) in [("D:\\x\\a.", true), ("D:\\x \\a", true), ("D:\\x\\a b.c", false), ("D:\\", false)] {

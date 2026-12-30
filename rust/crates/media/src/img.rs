@@ -15,6 +15,8 @@ pub const RAW: &[&str] = &["cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2
 /// Everything else, minus what only ffmpeg reads.
 pub const OTHER: &[&str] = &["avif", "heic", "heif", "hif", "jxl", "svg", "svgz", "dds", "tga", "icb", "vda", "vst", "psd", "exr", "hdr", "pic", "pcx", "sgi", "rgb", "rgba", "bw", "qoi", "jp2", "j2k", "jpx", "j2c", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "xbm", "xwd", "ras", "sun", "dpx"];
 pub const OUTPUTS: &[&str] = &["png", "jpg", "webp", "avif", "jxl", "tiff", "gif", "bmp", "ico", "cur", "dds", "tga", "exr", "hdr", "qoi", "jp2", "ppm", "pcx"];
+/// The ones that have a place for the metadata.
+pub const TAGGED: &[&str] = &["png", "jpg", "webp", "avif", "tiff", "gif", "jxl"];
 pub const DDS: &[&str] = &["BC7", "BC1", "BC3", "BC4", "BC5", "BC6H", "RGBA"];
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -148,6 +150,13 @@ pub fn open(file: &Path, want: (u32, u32), cancel: &AtomicBool) -> R<DynamicImag
 }
 
 fn by_ffmpeg(file: &Path, ext: &str, cancel: &AtomicBool) -> R<DynamicImage> {
+    // "photo%03d.tga" would be a series of files for it
+    if file.to_string_lossy().contains('%') {
+        let t = tool::Temp::new()?;
+        let f = t.0.join(format!("i.{ext}"));
+        std::fs::copy(file, &f).map_err(|e| e.to_string())?;
+        return by_ffmpeg(&f, ext, cancel);
+    }
     let mut c = ff()?;
     c.arg("-nostdin");
     // linear light needs its curve back to look right in 8 bits
@@ -254,7 +263,17 @@ fn raw(file: &Path, cancel: &AtomicBool) -> R<DynamicImage> {
     if let Some(exe) = tool::dcraw() {
         let mut c = tool::gentle(&exe);
         // camera white balance, sRGB, AHD, TIFF to stdout
-        c.args(["-w", "-o", "1", "-q", "3", "-T", "-Z", "-"]).arg(file);
+        c.args(["-w", "-o", "1", "-q", "3", "-T", "-Z", "-"]);
+        // it cannot open names outside the code page of Windows, and the small picture inside would be taken for the photo
+        let t;
+        if file.to_string_lossy().is_ascii() {
+            c.arg(file);
+        } else {
+            t = tool::Temp::new()?;
+            let f = t.0.join(format!("i.{}", ext(file)));
+            std::fs::hard_link(file, &f).or_else(|_| std::fs::copy(file, &f).map(drop)).map_err(|e| e.to_string())?;
+            c.current_dir(&t.0).arg(tool::name(&f));
+        }
         let o = tool::run(c, vec![], MINUTES, cancel)?;
         match load(&o.stdout) {
             Ok(i) if o.ok() => return Ok(i),
@@ -298,6 +317,10 @@ pub fn fit(i: DynamicImage, (w, h): (u32, u32)) -> R<DynamicImage> {
     let k = k(w, iw).min(k(h, ih));
     exact(&i, ((iw * k).round().max(1.0) as u32, (ih * k).round().max(1.0) as u32))
 }
+/// The largest that it may be: a smaller picture stays as it is.
+fn within(i: DynamicImage, (w, h): (u32, u32)) -> R<DynamicImage> {
+    if (w == 0 || i.width() <= w) && (h == 0 || i.height() <= h) { Ok(i) } else { fit(i, (w, h)) }
+}
 fn exact(i: &DynamicImage, (w, h): (u32, u32)) -> R<DynamicImage> {
     if w > 16383 || h > 16383 {
         return Err("> 16383 px".into());
@@ -308,7 +331,18 @@ fn exact(i: &DynamicImage, (w, h): (u32, u32)) -> R<DynamicImage> {
     Ok(o)
 }
 
-/// Frames of an animated GIF or WebP with their time in milliseconds; empty for a still picture.
+/// More than one picture, one after the other.
+pub fn moves(file: &Path) -> bool {
+    let Ok(b) = std::fs::read(file) else { return false };
+    let c = std::io::Cursor::new(&b);
+    match image::guess_format(&b) {
+        Ok(image::ImageFormat::Gif) => image::codecs::gif::GifDecoder::new(c).is_ok_and(|d| d.into_frames().take(2).filter(|f| f.is_ok()).count() == 2),
+        Ok(image::ImageFormat::WebP) => image::codecs::webp::WebPDecoder::new(c).is_ok_and(|d| d.has_animation()),
+        Ok(image::ImageFormat::Png) => image::codecs::png::PngDecoder::new(c).is_ok_and(|d| d.is_apng().unwrap_or(false)),
+        _ => false,
+    }
+}
+/// Frames of an animated GIF, WebP or PNG with their time in milliseconds; empty for a still picture.
 fn frames(file: &Path) -> R<Vec<(DynamicImage, u32)>> {
     let b = std::fs::read(file).map_err(|e| e.to_string())?;
     let e = |e: image::ImageError| e.to_string();
@@ -321,6 +355,13 @@ fn frames(file: &Path) -> R<Vec<(DynamicImage, u32)>> {
                 return Ok(vec![]);
             }
             d.into_frames()
+        }
+        Ok(image::ImageFormat::Png) => {
+            let d = image::codecs::png::PngDecoder::new(c).map_err(e)?;
+            if !d.is_apng().map_err(e)? {
+                return Ok(vec![]);
+            }
+            d.apng().map_err(e)?.into_frames()
         }
         _ => return Ok(vec![]),
     };
@@ -405,7 +446,7 @@ fn each_page(file: &Path, mut b: Vec<u8>, all: &[u64], out: &Path, o: &Options, 
         }
         let i = page(&mut b, *at, cancel).map_err(|e| format!("p{}: {e}", n + 1))?;
         let p = out.with_file_name(format!("{}-p{:03}.{to}", tool::stem(out), n + 1));
-        encode(&fit(i, (o.width, o.height))?, &p, &to, o, cancel)?;
+        encode(&within(i, (o.width, o.height))?, &p, &to, o, cancel)?;
         metadata(file, &p, o, cancel)?;
         made.push(p);
     }
@@ -429,14 +470,14 @@ fn one(file: &Path, out: &Path, o: &Options, cancel: &AtomicBool) -> R<()> {
         }
     }
     let i = open(file, size, cancel)?;
-    let i = if matches!(ext(file).as_str(), "svg" | "svgz") { i } else { fit(i, size)? };
+    let i = if matches!(ext(file).as_str(), "svg" | "svgz") { i } else { within(i, size)? };
     encode(&i, out, &to, o, cancel)?;
     metadata(file, out, o, cancel)
 }
 
 /// Copies EXIF, IPTC and XMP. The pixels are already upright and in sRGB, so rotation and colour profile stay out.
 fn metadata(file: &Path, out: &Path, o: &Options, cancel: &AtomicBool) -> R<()> {
-    if !o.keep_metadata || !["png", "jpg", "webp", "avif", "tiff", "gif", "jxl"].contains(&ext(out).as_str()) {
+    if !o.keep_metadata || !TAGGED.contains(&ext(out).as_str()) {
         return Ok(());
     }
     let r = crate::meta::exiftool(&tool::exiftool().ok_or("exiftool?")?, &["-overwrite_original", "-tagsfromfile", &file.display().to_string(), "-all:all", "--Orientation", "--ICC_Profile:all", "--ThumbnailImage", &out.display().to_string()], cancel)?;
@@ -522,6 +563,7 @@ fn encode(i: &DynamicImage, out: &Path, to: &str, o: &Options, cancel: &AtomicBo
             let linear = "zscale=tin=iec61966-2-1:t=linear:npl=100";
             let deep = i.color().bytes_per_pixel() / i.color().channel_count() > 1;
             match to {
+                "webp" if i.width().max(i.height()) > 16383 => return Err("Picture size is too large".into()),
                 "webp" => c.args(["-c:v", "libwebp", "-quality", &q.to_string(), "-lossless", if o.lossless { "1" } else { "0" }, "-compression_level", "4", "-pix_fmt", if o.lossless { "bgra" } else if alpha { "yuva420p" } else { "yuv420p" }]),
                 "avif" => {
                     // libaom goes from 0 (best) to 63; 85 on the screen lands on 25, about what a JPEG of 85 looks like
@@ -574,7 +616,7 @@ fn animated(f: Vec<(DynamicImage, u32)>, out: &Path, to: &str, o: &Options, canc
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        std::fs::write(t.0.join(format!("{n}.png")), write_png(&fit(i, (o.width, o.height))?, true)?).map_err(|e| e.to_string())?;
+        std::fs::write(t.0.join(format!("{n}.png")), write_png(&within(i, (o.width, o.height))?, true)?).map_err(|e| e.to_string())?;
         list += &format!("file {n}.png\noption framerate 1000\nduration {}\n", f64::from(ms) / 1000.0);
     }
     let l = t.0.join("list.txt");
@@ -587,7 +629,7 @@ fn animated(f: Vec<(DynamicImage, u32)>, out: &Path, to: &str, o: &Options, canc
         c.args(["-c:v", "libwebp_anim", "-quality", &o.quality.to_string(), "-lossless", if o.lossless { "1" } else { "0" }, "-pix_fmt", if o.lossless { "bgra" } else { "yuva420p" }]);
     }
     c.arg(out);
-            let r = tool::run(c, vec![], MINUTES * 4, cancel)?;
+    let r = tool::run(c, vec![], MINUTES * 4, cancel)?;
     if r.ok() { Ok(()) } else { Err(r.why()) }
 }
 

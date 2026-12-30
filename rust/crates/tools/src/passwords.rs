@@ -58,6 +58,8 @@ struct Shared {
     list: Mutex<List>,
     /// Why what was being typed could not be kept when the vault locked, until it is said.
     lost: Mutex<Option<Fail>>,
+    /// It did not open because the file is damaged, not because of the password: the page then shows the ways back.
+    broken: AtomicBool,
 }
 /// The entry being edited (None: a new one) and what was typed.
 type Form = (Option<String>, Draft);
@@ -360,13 +362,21 @@ impl Drop for Page {
         if let Some(b) = &self.bridge {
             b.stop();
         }
-        clear_clipboard(); // the thread that would do it ends with the app
+        // the thread that would do it ends with the app
+        for _ in 0..5 {
+            if clear_clipboard() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
 fn why(t: &I18n, e: &Fail) -> String {
     match e {
-        Fail::Password => t.tx("Senha ou palavras erradas (ou o arquivo foi alterado).", "Wrong password or words (or the file was changed).").into(),
+        Fail::Password => t.tx("Senha ou palavras erradas.", "Wrong password or words.").into(),
+        Fail::Damaged => t.tx("A senha está certa, mas o conteúdo deste arquivo está danificado. Volte para uma cópia guardada.", "The password is right, but what is in this file is damaged. Go back to a copy that was kept.").into(),
+        Fail::TooBig => t.tx("O cofre ficaria grande demais (mais de 64 MB) e nada foi gravado. Tire o texto mais longo das anotações.", "The vault would be too big (over 64 MB) and nothing was saved. Take the longest text out of the notes.").into(),
         Fail::Short => t.tx("A senha mestra precisa de pelo menos 8 caracteres.", "The master password needs at least 8 characters.").into(),
         Fail::Locked => t.tx("O cofre está trancado.", "The vault is locked.").into(),
         Fail::NotAVault => t.tx("Este arquivo não é um cofre do DarkHub ou está danificado.", "This file is not a DarkHub vault or is damaged.").into(),
@@ -552,6 +562,7 @@ impl Page {
             form: Mutex::new(None),
             list: Mutex::default(),
             lost: Mutex::default(),
+            broken: AtomicBool::new(false),
         };
         Self {
             dir, copy, shared: Arc::new(shared), bridge: None, job: ui::Job::default(), doing: Doing::Other, trip: ui::Job::default(), stop: Arc::default(), looking: ui::Job::default(),
@@ -603,7 +614,7 @@ impl Page {
     fn unlock(&mut self, ctx: &egui::Context, t: &I18n, with: With) {
         self.vault_job(ctx, t, Doing::Open, move |s, _| {
             let path = lock(&s.vault).path.clone();
-            let o = vault::open_file(&path, &with)?; // slow on purpose; without holding the vault
+            let o = vault::open_file(&path, &with).inspect_err(|e| s.broken.store(matches!(e, Fail::Damaged | Fail::NotAVault), Relaxed))?; // slow on purpose; without holding the vault
             let r = lock(&s.vault).enter(o);
             *lock(&s.used) = Instant::now();
             // most people used the same password in both editions
@@ -686,7 +697,12 @@ impl Page {
                 Done::Csv(c) if c.new.is_empty() => self.say(true, format!("{} {}: {}. {}: {}.\n{}", t.tx("Nada novo neste arquivo.", "Nothing new in this file."), t.tx("Já no cofre", "Already in the vault"), c.same, t.tx("Sem senha ou sem site", "Without a password or a site"), c.bad, delete_it(t, &c.file))),
                 Done::Csv(c) => self.asked = Some(Asked::Csv(c)),
             },
-            Ok(Err(e)) => self.say(false, e),
+            Ok(Err(e)) => {
+                self.say(false, e);
+                if self.shared.broken.swap(false, Relaxed) {
+                    (self.back, self.by_words) = (true, false);
+                }
+            }
             Err(()) => self.say(false, t.tx("A operação parou no meio. Tente de novo.", "The operation stopped halfway. Try again.")),
         }
         self.fresh = self.shared.open.load(Relaxed) == CLOSED;
@@ -785,7 +801,7 @@ impl Page {
                 return Err(other());
             }
             let b = Zeroizing::new(std::fs::read(&file)?);
-            let (all, bad) = std::str::from_utf8(&b).ok().and_then(csv::read).ok_or_else(other)?;
+            let (all, bad) = csv::read(&csv::text(&b)).ok_or_else(other)?;
             let v = lock(&s.vault);
             let n = all.len();
             let new = news(v.entries(), all);
@@ -969,7 +985,8 @@ impl Page {
                 });
             }
             if go && ready {
-                with = Some(if self.by_words { With::Words(std::mem::take(&mut self.typed_words)) } else { With::Master(std::mem::take(&mut self.master)) });
+                // with a wrong letter in 16 words they stay, to be mended
+                with = Some(if self.by_words { With::Words(self.typed_words.clone()) } else { With::Master(std::mem::take(&mut self.master)) });
             }
             let (text, color) = match &self.notice {
                 _ if opening => (String::new(), P.muted),
@@ -2037,24 +2054,31 @@ impl dh_core::Page for Page {
 static COPIED: AtomicU32 = AtomicU32::new(0);
 
 /// Copies a secret out of the clipboard history and the cloud, and takes it back after a while.
-fn copy_secret(s: &str) -> bool {
+pub fn copy_secret(s: &str) -> bool {
     let wide = Zeroizing::new(s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
     let Some(n) = win::set_clipboard(Some(&wide)) else { return false };
     COPIED.store(n, Relaxed);
     std::thread::spawn(move || {
         std::thread::sleep(CLIPBOARD);
-        if COPIED.load(Relaxed) == n {
-            clear_clipboard();
+        // another program may be holding the clipboard: a password does not stay in it because of that
+        while COPIED.load(Relaxed) == n && !clear_clipboard() {
+            std::thread::sleep(Duration::from_secs(1));
         }
     });
     true
 }
 
-fn clear_clipboard() {
-    let n = COPIED.swap(0, Relaxed);
-    if n != 0 && win::clipboard_number() == n {
-        win::set_clipboard(None);
+/// False: our copy is still there, and could not be taken out now.
+fn clear_clipboard() -> bool {
+    take_back(&COPIED, win::clipboard_number, || win::set_clipboard(None).is_some())
+}
+fn take_back(ours: &AtomicU32, now: impl Fn() -> u32, clear: impl Fn() -> bool) -> bool {
+    let n = ours.load(Relaxed);
+    let gone = n == 0 || now() != n || clear();
+    if gone {
+        let _ = ours.compare_exchange(n, 0, Relaxed, Relaxed); // not a newer copy
     }
+    gone
 }
 
 /// The question of the bridge, over any window: the page may not be open. Cancel is the default.
@@ -2252,7 +2276,26 @@ mod tests {
         wait(&mut h, "Open");
         write(&mut h, "Master password", "errada");
         h.get_by_label("Open").click();
-        wait(&mut h, "Wrong password or words (or the file was changed).");
+        wait(&mut h, "Wrong password or words.");
+        assert!(!h.state().back);
+        // the right password over a damaged file says so and shows the way back; the wrong words stay to be mended
+        let file = d.0.join("vault.dhv");
+        let good = std::fs::read(&file).unwrap();
+        let mut v: serde_json::Value = serde_json::from_slice(&good).unwrap();
+        v["data"]["cipher"]["tagB64"] = "AAAAAAAAAAAAAAAAAAAAAA==".into();
+        std::fs::write(&file, v.to_string()).unwrap();
+        write(&mut h, "Master password", "senha inventada 1");
+        h.get_by_label("Open").click();
+        wait(&mut h, "The password is right, but what is in this file is damaged. Go back to a copy that was kept.");
+        assert!(h.state().back);
+        std::fs::write(&file, &good).unwrap();
+        (h.state_mut().back, h.state_mut().by_words, h.state_mut().typed_words) = (false, true, ["ab"; 16].join(" ").into());
+        h.run_steps(2);
+        h.get_by_label("Open").click();
+        wait(&mut h, "Wrong password or words.");
+        assert_eq!(h.state().typed_words.split(' ').count(), 16);
+        (h.state_mut().by_words, h.state_mut().typed_words) = (false, Secret::default());
+        h.run_steps(2);
         write(&mut h, "Master password", "senha inventada 1");
         h.run_steps(8); // long enough for Ctrl+Z to remember it
         h.get_by_label("Open").click();
@@ -2444,6 +2487,19 @@ mod tests {
         assert!(s.old_news().is_some());
         assert_eq!((s.bring(&master()), s.old_news()), (Ok(1), None));
         assert_eq!(lock(&s.vault).entries().len(), 3);
+    }
+    /// The password goes out of the clipboard even when another program was holding it, and what somebody else copied stays.
+    #[test]
+    fn a_copied_password_is_always_taken_back() {
+        use std::cell::Cell;
+        let (ours, held, cleared) = (AtomicU32::new(7), Cell::new(true), Cell::new(0));
+        let clear = || !held.get() && { cleared.set(cleared.get() + 1); true };
+        assert!(!take_back(&ours, || 7, clear) && ours.load(Relaxed) == 7, "it is tried again");
+        held.set(false);
+        assert!(take_back(&ours, || 7, clear) && ours.load(Relaxed) == 0 && cleared.get() == 1);
+        ours.store(8, Relaxed);
+        assert!(take_back(&ours, || 9, clear) && ours.load(Relaxed) == 0 && cleared.get() == 1, "of another program now");
+        assert!(take_back(&ours, || 0, clear) && cleared.get() == 1);
     }
     #[test]
     fn the_question_shows_what_is_being_allowed() {

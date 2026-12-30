@@ -143,7 +143,8 @@ impl Page {
                     };
                     ui.add(egui::Label::new(RichText::new(line).size(12.5).color(P.muted)).wrap());
                     ui.add_space(4.0);
-                    if now.recording {
+                    // once stopped, the next one may begin while this file ends
+                    if now.recording && !now.rec.as_ref().is_some_and(|r| r.ending) {
                         if ui::stop(ui, t.tx("Parar e salvar", "Stop and save")).clicked() {
                             e.stop();
                         }
@@ -222,7 +223,7 @@ impl Page {
     }
 
     /// What the person must know now, in plain words.
-    fn notes(&self, ui: &mut Ui, t: &I18n, c: &Config, now: &Now) {
+    fn notes(&self, ui: &mut Ui, t: &I18n, c: &mut Config, now: &Now) {
         if let Phase::Waiting(s) = &now.phase {
             ui::notice(ui, P.warn, s.of(t));
         }
@@ -235,8 +236,20 @@ impl Page {
         if let Some(h) = &now.how {
             if h.gdi {
                 ui::notice(ui, P.warn, t.tx("Este monitor só pode ser gravado do jeito antigo do Windows: pesa mais no processador, e jogos em tela cheia exclusiva podem sair pretos. Use o jogo em janela sem bordas.", "This monitor can only be recorded in the old way of Windows: it is heavier on the processor, and games in exclusive full screen may come out black. Use the game in a borderless window."));
-            } else if !h.on_card {
-                ui::notice(ui, P.warn, t.tx("A placa de vídeo não ajuda a gravar neste PC: o processador faz tudo e os jogos podem ficar mais lentos. Em 720p e 30 fps pesa menos.", "The graphics card does not help to record on this PC: the processor does it all and games may get slower. 720p and 30 fps are lighter."));
+            } else {
+                if h.slow {
+                    ui::notice(ui, P.warn, t.tx("O PC não deu conta de gravar assim, e o vídeo parou por alguns segundos. Um vídeo menor resolve.", "The PC could not keep up with this, and the video stopped for some seconds. A smaller video solves it."));
+                }
+                if h.on_card && !h.whole {
+                    ui::help(ui, t.tx("A placa de vídeo faz o vídeo, mas aqui as imagens passam pela memória do PC: pesa um pouco mais nos jogos.", "The graphics card makes the video, but here the pictures go through the memory of the PC: it is a little heavier on games."));
+                }
+                if !h.on_card {
+                    ui::notice(ui, P.warn, t.tx("A placa de vídeo não ajuda a gravar neste PC: o processador faz tudo e os jogos podem ficar mais lentos. Em 720p e 30 fps pesa muito menos.", "The graphics card does not help to record on this PC: the processor does it all and games may get slower. 720p and 30 fps are much lighter."));
+                }
+                // in the middle of a recording it would begin another file
+                if (h.slow || !h.on_card) && (c.lines, c.fps) != (720, 30) && !now.recording && ui::act(ui, "Gauge", t.tx("Gravar em 720p e 30 fps", "Record in 720p and 30 fps"), true).clicked() {
+                    (c.lines, c.fps) = (720, 30);
+                }
             }
             if h.hdr {
                 ui::notice(ui, P.warn, t.tx("O HDR está ligado nesta tela: as cores do vídeo podem sair lavadas. Para cores certas, desligue o HDR nas configurações de tela do Windows.", "HDR is on for this screen: the colours of the video may look washed out. For the right colours, turn HDR off in the display settings of Windows."));
@@ -279,7 +292,7 @@ impl Page {
                 ui::setting(ui, "Monitor", "Monitor", t.tx("Tudo que aparece nele é gravado, também mensagens e avisos.", "Everything that shows on it is recorded, messages and notices too."), |ui| list(ui, "clips-monitor", &mut c.monitor, &l));
                 let size = capture::choose(&all, &c.monitor).map(Target::size);
                 ui::setting(ui, "Film", t.tx("Quadros por segundo", "Frames per second"), t.tx("120 só vale a pena com um monitor de 120 Hz ou mais.", "120 is only worth it with a monitor of 120 Hz or more."), |ui| options(ui, &mut c.fps, &FPS.map(|f| (f, match f { 30 => "30", 60 => "60", _ => "120" }))));
-                ui::setting(ui, "Expand", t.tx("Tamanho do vídeo", "Size of the video"), t.tx("O tamanho da tela é o mais leve durante o jogo: diminuir é feito quando a gravação acaba.", "The size of the screen is the lightest during the game: it is made smaller when the recording ends."), |ui| options(ui, &mut c.lines, &LINES.map(|l| (l, match l { 0 => t.tx("Da tela", "Screen"), 1080 => "1080p", _ => "720p" }))));
+                ui::setting(ui, "Expand", t.tx("Tamanho do vídeo", "Size of the video"), t.tx("O da tela é o mais nítido. Um vídeo menor ocupa menos espaço.", "The size of the screen is the sharpest. A smaller video takes less space."), |ui| options(ui, &mut c.lines, &LINES.map(|l| (l, match l { 0 => t.tx("Da tela", "Screen"), 1080 => "1080p", _ => "720p" }))));
                 let most = size.map(|(w, h)| {
                     let l = capture::height(w, h, c.lines).unwrap_or(h);
                     ff::rate(w * l / h, l, c.fps, c.quality) as f64 / 8.0 * 60.0
@@ -598,7 +611,7 @@ impl dh_core::Page for Page {
             Some((_, Err(m))) => ui::notice(ui, P.bad, m.of(t)),
             None => {}
         }
-        self.notes(ui, t, &c, &now);
+        self.notes(ui, t, &mut c, &now);
         if self.options {
             self.settings(ui, t, &mut c, &now);
         }
@@ -653,7 +666,7 @@ impl Page {
         if !folder.is_empty() {
             s.c.folder = folder.into();
         }
-        let how = How { label: "NVENC", on_card: true, light: true, gdi: false, hdr: false, size: (2560, 1440) };
+        let how = How { label: "NVENC", on_card: true, whole: true, slow: false, gdi: false, hdr: false, size: (2560, 1440) };
         match what {
             "rec" => (s.rec, s.phase, s.how) = (Some(Rec { since: Instant::now() - Duration::from_secs(83), bytes: 187 << 20, ending: false }), Phase::On, Some(how)),
             "replay" => (s.c.replay, s.kept, s.phase, s.how, s.msg) = (true, 21.0, Phase::On, Some(how), Some((Instant::now(), Ok(say!("Salvo: {}", "Saved: {}", "Hollow Knight 2026-12-26 18-49-03"))))),
@@ -661,6 +674,8 @@ impl Page {
                 (s.c.replay, s.kept, s.c.mic, s.ears) = (true, 12.0, 1, [sound::NO_DEVICE, sound::REFUSED]);
                 (s.phase, s.how) = (Phase::Waiting(say!("O Windows está pedindo permissão ou o PC está bloqueado. A gravação continua sozinha depois.", "Windows is asking for permission or the PC is locked. The recording goes on by itself afterwards.")), Some(How { gdi: true, hdr: true, ..how }));
             }
+            "slow" => (s.c.replay, s.kept, s.phase, s.how) = (true, 9.0, Phase::On, Some(How { whole: false, slow: true, ..how })),
+            "end" => (s.rec, s.phase, s.how) = (Some(Rec { since: Instant::now() - Duration::from_secs(83), bytes: 187 << 20, ending: true }), Phase::On, Some(how)),
             "settings" => self.options = true,
             "cut" => {
                 let l = files::list(&s.c.folder);
@@ -689,7 +704,7 @@ mod tests {
         let sensors = dh_core::sensors::Sensors::start(|| {});
         let mut bad = vec![];
         for lang in [Lang::Pt, Lang::En] {
-            for state in ["", "rec", "replay", "wait", "settings"] {
+            for state in ["", "rec", "end", "replay", "wait", "slow", "settings"] {
                 let e = Engine::with(Config { folder: std::env::temp_dir().join("dh-clips-none"), ..Default::default() }, true, std::env::temp_dir(), None, || {});
                 let mut p = Page { e: Some(e.clone()), ..Default::default() };
                 p.open_tab(state);
@@ -722,9 +737,9 @@ mod tests {
                 let want = if state == "rec" { t.tx("Parar e salvar", "Stop and save") } else { t.tx("Gravar agora", "Record now") };
                 assert!(names.contains(want), "{state}: {names}");
                 let badge = h.state().0.badge(&t).map(|b| b.0);
-                assert_eq!(badge.as_deref(), match state { "rec" => Some(t.tx("Gravando 01:23", "Recording 01:23")), "replay" | "wait" => Some(t.tx("Últimos 30 s", "Last 30 s")), _ => None });
+                assert_eq!(badge.as_deref(), match state { "rec" | "end" => Some(t.tx("Gravando 01:23", "Recording 01:23")), "replay" | "wait" | "slow" => Some(t.tx("Últimos 30 s", "Last 30 s")), _ => None });
                 let b = h.state().0.background(&t).unwrap();
-                assert!(b.on == matches!(state, "replay" | "wait") && b.line.ends_with("Ctrl+Shift+F8"), "{}", b.line);
+                assert!(b.on == matches!(state, "replay" | "wait" | "slow") && b.line.ends_with("Ctrl+Shift+F8"), "{}", b.line);
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");

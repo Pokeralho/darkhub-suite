@@ -2,11 +2,14 @@
 use desk_model::files::{self, Config, State};
 use dh_core::{autostart, proc, settings, sys, user};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW, WM_APP};
 use windows::core::HSTRING;
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -17,7 +20,20 @@ const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Star
 /// The name of the settings, without `.json`.
 const NAME: &str = "desk";
 
+/// One that reads the settings and writes them at a time.
+static KEEP: Mutex<()> = Mutex::new(());
+/// One that opens it, closes it or gives Windows back at a time.
+static TURN: Mutex<()> = Mutex::new(());
+/// The desktop is being opened because DarkHub opened.
+pub static WAKING: AtomicBool = AtomicBool::new(false);
+/// How long a program that opens or closes may take before something is wrong.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 900 } else { 15_000 });
+
 pub fn exe() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if fake::HERE {
+        return if fake::now().there { Ok(r"C:\nowhere\DarkHubDesk.exe".into()) } else { Err("missing".into()) };
+    }
     let e = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(files::EXE);
     if e.is_file() { Ok(e) } else { Err("missing".into()) }
 }
@@ -32,19 +48,57 @@ pub fn folders() -> Result<(), String> {
 pub fn data() -> PathBuf {
     settings::data_dir().join(files::DIR)
 }
-pub fn load() -> Config {
-    settings::load(NAME)
+/// How the file of the choices was found.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum File {
+    #[default]
+    Good,
+    /// It was put aside as `desk.broken`.
+    Broken,
+    /// Another program holds it: what is there is kept, and nothing is written over it.
+    Locked,
+}
+pub fn load() -> (Config, File) {
+    let _one = KEEP.lock().unwrap_or_else(|e| e.into_inner());
+    // a value that only a newer DarkHub knows does not make the file a damaged one
+    let known = files::load::<Config>(&settings::data_dir().join(files::CONFIG));
+    let how = match settings::read(&settings::data_dir().join(files::CONFIG)) {
+        Err(_) => File::Locked,
+        Ok(Some(_)) if known.is_none() => File::Broken,
+        _ => File::Good,
+    };
+    // it puts a broken one aside, and remembers not to write over one that it could not read
+    let mut c: Config = known.unwrap_or_else(|| settings::load(NAME));
+    if how != File::Good && guard().is_some() {
+        // it is on the desktop whatever the file says, and the button must be the one that turns it off
+        (c.on, c.startup) = (true, with_windows());
+    }
+    (c, how)
 }
 /// The window of the guard: it is there exactly while the desktop is on.
 fn guard() -> Option<HWND> {
+    #[cfg(test)]
+    if fake::HERE {
+        return fake::now().alive.then(|| HWND(1 as _));
+    }
     unsafe { FindWindowW(&HSTRING::from(files::GUARD), None) }.ok().filter(|h| !h.is_invalid())
 }
+/// Not of another data folder: a development build does not end the desktop of the installed one.
+fn ours(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    data().is_dir() && [0, pid].contains(&state().guard)
+}
 fn tell(h: HWND, what: u32) -> Result<(), String> {
+    #[cfg(test)]
+    if fake::HERE {
+        return fake::told(h, what);
+    }
     unsafe { PostMessageW(Some(h), WM_APP + what, WPARAM(0), LPARAM(0)) }.map_err(|e| e.to_string())
 }
 /// Opens it and waits until it is really there: a program that opened and closed is not a desktop.
 fn start() -> Result<(), String> {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + PATIENCE;
     let mut kid = open()?;
     while guard().is_none() {
         if Instant::now() > until {
@@ -66,32 +120,87 @@ fn start() -> Result<(), String> {
     Ok(())
 }
 fn open() -> Result<Option<user::Kid>, String> {
+    #[cfg(test)]
+    if fake::HERE {
+        return fake::open();
+    }
     let e = exe()?;
     let mut c = std::process::Command::new(&e);
     c.arg("--data").arg(settings::data_dir()).current_dir(e.parent().unwrap_or(Path::new(r"C:\")));
     user::launch(&mut c).map_err(|e| e.to_string())
 }
-/// Keeps what was chosen and makes it so.
-pub fn apply(c: &Config) -> Result<(), String> {
+/// Keeps what was chosen and makes it so. `from`: what the page had read when the person began to change it.
+pub fn apply(from: &Config, to: &Config) -> Result<(), String> {
     // the desktop is of who signed in, and so are its settings
-    if !user::is_at_desktop() {
+    if !(cfg!(test) || user::is_at_desktop()) {
         return Err("account".into());
     }
-    if c.on {
+    if to.on {
         exe()?;
     }
-    settings::save(NAME, c).map_err(|e| e.to_string())?;
+    keep(from, to)?;
+    let _one = TURN.lock().unwrap_or_else(|e| e.into_inner());
     match guard() {
-        Some(h) => tell(h, files::RELOAD),
-        None if c.on => start(),
+        Some(h) => {
+            tell(h, files::RELOAD)?;
+            if to.on { Ok(()) } else { left() }
+        }
+        None if to.on => start(),
         None => give_back(),
     }
+}
+fn keep(from: &Config, to: &Config) -> Result<(), String> {
+    let _one = KEEP.lock().unwrap_or_else(|e| e.into_inner());
+    let now = files::load(&settings::data_dir().join(files::CONFIG)).map_or_else(|| to.clone(), |now| files::merge(&now, from, to));
+    settings::save(NAME, &now).map_err(|e| e.to_string())
+}
+/// Off is when it left: until then Windows is not back, and turning it on again would find the old one going away.
+fn left() -> Result<(), String> {
+    let until = Instant::now() + PATIENCE;
+    while guard().is_some() {
+        if Instant::now() > until {
+            give_back()?; // it does not listen: another program gives back what it owes
+            return if guard().is_some() { Err("stuck".into()) } else { Ok(()) };
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 pub fn test_again() -> Result<(), String> {
     guard().map_or(Ok(()), |h| tell(h, files::TEST))
 }
+fn owed() -> bool {
+    ["undo.json", "bar.json"].iter().any(|f| data().join(f).exists())
+}
+/// Its programs keep Windows whole when one of them ends. When all of them are ended at once, in the Task Manager, only
+/// DarkHub is left to give back the bar and the rest.
+fn watch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if cfg!(test) {
+        return;
+    }
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            let mut gone = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(3));
+                // a new one may be about to open: twice is not by chance
+                gone = if guard().is_some() || !owed() { 0 } else { gone + 1 };
+                if gone % 20 == 2 {
+                    let _one = TURN.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard().is_none() {
+                        let _ = give_back();
+                    }
+                }
+            }
+        });
+    });
+}
 pub fn give_back() -> Result<(), String> {
-    if guard().is_none() && !["undo.json", "bar.json"].iter().any(|f| data().join(f).exists()) {
+    if !guard().is_some_and(ours) && !owed() {
+        return Ok(());
+    }
+    if cfg!(test) {
         return Ok(());
     }
     let mut c = proc::for_user(exe()?);
@@ -99,21 +208,33 @@ pub fn give_back() -> Result<(), String> {
     proc::output(c, Duration::from_secs(40)).map(|_| ())
 }
 /// DarkHub opened: after an update, or a fall of the PC, the engine may not be there.
-pub fn wake() {
-    let mut c = load();
+pub fn wake(c: &Config, how: File) {
+    // a picture of a page (`--shot`) only looks: it has data of its own, and the task and the desktop are of who uses the PC
+    if std::env::args().nth(1).is_some_and(|a| a == "--shot") {
+        return;
+    }
+    watch();
+    if how != File::Good {
+        return; // what is chosen is not known: nothing is taken from the desktop
+    }
+    let one = TURN.lock().unwrap_or_else(|e| e.into_inner());
     if !c.on || state().fell {
         let _ = give_back(); // something may still be owed since a fall of the PC
     }
-    if !c.on || !user::is_at_desktop() {
+    if !c.on || !(cfg!(test) || user::is_at_desktop()) {
         return;
     }
-    if guard().is_none() && !state().fell {
-        let _ = start();
+    match guard() {
+        // the choices may have come from another PC since it read them
+        Some(h) => _ = tell(h, files::RELOAD),
+        None if !state().fell => _ = start(),
+        None => {}
     }
+    drop(one);
     // DarkHub may be in another folder now, and the first versions were in the slow list of Windows
     if with_windows() && exe().is_ok_and(|e| !(c.startup && in_tasks(&e))) {
-        c.startup = true;
-        let _ = settings::save(NAME, &c);
+        // opening took its time: the person may have changed something since
+        let _ = keep(&Config { startup: false, ..Config::default() }, &Config { startup: true, ..Config::default() });
         let _ = set_with_windows(true);
     }
 }
@@ -138,11 +259,20 @@ fn line(exe: &Path) -> String {
     format!("\"{}\" --start", exe.display())
 }
 pub fn with_windows() -> bool {
+    #[cfg(test)]
+    if fake::HERE {
+        return fake::now().with_windows;
+    }
     let k = RegKey::predef(HKEY_CURRENT_USER);
     let off = k.open_subkey(APPROVED).and_then(|k| k.get_raw_value(files::RUN)).is_ok_and(|v| v.bytes.first().is_some_and(|b| b % 2 == 1));
     my_task().is_some() || !off && k.open_subkey(RUN).and_then(|k| k.get_value::<String, _>(files::RUN)).is_ok()
 }
 pub fn set_with_windows(on: bool) -> Result<(), String> {
+    #[cfg(test)]
+    if fake::HERE {
+        fake::change(|p| p.with_windows = on);
+        return Ok(());
+    }
     let e = |e: std::io::Error| e.to_string();
     let limit = Duration::from_secs(60);
     let k = RegKey::predef(HKEY_CURRENT_USER);
@@ -179,6 +309,13 @@ pub struct Seen {
     /// What is chosen, when the file is there.
     pub config: Option<Config>,
     pub alive: bool,
+    /// Something of Windows is still to be given back.
+    pub owes: bool,
+    /// It is there and does not answer, now and the last time.
+    pub hung: bool,
+    pub stuck: bool,
+    /// The chosen video is not where it was.
+    pub lost: bool,
     pub with_windows: bool,
     /// Processor in percent of the whole PC, and memory in bytes, of all its programs.
     pub cost: Option<(f32, u64)>,
@@ -189,9 +326,12 @@ pub struct Seen {
 const RIVALS: [(&str, &str); 4] = [("WPEContentClass", "Wallpaper Engine"), ("WPEDesktopWindow", "Wallpaper Engine"), ("WPELiveWallpaper", "Wallpaper Engine"), ("RainmeterMeterWindow", "Rainmeter")];
 
 pub fn look(before: Option<&Seen>) -> Seen {
-    let alive = guard().is_some();
+    let guard = guard();
+    let (alive, hung) = (guard.is_some(), !cfg!(test) && guard.is_some_and(|h| unsafe { IsHungAppWindow(h) }.as_bool()));
     let state = state();
-    let mut s = Seen { alive, config: files::load(&settings::data_dir().join(files::CONFIG)), with_windows: with_windows(), rival: RIVALS.iter().find(|(c, _)| unsafe { FindWindowW(&HSTRING::from(*c), None) }.is_ok()).map(|r| r.1), ..Default::default() };
+    let config: Option<Config> = files::load(&settings::data_dir().join(files::CONFIG));
+    let lost = config.as_ref().and_then(|c| c.video.as_ref()).is_some_and(|v| !v.is_file());
+    let mut s = Seen { alive, owes: owed(), hung, stuck: hung && before.is_some_and(|b| b.hung), lost, config, with_windows: with_windows(), rival: RIVALS.iter().find(|(c, _)| !cfg!(test) && unsafe { FindWindowW(&HSTRING::from(*c), None) }.is_ok()).map(|r| r.1), ..Default::default() };
     if alive {
         let all: Vec<(u64, u64)> = [state.guard, state.scene, state.shell].into_iter().filter(|p| *p != 0).filter_map(used).collect();
         let (busy, bytes) = all.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
@@ -229,6 +369,23 @@ fn used(pid: u32) -> Option<(u64, u64)> {
         Some((n(k) + n(u), bytes))
     }
 }
+/// What does not change while the page is open.
+#[derive(Clone, Debug, Default)]
+pub struct Pc {
+    pub build: u32,
+    pub battery: bool,
+    /// The pictures of Eclipse: with red, and without.
+    pub pictures: [Option<PathBuf>; 2],
+}
+pub fn pc() -> Pc {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // 128: no battery; 255: Windows does not know
+    let battery = unsafe { GetSystemPowerStatus(&mut s) }.is_ok() && s.BatteryFlag & 128 == 0;
+    Pc { build: build(), battery, pictures: ["", IVORY].map(|t| preview(ECLIPSE, t)) }
+}
+pub const ECLIPSE: &str = "pokeralho.eclipse";
+/// The tone of it without red.
+pub const IVORY: &str = "ivory";
 pub fn build() -> u32 {
     RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").and_then(|k| k.get_value::<String, _>("CurrentBuildNumber")).ok().and_then(|b| b.parse().ok()).unwrap_or(0)
 }
@@ -238,9 +395,130 @@ pub fn preview(theme: &str, tone: &str) -> Option<PathBuf> {
     good.then(|| sys::bundled(&format!("{}/{theme}/preview{}{tone}.jpg", files::THEMES, if tone.is_empty() { "" } else { "-" })))?
 }
 
+/// The desktop of a test: the real one, with its windows, its tasks and its registry, is of who runs the tests.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::sync::MutexGuard;
+    /// What is after it is only for the real one.
+    pub const HERE: bool = true;
+    #[derive(Clone, Debug)]
+    pub struct Pc {
+        /// `DarkHubDesk.exe` is in the folder.
+        pub there: bool,
+        /// Its window, and whether it opens and answers when it is asked to.
+        pub alive: bool,
+        pub opens: bool,
+        pub answers: bool,
+        /// How long it takes to open.
+        pub slow: Duration,
+        pub with_windows: bool,
+        pub told: Vec<u32>,
+        pub opened: u32,
+    }
+    static PC: Mutex<Pc> = Mutex::new(Pc { there: true, alive: false, opens: true, answers: true, slow: Duration::ZERO, with_windows: false, told: vec![], opened: 0 });
+    static ONE: Mutex<()> = Mutex::new(());
+    fn pc() -> MutexGuard<'static, Pc> {
+        PC.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn now() -> Pc {
+        pc().clone()
+    }
+    pub fn change(f: impl FnOnce(&mut Pc)) {
+        f(&mut pc());
+    }
+    /// What the pages are still saving: a test that ends must not write in the one that comes after.
+    pub static WORK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    /// One test at a time, with the desktop off and an empty folder.
+    pub fn clean() -> MutexGuard<'static, ()> {
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        while WORK.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        *pc() = Pc { there: true, alive: false, opens: true, answers: true, slow: Duration::ZERO, with_windows: false, told: vec![], opened: 0 };
+        // the folder of a person is never emptied, whatever the name of the program is
+        let dir = settings::data_dir();
+        assert!(dir.starts_with(std::env::temp_dir().join("DarkHub-tests")), "not a folder of tests: {}", dir.display());
+        let _ = std::fs::remove_dir_all(dir);
+        one
+    }
+    pub fn file() -> PathBuf {
+        settings::data_dir().join(files::CONFIG)
+    }
+    pub fn told(_: HWND, what: u32) -> Result<(), String> {
+        let on = files::load::<Config>(&file()).is_some_and(|c| c.on);
+        change(|p| {
+            p.told.push(what);
+            p.alive &= on || !p.answers;
+        });
+        Ok(())
+    }
+    pub fn open() -> Result<Option<user::Kid>, String> {
+        std::thread::sleep(now().slow);
+        change(|p| (p.opened, p.alive) = (p.opened + 1, p.opens));
+        Ok(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_damaged_file_does_not_take_the_desktop_away() {
+        let _one = fake::clean();
+        let f = fake::file();
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "{\"on\":tr").unwrap();
+        fake::change(|p| (p.alive, p.with_windows) = (true, true));
+        let (c, how) = load();
+        assert!(c.on && c.startup && how == File::Broken && f.with_extension("broken").is_file());
+        wake(&c, how);
+        assert!(fake::now().alive && fake::now().opened == 0);
+        // what a newer one wrote is not damage
+        std::fs::write(&f, r#"{"on":true,"tone":"ivory","mode":"hologram","custom":{"ring":1.2,"clock":"moon"},"later":1}"#).unwrap();
+        let (c, how) = load();
+        assert_eq!((how, c.tone.as_str(), c.mode, c.custom.ring), (File::Good, IVORY, Default::default(), 1.2));
+        std::fs::remove_file(&f).unwrap();
+        // the desktop off and no file is somebody who never used it
+        fake::change(|p| p.alive = false);
+        assert_eq!((load().0.on, load().1), (false, File::Good));
+    }
+    #[test]
+    fn opening_with_darkhub_keeps_what_changed_meanwhile() {
+        let _one = fake::clean();
+        let was = Config { on: true, ..Default::default() };
+        settings::save(NAME, &was).unwrap();
+        fake::change(|p| (p.with_windows, p.slow) = (true, Duration::from_millis(400)));
+        let t = std::thread::spawn({
+            let was = was.clone();
+            move || wake(&was, File::Good)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        apply(&was, &Config { tone: IVORY.into(), ..was.clone() }).unwrap();
+        t.join().unwrap();
+        let c = load().0;
+        assert_eq!((c.on, c.startup, c.tone.as_str()), (true, true, IVORY));
+    }
+    #[test]
+    fn off_is_when_it_left() {
+        let _one = fake::clean();
+        let (off, on) = (Config::default(), Config { on: true, ..Default::default() });
+        apply(&off, &on).unwrap();
+        assert!(fake::now().alive);
+        apply(&on, &off).unwrap();
+        assert!(!fake::now().alive && !load().0.on);
+        // one that does not listen is told so, and the choice is kept
+        apply(&off, &on).unwrap();
+        fake::change(|p| p.answers = false);
+        assert_eq!(apply(&on, &off), Err("stuck".into()));
+        assert!(!load().0.on);
+        // one that closes as soon as it opens, and one that is not there
+        fake::change(|p| (p.alive, p.opens) = (false, false));
+        assert_eq!(apply(&off, &on), Err("closed".into()));
+        fake::change(|p| p.there = false);
+        apply(&on, &off).unwrap();
+        assert_eq!((apply(&off, &on), load().0.on), (Err("missing".into()), false));
+    }
     #[test]
     fn eclipse_has_the_colours_of_darkhub() {
         let t = desk_model::theme::Theme::read(include_str!("../../../desk/themes/pokeralho.eclipse/darkhub-theme.json")).unwrap();

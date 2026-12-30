@@ -147,7 +147,7 @@ impl Ssh {
     /// What another program saved, shown before anything is added.
     pub(super) fn import(&mut self, ctx: &egui::Context, from: &'static str) {
         if !self.config.running() {
-            self.config.start(ctx, move || Ok((from, if from == "PuTTY" { putty() } else { ssh_config()? })));
+            self.config.start(ctx, move || if from == "PuTTY" { Ok((from, putty(), false)) } else { ssh_config().map(|(l, more)| (from, l, more)) });
         }
     }
     /// The files of a server without going through its terminal.

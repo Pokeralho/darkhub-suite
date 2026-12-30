@@ -8,9 +8,10 @@ use dh_core::{sensors, settings, sys};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Inline code only: no network, no remote anything. Sent as a header and repeated in the page.
 pub const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
@@ -18,6 +19,19 @@ const BRIDGE: &str = include_str!("../../../../../electron/services/hub/ext/brid
 const LOOK: &str = include_str!("../../../../../electron/services/hub/ext/base.css");
 const MANIFEST: &str = "darkhub-extension.json";
 const STORE_MAX: usize = 1 << 20;
+/// Between two notifications of one extension: each one stays 8 seconds, with a window and a thread of its own.
+const QUIET: Duration = Duration::from_secs(3);
+
+/// Whether an extension may show a notification now. A script in a loop would cover the screen with them.
+pub fn may_tell(id: &str, now: Instant) -> bool {
+    static LAST: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let mut l = lock(&LAST);
+    let ok = l.get(id).is_none_or(|t| now.saturating_duration_since(*t) >= QUIET);
+    if ok {
+        l.insert(id.into(), now);
+    }
+    ok
+}
 
 const PERMISSIONS: [(&str, Risk, &str, &str); 9] = [
     ("storage", Risk::Low, "Guardar os próprios dados (só desta extensão)", "Keep its own data (this extension only)"),
@@ -299,6 +313,9 @@ impl Hub {
             }
             "net.fetch" => fetch(&pkg, p)?,
             "ui.notify" => {
+                if !may_tell(id, Instant::now()) {
+                    return Err("notificações demais: espere alguns segundos".into());
+                }
                 crate::notify(&str("title", 80).unwrap_or(name), &str("body", 300).unwrap_or_default());
                 true.into()
             }
@@ -439,6 +456,13 @@ mod tests {
         p["network"] = json!(["https://a.com"]);
         assert!(check(&p).is_err());
         assert!(local(r"C:\dev\x") && !local(r"\\srv\x") && !local(r"\\?\C:\x") && !local("x") && !local(r"C:x"));
+    }
+
+    #[test]
+    fn notifications_come_one_at_a_time() {
+        let t = Instant::now();
+        let ask = |id: &str, s: u64| may_tell(id, t + Duration::from_secs(s));
+        assert_eq!([ask("test.a", 0), ask("test.a", 1), ask("test.b", 1), ask("test.a", 3), ask("test.a", 4)], [true, false, true, true, false]);
     }
 
     /// Each call needs its permission, and storage stays in its own file.

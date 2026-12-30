@@ -145,7 +145,7 @@ impl Page {
                 let day = match n {
                     0 => t.tx("hoje", "today").to_string(),
                     1 => t.tx("ontem", "yesterday").into(),
-                    _ => date.format("%d/%m").to_string(),
+                    _ => date.format(t.tx("%d/%m", "%m-%d")).to_string(),
                 };
                 let what = match (kinds.is_empty(), known) {
                     (false, _) => kinds.iter().map(|(k, n)| format!("{n} {}", words::kind(t, *k, *n))).collect::<Vec<_>>().join(", "),
@@ -179,7 +179,7 @@ impl Page {
                         self.tab = if programs { Tab::Programs } else { Tab::Pc };
                     }
                 }
-                resp.on_hover_text(format!("{} · {what}", if n < 2 { format!("{day}, {}", date.format("%d/%m")) } else { day }));
+                resp.on_hover_text(format!("{} · {what}", if n < 2 { format!("{day}, {}", date.format(t.tx("%d/%m", "%m-%d"))) } else { day }));
             }
             let there: Vec<Kind> = KINDS.into_iter().filter(|k| by.iter().flatten().any(|x| x.0 == *k)).collect();
             if !there.is_empty() {
@@ -199,7 +199,7 @@ impl Page {
     fn list(&mut self, ui: &mut Ui, cx: &mut Cx, f: &Found, programs: bool) {
         let t = cx.t;
         if let Some(d) = self.day {
-            let date = (chrono::Local::now().date_naive() - chrono::Days::new(d as u64)).format("%d/%m").to_string();
+            let date = (chrono::Local::now().date_naive() - chrono::Days::new(d as u64)).format(t.tx("%d/%m", "%m-%d")).to_string();
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} {date}.", t.tx("Só o dia", "Only"))).color(P.soft));
                 if ui::act(ui, "X", t.tx("Mostrar os 30 dias", "Show all 30 days"), true).clicked() {
@@ -309,7 +309,7 @@ impl Page {
             ui::help(ui, t.tx("Se ele fecha sempre, o relatório ajuda quem fez o programa a achar o erro.", "If it always closes, the report helps who made the program to find the error."));
         }
         ui.add_space(2.0);
-        let times: Vec<String> = g.0.iter().take(6).map(|c| when(c.at)).collect();
+        let times: Vec<String> = g.0.iter().take(6).map(|c| when(t, c.at)).collect();
         let more = if g.0.len() > times.len() { format!(" +{}", g.0.len() - times.len()) } else { String::new() };
         ui.add(Label::new(RichText::new(times.join("   ") + &more).size(12.0).color(P.muted)).wrap());
         if !s.detail.is_empty() {
@@ -368,7 +368,7 @@ fn file(ui: &mut Ui, t: &I18n, d: &Dump) {
         _ if name.eq_ignore_ascii_case("MEMORY.DMP") => t.tx("A memória inteira do Windows na última tela azul", "All the memory of Windows at the last blue screen").into(),
         _ => t.tx("De uma tela azul", "Of a blue screen").into(),
     };
-    let line = format!("{what} · {} · {}", t.bytes(d.size as f64), when(d.head.map_or(d.at, |h| h.at)));
+    let line = format!("{what} · {} · {}", t.bytes(d.size as f64), when(t, d.head.map_or(d.at, |h| h.at)));
     let r = ui::row(ui, &d.path, &format!("{name}. {line}"), false, 50.0, |ui| {
         ui::at_right(ui, |ui| ui::icon(ui, "FolderOpen", 16.0, P.muted));
         ui::glyph(ui, if d.live { "Bug" } else { "Shatter" }, P.soft, 32.0);

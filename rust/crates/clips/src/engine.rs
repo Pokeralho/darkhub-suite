@@ -7,6 +7,7 @@ use crate::joiner::Joiner;
 use crate::ring::{self, Piece, Ring};
 use crate::sound::{self, Clock, Frame, RATE, Track};
 use crate::trim::{self, Do};
+use crate::grab::slow;
 use crate::{R, Say, ff, keys, lock, say};
 use dh_core::{proc, settings, sys};
 use serde::{Deserialize, Serialize};
@@ -105,7 +106,10 @@ pub struct Rec {
 pub struct How {
     pub label: &'static str,
     pub on_card: bool,
-    pub light: bool,
+    /// The pictures never leave the card.
+    pub whole: bool,
+    /// The PC could not keep up.
+    pub slow: bool,
     pub gdi: bool,
     pub hdr: bool,
     pub size: (u32, u32),
@@ -151,7 +155,7 @@ impl State {
 
 /// A drawing and a tone in the place of the screen and the sound, for the tests.
 pub struct Lab {
-    pub plan: Plan,
+    pub plan: Mutex<Plan>,
     /// What is heard at a sample; silence sends nothing, as Windows does.
     pub tone: fn(i64) -> Option<Frame>,
     /// A game takes the whole screen.
@@ -194,7 +198,7 @@ impl Engine {
             match ff::look(&f, 0.0, 64) {
                 Ok((i, _)) => {
                     let to = f.with_extension("");
-                    let r = self.work(name_of(&to), false, |id, _| self.publish(id, &f, &to, &i, None));
+                    let r = self.work(name_of(&to), false, |id, _| self.publish(id, &f, &to, &i));
                     self.tell(r.map(|_| say!("Uma gravação interrompida foi recuperada.", "An interrupted recording was recovered.")));
                 }
                 // without its index there was never a video in it
@@ -255,8 +259,8 @@ impl Engine {
     pub fn record(self: &Arc<Self>) {
         let name = self.front();
         let mut s = lock(&self.s);
-        if s.recording() {
-            return;
+        if s.want.is_some() {
+            return; // while the file of the last one ends, the next may already be asked for
         }
         (s.want, s.msg) = (Some(name), None);
         drop(s);
@@ -327,7 +331,7 @@ impl Engine {
         let clock = Clock::start();
         let pieces = Pieces::new(&self.temp)?;
         let (tx, rx) = channel();
-        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, tick: 0.0, still: 0, patience: STILL };
+        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, dup: false, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, tick: 0.0, still: 0, patience: STILL, pictures: 0, glance: 0.0, slow: false, on: String::new(), better: None, known: false };
         let r = w.run();
         w.leave();
         r
@@ -358,19 +362,18 @@ impl Engine {
         (self.wake)();
     }
 
-    /// From the file being written to the finished video: smaller if it was asked for, with its index at the beginning. When that
+    /// From the file being written to the finished video, with its index at the beginning. When that
     /// cannot be done now the video is good as it is, and only gets its name.
-    fn publish(&self, id: u64, part: &Path, to: &Path, i: &Info, lines: Option<u32>) -> R<PathBuf> {
+    fn publish(&self, id: u64, part: &Path, to: &Path, i: &Info) -> R<PathBuf> {
         let half = files::half_of(to);
         let size = part.metadata()?.len();
         let dir = to.parent().unwrap_or(to);
-        let what = lines.map_or(Do::Whole, Do::Lines);
         // at closing there are nine seconds
-        let time = !self.closing.load(Relaxed) || size < 300 << 20 && lines.is_none();
+        let time = !self.closing.load(Relaxed) || size < 300 << 20;
         let room = files::free(dir).is_none_or(|f| f > size + files::ROOM / 2);
         let never = AtomicBool::new(false);
-        let cancel = if size < 300 << 20 && lines.is_none() { &never } else { &*self.closing };
-        let made = time && room && trim::make(part, &half, i, &what, cancel, |d| self.done(id, d)).is_ok();
+        let cancel = if size < 300 << 20 { &never } else { &*self.closing };
+        let made = time && room && trim::make(part, &half, i, &Do::Whole, cancel, |d| self.done(id, d)).is_ok();
         let to = if to.exists() { files::vacant(dir, &name_of(to)) } else { to.to_path_buf() };
         std::fs::rename(if made { &half } else { part }, &to)?;
         if made {
@@ -380,13 +383,16 @@ impl Engine {
     }
 
     /// The recording gets its name also when its ffmpeg failed: it is written in fragments, and what is there plays.
-    fn whole(&self, id: u64, end: R<()>, part: &Path, to: &Path, lines: Option<u32>) -> R<PathBuf> {
+    fn whole(&self, id: u64, end: R<()>, part: &Path, to: &Path) -> R<PathBuf> {
         let i = ff::look(part, 0.0, 64);
         // it may have failed before the first picture, with only the beginning of the file written
         if !matches!(i, Ok((_, Some(_)))) {
+            if part.metadata().is_ok_and(|m| m.len() == 0) {
+                let _ = std::fs::remove_file(part);
+            }
             end.clone()?;
         }
-        let to = self.publish(id, part, to, &Info { seconds: 1.0, ..i?.0 }, lines)?;
+        let to = self.publish(id, part, to, &Info { seconds: 1.0, ..i?.0 })?;
         end.map(|()| to.clone()).map_err(|Say(pt, en)| {
             let name = name_of(&to);
             Say(format!("A gravação parou antes da hora. {pt} O que já estava gravado ficou salvo: {name}"), format!("The recording stopped early. {en} What was recorded is saved: {name}"))
@@ -399,7 +405,7 @@ impl Engine {
         std::thread::spawn(move || {
             let (name, dir) = (name_of(&clip), clip.parent().unwrap_or(&clip).to_path_buf());
             let name = format!("{name} {}", if matches!(what, Do::Fit { .. }) { "10 MB" } else if me.pt { "corte" } else { "cut" });
-            let (to, half) = match files::claim(&dir, &name) {
+            let (to, half) = match files::claim(&dir, &name, files::HALF) {
                 Ok(l) => l,
                 Err(e) => return me.tell(Err(e.into())),
             };
@@ -460,7 +466,7 @@ fn watch(me: &std::sync::Weak<Engine>) {
         };
         let hit = w.each_mut().map(|w| w.as_mut().is_some_and(|w| w.hit(&keys::down)));
         if !quiet && hit[0] {
-            let on = lock(&e.s).recording();
+            let on = lock(&e.s).want.is_some();
             if on { e.stop() } else { e.record() }
         }
         if !quiet && hit[1] {
@@ -494,7 +500,6 @@ struct Tape {
     out: Option<Out>,
     end: f64,
     tracks: Vec<[bool; 2]>,
-    lines: Option<u32>,
     _busy: proc::Busy,
 }
 /// The file being written now.
@@ -506,7 +511,7 @@ struct Out {
     heard: i64,
     piece: u32,
 }
-type Sig = (Source, &'static str, (u32, u32), u32);
+type Sig = (Source, capture::Way, (u32, u32), u32);
 struct Session<'a> {
     me: &'a Arc<Engine>,
     clock: Clock,
@@ -519,7 +524,13 @@ struct Session<'a> {
     next: u32,
     fails: u32,
     retry: f64,
+    /// Not in the best way of Windows, or in the oldest one.
+    dup: bool,
     gdi: bool,
+    /// The PC could not keep up with this size and quality.
+    slow: bool,
+    /// The monitor that is recorded: another one while the chosen one is not there.
+    on: String,
     began: f64,
     /// Pieces of this run, and of all.
     got: u32,
@@ -539,8 +550,16 @@ struct Session<'a> {
     /// Pieces in a row with the same picture in full screen, and how many are too many.
     still: u32,
     patience: u32,
+    /// Pictures of this run that Windows had given when that was last seen, and when it was.
+    pictures: u32,
+    glance: f64,
+    /// The best way failed at the beginning, and is tried again once.
+    better: Option<std::thread::JoinHandle<bool>>,
+    known: bool,
 }
 const STILL: u32 = 3;
+/// By then a PC that was starting has started.
+const SETTLED: f64 = 120.0;
 const HEARD: f64 = 0.25;
 fn sample(at: f64) -> i64 {
     (at * RATE as f64).round() as i64
@@ -549,9 +568,10 @@ impl Session<'_> {
     fn run(&mut self) -> R<()> {
         loop {
             let now = self.clock.now();
-            let (c, want) = { let s = lock(&self.me.s); (s.c.clone(), s.want.clone()) };
+            let (c, want, saving) = { let s = lock(&self.me.s); (s.c.clone(), s.want.clone(), s.save.is_some()) };
             let closing = self.me.closing.load(Relaxed);
-            let replay = c.replay && !closing;
+            // what was asked for is saved before the end
+            let replay = c.replay && !closing || saving;
             // the PC slept: nobody wants hours of the same picture
             if now - self.tick > 5.0 && self.tick > 0.0 && let Some((r, _)) = &self.run {
                 r.kill();
@@ -561,9 +581,12 @@ impl Session<'_> {
             match (&want, &mut self.rec) {
                 (Some(name), None) if !closing => {
                     // before anything is recorded, and not when it would be lost
-                    std::fs::create_dir_all(&c.folder).map_err(|x| say!("A pasta dos clipes não pôde ser criada ({}): {}", "The folder of the clips could not be created ({}): {}", c.folder.display(), x))?;
+                    if let Err(x) = std::fs::create_dir_all(&c.folder) {
+                        self.give_up(say!("A pasta dos clipes não pôde ser criada ({}): {}", "The folder of the clips could not be created ({}): {}", c.folder.display(), x), replay)?;
+                        continue;
+                    }
                     let at = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
-                    self.rec = Some(Tape { game: name.clone(), at: at.to_string(), from: now, until: None, queue: VecDeque::new(), out: None, end: 0.0, tracks: c.tracks(), lines: None, _busy: proc::Busy::new("a gravação da tela", "the recording of the screen") });
+                    self.rec = Some(Tape { game: name.clone(), at: at.to_string(), from: now, until: None, queue: VecDeque::new(), out: None, end: 0.0, tracks: c.tracks(), _busy: proc::Busy::new("a gravação da tela", "the recording of the screen") });
                 }
                 (_, Some(t)) if (want.is_none() || closing) && t.until.is_none() => t.until = Some(now),
                 _ => {}
@@ -583,7 +606,9 @@ impl Session<'_> {
                 }
                 Err(_) => {}
             }
-            self.tape()?;
+            if let Err(e) = self.tape() {
+                self.give_up(e, replay)?;
+            }
             let keep = if replay { f64::from(c.seconds) + 2.0 } else { 0.0 };
             for f in self.ring.prune(keep, ring::room(self.rate, c.seconds)) {
                 let _ = std::fs::remove_file(f); // one still being read is erased with the folder
@@ -607,6 +632,17 @@ impl Session<'_> {
             }
             self.show(replay);
         }
+    }
+    /// The recording cannot be made. Alone, everything ends; the last seconds go on without it.
+    fn give_up(&mut self, why: Say, replay: bool) -> R<()> {
+        if !replay {
+            return Err(why);
+        }
+        let mut s = lock(&self.me.s);
+        (s.want, s.rec, self.rec) = (None, None, None);
+        drop(s);
+        self.me.fail(why);
+        Ok(())
     }
     /// The microphone and the PC are heard only while something wants them.
     fn hear(&mut self, c: &Config, replay: bool) {
@@ -641,19 +677,30 @@ impl Session<'_> {
         if let Some((r, with)) = &mut self.run {
             if self.quit.is_none() && (!wanted || *with != c.video() && self.me.lab.is_none()) {
                 r.quit();
-                self.quit = Some(now);
+                (self.quit, self.slow) = (Some(now), false);
             }
             let silent = now - self.last.max(self.began) > if self.all == 0 { 20.0 } else { 8.0 };
             if self.quit.is_some_and(|q| now - q > 3.0) || silent {
                 r.kill();
             }
-            // the old way of Windows does not notice another resolution
-            if self.gdi && now - self.moved > 2.0 {
+            // the old way of Windows does not notice another resolution, and nobody says that the chosen monitor came back
+            let other = !c.monitor.is_empty() && self.on != c.monitor;
+            if self.me.lab.is_none() && (self.gdi || other) && now - self.moved > if self.gdi { 2.0 } else { 10.0 } {
                 self.moved = now;
                 let (all, at) = (capture::targets(), &r.plan.source);
-                if capture::choose(&all, &c.monitor).is_some_and(|t| *at != Source::Gdi(t.at)) {
+                if capture::back(&all, &c.monitor, &self.on) || self.gdi && capture::choose(&all, &c.monitor).is_some_and(|t| *at != Source::Gdi(t.at)) {
                     r.quit();
                     self.quit.get_or_insert(now);
+                }
+            }
+            // not in the middle of a recording: it would be cut in two
+            if !self.known && self.better.is_none() && self.me.lab.is_none() && !self.gdi && !r.plan.way.card && now > SETTLED {
+                self.better = capture::choose(&capture::targets(), &c.monitor).map(|t| capture::better(t, r.plan.clone()));
+            } else if self.rec.is_none() && self.quit.is_none() && self.better.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+                self.known = true;
+                if self.better.take().is_some_and(|b| b.join().unwrap_or(false)) {
+                    r.quit();
+                    self.quit = Some(now);
                 }
             }
             return Ok(());
@@ -662,7 +709,7 @@ impl Session<'_> {
             return Ok(());
         }
         let plan = if let Some(l) = &self.me.lab {
-            l.plan.clone()
+            lock(&l.plan).clone()
         } else {
             if !capture::desktop_open() {
                 self.retry = now + 1.0;
@@ -676,18 +723,15 @@ impl Session<'_> {
                 return Ok(());
             };
             self.gdi |= t.card.is_none();
-            let p = capture::plan(t, self.gdi, c.fps, c.lines, c.quality);
-            lock(&self.me.s).how = Some(How { label: p.way.label(), on_card: p.way.on_card(), light: p.way.light(), gdi: self.gdi, hdr: t.hdr, size: p.out() });
+            self.on.clone_from(&t.key);
+            let p = capture::plan(t, self.dup, self.gdi, c.fps, c.lines, c.quality);
+            lock(&self.me.s).how = Some(How { label: p.way.label(), on_card: p.way.on_card(), whole: p.way.card, slow: self.slow, gdi: self.gdi, hdr: t.hdr, size: p.out() });
             p
         };
         self.rate = plan.rate();
-        if let Some(t) = &mut self.rec {
-            // the card grabs the whole picture without any cost; it is made smaller at the end
-            t.lines = capture::height(plan.w, plan.h, c.lines).filter(|_| plan.lines.is_none());
-        }
         let run = Run::start(self.next, plan, self.dir, self.clock.zero(), self.tx.clone())?;
         self.run = Some((run, c.video()));
-        (self.next, self.got, self.began, self.quit) = (self.next + 1, 0, self.clock.now(), None);
+        (self.next, self.got, self.pictures, self.began, self.quit) = (self.next + 1, 0, 0, self.clock.now(), None);
         Ok(())
     }
     fn event(&mut self, e: Event) -> R<()> {
@@ -697,7 +741,14 @@ impl Session<'_> {
                 let Some((run, _)) = self.run.as_ref().filter(|r| r.0.id == id) else { return Ok(()) };
                 let file = self.dir.join(name);
                 let start = if self.got == 0 { first(&file, end).unwrap_or(start) } else { start };
-                let sig: Sig = (if matches!(run.plan.source, Source::Drawn { .. }) { Source::Gdi([0; 4]) } else { run.plan.source.clone() }, run.plan.way.encoder, run.plan.out(), run.plan.fps);
+                let source = match run.plan.source.clone() {
+                    #[cfg(test)]
+                    Source::Drawn { .. } => Source::Gdi([0; 4]),
+                    // the way of Windows changes nothing in the video
+                    Source::Card { card, out, .. } => Source::Card { card, out, dup: false },
+                    s => s,
+                };
+                let sig: Sig = (source, run.plan.way.clone(), run.plan.out(), run.plan.fps);
                 if self.sig.as_ref().is_some_and(|s| *s != sig) || self.all > 0 && start - self.seen() > ring::HOLE {
                     self.part += 1;
                 }
@@ -706,12 +757,12 @@ impl Session<'_> {
                 if end <= start {
                     return Ok(());
                 }
-                let p = Piece { bytes: file.metadata().map_or(0, |m| m.len()), file, start, end, part: self.part };
+                let p = Piece { bytes: file.metadata().map_or(0, |m| m.len()), file, start, end, part: self.part, hevc: run.plan.way.hevc() };
                 if let Some(t) = &mut self.rec && p.end > t.from + 0.02 && t.until.is_none_or(|u| p.start < u) {
                     let f = File::open(&p.file)?;
                     t.queue.push_back((p.clone(), f));
                 }
-                self.stuck(&p.file, now);
+                self.stuck(now);
                 self.ring.push(p);
                 self.phase(Phase::On);
             }
@@ -727,7 +778,9 @@ impl Session<'_> {
                     self.retry = 0.0; // and the next try says why it waits
                     return Ok(());
                 }
-                self.fails = if self.got > 0 && now - self.began > 10.0 { 1 } else { self.fails + 1 };
+                let slow = words == slow().1;
+                self.slow |= slow;
+                self.fails = if self.got > 0 && (slow || now - self.began > 10.0) { 1 } else { self.fails + 1 };
                 // a game going in or out of full screen takes the screen away for some seconds, and may keep it while it is there
                 let full = self.full();
                 let old = if full { 4 } else { 2 };
@@ -748,15 +801,22 @@ impl Session<'_> {
         self.me.lab.as_ref().map_or_else(|| sys::in_use().full_screen, |l| l.full)
     }
     /// When a game changes to full screen, Windows may go on giving the last picture for ever, without an error. Grabbing again
-    /// brings the new ones. In a menu the picture really is still: each time in vain waits twice as long.
-    fn stuck(&mut self, piece: &Path, now: f64) {
-        if self.gdi || !self.full() || !std::fs::read(piece).is_ok_and(|b| ring::still(&b)) {
+    /// brings the new ones, in the other way of Windows. In a menu the picture really is still: each time in vain waits twice as long.
+    fn stuck(&mut self, now: f64) {
+        let Some(all) = self.run.as_ref().and_then(|r| r.0.pictures()) else { return };
+        if now - self.glance < 0.5 {
+            return; // pieces that come together say nothing about how long there was no picture
+        }
+        let new = all - std::mem::replace(&mut self.pictures, all);
+        self.glance = now;
+        if new > 3 || !self.full() {
             (self.still, self.patience) = (0, STILL);
             return;
         }
         self.still += 1;
         if self.still >= self.patience && self.quit.is_none() && let Some((r, _)) = &mut self.run {
             r.quit();
+            self.dup = !self.dup;
             (self.quit, self.still, self.patience) = (Some(now), 0, (self.patience * 2).min(60));
         }
     }
@@ -777,9 +837,8 @@ impl Session<'_> {
             if t.out.is_none() {
                 let dir = lock(&self.me.s).c.folder.clone();
                 std::fs::create_dir_all(&dir)?;
-                let to = files::vacant(&dir, &format!("{} {}", t.game, t.at));
-                let part = files::part_of(&to);
-                let joiner = Joiner::start(&part, true, t.tracks.len(), self.hevc())?;
+                let (to, part) = files::claim(&dir, &format!("{} {}", t.game, t.at), files::PART)?;
+                let joiner = Joiner::start(&part, true, t.tracks.len(), p.hevc).inspect_err(|_| _ = std::fs::remove_file(&part))?;
                 t.out = Some(Out { joiner, part, to, heard: sample(p.start), piece: p.part });
                 lock(&self.me.s).rec.get_or_insert(Rec { since: Instant::now() - Duration::from_secs_f64((now - p.start).max(0.0)), bytes: 0, ending: false });
             }
@@ -791,7 +850,10 @@ impl Session<'_> {
                 // `finish` names what there is and says why it ended; the last seconds go on
                 self.finish(&mut t);
                 let mut s = lock(&self.me.s);
-                (s.want, s.rec) = (None, None);
+                if t.until.is_none() {
+                    s.want = None;
+                }
+                s.rec = None;
                 return Ok(());
             }
         }
@@ -807,13 +869,10 @@ impl Session<'_> {
         self.rec = Some(t);
         Ok(())
     }
-    fn hevc(&self) -> bool {
-        self.sig.as_ref().is_some_and(|s| s.1.starts_with("hevc"))
-    }
     /// Closes the file on the side, and gives it its name.
     fn finish(&self, t: &mut Tape) {
         let Some(o) = t.out.take() else { return };
-        let (me, lines) = (self.me.clone(), t.lines);
+        let me = self.me.clone();
         // the game may have come to the front after it began
         let name = format!("{} {}", t.game, t.at);
         let to = if name_of(&o.to).starts_with(&name) { o.to } else { files::vacant(o.to.parent().unwrap_or(&o.to), &name) };
@@ -822,7 +881,7 @@ impl Session<'_> {
             let r = me.work(name_of(&to), false, |id, _| {
                 drop(gone);
                 let end = o.joiner.finish(Duration::from_secs(if me.closing.load(Relaxed) { 5 } else { 120 }));
-                me.whole(id, end, &o.part, &to, lines)
+                me.whole(id, end, &o.part, &to)
             });
             me.saved(r);
         });
@@ -841,45 +900,45 @@ impl Session<'_> {
         }
         lock(&self.me.s).save = None;
         let l = self.ring.cover(until.max(self.ring.pieces.back().map_or(0.0, |p| p.end.min(until + 1.5))), f64::from(c.seconds));
-        let Some((a, z)) = l.first().zip(l.last()).map(|(a, z)| (sample(a.start), sample(z.end))) else {
+        if l.is_empty() {
             return self.me.fail(say!("Ainda não há nada guardado: espere alguns segundos.", "Nothing is kept yet: wait a few seconds."));
-        };
+        }
+        let name = format!("{name} {}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+        for l in l {
+            self.clip(c, &name, &l);
+        }
+    }
+    /// A video of these pieces.
+    fn clip(&self, c: &Config, name: &str, l: &[Piece]) {
         let mut open = vec![];
-        for p in &l {
+        for p in l {
             match File::open(&p.file) {
                 Ok(f) => open.push(f),
                 Err(e) => return self.me.fail(e.into()),
             }
         }
-        let (tracks, hevc) = (c.tracks(), self.hevc());
-        let sound = self.sound(&tracks, a, z);
-        let smaller = self.run.as_ref().map(|r| &r.0.plan).filter(|p| p.lines.is_none()).and_then(|p| capture::height(p.w, p.h, c.lines));
-        let (me, dir) = (self.me.clone(), c.folder.clone());
-        let name = format!("{name} {}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
-        let seconds = (z - a) as f64 / RATE as f64;
+        let (tracks, hevc) = (c.tracks(), l[0].hevc);
+        let sound = self.sound(&tracks, sample(l[0].start), sample(l[l.len() - 1].end));
+        let (me, dir, name) = (self.me.clone(), c.folder.clone(), name.to_string());
         let (gone, ready) = channel::<()>();
         std::thread::spawn(move || {
-            let r = me.work(name.clone(), false, |id, _| {
+            let r = me.work(name.clone(), false, |_, _| {
                 drop(gone);
                 std::fs::create_dir_all(&dir)?;
-                let to = files::vacant(&dir, &name);
-                let part = files::part_of(&to);
-                let j = Joiner::start(&part, false, tracks.len(), hevc)?;
-                let mut sound = Some(sound);
-                for f in open {
-                    j.feed(f, sound.take().unwrap_or_default());
-                }
-                let r = j.finish(Duration::from_secs(120));
+                let (to, part) = files::claim(&dir, &name, files::PART)?;
+                let r = Joiner::start(&part, false, tracks.len(), hevc).and_then(|j| {
+                    let mut sound = Some(sound);
+                    for f in open {
+                        j.feed(f, sound.take().unwrap_or_default());
+                    }
+                    j.finish(Duration::from_secs(120))
+                });
                 if r.is_err() {
                     let _ = std::fs::remove_file(&part);
                 }
                 r?;
-                let Some(l) = smaller else {
-                    std::fs::rename(&part, &to)?;
-                    return Ok(to);
-                };
-                let i = Info { seconds, ..ff::look(&part, 0.0, 64)?.0 };
-                me.publish(id, &part, &to, &i, Some(l))
+                std::fs::rename(&part, &to)?;
+                Ok(to)
             });
             if r.is_ok() {
                 me.cue(true);
@@ -984,11 +1043,11 @@ mod tests {
     }
     fn lab(card: bool, seconds: Option<f64>) -> Lab {
         // the card and the encoder that this PC would use, with a drawing in the place of the screen
-        let real = card.then(|| capture::targets().into_iter().find(|t| t.primary).map(|t| capture::plan(&t, false, 60, 0, 1))).flatten().filter(|p| p.way.light());
+        let real = card.then(|| capture::targets().into_iter().find(|t| t.primary).map(|t| capture::plan(&t, false, false, 60, 0, 1))).flatten().filter(|p| matches!(p.source, Source::Card { .. }));
         let mut plan = real.unwrap_or_else(|| Plan { source: Source::Gdi([0; 4]), way: capture::software(), w: 640, h: 360, fps: 60, lines: None, quality: 1 });
-        plan.source = Source::Drawn { card: match plan.source { Source::Dda(c, _) => Some(c), _ => None }, seconds, still: false };
+        plan.source = Source::Drawn { card: match plan.source { Source::Card { card, .. } => Some(card), _ => None }, seconds, still: false };
         (plan.w, plan.h) = (640, 360);
-        Lab { plan, tone: beep, full: false }
+        Lab { plan: Mutex::new(plan), tone: beep, full: false }
     }
     fn wait(what: &str, e: &Engine, seconds: u64, mut f: impl FnMut(&State) -> bool) {
         let t = Instant::now();
@@ -1059,7 +1118,7 @@ mod tests {
         assert!(folder.as_os_str().len() > 300);
         let e = Engine::with(Config { replay: true, seconds: 15, mic: 2, folder: folder.clone(), ..Default::default() }, true, t.0.clone(), Some(lab(true, None)), || {});
         let _end = End(e.clone());
-        println!("{:?}", e.lab.as_ref().unwrap().plan.way);
+        println!("{:?}", lock(&e.lab.as_ref().unwrap().plan).way);
         e.go();
         wait("pieces", &e, 40, |s| s.kept > 5.0);
         e.record();
@@ -1108,11 +1167,13 @@ mod tests {
         assert!(!std::fs::read_dir(&t.0).unwrap().flatten().any(|d| d.file_name().to_string_lossy().starts_with("DarkHub-clips-")), "the pieces are gone");
     }
 
-    /// The capture dies every three seconds: one file, in sync, made smaller at the end; and closing in the middle keeps it.
+    /// The capture dies every three seconds: one file, in sync, smaller than the screen; and closing in the middle keeps it.
     #[test]
     fn it_goes_on_when_the_capture_dies() {
         let t = Temp::new();
-        let e = Engine::with(Config { lines: 180, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(lab(false, Some(3.0))), || {});
+        let mut small = lab(false, Some(3.0));
+        small.plan.get_mut().unwrap().lines = Some(180);
+        let e = Engine::with(Config { lines: 180, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(small), || {});
         let _end = End(e.clone());
         assert!(!lock(&e.s).session, "nothing is on by itself");
         e.save();
@@ -1140,8 +1201,16 @@ mod tests {
         let one = |full: bool, frozen: bool| {
             let t = Temp::new();
             let mut l = lab(full, None);
-            let Source::Drawn { still, .. } = &mut l.plan.source else { unreachable!() };
+            let plan = l.plan.get_mut().unwrap();
+            let Source::Drawn { still, .. } = &mut plan.source else { unreachable!() };
             (*still, l.full) = (frozen, full);
+            if full && frozen {
+                if matches!(plan.source, Source::Drawn { card: None, .. }) {
+                    return; // only a card tells
+                }
+                // of a large picture that stands still an encoder makes tens of thousands of bytes a second
+                (plan.w, plan.h) = (2560, 1440);
+            }
             let e = Engine::with(Config { replay: true, seconds: 15, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(l), || {});
             let _end = End(e.clone());
             e.go();
@@ -1156,6 +1225,80 @@ mod tests {
         };
         std::thread::scope(|s| [(true, true), (false, true), (true, false)].map(|(full, frozen)| s.spawn(move || one(full, frozen))).map(|h| h.join().unwrap()));
     }
+    /// Asked for and then DarkHub closes, or the last seconds are turned off: the clip is made all the same.
+    #[test]
+    fn a_clip_asked_for_is_made_before_the_end() {
+        let one = |closes: bool| {
+            let t = Temp::new();
+            let e = Engine::with(Config { replay: true, seconds: 15, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(lab(false, None)), || {});
+            let _end = End(e.clone());
+            e.go();
+            wait("pieces", &e, 40, |s| s.kept > 3.0);
+            e.save();
+            if closes {
+                e.close();
+            } else {
+                let c = Config { replay: false, ..lock(&e.s).c.clone() };
+                e.set(c);
+                wait("the end", &e, 20, |s| !s.session && s.doing.is_empty());
+            }
+            let l = clips(&e);
+            assert!(l.len() == 1 && ff::look(&l[0], 0.0, 64).unwrap().0.seconds > 3.0, "closes {closes}: {l:?} {:?}", lock(&e.s).msg);
+        };
+        std::thread::scope(|s| [true, false].map(|c| s.spawn(move || one(c))).map(|h| h.join().unwrap()));
+    }
+    /// Something good happens, the person leaves the game and the screen has another size: both parts are saved.
+    #[test]
+    fn the_game_before_the_screen_changed_is_saved_too() {
+        let t = Temp::new();
+        let e = Engine::with(Config { replay: true, seconds: 15, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(lab(false, Some(4.0))), || {});
+        let _end = End(e.clone());
+        e.go();
+        wait("the game", &e, 40, |s| s.kept > 3.0);
+        lock(&e.lab.as_ref().unwrap().plan).w = 480;
+        wait("the desktop", &e, 20, |s| s.kept > 0.0 && s.kept < 2.5);
+        e.save();
+        wait("clips", &e, 30, |s| s.clips.as_ref().is_some_and(|c| c.len() == 2));
+        let mut l: Vec<_> = clips(&e).iter().map(|f| ff::look(f, 0.0, 64).unwrap().0).collect();
+        l.sort_by_key(|i| i.width);
+        assert!((l[0].width, l[1].width) == (480, 640) && l[1].seconds > 3.0, "{l:?}");
+        together(&clips(&e).into_iter().find(|f| ff::look(f, 0.0, 64).unwrap().0.width == 640).unwrap(), 3, 0);
+    }
+    /// The drive of the clips was taken out: the recording cannot be, and says so; the last seconds go on.
+    #[test]
+    fn a_folder_that_is_gone_only_stops_the_recording() {
+        let t = Temp::new();
+        std::fs::write(t.0.join("file"), "x").unwrap();
+        let e = Engine::with(Config { replay: true, seconds: 15, folder: t.0.join("file").join("v"), ..Default::default() }, false, t.0.clone(), Some(lab(false, None)), || {});
+        let _end = End(e.clone());
+        e.go();
+        wait("pieces", &e, 40, |s| s.kept > 2.0);
+        e.record();
+        wait("why", &e, 10, |s| matches!(&s.msg, Some((_, Err(m))) if m.1.contains("could not be created")));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!({ let s = lock(&e.s); s.c.replay && s.session && !s.recording() && s.kept > 2.0 });
+        let c = Config { folder: t.0.join("v"), ..lock(&e.s).c.clone() };
+        e.set(c);
+        e.save();
+        wait("clip", &e, 30, |s| s.clips.as_ref().is_some_and(|c| c.len() == 1));
+    }
+    /// Stopped and at once begun again, while the first file still ends: two recordings.
+    #[test]
+    fn stopped_and_begun_again() {
+        let t = Temp::new();
+        let e = Engine::with(Config { replay: true, seconds: 15, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(lab(false, None)), || {});
+        let _end = End(e.clone());
+        e.record();
+        wait("recording", &e, 30, |s| s.rec.as_ref().is_some_and(|r| r.since.elapsed().as_secs() >= 2));
+        e.stop();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(lock(&e.s).rec.is_some(), "its last piece is still coming");
+        e.record();
+        std::thread::sleep(Duration::from_secs(4));
+        e.stop();
+        wait("recorded", &e, 30, |s| s.clips.as_ref().is_some_and(|c| c.len() == 2) && !s.recording());
+        assert!(clips(&e).iter().all(|f| ff::look(f, 0.0, 64).unwrap().0.seconds > 1.5));
+    }
     /// What a power cut leaves is a video at the next start.
     #[test]
     fn a_crash_loses_little() {
@@ -1164,7 +1307,7 @@ mod tests {
         let e = Engine::with(Config { folder: v.clone(), ..Default::default() }, false, t.0.clone(), Some(lab(false, None)), || {});
         let _end = End(e.clone());
         e.record();
-        wait("recording", &e, 30, |s| s.rec.as_ref().is_some_and(|r| r.since.elapsed().as_secs() >= 5));
+        wait("recording", &e, 30, |s| s.rec.as_ref().is_some_and(|r| r.since.elapsed().as_secs() >= 5 && r.bytes > 50_000));
         let part = std::fs::read_dir(&v).unwrap().flatten().map(|f| f.path()).find(|p| p.extension().is_some_and(|x| x == files::PART)).unwrap();
         let mut b = std::fs::read(&part).unwrap();
         b.truncate(b.len() - 1000);
@@ -1174,13 +1317,13 @@ mod tests {
         std::fs::write(died.join("b.mp4.part"), &b).unwrap();
         std::fs::write(died.join("c.mp4.part"), [7; 5000]).unwrap();
         let why = || say!("O disco encheu.", "The disk is full.");
-        let m = e.whole(0, Err(why()), &died.join("b.mp4.part"), &died.join("b.mp4"), None).unwrap_err();
+        let m = e.whole(0, Err(why()), &died.join("b.mp4.part"), &died.join("b.mp4")).unwrap_err();
         assert!(m.1.contains("The disk is full.") && m.1.ends_with("saved: b"), "{m:?}");
         assert!(ff::look(&died.join("b.mp4"), 0.0, 64).unwrap().0.seconds > 2.0 && !died.join("b.mp4.part").exists());
-        assert_eq!(e.whole(0, Err(why()), &died.join("c.mp4.part"), &died.join("c.mp4"), None), Err(why()), "nothing in it: only why");
+        assert_eq!(e.whole(0, Err(why()), &died.join("c.mp4.part"), &died.join("c.mp4")), Err(why()), "nothing in it: only why");
         let moof = b.windows(4).position(|w| w == b"moof").unwrap();
         std::fs::write(died.join("d.mp4.part"), &b[..moof - 4]).unwrap();
-        assert_eq!(e.whole(0, Err(why()), &died.join("d.mp4.part"), &died.join("d.mp4"), None), Err(why()), "not one picture");
+        assert_eq!(e.whole(0, Err(why()), &died.join("d.mp4.part"), &died.join("d.mp4")), Err(why()), "not one picture");
         let at = t.0.join("after");
         std::fs::create_dir(&at).unwrap();
         std::fs::write(at.join("Game 1.2.mp4.part"), b).unwrap();
@@ -1223,15 +1366,47 @@ mod tests {
             e.close();
         }
     }
+    /// Each monitor of a real PC, without sound, about 15 s each. Only with the yes of who is in front of it (DH_SCREEN_YES: the name of the monitor), and the
+    /// videos are erased at the end. Nothing of the picture is shown or kept: only its numbers.
+    #[test]
+    #[ignore = "records the screen: only with a yes"]
+    fn every_monitor_of_this_pc() {
+        let yes = std::env::var("DH_SCREEN_YES").expect("nobody said yes");
+        for m in capture::targets().into_iter().filter(|m| m.name.contains(&yes)) {
+            let t = Temp::new();
+            let e = Engine::with(Config { replay: true, seconds: 15, monitor: m.key.clone(), sound: false, cue: false, folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), None, || {});
+            let _end = End(e.clone());
+            let at = Instant::now();
+            e.go();
+            wait("pieces", &e, 30, |s| s.kept > 3.0);
+            println!("{} {:?} {} Hz: {:?}, 3 s kept after {:.1} s", m.name, m.size(), m.hz, lock(&e.s).how, at.elapsed().as_secs_f64());
+            e.record();
+            std::thread::sleep(Duration::from_secs(8));
+            e.save();
+            e.stop();
+            wait("files", &e, 30, |s| s.clips.as_ref().is_some_and(|c| c.len() == 2));
+            for f in clips(&e) {
+                let (i, p) = ff::look(&f, 1.0, 320).unwrap();
+                let mut c = ff::command().unwrap();
+                c.args(["-nostdin", "-loglevel", "error", "-i"]).arg(&f).args(["-f", "null", "-"]);
+                let o = ff::run(c, Duration::from_secs(60), &AtomicBool::new(false), |_| {}).unwrap();
+                println!("{i:?} {:.1} Mbit/s, whole: {} {:?}", f.metadata().unwrap().len() as f64 * 8e-6 / i.seconds, o.ok, o.stderr);
+                assert!(o.ok && o.stderr.trim().is_empty() && i.seconds > 5.0 && (i.width, i.height) == m.size() && (i.fps - 60.0).abs() < 1.0);
+                let p = p.unwrap();
+                assert!(p.pixels().any(|x| x != p.get_pixel(0, 0)), "it is not one colour");
+            }
+            e.close();
+        }
+    }
     #[test]
     #[ignore = "records the screen: only in the VM"]
     fn vm_the_old_way_of_windows() {
         sys::only_in_vm();
         let t = Temp::new();
         let all = capture::targets();
-        let p = capture::plan(capture::choose(&all, "").unwrap(), true, 30, 720, 0);
+        let p = capture::plan(capture::choose(&all, "").unwrap(), false, true, 30, 720, 0);
         println!("{p:?}");
-        let e = Engine::with(Config { folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(Lab { plan: p, tone: beep, full: false }), || {});
+        let e = Engine::with(Config { folder: t.0.join("v"), ..Default::default() }, false, t.0.clone(), Some(Lab { plan: Mutex::new(p), tone: beep, full: false }), || {});
         let _end = End(e.clone());
         e.record();
         wait("recording", &e, 60, |s| s.rec.as_ref().is_some_and(|r| r.since.elapsed().as_secs() >= 5));

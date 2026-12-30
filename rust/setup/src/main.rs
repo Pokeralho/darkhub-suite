@@ -181,7 +181,7 @@ impl Setup {
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.installing.poll() {
             CODE.store(if matches!(r, Ok(Ok(_))) { 0 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
-            match r.unwrap_or_else(|()| Err(Failure::Other("--".into()))) {
+            match r.unwrap_or_else(|()| Err(Failure::Code("--".into()))) {
                 Ok(_) if self.removing => {
                     self.step = Step::Removed;
                     engine::forget();
@@ -308,13 +308,14 @@ impl Setup {
         let t = self.t.clone();
         let now = env!("CARGO_PKG_VERSION");
         let (line, action) = match &self.had {
-            Some(v) if v == now => (t.tx("Esta versão já está neste PC. Instalar de novo repõe os arquivos dela; senhas e configurações ficam.", "This version is already on this PC. Installing again puts its files back; passwords and settings stay.").to_string(), t.tx("Instalar de novo", "Install again")),
-            Some(v) => (t.tx("Você tem a versão {v}. Senhas, configurações e registros para desfazer ficam.", "You have version {v}. Passwords, settings and undo records stay.").replace("{v}", v), t.tx("Atualizar", "Update")),
-            None => (t.tx("Jogos, hardware, Windows, arquivos e servidores em um programa só, e cada função explicada.", "Games, hardware, Windows, files and servers in a single program, and each function explained.").into(), t.tx("Instalar", "Install")),
+            Some(v) if v == now => (t.tx("Esta versão já está neste PC. Instalar de novo repõe os arquivos dela; senhas e configurações ficam.", "This version is already on this PC. Installing again puts its files back; passwords and settings stay.").to_string(), t.tx("Instalar de novo", "Install again").to_string()),
+            Some(v) if newer(v, now) => (t.tx("Este PC tem a versão {v}, mais nova que a deste instalador. Dá para voltar; senhas, configurações e registros para desfazer ficam.", "This PC has version {v}, newer than the one of this installer. You can go back; passwords, settings and undo records stay.").replace("{v}", v), t.tx("Voltar para a {v}", "Go back to {v}").replace("{v}", now)),
+            Some(v) => (t.tx("Você tem a versão {v}. Senhas, configurações e registros para desfazer ficam.", "You have version {v}. Passwords, settings and undo records stay.").replace("{v}", v), t.tx("Atualizar", "Update").into()),
+            None => (t.tx("Jogos, hardware, Windows, arquivos e servidores em um programa só, e cada função explicada.", "Games, hardware, Windows, files and servers in a single program, and each function explained.").into(), t.tx("Instalar", "Install").into()),
         };
         let y = eclipse::words(ui, r, y, "DarkHub", &line);
         self.row(ui, r, y + 30.0, |s, ui| {
-            if ui::go(ui, "Download", action, true).clicked() {
+            if ui::go(ui, "Download", &action, true).clicked() {
                 s.install(ui.ctx());
             }
         });
@@ -378,6 +379,7 @@ impl Setup {
             Failure::Space(n) => (t.tx("Faltam {n} no disco do Windows. Libere espaço e tente de novo. Nada foi alterado.", "{n} are missing on the drive of Windows. Free some space and try again. Nothing was changed.").replace("{n}", &t.bytes(*n as f64)), true),
             Failure::Files | Failure::Working if self.had.is_none() => (t.tx("O Windows não deixou gravar os arquivos. O antivírus pode estar segurando algum. Espere um pouco e tente de novo.", "Windows did not let the files be written. The antivirus may be holding one. Wait a little and try again.").into(), true),
             Failure::Files | Failure::Working => (t.tx("Os arquivos do DarkHub estão em uso. Feche o DarkHub, os navegadores e os jogos e tente de novo. Se continuar, reinicie o PC e abra o instalador outra vez.", "The files of DarkHub are in use. Close DarkHub, the browsers and the games and try again. If it goes on, restart the PC and open the installer once more.").into(), true),
+            Failure::Code(c) => (t.tx("O instalador parou no meio (código {c}). O antivírus pode ter impedido. Tente de novo.", "The installer stopped halfway (code {c}). The antivirus may have blocked it. Try again.").replace("{c}", c), true),
             Failure::Other(e) => (e.clone(), CODE.load(std::sync::atomic::Ordering::Relaxed) != 0),
         };
         let title = if CODE.load(std::sync::atomic::Ordering::Relaxed) == 0 { t.tx("Instalado", "Installed") } else if self.removing { t.tx("Não deu para remover", "Could not remove") } else { t.tx("Não deu para instalar", "Could not install") };
@@ -391,6 +393,12 @@ impl Setup {
             }
         });
     }
+}
+
+/// `a` is a later version than `b`: only the numbers count, "1.2.0-beta.1" is 1.2.0.
+fn newer(a: &str, b: &str) -> bool {
+    let n = |v: &str| v.split(['-', '+']).next().unwrap_or_default().split('.').map(|p| p.trim().parse::<u32>().unwrap_or(0)).chain([0; 3]).take(3).collect::<Vec<_>>();
+    n(a) > n(b)
 }
 
 /// How far it is, seen again in a moment. With nothing that moves, only the number changes: twice a second is enough.
@@ -411,7 +419,7 @@ impl eframe::App for Setup {
         }
     }
 
-    /// Here and not in `ui`, which a minimised window does not get: DarkHub would open only when it comes back.
+    /// Here and not in `ui`, which a minimized window does not get: DarkHub would open only when it comes back.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
         // the setup is working and would go on by itself: the window stays and says how far it is
@@ -497,7 +505,12 @@ mod tests {
         }
     }
 
-    /// A minimised window gets `logic` and no `ui`.
+    #[test]
+    fn an_older_installer_says_so() {
+        assert!(newer("1.10.0", "1.9.9") && newer("2", "1.2.0") && !newer("1.2.0", "1.2.0") && !newer("1.1.2", "1.2.0") && !newer("1.2.0-beta.1", "1.2.0") && !newer("", "1.0.0"));
+    }
+
+    /// A minimized window gets `logic` and no `ui`.
     #[test]
     fn it_ends_minimised_too() {
         let ctx = egui::Context::default();

@@ -129,6 +129,14 @@ pub fn drives() -> Result<Vec<Drive>, String> {
     Ok(l)
 }
 
+/// Is this file on that drive? Erasing it would take the file away before it was read.
+pub fn holds(d: &Drive, file: &Path) -> bool {
+    let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.into());
+    let s = real.to_string_lossy().trim_start_matches(r"\\?\").to_uppercase();
+    let mut c = s.chars();
+    matches!((c.next(), c.next()), (Some(l), Some(':')) if d.letters.to_uppercase().split(|x: char| !x.is_ascii_alphabetic()).any(|x| x == l.to_string()))
+}
+
 /// Erases the drive and writes the ISO. The script checks again that it is the same USB drive before touching it.
 pub fn write(d: &Drive, iso: &Path, mut step: impl FnMut(&str, Option<f32>)) -> Result<String, String> {
     if !sys::elevated() {
@@ -136,6 +144,13 @@ pub fn write(d: &Drive, iso: &Path, mut step: impl FnMut(&str, Option<f32>)) -> 
     }
     let _busy = dh_core::proc::Busy::long("a gravação do pendrive do DarkOS", "the writing of the DarkOS USB drive");
     let (mut done, mut err) = (None, None);
+    if holds(d, iso) {
+        return Err("iso-inside".into());
+    }
+    // between the choice and the click it may have been changed for another one with the same number and size
+    if !drives()?.contains(d) {
+        return Err("changed".into());
+    }
     let iso = iso.to_str().ok_or("iso-missing")?;
     run(&["-Action", "write", "-DiskNumber", &d.number.to_string(), "-ExpectedSize", &d.size.to_string(), "-IsoPath", iso], 60, |s| match s {
         Said::Step(s) => step(&s, None),
@@ -169,6 +184,16 @@ mod tests {
         assert!(parse(r#"<a href="https://evil.net/files/DarkOS_1.iso">"#).is_none());
         assert!(newer("26300.9600", "26300.955") && !newer("26300.9550", "26300.9550") && newer("26400.1", "26300.9999") && !newer("", "1"));
         assert!(hash("abc x.iso").is_none() && hash(&format!("{}  x.iso", "A".repeat(64))).is_some());
+    }
+    #[test]
+    fn an_iso_on_the_drive_to_erase_is_seen() {
+        let d = |l: &str| Drive { number: 1, name: "x".into(), size: 8_000_000_000, letters: l.into() };
+        let iso = Path::new(r"q:\Isos\DarkOS.iso");
+        assert!(holds(&d("Q"), iso) && holds(&d("E,Q"), iso) && holds(&d("E: Q:"), iso));
+        assert!(!holds(&d("E,F"), iso) && !holds(&d(""), iso) && !holds(&d("Q"), Path::new(r"\\server\q\DarkOS.iso")));
+        // a file of this PC, by its real place
+        let f = std::env::temp_dir();
+        assert!(holds(&d(&f.to_string_lossy()[..1]), &f));
     }
     #[test]
     fn usb_lines() {

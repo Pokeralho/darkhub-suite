@@ -2,6 +2,7 @@
 //! Afterburner does. A new number goes back by itself unless the person says that the picture is fine, and one that killed
 //! the PC is not put again.
 mod amd;
+mod amd_old;
 mod intel;
 mod nvidia;
 
@@ -82,11 +83,15 @@ pub fn reach(l: &[(f32, f32)], x: f32) -> f32 {
     l.windows(2).find(|w| x <= w[1].0).map_or(l[l.len() - 1].1, |w| w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0).max(0.01))
 }
 pub fn fan_at(f: [u8; 5], heat: f32) -> u8 {
+    fan_height(f, heat).round() as u8
+}
+/// The same before it becomes a whole number, for the drawing.
+pub fn fan_height(f: [u8; 5], heat: f32) -> f32 {
     if heat >= 90.0 {
-        return 100;
+        return 100.0;
     }
     let l: Vec<(f32, f32)> = HEAT.iter().zip(f).map(|(h, v)| (f32::from(*h), f32::from(v))).collect();
-    reach(&l, heat).round() as u8
+    reach(&l, heat)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +156,8 @@ pub enum No {
     Dropped,
     /// Another program changes the numbers again and again.
     Fought,
+    /// The card has its fans back: it stopped saying its heat, or did not take a speed.
+    Fans,
 }
 
 /// What does the work: one for each maker. The tests have one of their own.
@@ -169,8 +176,12 @@ trait Driver: Send + Sync {
     fn volts(&self, _: &Card) -> Option<f32> {
         None
     }
-    /// Windows brought a video driver back from a crash just now. `None`: it does not say.
-    fn crashed(&self) -> Option<bool> {
+    /// Windows brought a video driver back from a crash in this last time. `None`: it does not say.
+    fn crashed(&self, _: Duration) -> Option<bool> {
+        None
+    }
+    /// Windows started, in this last time, after a PC that froze or lost its power.
+    fn died(&self, _: Duration) -> Option<bool> {
         None
     }
 }
@@ -222,19 +233,61 @@ impl Driver for All {
     fn volts(&self, c: &Card) -> Option<f32> {
         Self::of(c.maker).volts(c)
     }
-    fn crashed(&self) -> Option<bool> {
-        use windows::{Win32::{Foundation::ERROR_NO_MORE_ITEMS, System::EventLog::*}, core::w};
-        let which = w!("*[System[Provider[@Name='Display'] and EventID=4101 and TimeCreated[timediff(@SystemTime) <= 180000]]]");
-        unsafe {
-            let q = EvtQuery(None, w!("System"), which, EvtQueryChannelPath.0 as u32).ok()?;
-            let (mut one, mut n) = ([0isize; 1], 0u32);
-            let r = match EvtNext(q, &mut one, 5000, 0, &mut n) {
-                Ok(()) => Some(EvtClose(EVT_HANDLE(one[0])).is_ok()),
-                Err(e) => (e.code() == ERROR_NO_MORE_ITEMS.to_hresult()).then_some(false),
-            };
-            let _ = EvtClose(q);
-            r
+    fn crashed(&self, last: Duration) -> Option<bool> {
+        logged("Display", 4101, last)
+    }
+    fn died(&self, last: Duration) -> Option<bool> {
+        logged("Microsoft-Windows-Kernel-Power", 41, last)
+    }
+}
+/// Whether the log of Windows has this event in this last time. `None`: the log does not answer.
+fn logged(who: &str, id: u32, last: Duration) -> Option<bool> {
+    use windows::{Win32::{Foundation::ERROR_NO_MORE_ITEMS, System::EventLog::*}, core::{HSTRING, w}};
+    let which = HSTRING::from(format!("*[System[Provider[@Name='{who}'] and EventID={id} and TimeCreated[timediff(@SystemTime) <= {}]]]", last.as_millis()));
+    unsafe {
+        let q = EvtQuery(None, w!("System"), &which, EvtQueryChannelPath.0 as u32).ok()?;
+        let (mut one, mut n) = ([0isize; 1], 0u32);
+        let r = match EvtNext(q, &mut one, 5000, 0, &mut n) {
+            Ok(()) => Some(EvtClose(EVT_HANDLE(one[0])).is_ok()),
+            Err(e) => (e.code() == ERROR_NO_MORE_ITEMS.to_hresult()).then_some(false),
+        };
+        let _ = EvtClose(q);
+        r
+    }
+}
+/// A driver that came back from a crash this long ago is still the crash of now.
+const JUST: Duration = Duration::from_secs(180);
+
+fn clock() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `DarkHub --fans-back <process>`: a second copy, without a window.
+pub const HEIR: &str = "--fans-back";
+/// Waits for that DarkHub to end, and gives to the cards the fans that it still had in its hands.
+pub fn heir(process: u32) {
+    use windows::Win32::{Foundation::CloseHandle, System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject}};
+    // SAFETY: a handle that is only waited for and closed. Without one, it has already ended
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
+            WaitForSingleObject(h, INFINITE);
+            let _ = CloseHandle(h);
         }
+    }
+    give_back(&All, &settings::load::<Saved>(FILE).turning, Duration::from_secs(1));
+}
+/// It writes nothing: the next DarkHub looks again by itself.
+fn give_back(d: &dyn Driver, turning: &[String], pause: Duration) {
+    let mut left = turning.to_vec();
+    for n in 0..10 {
+        if left.is_empty() {
+            return;
+        }
+        if n > 0 {
+            std::thread::sleep(pause);
+        }
+        let Ok(l) = d.cards() else { continue };
+        left.retain(|u| l.iter().any(|c| c.uuid == *u && c.own_fan && d.spin(c, None).is_err()));
     }
 }
 
@@ -251,6 +304,8 @@ pub struct Saved {
     on: String,
     /// `tune` was put at the start and has not proved itself for a minute. Found at the start: the same.
     young: bool,
+    /// When `tune` went on the card the last time, in seconds (UTC): what fell after it fell with it. 0: nobody wrote it down.
+    since: u64,
     /// The cards whose fans DarkHub turns. Found at the start: it died, and they are still at the last speed.
     turning: Vec<String>,
     /// What was left on each card, for what its driver does not tell: the cap goes with a raised clock, and forgetting it
@@ -322,6 +377,8 @@ pub struct Tuner {
     bell: Condvar,
     /// Held by who gives speeds to the fans, so that a curve that ends does not get one more turn after it.
     turning: Mutex<()>,
+    /// While DarkHub turns fans: gives them back if DarkHub is ended by force.
+    heir: Mutex<Option<std::process::Child>>,
     driver: Box<dyn Driver>,
     wait: Duration,
     /// Tests write nothing.
@@ -344,7 +401,7 @@ impl Tuner {
     fn new(driver: Box<dyn Driver>, wait: Duration, real: bool) -> Self {
         let saved = if real { settings::load(FILE) } else { Saved::default() };
         let inner = Inner { state: State::Rest, card: None, all: vec![], pick: None, caps: vec![], ours: vec![], fans: vec![], loose: vec![], closing: false, saved, error: None, distrust: false, answer: None };
-        Self { inner: Mutex::new(inner), bell: Condvar::new(), turning: Mutex::new(()), driver, wait, real }
+        Self { inner: Mutex::new(inner), bell: Condvar::new(), turning: Mutex::new(()), heir: Mutex::default(), driver, wait, real }
     }
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
@@ -446,7 +503,23 @@ impl Tuner {
             let g = self.lock();
             g.fans.iter().map(|x| &x.0).chain(&g.loose).map(|c| c.uuid.clone()).collect()
         };
+        let any = !l.is_empty();
         self.save(|s| s.turning = l);
+        if self.real {
+            self.inherit(any);
+        }
+    }
+    fn inherit(&self, any: bool) {
+        use std::os::windows::process::CommandExt;
+        let mut heir = self.heir.lock().unwrap_or_else(|e| e.into_inner());
+        let alive = heir.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if any && !alive {
+            // the handle stays in the hands of this process: nobody else waits for it
+            *heir = std::env::current_exe().ok().and_then(|exe| std::process::Command::new(exe).args([HEIR, &std::process::id().to_string()]).creation_flags(0x0800_0000).spawn().ok());
+        } else if !any && let Some(mut c) = heir.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
     fn retry(&self) {
         let l = self.lock().loose.clone();
@@ -484,11 +557,11 @@ impl Tuner {
                 // blind: the card knows better
                 None => Err(No::NotThere),
             };
-            if let Err(e) = r {
+            if r.is_err() {
                 let _ = self.release(&c);
                 let mut g = self.lock();
                 g.fans.retain(|x| x.0.uuid != c.uuid);
-                g.error = Some(e);
+                g.error = Some(No::Fans);
                 drop(g);
                 self.held();
             }
@@ -559,7 +632,7 @@ impl Tuner {
             self.save(|s| {
                 // what another card gets at every start is not of this one
                 if s.uuid == card.uuid || !s.always {
-                    (s.uuid, s.tune, s.always, s.young) = (card.uuid.clone(), t, s.always && !t.is_normal(), false);
+                    (s.uuid, s.tune, s.always, s.young, s.since) = (card.uuid.clone(), t, s.always && !t.is_normal(), false, clock());
                 }
             });
         }
@@ -604,7 +677,7 @@ impl Tuner {
         self.lock().distrust = false;
         self.save(|s| {
             if let Some(c) = now {
-                (s.uuid, s.tune) = (c.uuid, c.now);
+                (s.uuid, s.tune, s.since) = (c.uuid, c.now, clock());
             }
             s.always = on;
         });
@@ -612,7 +685,10 @@ impl Tuner {
     /// DarkHub opened: the numbers that the person kept, if they asked for it. After a minute with them they are trusted.
     pub fn start(&self) {
         let s = self.lock().saved.clone();
-        if !s.trying && !s.young && s.turning.is_empty() && (!s.always || s.tune.is_normal()) {
+        // more than a minute later too: a game finds what a test did not
+        let (risky, ago) = (s.tune.risky() && s.since > 0, Duration::from_secs(clock().saturating_sub(s.since)));
+        let died = risky && self.driver.died(ago) == Some(true);
+        if !died && !s.trying && !s.young && s.turning.is_empty() && (!s.always || s.tune.is_normal()) {
             return;
         }
         let l = self.look();
@@ -629,28 +705,42 @@ impl Tuner {
             self.held();
         }
         self.bell.notify_all();
-        if s.trying || s.young {
+        // the numbers of the person, and not of another program. The fans come back a little different, and bring no PC down
+        let ours = |c: &&Card| !c.now.is_normal() && Tune { fan: c.now.fan, ..s.tune }.near(&c.now);
+        let on = died && of(&s.uuid).filter(ours).is_some();
+        if died && !on && !s.always && !s.trying && !s.young {
+            return self.save(|s| s.since = 0);
+        }
+        if s.trying || s.young || died {
             // a driver that keeps the numbers has them on right now
-            let done = [(s.trying, &s.on), (s.young, &s.uuid)].into_iter().filter(|x| x.0).filter_map(|x| of(x.1)).filter(|c| !c.now.is_normal()).all(|c| self.undo(c, Tune::default()).is_ok());
-            self.save(|s| (s.trying, s.young, s.always) = (s.trying && !done, s.young && !done, false));
+            let done = [(s.trying, &s.on), (s.young || on, &s.uuid)].into_iter().filter(|x| x.0).filter_map(|x| of(x.1)).filter(|c| !c.now.is_normal()).all(|c| self.undo(c, Tune::default()).is_ok());
+            self.save(|s| (s.trying, s.young, s.always, s.since) = (s.trying && !done, (s.young || on) && !done, false, 0));
             self.read();
             let mut g = self.lock();
             (g.distrust, g.error) = (true, (!done).then_some(No::Stuck));
             return;
         }
         let Some(card) = of(&s.uuid).filter(|_| s.always) else { return };
-        if !card.now.is_normal() {
+        let crashed = self.driver.crashed(if risky { ago.max(JUST) } else { JUST }) == Some(true);
+        let on = ours(&card);
+        if !card.now.is_normal() && !(on && risky && crashed) {
             // another program already changed it. The one of the maker does that by itself, and does not count
             if !card.keeps {
+                // or DarkHub itself, before it was closed: only the fans went back to the card
+                if on && card.own_fan && let f @ Some(_) = s.tune.within(card).fan {
+                    let _ = self.fans(card, f);
+                }
                 return;
             }
             if s.tune.near(&card.now) {
                 return self.lock().own(card, s.tune, Some(card.now));
             }
         }
-        if self.driver.crashed() == Some(true) {
-            self.save(|s| s.always = false);
-            self.lock().error = Some(No::Dropped);
+        if crashed {
+            let done = !on || self.undo(card, Tune::default()).is_ok();
+            self.save(|s| (s.always, s.young, s.since) = (false, !done, 0));
+            self.read();
+            self.lock().error = Some(if done { No::Dropped } else { No::Stuck });
             return;
         }
         // a person who was faster than this is choosing right now
@@ -661,7 +751,7 @@ impl Tuner {
             }
             g.state = State::Working;
         }
-        self.save(|s| s.young = true);
+        self.save(|s| (s.young, s.since) = (true, clock()));
         let r = self.put(card, s.tune.within(card));
         let on = r.is_ok();
         let error = r.err();
@@ -708,7 +798,7 @@ impl Tuner {
             return;
         };
         *lost += 1;
-        let end = if self.driver.crashed().unwrap_or(c.now.is_normal()) { Some(No::Dropped) } else { (*lost > 5).then_some(No::Fought) };
+        let end = if self.driver.crashed(JUST).unwrap_or(c.now.is_normal()) { Some(No::Dropped) } else { (*lost > 5).then_some(No::Fought) };
         if end.is_some() {
             *lost = 0;
             self.lock().ours.retain(|x| x.0 != c.uuid);
@@ -728,11 +818,19 @@ impl Tuner {
     /// DarkHub or Windows is ending in good order: it was no crash, even in the first minute. What nobody said yes to still
     /// counts as one.
     pub fn ending(&self) {
+        self.lock().closing = true;
         self.save(|s| s.young = false);
+        self.give();
+    }
+    /// The fans that DarkHub turns, back to their cards.
+    fn give(&self) {
+        let l = self.lock().fans.clone();
+        for (c, _) in l {
+            let _ = self.fans(&c, None);
+        }
     }
     /// Closing in the middle of a tune is a no, and the fans go back to the card.
     pub fn close(&self) {
-        self.lock().closing = true;
         self.ending();
         let end = Instant::now() + Duration::from_secs(8);
         // the answer is also there for one that has not asked yet
@@ -740,10 +838,8 @@ impl Tuner {
         while self.lock().state != State::Rest && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let l = self.lock().fans.clone();
-        for (c, _) in l {
-            let _ = self.fans(&c, None);
-        }
+        // what was being put when it began
+        self.give();
         for _ in 0..5 {
             if self.lock().loose.is_empty() {
                 break;
@@ -773,6 +869,9 @@ mod tests {
         /// It is of the kind that keeps the numbers and follows a curve by itself.
         clever: bool,
         crashed: bool,
+        /// When the driver crashed, and when the PC came back from a sudden end.
+        fell: Option<Instant>,
+        died: Option<Instant>,
         /// It tells the curve of the fans back with other speeds, as a card with other points does.
         bends: bool,
     }
@@ -806,8 +905,12 @@ mod tests {
         fn heat(&self, _: &Card) -> Option<f32> {
             self.on().heat
         }
-        fn crashed(&self) -> Option<bool> {
-            Some(self.on().crashed)
+        fn crashed(&self, last: Duration) -> Option<bool> {
+            let g = self.on();
+            Some(g.crashed || g.fell.is_some_and(|t| t.elapsed() <= last))
+        }
+        fn died(&self, last: Duration) -> Option<bool> {
+            Some(self.on().died.is_some_and(|t| t.elapsed() <= last))
         }
         fn spin(&self, _: &Card, p: Option<u8>) -> Result<(), No> {
             let mut g = self.on();
@@ -877,6 +980,79 @@ mod tests {
         t.start();
         assert!(t.view().distrust && p.on().put.last() == Some(&Tune::default()), "the card that was tried, not the first");
         assert!(!t.lock().saved.trying);
+    }
+    /// It held for the first minute, and a game brought the PC or the driver down an hour later.
+    #[test]
+    fn a_tune_that_fell_in_a_game_does_not_come_back_at_the_next_start() {
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s));
+        let tune = Tune { core: 120, ..Default::default() };
+        let saved = |tune, hours: u64| Saved { uuid: "a".into(), tune, always: true, since: clock() - hours * 3600, left: vec![("a".into(), tune)], ..Default::default() };
+        let after = |sheet: Sheet, s: Saved| {
+            let (t, p) = tuner(sheet);
+            t.lock().saved = s;
+            t.start();
+            let v = t.view();
+            (p.on().put.last().copied().unwrap_or_default(), v.always, v.distrust, v.error)
+        };
+        assert_eq!(after(Sheet { died: ago(60), ..Default::default() }, saved(tune, 3)), (Tune::default(), false, true, None), "the PC froze with it");
+        assert_eq!(after(Sheet { fell: ago(3600), ..Default::default() }, saved(tune, 3)), (Tune::default(), false, false, Some(No::Dropped)), "only the driver");
+        // a driver that kept it on the card
+        assert_eq!(after(Sheet { clever: true, put: vec![tune], died: ago(60), ..Default::default() }, saved(tune, 3)), (Tune::default(), false, true, None));
+        // before the tune was there, or something that brings no PC down
+        assert_eq!(after(Sheet { died: ago(7200), fell: ago(7200), ..Default::default() }, saved(tune, 1)), (tune, true, false, None));
+        let cool = Tune { cap: Some(2000), ..Default::default() };
+        assert_eq!(after(Sheet { died: ago(60), fell: ago(3600), ..Default::default() }, saved(cool, 3)), (cool, true, false, None));
+        // the person said yes to it, and from then on it counts
+        let (t, _) = tuner(Sheet::default());
+        yes(&t, tune);
+        assert!(clock() - t.lock().saved.since < 5);
+        t.lock().saved.since = 0;
+        t.set_always(true);
+        assert!(clock() - t.lock().saved.since < 5);
+        t.lock().saved.since = 0;
+        t.lock().saved.young = false;
+        t.driver.put(&t.view().card.unwrap().unwrap(), Tune::default()).unwrap();
+        t.start();
+        assert!(clock() - t.lock().saved.since < 5 && t.view().always);
+    }
+    /// DarkHub closed and opened again with the PC on: the clocks stayed on the card, and the fans went back to it.
+    #[test]
+    fn the_curve_of_the_fans_comes_back_with_darkhub() {
+        let tune = Tune { core: 120, cap: Some(2600), fan: Some(FAN), ..Default::default() };
+        let on = |now: Tune| {
+            let (t, p) = tuner(Sheet { put: vec![now], heat: Some(60.0), ..Default::default() });
+            t.lock().saved = Saved { uuid: "a".into(), tune, always: true, left: vec![("a".into(), tune)], ..Default::default() };
+            t.start();
+            let r = (t.view().card.unwrap().unwrap().now.fan, p.on().put.len());
+            r
+        };
+        assert_eq!(on(Tune { fan: None, cap: None, ..tune }), (Some(FAN), 1), "only the fans: nothing else is written again");
+        assert_eq!(on(Tune { core: 60, ..Default::default() }), (None, 1), "another program tunes this card now");
+    }
+    /// Windows ends the session: `close` does not run, and nobody would look at the heat.
+    #[test]
+    fn the_fans_go_back_when_the_person_signs_out() {
+        let (t, p) = tuner(Sheet { heat: Some(40.0), ..Default::default() });
+        t.attempt(Tune { fan: Some(FAN), ..Default::default() }, || ());
+        t.turn(&mut vec![], false);
+        assert_eq!(p.on().spin.last(), Some(&Some(30)));
+        t.ending();
+        assert_eq!(p.on().spin.last(), Some(&None), "they stay at 30%");
+        assert!(t.lock().saved.turning.is_empty());
+    }
+    /// The Task Manager ended DarkHub: the other process does what it could not.
+    #[test]
+    fn the_fans_go_back_when_darkhub_is_ended_by_force() {
+        let end = |turning: &[&str], sheet: Sheet| {
+            let p = Paper(Arc::new(Mutex::new(sheet)));
+            give_back(&p, &turning.iter().map(|x| x.to_string()).collect::<Vec<_>>(), Duration::ZERO);
+            let l = p.on().spin.clone();
+            l
+        };
+        assert_eq!(end(&["a"], Sheet::default()), [None]);
+        assert_eq!(end(&["a", "gone"], Sheet { fans_down: 3, ..Default::default() }), [None], "a driver that refuses for a moment is asked again");
+        assert!(end(&[], Sheet::default()).is_empty() && end(&["gone"], Sheet::default()).is_empty());
+        assert!(end(&["a"], Sheet { clever: true, ..Default::default() }).is_empty(), "this card follows the curve by itself");
     }
     #[test]
     fn numbers_that_cannot_be_taken_off_are_not_forgotten() {
@@ -1020,7 +1196,8 @@ mod tests {
         t.start();
         assert!(p.on().put.is_empty() && !t.lock().saved.always && t.view().error == Some(No::Dropped));
         // the real log of Windows answers
-        assert!(All.crashed().is_some());
+        assert!(All.crashed(JUST).is_some() && All.died(Duration::from_secs(400 * 86_400)).is_some());
+        assert_eq!(logged("Nobody", 41, Duration::from_secs(400 * 86_400)), Some(false));
         // a card that forgets everything at a restart is not watched
         let (t, p) = tuner(Sheet::default());
         yes(&t, ours);
@@ -1080,7 +1257,7 @@ mod tests {
         t.attempt(Tune { fan: Some(FAN), ..Default::default() }, || ());
         p.on().heat = None;
         t.turn(&mut last, false);
-        assert!(p.on().spin.last() == Some(&None) && t.lock().fans.is_empty() && t.view().error.is_some());
+        assert!(p.on().spin.last() == Some(&None) && t.lock().fans.is_empty() && t.view().error == Some(No::Fans));
         // DarkHub died with the fans in its hands
         let n = p.on().spin.len();
         t.lock().saved.turning = vec!["a".into()];

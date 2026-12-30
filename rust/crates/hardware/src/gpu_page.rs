@@ -2,9 +2,11 @@
 //! goes to the card before the button, and an overclock not before the person checked it against their own PC.
 use crate::fps;
 use crate::fps_page::{Agree, ask, best, choose, kind, on_one_line, risk, small};
-use crate::gpu_oc::{self, Card, HEAT, No, State, TUNER, Tune, View, fan_at};
+use crate::fan_chart::{self, Chart};
+use crate::gpu_oc::{self, Card, HEAT, No, State, TUNER, Tune, View, fan_at, fan_height};
 use crate::know::{self, Family, Limits, Setup};
 use dh_core::i18n::I18n;
+use dh_core::sensors::fans::Points;
 use dh_core::sensors::Gpu;
 use dh_core::theme::{self, P, part};
 use dh_core::ui::{self, Job, Metric};
@@ -42,6 +44,8 @@ pub struct Page {
     /// Another page asked for this suggestion: it goes to the controls when the card is known.
     wish: Option<Setup>,
     agree: Option<Agree<Tune>>,
+    /// The card that these are for.
+    of: String,
     profiles: Vec<Profile>,
     name: String,
     erase: Option<Profile>,
@@ -83,7 +87,8 @@ fn number(s: &str) -> Option<f32> {
 pub fn suggested(f: Option<&'static Family>, c: &Card, s: Setup) -> Option<Tune> {
     let f = f?;
     let x = match &f.tune {
-        Some(_) if s == Setup::Less && c.top == 0 => return None,
+        // a card with no top to hold gives heat away with less power
+        Some(_) if s == Setup::Less && c.top == 0 => Tune { power: Some(c.power?).map(|p| (p.normal * 4 / 5).max(p.min)), ..Default::default() },
         Some(l) => offer(l, c, s),
         None => {
             let mut x = Tune::default();
@@ -250,15 +255,17 @@ impl Page {
         let or = |v: Option<f32>, unit: &str| v.map_or("--".to_string(), |v| format!("{} {unit}", t.num(v.into(), 0)));
         let share = |a: Option<f32>, b: Option<f32>| a.zip(b).map(|(a, b)| a / b.max(1.0));
         let shift = |v: Option<i32>, unit: &str| v.filter(|v| *v != 0).map_or(String::new(), |v| format!("{v:+} {unit}"));
+        let (speed, clock) = crate::monitor::mem_speed(t, g);
+        let memory = [clock, shift(c.map(|c| c.now.memory), c.map_or("", |c| c.memory_unit))].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ");
         let l = [
             ("Gauge", t.tx("Clock do núcleo", "Core clock"), or(g.clock, "MHz"), shift(c.map(|c| c.now.core), "MHz"), None, false),
-            ("MemoryStick", t.tx("Clock da memória", "Memory clock"), or(g.mem_clock, "MHz"), shift(c.map(|c| c.now.memory), c.map_or("", |c| c.memory_unit)), None, false),
+            ("MemoryStick", t.tx("Memória", "Memory"), speed, memory, None, false),
             ("Zap", t.tx("Tensão do núcleo", "Core voltage"), self.volts.map_or("--".into(), |v| format!("{} V", t.num(v.into(), 3))), String::new(), None, false),
             ("Thermometer", t.tx("Temperatura", "Temperature"), or(g.temp, "°C"), g.warm.map_or(String::new(), |w| format!("{} {w:.0} °C", t.tx("limite", "limit"))), share(g.temp, g.warm), true),
             ("Plug", t.tx("Energia", "Power"), or(g.power, "W"), g.power_limit.map_or(String::new(), |w| format!("{} {w:.0} W", t.tx("de", "of"))), share(g.power, g.power_limit), false),
             ("Fan", t.tx("Ventoinhas", "Fans"), or(g.fan, "%"), g.fan_rpm.filter(|v| *v > 0.0).map_or(String::new(), |v| format!("{} RPM", t.num(v.into(), 0))), g.fan.map(|f| f / 100.0), false),
         ];
-        ui::grid(ui, 150.0, l.len(), |ui, n| {
+        crate::disk_map::cells(ui, 150.0, l.len(), |ui, n| {
             let (icon, label, value, detail, level, alarm) = &l[n];
             ui::metric(ui, Metric { icon, tint: part::gpu(), label, value, detail, level: *level, alarm: *alarm, link: false });
         });
@@ -371,24 +378,14 @@ impl Page {
             x.fan = on.then(|| gpu_oc::safe([30, 40, 55, 70, 90], (least, most)));
         }
         let Some(mut f) = x.fan else { return };
-        let was = f;
-        let wide = (ui.available_width() / HEAT.len() as f32 - 8.0).max(44.0);
         ui.add_space(6.0);
-        ui.horizontal(|ui| for (i, heat) in HEAT.into_iter().enumerate() {
-            ui.allocate_ui(vec2(wide, 170.0), |ui| ui.vertical_centered(|ui| {
-                ui.label(RichText::new(format!("{}%", f[i])).font(theme::mono(13.0)).color(P.strong));
-                ui.spacing_mut().slider_width = 116.0;
-                let at = t.tx("Ventoinhas a {n} °C", "Fans at {n} °C").replace("{n}", &heat.to_string());
-                ui.name_inputs(&at, |ui| ui.add(Slider::new(&mut f[i], least..=most).vertical().show_value(false)));
-                ui.label(RichText::new(format!("{heat} °C")).size(11.5).color(P.muted));
-            }));
-        });
-        if f != was {
-            // the points after the one that moved up go with it, and the ones before the one that moved down too
-            for i in (0..4).rev() {
-                f[i] = if f[i + 1] < was[i + 1] { f[i].min(f[i + 1]) } else { f[i] };
-            }
-            f = gpu_oc::safe(f, (least, most));
+        let mut p: Points = std::array::from_fn(|i| (HEAT[i], f[i]));
+        let of = |p: &Points| p.map(|x| x.1);
+        // the curve that stays on the card has no rule for 90 degrees
+        let at = |p: &Points, h: f32| fan_height(of(p), if c.own_fan { h } else { h.min(89.0) });
+        let chart = Chart { name: t.tx("Ventoinhas", "Fans"), tall: 220.0, free: false, speeds: (least, most), at: &at, now: temp };
+        if fan_chart::show(ui, t, &chart, &mut p) {
+            f = gpu_oc::safe(of(&p), (least, most));
         }
         x.fan = Some(f);
         if let Some(h) = temp {
@@ -464,7 +461,7 @@ impl Page {
         ui::card(ui, |ui| {
             if !c.now.is_normal() || view.always {
                 let (mut on, name) = (view.always, t.tx("Aplicar ao abrir o DarkHub", "Apply when DarkHub opens"));
-                ui::setting(ui, "Power", name, t.tx("Só depois de testar bem. Se o PC cair no primeiro minuto, ele não aplica de novo.", "Only after testing well. If the PC dies in the first minute, it does not apply again."), |ui| if ui::switch(ui, &mut on, name).clicked() {
+                ui::setting(ui, "Power", name, t.tx("Só depois de testar bem. Se o PC cair ou o driver travar com ele, o DarkHub não aplica de novo.", "Only after testing well. If the PC dies or the driver crashes with it, DarkHub does not apply it again."), |ui| if ui::switch(ui, &mut on, name).clicked() {
                     std::thread::spawn(move || TUNER.set_always(on));
                 });
                 ui.separator();
@@ -511,6 +508,13 @@ impl dh_core::Page for Page {
         let snap = cx.sensors.snapshot();
         let free = view.state == State::Rest && !self.sending.running();
         let card = view.card.as_ref().and_then(|c| c.as_ref().ok()).cloned();
+        if let Some(c) = card.as_ref().filter(|c| c.uuid != self.of) {
+            // the numbers on the screen were for the card that was here before
+            if !self.of.is_empty() {
+                (self.tune, self.agree) = (None, None);
+            }
+            self.of = c.uuid.clone();
+        }
         ui::head(ui, t, |ui| if view.all.len() > 1 && let Some(c) = &card {
             let mut now = c.uuid.clone();
             ui.add_enabled_ui(free, |ui| ui.name_inputs(t.tx("Placa de vídeo", "Graphics card"), |ui| ui::combo("card").selected_text(fps::short(&c.name)).show_ui(ui, |ui| for (id, name) in &view.all {
@@ -535,6 +539,8 @@ impl dh_core::Page for Page {
                 ui::notice(ui, P.warn, t.tx("O driver de vídeo travou e voltou com a placa no padrão. O DarkHub não aplicou o ajuste de novo: tente números menores.", "The video driver crashed and came back with the card at standard. DarkHub did not apply the tune again: try lower numbers."));
             } else if *e == No::Fought {
                 ui::notice(ui, P.warn, t.tx("Outro programa troca os números desta placa sem parar, e o DarkHub parou de insistir. Desligue o ajuste nele e aplique de novo aqui.", "Another program keeps changing the numbers of this card, and DarkHub stopped insisting. Turn off its tune and apply again here."));
+            } else if *e == No::Fans {
+                ui::notice(ui, P.warn, t.tx("As ventoinhas voltaram para a placa de vídeo: ela parou de informar a temperatura ou não aceitou a velocidade. Para tentar de novo, aplique a curva outra vez.", "The fans went back to the graphics card: it stopped telling its temperature or did not take the speed. To try again, apply the curve once more."));
             } else {
                 let why = match e { No::Refused(s) => s.clone(), No::Ignored => t.tx("ele aceitou os números e não os manteve", "it took the numbers and did not keep them").into(), No::Later => t.tx("nesta placa a memória só muda depois de reiniciar o PC, e o DarkHub não aplica o que não dá para confirmar na hora", "on this card the memory only changes after the PC restarts, and DarkHub does not apply what cannot be confirmed at once").into(), _ => t.tx("esta placa não tem esse controle", "this card does not have this control").into() };
                 ui::notice(ui, P.bad, &format!("{} {why}.", t.tx("O driver recusou o ajuste, e os números de antes voltaram:", "The driver refused the tune, and the numbers of before came back:")));
@@ -551,7 +557,7 @@ impl dh_core::Page for Page {
                 motion::staged(ui, |ui| self.body(ui, cx, &view, &c, &g));
             }
             (Some(Err(No::NotThere)), _) => ui::empty(ui, "Gpu", t.tx("Esta placa não aceita ajustes", "This card takes no tuning"), t.tx("O driver respondeu, mas não libera clock, tensão, energia nem ventoinhas deste modelo. É comum em vídeo integrado e em alguns notebooks. Em uma Radeon RX ou Intel Arc, atualize o driver.", "The driver answered, but it does not open the clock, voltage, power or fans of this model. It is common with integrated graphics and in some laptops. On a Radeon RX or Intel Arc, update the driver."), |_| {}),
-            _ => ui::empty(ui, "Gpu", t.tx("Nenhum driver de placa de vídeo respondeu", "No graphics driver answered"), t.tx("Funciona com placas NVIDIA GeForce, AMD Radeon RX e Intel Arc, com o driver do fabricante instalado.", "It works with NVIDIA GeForce, AMD Radeon RX and Intel Arc cards, with the driver of the maker installed."), |ui| if ui::go(ui, "Board", nav::name(t, "driver"), true).clicked() {
+            _ => ui::empty(ui, "Gpu", t.tx("Nenhum driver de placa de vídeo respondeu", "No graphics driver answered"), t.tx("Funciona com placas NVIDIA GeForce, AMD Radeon e Intel Arc, novas e antigas, com o driver do fabricante instalado: o que vem com o Windows não basta.", "It works with NVIDIA GeForce, AMD Radeon and Intel Arc cards, new and old, with the driver of the maker installed: the one that comes with Windows is not enough."), |ui| if ui::go(ui, "Board", nav::name(t, "driver"), true).clicked() {
                 nav::go_to(cx, "driver", "");
             }),
         }
@@ -702,6 +708,40 @@ mod tests {
         assert_eq!(h.state().tune.map(|x| x.core), Some(100), "the controls stay as they were");
         let t = I18n::new(Lang::Pt);
         assert_eq!(for_card(&t, &geforce(), Tune { volts: 50, ..Default::default() }, None).checks.len(), 5);
+    }
+    /// With every line that it can have, both answers are inside the smallest window.
+    #[test]
+    fn the_questions_fit_in_the_smallest_window() {
+        for lang in [Lang::Pt, Lang::En] {
+            let t = I18n::new(lang);
+            let x = Tune { core: 150, memory: 1000, volts: 50, power: Some(160), cap: Some(2800), fan: Some([30, 40, 50, 60, 100]) };
+            let mut agree = Some(for_card(&t, &Card { keeps: true, volts: Some(Volts { min: 0, max: 100, step: 5, unit: "%" }), ..geforce() }, x, Some(71.0)));
+            let (mut first, words) = (true, t.clone());
+            let mut h = Harness::builder().with_size([960.0, 600.0]).build_ui(move |ui| {
+                if std::mem::take(&mut first) {
+                    dh_core::theme::install(ui.ctx());
+                }
+                ask(ui, &words, &mut agree, "Go");
+            });
+            h.run_steps(20);
+            for what in ["Go", t.tx("Cancelar", "Cancel")] {
+                let r = h.get_by_label(what).rect();
+                assert!(r.top() >= 0.0 && r.bottom() <= 600.0, "{what} at {r:?}");
+            }
+        }
+    }
+    /// The card on the screen left (an external one, or one that Windows turned off), and another took its place.
+    #[test]
+    fn the_numbers_of_a_card_never_go_to_another() {
+        let mut h = on(Ok(geforce()), State::Rest);
+        testkit::wait(&mut h, "tudo no padrão");
+        dh_core::Page::open_tab(h.state_mut(), "ideal");
+        testkit::wait(&mut h, "Ainda não aplicado: Núcleo +100 MHz");
+        h.get_by_label("Aplicar").click();
+        testkit::wait(&mut h, "Isto serve para o seu PC?");
+        h.state_mut().paper.as_mut().unwrap().card = Some(Ok(Card { uuid: "z".into(), name: "NVIDIA GeForce GTX 1650".into(), ..geforce() }));
+        (0..3).for_each(|_| h.step());
+        assert!(h.state().agree.is_none() && h.state().tune.is_none(), "{:?} was for the other one", h.state().tune);
     }
     #[test]
     fn a_profile_fills_the_controls_and_goes_with_its_card() {

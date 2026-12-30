@@ -27,6 +27,14 @@ fn main() -> eframe::Result {
         tab: args.get(4).cloned(),
         asked: false,
     });
+    // started by DarkHub itself while it turns the fans of a graphics card
+    #[cfg(feature = "dh_hardware")]
+    if args.first().map(String::as_str) == Some(dh_hardware::HEIR) {
+        if let Some(process) = args.get(1).and_then(|p| p.parse().ok()) {
+            dh_hardware::heir(process);
+        }
+        return Ok(());
+    }
     // the uninstaller, after closing the app: temporary low latency settings go back to what they were,
     // and the browsers stop calling the vault
     #[cfg(feature = "dh_optimizer")]

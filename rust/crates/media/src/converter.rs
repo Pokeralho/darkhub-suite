@@ -1,5 +1,5 @@
 //! File converter: what each file can become, the queue, the archives and the screen.
-use crate::{docs, img, kind::{self, Family}, media, tool};
+use crate::{docs, img, kind::{self, Family}, media::{self, Lost}, tool};
 use dh_core::work::{self, Stream};
 use dh_core::{Cx, i18n::I18n, proc, settings, sys, theme::{self, P}, ui::{self, Job}};
 use eframe::egui::{self, Color32, ColorImage, Context, FontId, Rect, Response, RichText, Role, Sense, TextureHandle, Ui, WidgetInfo, pos2, vec2};
@@ -47,6 +47,11 @@ pub fn kind(ext: &str) -> Option<Kind> {
     })
 }
 
+/// A program written in TypeScript, and not a video: both end in .ts and .mts. A video has a G in its first bytes.
+fn code(f: &Path) -> bool {
+    let mut b = [0; 5];
+    ["ts", "mts"].contains(&tool::ext(f).as_str()) && File::open(f).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b[0] != 0x47 && b[4] != 0x47
+}
 /// What a file can become, in the order of the lists. `office`: LibreOffice is here.
 fn formats(k: Kind, ext: &str, office: bool) -> Vec<&'static str> {
     let mut l = match k {
@@ -67,8 +72,7 @@ struct Made {
     files: Vec<PathBuf>,
     how: String,
     gpu: bool,
-    /// Subtitles that the format does not take.
-    lost: bool,
+    lost: Option<Lost>,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum State {
@@ -116,6 +120,7 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
         return all(e.to_string());
     }
     let files = |files| Made { files, ..Default::default() };
+    let part = |i: usize, p: f32| set(i, State::Working { how: String::new(), gpu: false, part: Some(p), speed: 0.0 });
     let mut taken = vec![];
     match o.kind {
         Image => {
@@ -134,7 +139,8 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
                             start(f);
                             // a strange picture that breaks a decoder must not take the queue with it
                             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| img::convert(&o.files[f], &tmp.0.join(format!("{f}.{}", o.to)), &o.image, cancel))).unwrap_or_else(|_| Err("panic".into()));
-                            end(f, r.and_then(|made| put(&made, &names[f], &taken)).map(files));
+                            let still = r.is_ok() && !["gif", "webp"].contains(&o.to.as_str()) && img::moves(&o.files[f]);
+                            end(f, r.and_then(|made| put(&made, &names[f], &taken)).map(|v| Made { lost: still.then_some(Lost::Frames), ..files(v) }));
                         }
                     });
                 }
@@ -175,12 +181,12 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
                     break;
                 }
                 start(i);
-                end(i, extract(f, &o.dir, cancel).map(|d| files(vec![d])));
+                end(i, extract(f, &o.dir, cancel, &|p| part(i, p)).map(|(d, links)| Made { lost: links.then_some(Lost::Links), ..files(vec![d]) }));
             }
         }
         Archive | Other => {
             (0..o.files.len()).for_each(start);
-            let r = compress(&o.files, &o.dir, &o.to, cancel);
+            let r = compress(&o.files, &o.dir, &o.to, cancel, &|p| (0..o.files.len()).for_each(|i| part(i, p)));
             (0..o.files.len()).for_each(|i| end(i, r.clone().map(|p| files(vec![p]))));
         }
     }
@@ -201,13 +207,62 @@ fn put(made: &[PathBuf], name: &Path, taken: &Mutex<Vec<PathBuf>>) -> R<Vec<Path
     Ok(v)
 }
 
-// ---- archives: written here, opened by the bsdtar that comes with Windows
+// ---- archives: written here, opened by 7-Zip
 
-fn bsdtar(args: &[String], cancel: &AtomicBool) -> R<()> {
-    let mut c = tool::gentle(&PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot")?).join(r"System32\tar.exe"));
-    c.args(args);
-    let o = tool::run(c, vec![], Duration::from_secs(6 * 3600), cancel)?;
-    if o.ok() { Ok(()) } else { Err(o.why()) }
+/// The last "43%" of what 7-Zip writes over and over.
+fn percent(b: &[u8]) -> Option<f32> {
+    let end = b.iter().rposition(|c| *c == b'%')?;
+    let n = b[..end].iter().rev().take_while(|c| c.is_ascii_digit()).count();
+    std::str::from_utf8(&b[end - n..end]).ok()?.parse::<f32>().ok().map(|n| (n / 100.0).min(0.99))
+}
+/// What is in `f`, into the folder `at`. `tell`: how much of it. True when links of Linux stayed out: only administrators make them.
+fn seven(f: &Path, at: &Path, cancel: &AtomicBool, tell: &(dyn Fn(f32) + Sync)) -> R<bool> {
+    let run = |links: bool| {
+        let mut c = tool::gentle(&tool::seven().ok_or("7zip?")?);
+        // "Makefile" and "makefile" are two files in Linux and one name in Windows: the second gets another name (-aou)
+        c.args(["x", "-aou", "-bso0", "-bse2", "-bsp1", "-sccUTF-8"]);
+        if !links {
+            c.arg("-snl-");
+        }
+        let mut o = std::ffi::OsString::from("-o");
+        o.push(at);
+        c.arg(o).arg("--").arg(f);
+        let (live, stop) = (tool::Live::default(), AtomicBool::new(false));
+        let r = std::thread::scope(|s| {
+            s.spawn(|| while !stop.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(100));
+                let mut b = live[0].lock().unwrap_or_else(|e| e.into_inner());
+                let part = percent(&b);
+                b.clear();
+                drop(b);
+                part.into_iter().for_each(tell);
+            });
+            let r = tool::run_live(c, vec![], Duration::from_secs(6 * 3600), cancel, 1 << 20, &live);
+            stop.store(true, Relaxed);
+            r
+        });
+        let said = String::from_utf8_lossy(&live[1].lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+        Ok::<_, String>((r?, said))
+    };
+    let (mut code, mut said) = run(true)?;
+    let links = code != Some(0) && said.contains(" link");
+    if links {
+        std::fs::remove_dir_all(at).and_then(|()| std::fs::create_dir(at)).map_err(|e| e.to_string())?;
+        (code, said) = run(false)?;
+    }
+    // what comes after the end of a .gz is not part of it, and all that is came out
+    let errors: Vec<&str> = said.lines().filter(|l| l.starts_with("ERROR")).collect();
+    if code == Some(0) || !errors.is_empty() && errors.iter().all(|l| l.contains("data after the end of the payload")) {
+        return Ok(links);
+    }
+    let low = said.to_lowercase();
+    Err(if ["wrong password", "encrypted archive", "break signaled"].iter().any(|w| low.contains(w)) {
+        "locked".into()
+    } else if ["is not archive", "cannot open the file as", "unexpected end of", "headers error", "data error", "crc failed"].iter().any(|w| low.contains(w)) {
+        "archive".into()
+    } else {
+        tool::last_lines(errors.first().unwrap_or(&said.as_str()), 1)
+    })
 }
 /// The name of each one in the archive. Files with the same name keep their folders: flat, one would replace the other when extracted.
 fn names_inside(files: &[PathBuf]) -> R<Vec<String>> {
@@ -223,16 +278,37 @@ fn names_inside(files: &[PathBuf]) -> R<Vec<String>> {
     Ok(files.iter().filter_map(|f| f.strip_prefix(base).ok()).map(|f| f.display().to_string().replace('\\', "/")).collect())
 }
 
+/// How much there is to pack, how much of it went, and who wants to know.
+struct Load<'a> {
+    all: u64,
+    done: u64,
+    told: Instant,
+    cancel: &'a AtomicBool,
+    tell: &'a dyn Fn(f32),
+}
 /// A file that is read until the button is pressed, and how much of it came.
-struct Watched<'a, T>(T, &'a AtomicBool, u64);
-impl<T: Read> Read for Watched<'_, T> {
+struct Watched<'a, 'b, T>(T, &'a mut Load<'b>, u64);
+impl<T: Read> Read for Watched<'_, '_, T> {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        if self.1.load(Relaxed) {
+        if self.1.cancel.load(Relaxed) {
             return Err(std::io::Error::other("cancelled"));
         }
         let n = self.0.read(b)?;
         self.2 += n as u64;
+        self.1.done += n as u64;
+        if self.1.told.elapsed() > Duration::from_millis(200) {
+            self.1.told = Instant::now();
+            (self.1.tell)((self.1.done as f64 / self.1.all.max(1) as f64).min(0.99) as f32);
+        }
         Ok(n)
+    }
+}
+/// Bytes of a file or of all that a folder has.
+fn weight(at: &Path, cancel: &AtomicBool) -> u64 {
+    match at.symlink_metadata() {
+        Ok(m) if m.is_dir() && !cancel.load(Relaxed) => std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| weight(&e.path(), cancel)).sum(),
+        Ok(m) if m.is_file() => m.len(),
+        _ => 0,
     }
 }
 /// An archive being written. The tar.exe of Windows crashes on names outside the code page of the system, Japanese or an emoji.
@@ -246,16 +322,16 @@ impl Pack {
     }
     /// `at`: a file, a folder with all it has, or a link, which goes as a link (`top`: the one that was chosen goes as what it is).
     /// `skip`: where the archive itself is being written, when that is inside the folder.
-    fn add(&mut self, at: &Path, name: &str, top: bool, skip: &Path, cancel: &AtomicBool) -> R<()> {
+    fn add(&mut self, at: &Path, name: &str, top: bool, skip: &Path, load: &mut Load) -> R<()> {
         let e = |e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
-        if cancel.load(Relaxed) {
+        if load.cancel.load(Relaxed) {
             return Err("cancelled".into());
         }
         let m = if top { at.metadata() } else { at.symlink_metadata() }.map_err(|x| e(&x))?;
         let link = if m.is_symlink() { Some(std::fs::read_link(at).map_err(|x| e(&x))?.display().to_string()) } else { None };
         let when = m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         let size = if m.is_file() { m.len() } else { 0 };
-        let open = || File::open(at).map(|f| Watched(f.take(size), cancel, 0)).map_err(|x| e(&x));
+        let open = |load| File::open(at).map(|f| Watched(f.take(size), load, 0)).map_err(|x| e(&x));
         match self {
             Self::Zip(z) => {
                 use chrono::{Datelike, Timelike};
@@ -267,7 +343,7 @@ impl Pack {
                 } else if m.is_dir() {
                     z.add_directory(name, o).map_err(|x| e(&x))?;
                 } else {
-                    let mut f = open()?;
+                    let mut f = open(&mut *load)?;
                     z.start_file(name, o).map_err(|x| e(&x))?;
                     std::io::copy(&mut f, z).map_err(|x| e(&x))?;
                 }
@@ -289,7 +365,7 @@ impl Pack {
                 h.set_cksum();
                 t.append_pax_extensions(more).map_err(|x| e(&x))?;
                 if size > 0 {
-                    let mut f = open()?;
+                    let mut f = open(&mut *load)?;
                     t.append(&h, &mut f).map_err(|x| e(&x))?;
                     if f.2 != size {
                         return Err(e(&"changed while it was read"));
@@ -303,7 +379,7 @@ impl Pack {
             for x in std::fs::read_dir(at).map_err(|x| e(&x))? {
                 let x = x.map_err(|x| e(&x))?;
                 if x.file_name() != skip.file_name().unwrap_or_default() {
-                    self.add(&x.path(), &format!("{name}/{}", x.file_name().to_string_lossy()), false, skip, cancel)?;
+                    self.add(&x.path(), &format!("{name}/{}", x.file_name().to_string_lossy()), false, skip, load)?;
                 }
             }
         }
@@ -319,8 +395,9 @@ impl Pack {
         .map_err(s)
     }
 }
-fn compress(files: &[PathBuf], dir: &Path, to: &str, cancel: &AtomicBool) -> R<PathBuf> {
+fn compress(files: &[PathBuf], dir: &Path, to: &str, cancel: &AtomicBool, tell: &dyn Fn(f32)) -> R<PathBuf> {
     work::quiet();
+    let mut load = Load { all: files.iter().map(|f| weight(f, cancel)).sum(), done: 0, told: Instant::now(), cancel, tell };
     let tmp = tool::Temp::beside(dir)?;
     let out = tmp.0.join(format!("a.{to}"));
     let mut pack = Pack::new(File::create_new(&out).map_err(|e| e.to_string())?, to);
@@ -329,78 +406,40 @@ fn compress(files: &[PathBuf], dir: &Path, to: &str, cancel: &AtomicBool) -> R<P
     for (f, name) in files.iter().zip(&names) {
         // chosen together with the folder it is in: it already goes there, under this very name
         if !whole || !files.iter().any(|x| f != x && f.starts_with(x)) {
-            pack.add(f, name, true, &tmp.0, cancel)?;
+            pack.add(f, name, true, &tmp.0, &mut load)?;
         }
     }
     pack.end()?;
-    let base = if files.len() == 1 { tool::stem(&files[0]) } else { files[0].parent().map(tool::name).filter(|n| !n.contains(['\\', '/', ':'])).unwrap_or_else(|| "DarkHub".into()) };
+    // "Projeto 1.2" is the whole name of a folder
+    let base = if let [one] = files { if one.is_dir() { tool::name(one) } else { tool::stem(one) } } else { files[0].parent().map(tool::name).filter(|n| !n.contains(['\\', '/', ':'])).unwrap_or_else(|| "DarkHub".into()) };
     let name = tool::free_name(dir, &base, to, &mut vec![]);
     tool::place(&out, &name)?;
     Ok(name)
 }
-/// Each archive in a new folder with its name, so nothing that exists is replaced.
-fn extract(f: &Path, dir: &Path, cancel: &AtomicBool) -> R<PathBuf> {
+/// Each archive in a new folder with its name, so nothing that exists is replaced. True: links stayed out.
+fn extract(f: &Path, dir: &Path, cancel: &AtomicBool, tell: &(dyn Fn(f32) + Sync)) -> R<(PathBuf, bool)> {
     let mut base = tool::stem(f);
-    if let Some(b) = base.to_lowercase().strip_suffix(".tar") {
-        base.truncate(b.len());
+    let packed = base.to_lowercase().strip_suffix(".tar").map(str::len);
+    if let Some(n) = packed {
+        base.truncate(n);
     }
     let tmp = tool::Temp::beside(dir)?;
     let at = tmp.0.join("x");
     std::fs::create_dir(&at).map_err(|e| e.to_string())?;
-    let r = bsdtar(&["-x".into(), "-f".into(), f.display().to_string(), "-C".into(), at.display().to_string()], cancel);
-    if let Err(e) = r {
-        if cancel.load(Relaxed) {
-            return Err(e);
-        }
-        let again = || std::fs::remove_dir_all(&at).and_then(|()| std::fs::create_dir(&at)).map_err(|e| e.to_string());
-        again()?;
-        if unpack(f, &at, cancel).is_err() {
-            // a .gz with one plain file inside is not an archive for tar
-            if tool::ext(f) != "gz" || cancel.load(Relaxed) || tool::ext(Path::new(&tool::stem(f))) == "tar" {
-                return Err(e);
-            }
-            again()?;
-            let i = flate2::read::MultiGzDecoder::new(File::open(f).map_err(|e| e.to_string())?);
-            let mut o = File::create(at.join(tool::stem(f))).map_err(|e| e.to_string())?;
-            std::io::copy(&mut Watched(i, cancel, 0), &mut o).map_err(|_| e)?;
-        }
+    let mut links = seven(f, &at, cancel, tell)?;
+    let one = |d: &Path| std::fs::read_dir(d).ok().map(|l| l.flatten().map(|e| e.path()).collect::<Vec<_>>()).filter(|l| l.len() == 1).map(|mut l| l.remove(0));
+    // "x.tar.gz" has only a tar inside, and that is what nobody wants
+    if let Some(tar) = one(&at).filter(|p| p.is_file() && tool::ext(p) == "tar" && (packed.is_some() || !["zip", "7z", "rar"].contains(&tool::ext(f).as_str()))) {
+        let inner = tmp.0.join("in.tar");
+        tool::place(&tar, &inner)?;
+        links |= seven(&inner, &at, cancel, tell)?;
     }
     if let Ok(mark) = std::fs::read(format!("{}:Zone.Identifier", f.display())) {
         from_internet(&at, &mark);
     }
     let to = tool::free_name(dir, &base, "", &mut vec![]);
     tool::place(&at, &to)?;
-    Ok(to)
-}
-
-/// For what the bsdtar of Windows refuses: names outside the code page of the system.
-fn unpack(f: &Path, at: &Path, cancel: &AtomicBool) -> R<()> {
-    let s = |e: std::io::Error| e.to_string();
-    let mut file = std::io::BufReader::new(File::open(f).map_err(s)?);
-    if tool::ext(f) != "zip" {
-        let gz = std::io::BufRead::fill_buf(&mut file).map_err(s)?.starts_with(&[0x1f, 0x8b]);
-        let r: Box<dyn Read> = if gz { Box::new(flate2::read::MultiGzDecoder::new(file)) } else { Box::new(file) };
-        tar::Archive::new(Watched(r, cancel, 0)).unpack(at).map_err(s)?;
-        return std::fs::read_dir(at).map_err(s)?.next().map(|_| ()).ok_or_else(|| "empty".into());
-    }
-    let mut z = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    for i in 0..z.len() {
-        let x = z.by_index(i).map_err(|e| e.to_string())?;
-        // nothing goes out of the folder, nor into a hidden stream of a file
-        let name = x.enclosed_name().filter(|n| !x.is_symlink() && !n.to_string_lossy().contains(':')).ok_or("path")?;
-        let (to, dir) = (at.join(name), x.is_dir());
-        std::fs::create_dir_all(if dir { &to } else { to.parent().ok_or("path")? }).map_err(s)?;
-        if dir {
-            continue;
-        }
-        let when = x.last_modified().and_then(|d| chrono::NaiveDate::from_ymd_opt(d.year().into(), d.month().into(), d.day().into())?.and_hms_opt(d.hour().into(), d.minute().into(), d.second().into())?.and_local_timezone(chrono::Local).earliest());
-        let mut o = File::create_new(&to).map_err(s)?;
-        std::io::copy(&mut Watched(x, cancel, 0), &mut o).map_err(s)?;
-        if let Some(d) = when {
-            let _ = o.set_modified(d.into());
-        }
-    }
-    Ok(())
+    Ok((to, links))
 }
 
 /// What comes out of an archive of the internet is from the internet too: Windows warns before opening it.
@@ -628,21 +667,37 @@ pub fn thumb(ui: &mut Ui, picture: Option<&TextureHandle>, icon: &'static str, s
     }
 }
 
+/// Ready, but not all of it.
+fn lost(t: &I18n, l: Lost) -> String {
+    match l {
+        Lost::Subtitles => t.tx("Algumas legendas não cabem neste formato. O MKV guarda todas.", "Some subtitles do not fit this format. MKV keeps them all.").into(),
+        Lost::Cover => t.tx("A capa ficou de fora: este formato não tem lugar para ela. MP3, M4A e FLAC guardam a capa.", "The cover stayed out: this format has no place for it. MP3, M4A and FLAC keep it.").into(),
+        Lost::Frames => t.tx("Só a primeira imagem da animação. GIF e WebP guardam todas.", "Only the first picture of the animation. GIF and WebP keep them all.").into(),
+        Lost::End(at, all) => t.tx("O arquivo original está incompleto: vieram {a} de {b}.", "The original file is incomplete: {a} of {b} came out.").replace("{a}", &clock(at)).replace("{b}", &clock(all)),
+        Lost::Links => t.tx("Os atalhos do Linux (links) ficaram de fora.", "The links of Linux stayed out.").into(),
+    }
+}
 fn why(t: &I18n, e: &str) -> String {
     match e.split(':').next().unwrap_or("") {
         "no-video" => t.tx("Este arquivo não tem vídeo.", "This file has no video.").into(),
         "no-audio" => t.tx("Este arquivo não tem som.", "This file has no sound.").into(),
         "too-long" => t.tx("O vídeo é longo demais para esse tamanho. Aumente o limite ou corte o vídeo.", "The video is too long for this size. Raise the limit or cut the video.").into(),
         "no-text" => t.tx("Este PDF só tem imagens. Converta para PNG e use o Texto de imagem.", "This PDF has only pictures. Convert it to PNG and use Text from pictures.").into(),
+        "password-office" => t.tx("Este documento pede senha. Abra no Office ou no LibreOffice, tire a senha e tente de novo.", "This document asks for a password. Open it in Office or LibreOffice, remove the password and try again.").into(),
         "password" => t.tx("Este PDF pede senha.", "This PDF asks for a password.").into(),
         "office-missing" | "LibreOffice?" => t.t("conv.engine.loMissing").into(),
         "office" => t.tx("O LibreOffice não conseguiu abrir ou salvar este arquivo.", "LibreOffice could not open or save this file.").into(),
         "same-name" => format!("{} {}", t.tx("Há dois arquivos com o mesmo nome em unidades diferentes. Compacte separado:", "Two files on different drives have the same name. Compress them apart:"), e.split_once(':').map_or("", |x| x.1)),
         "timeout" => t.tx("Demorou demais e foi interrompido.", "It took too long and was stopped.").into(),
         "text?" => t.tx("Este arquivo não é de texto.", "This is not a text file.").into(),
-        x @ ("ffmpeg?" | "texconv?" | "dcraw_emu?" | "exiftool?") => format!("{} ({})", t.tx("Falta um componente do DarkHub. Reinstale o aplicativo.", "A DarkHub component is missing. Reinstall the app."), x.trim_end_matches('?')),
+        "locked" => t.tx("Este arquivo compactado pede senha. Abra no explorador do DarkHub ou no 7-Zip.", "This archive asks for a password. Open it in the file explorer of DarkHub or in 7-Zip.").into(),
+        "archive" => t.tx("Este arquivo compactado está danificado ou incompleto.", "This archive is damaged or incomplete.").into(),
+        x @ ("ffmpeg?" | "7zip?" | "texconv?" | "dcraw_emu?" | "exiftool?") => format!("{} ({})", t.tx("Falta um componente do DarkHub. Reinstale o aplicativo.", "A DarkHub component is missing. Reinstall the app."), x.trim_end_matches('?')),
         "WebView2" => t.tx("O WebView2 do Windows não respondeu. Tente de novo.", "Windows' WebView2 did not answer. Try again.").into(),
         "metadata" => t.tx("Não deu para copiar os metadados. Desligue essa opção e tente de novo.", "The metadata could not be copied. Turn that option off and try again.").into(),
+        _ if tool::full(e) => t.tx("O disco está cheio. Libere espaço ou escolha outra pasta embaixo.", "The disk is full. Free some space or choose another folder below.").into(),
+        _ if tool::busy(e) => t.tx("Outro programa está usando este arquivo. Feche-o e tente de novo.", "Another program is using this file. Close it and try again.").into(),
+        _ if e.contains("Picture size is too large") => t.tx("A imagem é grande demais para este formato. Escolha outro ou diminua em \"Caber em\".", "The picture is too large for this format. Choose another one or make it smaller in \"Fit in\".").into(),
         x if x.starts_with("> ") => format!("{} ({})", t.tx("A imagem é grande demais para este formato.", "The picture is too large for this format."), x.trim_start_matches("> ")),
         x if ["panic", "PDF?", "PDF", "EPUB", "bitmap", "page", "size"].contains(&x) || ["could not be determined", "Invalid data found", "ormat error"].iter().any(|w| e.contains(w)) => t.tx("Este arquivo está danificado ou usa um recurso que não é lido aqui.", "This file is damaged or uses something that cannot be read here.").into(),
         _ if tool::denied(e) => t.tx("O Windows não deixou ler o arquivo ou gravar nesta pasta. Escolha outra pasta embaixo.", "Windows did not allow reading the file or writing in this folder. Choose another folder below.").into(),
@@ -685,7 +740,7 @@ impl Page {
             self.facts.start(ctx, move |out| {
                 for (id, f) in l {
                     let m = f.metadata().ok();
-                    let k = m.as_ref().map(|m| if m.is_dir() { Other } else { kind(&tool::ext(&f)).unwrap_or_else(|| inside(&f)) });
+                    let k = m.as_ref().map(|m| if m.is_dir() || code(&f) { Other } else { kind(&tool::ext(&f)).unwrap_or_else(|| inside(&f)) });
                     if !out.send(Fact::Kind { id, kind: k, bytes: m.filter(|m| m.is_file()).map_or(0, |m| m.len()) }) {
                         return;
                     }
@@ -846,7 +901,7 @@ impl Page {
                     let size = |b: u64| if b > 0 { t.bytes(b as f64) } else { String::new() };
                     let (text, color) = match state {
                         Some(State::Failed(e)) => (why(t, e), P.bad),
-                        Some(State::Done { made, bytes, seconds }) if made.lost => (line(vec![t.tx("Algumas legendas não cabem neste formato. O MKV guarda todas.", "Some subtitles do not fit this format. MKV keeps them all.").into(), size(*bytes), format!("{} s", t.num(*seconds, 1))]), P.warn),
+                        Some(State::Done { made: Made { lost: Some(l), .. }, bytes, seconds }) => (line(vec![lost(t, *l), size(*bytes), format!("{} s", t.num(*seconds, 1))]), P.warn),
                         Some(State::Done { made, bytes, seconds }) => {
                             let more = if made.files.len() > 1 { format!(" (+{})", made.files.len() - 1) } else { String::new() };
                             (line(vec![format!("{}{more}", made.files.first().map(|f| tool::name(f)).unwrap_or_default()), if i.bytes > 0 && *bytes > 0 { format!("{} → {}", size(i.bytes), size(*bytes)) } else { size(*bytes) }, how(&made.how, made.gpu), format!("{} s", t.num(*seconds, 1))]), P.muted)
@@ -861,7 +916,7 @@ impl Page {
                                 if let Some(f) = made.files.first() && ui::icon_button(ui, "FolderOpen", t.tx("Mostrar na pasta", "Show in folder")).clicked() {
                                     sys::show_in_folder(f);
                                 }
-                                ui::badge(ui, t.tx("Pronto", "Done"), if made.lost { P.warn } else { P.ok });
+                                ui::badge(ui, t.tx("Pronto", "Done"), if made.lost.is_some() { P.warn } else { P.ok });
                             }
                             Some(State::Working { part, .. }) => drop(match part {
                                 Some(p) => ui::ring(ui, 42.0, Some(*p), ui::here(ui.ctx()).tint, &name, &format!("{:.0}%", p * 100.0)),
@@ -1010,7 +1065,7 @@ impl Page {
                     ui::setting(ui, "Layers", t.t("conv.opt.mipmaps"), "", |ui| ui::switch(ui, &mut i.mipmaps, t.t("conv.opt.mipmaps")));
                 }
                 if to != "ico" && to != "cur" {
-                    ui::setting(ui, "Expand", t.tx("Caber em", "Fit in"), t.tx("Largura e altura máximas. A proporção fica.", "Largest width and height. The proportion stays."), |ui| {
+                    ui::setting(ui, "Expand", t.tx("Caber em", "Fit in"), t.tx("Largura e altura máximas. A proporção fica, e o que é menor não aumenta.", "Largest width and height. The proportion stays, and what is smaller does not grow."), |ui| {
                         for (n, v) in [&mut i.height, &mut i.width].into_iter().enumerate() {
                             if n == 1 {
                                 ui.label("×");
@@ -1019,7 +1074,9 @@ impl Page {
                         }
                     });
                 }
-                ui::setting(ui, "Tag", t.t("conv.opt.keepMeta"), t.tx("Desligado, o lugar e a data da foto não vão junto", "Off, the place and date of the photo stay out"), |ui| ui::switch(ui, &mut i.keep_metadata, t.t("conv.opt.keepMeta")));
+                if img::TAGGED.contains(&to) {
+                    ui::setting(ui, "Tag", t.t("conv.opt.keepMeta"), t.tx("Desligado, o lugar e a data da foto não vão junto", "Off, the place and date of the photo stay out"), |ui| ui::switch(ui, &mut i.keep_metadata, t.t("conv.opt.keepMeta")));
+                }
             });
         } else if to == "discord" {
             ui::card(ui, |ui| ui::setting(ui, "Send", t.tx("Tamanho máximo", "Largest size"), t.tx("O Discord grátis aceita 10 MB; com Nitro, 500 MB", "Free Discord takes 10 MB; with Nitro, 500 MB"), |ui| {
@@ -1417,7 +1474,12 @@ mod tests {
         std::fs::write(t.0.join("bad.zip"), b"nothing").unwrap();
         let x = go(&order(Archive, vec![t.0.join("n.log.gz"), t.0.join("bad.zip")], &out, "extract"));
         assert_eq!(std::fs::read(first(&x[0]).join("n.log")).unwrap(), b"plain");
-        assert!(matches!(x[1], State::Failed(_)));
+        assert_eq!(x[1], State::Failed("archive".into()));
+        // a folder with a dot in its name keeps the whole name
+        let v = t.0.join("Projeto 1.2");
+        std::fs::create_dir(&v).unwrap();
+        std::fs::write(v.join("x"), "1").unwrap();
+        assert_eq!(tool::name(first(&go(&order(Archive, vec![v], &out, "zip"))[0])), "Projeto 1.2.zip");
         assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !tool::name(&e.path()).starts_with('.')), "no leftovers");
         assert_eq!(names_inside(&[r"C:\x\a.txt".into(), r"D:\x\a.txt".into()]).unwrap_err(), "same-name: a.txt");
         // names that the tar.exe of Windows cannot take, more files than a command line holds, a folder with one of its own files,
@@ -1444,6 +1506,155 @@ mod tests {
             assert_eq!(std::fs::read_dir(first(&x[0]).join("muitos")).unwrap().count(), 502, "all of them and not the archive");
             std::fs::remove_file(z).unwrap();
         }
+    }
+    /// What people download: made by other programs, with any name, a password, cut short, with links of Linux.
+    #[test]
+    fn archives_of_other_programs() {
+        let t = tool::Temp::new().unwrap();
+        let (from, out) = (t.0.join("de"), t.0.join("saída 日本"));
+        std::fs::create_dir_all(from.join("日本 😀")).unwrap();
+        std::fs::write(from.join("日本 😀/Привет.txt"), "4").unwrap();
+        std::fs::write(from.join("ação.txt"), "1").unwrap();
+        let make = |name: &str, more: &[&str], what: &str| {
+            let mut c = proc::hidden(tool::seven().unwrap());
+            c.arg("a").args(more).arg(t.0.join(name)).arg(what).current_dir(&t.0);
+            assert!(tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap().ok(), "{name}");
+            t.0.join(name)
+        };
+        make("x.tar", &[], "./de/*");
+        let good = [make("Привет 😀.7z", &[], "./de/*"), make("x.tar.xz", &[], "x.tar"), make("y.tbz2", &["-tbzip2"], "x.tar"), t.0.join("x.tar")];
+        for f in &good {
+            let d = first(&go(&order(Archive, vec![f.clone()], &out, "extract"))[0]).to_path_buf();
+            assert_eq!((std::fs::read_to_string(d.join("日本 😀/Привет.txt")).unwrap(), std::fs::read_to_string(d.join("ação.txt")).unwrap()), ("4".into(), "1".into()), "{f:?}");
+        }
+        assert!(out.join("Привет 😀").is_dir() && out.join("x (2)").is_dir());
+        // one file alone, packed as Linux does
+        let d = first(&go(&order(Archive, vec![make("n.log.xz", &[], "./de/ação.txt")], &out, "extract"))[0]).to_path_buf();
+        assert_eq!(std::fs::read_dir(d).unwrap().count(), 1);
+        let whole = std::fs::read(&good[0]).unwrap();
+        std::fs::write(t.0.join("cut.7z"), &whole[..whole.len() / 2]).unwrap();
+        for (f, e) in [(make("p.zip", &["-pabc"], "./de/*"), "locked"), (make("p.7z", &["-pabc", "-mhe=on"], "./de/*"), "locked"), (t.0.join("cut.7z"), "archive")] {
+            assert_eq!(go(&order(Archive, vec![f], &out, "extract")), [State::Failed(e.into())]);
+        }
+        let mut b = tar::Builder::new(File::create(t.0.join("linux.tar")).unwrap());
+        let mut h = tar::Header::new_ustar();
+        h.set_size(1);
+        h.set_mode(0o644);
+        b.append_data(&mut h.clone(), "p/a.txt", &b"x"[..]).unwrap();
+        h.set_size(0);
+        h.set_entry_type(tar::EntryType::Symlink);
+        b.append_link(&mut h, "p/out", "../../../x").unwrap();
+        b.into_inner().unwrap();
+        let s = go(&order(Archive, vec![t.0.join("linux.tar")], &out, "extract"));
+        assert!(matches!(&s[0], State::Done { made: Made { lost: Some(Lost::Links), .. }, .. }), "{s:?}");
+        assert!(first(&s[0]).join("p/a.txt").is_file() && !first(&s[0]).join("p/out").exists());
+        assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !tool::name(&e.path()).starts_with('.')), "no leftovers");
+        // two names that are one for Windows, and a .gz with something after its end
+        let mut z = zip::ZipWriter::new(File::create(t.0.join("caso.zip")).unwrap());
+        for (n, b) in [("Makefile", "1"), ("makefile", "2")] {
+            z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let d = first(&go(&order(Archive, vec![t.0.join("caso.zip")], &out, "extract"))[0]).to_path_buf();
+        let mut both: Vec<String> = std::fs::read_dir(d).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        both.sort();
+        assert_eq!(both, ["1", "2"]);
+        let gz = make("fim.tar.gz", &["-tgzip"], "x.tar");
+        let whole = std::fs::read(&gz).unwrap();
+        std::fs::write(&gz, [&whole[..], b"something else at the end"].concat()).unwrap();
+        let d = first(&go(&order(Archive, vec![gz.clone()], &out, "extract"))[0]).to_path_buf();
+        assert_eq!(std::fs::read_to_string(d.join("ação.txt")).unwrap(), "1");
+        std::fs::write(&gz, &whole[..whole.len() / 2]).unwrap();
+        assert_eq!(go(&order(Archive, vec![gz], &out, "extract")), [State::Failed("archive".into())]);
+        assert_eq!((percent(b"  0%\x08\x08 43% 5 - x"), percent(b"100%"), percent(b"x")), (Some(0.43), Some(0.99), None));
+    }
+    /// The place of the file is deeper than the 260 letters of the old Windows.
+    /// Stopped in the middle: it says so, nothing stays beside, and no program holds the files any more.
+    #[test]
+    fn a_stopped_video_leaves_nothing() {
+        let t = tool::Temp::new().unwrap();
+        let (src, out) = (t.0.join("um filme.mkv"), t.0.join("saída"));
+        std::fs::create_dir(&out).unwrap();
+        let mut c = tool::gentle(&tool::ffmpeg().unwrap());
+        c.args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=120", "-f", "lavfi", "-i", "sine=d=120", "-c:v", "mpeg4", "-c:a", "flac"]).arg(&src);
+        assert!(tool::run(c, vec![], Duration::from_secs(120), &AtomicBool::new(false)).is_ok());
+        let kept = std::fs::read(&src).unwrap();
+        let mut o = order(Video, vec![src.clone(), src.clone()], &out, "mp4");
+        (o.media.encoder, o.media.preset, o.media.copy) = ("cpu".into(), "high".into(), false);
+        let (cancel, last) = (AtomicBool::new(false), Mutex::new(vec![State::Waiting, State::Waiting]));
+        let began = Instant::now();
+        work(&o, &cancel, &|i, s| {
+            if matches!(s, State::Working { part: Some(p), .. } if p > 0.01) {
+                cancel.store(true, Relaxed);
+            }
+            last.lock().unwrap()[i] = s;
+        });
+        assert!(began.elapsed() < Duration::from_secs(60) && cancel.load(Relaxed));
+        assert!(matches!(&last.lock().unwrap()[..], [State::Cancelled, State::Waiting]), "{last:?}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        assert!(std::fs::read(&src).unwrap() == kept);
+        std::fs::rename(&src, t.0.join("b.mkv")).unwrap(); // nobody has it open
+        // a place that is a file, and a file that another program has for itself
+        let bad = go(&order(Video, vec![t.0.join("b.mkv")], &t.0.join("b.mkv"), "mp4"));
+        assert!(matches!(&bad[0], State::Failed(_)), "{bad:?}");
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = File::options().read(true).share_mode(0).open(t.0.join("b.mkv")).unwrap();
+        let busy = go(&order(Video, vec![t.0.join("b.mkv")], &out, "mp4"));
+        assert!(matches!(&busy[0], State::Failed(e) if why(&I18n::new(dh_core::i18n::Lang::En), e).contains("did not allow")), "{busy:?}");
+        drop(held);
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+    #[test]
+    fn typescript_is_not_a_video() {
+        let t = tool::Temp::new().unwrap();
+        let f = t.0.join("a.ts");
+        for (b, is) in [(&b"import x from 'y';"[..], true), (&[0x47, 0x40, 0, 0x10, 0, 0], false), (&[0, 0, 0, 1, 0x47, 0], false), (b"", false)] {
+            std::fs::write(&f, b).unwrap();
+            assert_eq!(code(&f), is);
+        }
+    }
+    #[test]
+    fn a_very_long_place() {
+        let t = tool::Temp::new().unwrap();
+        let mut deep = t.0.clone();
+        while deep.as_os_str().len() < 330 {
+            deep.push("uma pasta de nome comprido");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let a = deep.join("foto.png");
+        image::RgbImage::new(20, 10).save(&a).unwrap();
+        for to in ["webp", "png", "jpg", "zip"] {
+            let kind = if to == "zip" { Archive } else { Image };
+            assert!(first(&go(&order(kind, vec![a.clone()], &deep, to))[0]).is_file(), "{to}");
+        }
+        assert!(first(&go(&order(Archive, vec![deep.join("foto.zip")], &deep, "extract"))[0]).join("foto.png").is_file());
+    }
+    /// What a picture loses is said, and a limit never makes it grow.
+    #[test]
+    fn what_a_picture_loses_is_said() {
+        let t = tool::Temp::new().unwrap();
+        let gif = t.0.join("a.gif");
+        let mut c = proc::hidden(tool::ffmpeg().unwrap());
+        c.args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x48:r=5"]).arg(&gif);
+        assert!(tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap().ok());
+        for (to, said) in [("png", Some(Lost::Frames)), ("webp", None)] {
+            let mut o = order(Image, vec![gif.clone()], &t.0, to);
+            (o.image.width, o.image.height) = (1920, 1080);
+            let s = go(&o);
+            assert!(matches!(&s[0], State::Done { made, .. } if made.lost == said), "{to}: {s:?}");
+            assert_eq!(image::image_dimensions(first(&s[0])).unwrap(), (64, 48), "{to}");
+        }
+        // names that ffmpeg takes for a series of files
+        let f = t.0.join("foto%03d.tga");
+        let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 10, 0, 24, 0];
+        tga.resize(18 + 20 * 10 * 3, 90);
+        std::fs::write(&f, tga).unwrap();
+        assert_eq!(tool::name(first(&go(&order(Image, vec![f], &t.0, "tga"))[0])), "foto%03d (2).tga");
+        let wide = t.0.join("wide.png");
+        image::RgbImage::new(17000, 10).save(&wide).unwrap();
+        let State::Failed(e) = &go(&order(Image, vec![wide], &t.0, "webp"))[0] else { panic!() };
+        assert!(why(&I18n::new(dh_core::i18n::Lang::En), e).contains("too large"), "{e}");
     }
     /// The whole screen: a file goes in, the format is chosen, the button is pressed and the result appears.
     #[test]

@@ -1,7 +1,8 @@
 //! Archives: what is inside comes out, and files go into a new one. 7-Zip does it, the one that comes with DarkHub or the one
 //! of the PC; without either, the `tar` of Windows, which also reads zip, 7z and rar.
-use crate::disk::{Kind, split};
+use crate::disk::{Kind, inside, split};
 use crate::shell::{self, Back, Do, Done};
+use crate::task::Talk;
 use dh_core::{proc, sys};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,11 +25,18 @@ pub enum Work {
     /// Into this new one: its end tells the kind.
     In(Vec<PathBuf>, PathBuf),
 }
-#[derive(Default)]
 pub struct Job {
     pub stop: AtomicBool,
     /// Of a hundred.
     pub part: AtomicU32,
+    /// It stops before the disk has less than this, or than one part in so many of a small one: a small archive can hold more
+    /// than fits in any of them.
+    least: (u64, u64),
+}
+impl Default for Job {
+    fn default() -> Self {
+        Self { stop: Default::default(), part: Default::default(), least: (300 << 20, 20) }
+    }
 }
 #[derive(Debug, PartialEq)]
 pub enum Fail {
@@ -42,6 +50,8 @@ pub enum Fail {
     Letters,
     /// Without 7-Zip there are no passwords.
     NoWord,
+    /// The disk has no room for it.
+    Full,
     Say(String),
 }
 
@@ -75,6 +85,22 @@ pub fn new_one(l: &[PathBuf], end: &str) -> Option<PathBuf> {
     Some(free(dir, &base.unwrap_or_else(|| "DarkHub".into()), end))
 }
 
+/// `x.part2.rar` and `x.7z.002`: only the first of them is opened, and it calls the others.
+pub fn later(name: &str) -> bool {
+    let s = split(name).0;
+    split(s).1.to_lowercase().strip_prefix(".part").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n > 1)
+}
+/// What is free in the disk of this folder, and all that it has.
+fn room(dir: &Path) -> Option<(u64, u64)> {
+    let (mut n, mut all) = (0, 0);
+    unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(dir.as_os_str()), Some(&mut n), Some(&mut all), None) }.ok()?;
+    Some((n, all))
+}
+/// A stick of 256 MB never has 300 of them free, and takes archives all the same.
+fn tight((free, all): (u64, u64), (least, part): (u64, u64)) -> bool {
+    free < least.min(all / part)
+}
+
 /// The program, and whether it is 7-Zip.
 fn engine() -> (PathBuf, bool) {
     let at = |v: &str, rest: &str| std::env::var_os(v).map(|d| PathBuf::from(d).join(rest)).filter(|p| p.is_file());
@@ -87,7 +113,8 @@ fn percent(b: &[u8]) -> Option<u32> {
     let n = b[..end].iter().rev().take_while(|c| c.is_ascii_digit()).count();
     std::str::from_utf8(&b[end - n..end]).ok()?.parse().ok().filter(|n| *n <= 100)
 }
-fn run(args: &[std::ffi::OsString], word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<(), Fail> {
+/// `on`: the disk that it fills. What comes back is what it warned about.
+fn run(args: &[std::ffi::OsString], on: &Path, word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<String, Fail> {
     let (exe, seven) = engine();
     let mut c = proc::hidden(exe);
     c.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -117,12 +144,14 @@ fn run(args: &[std::ffi::OsString], word: Option<&str>, job: &Job, tell: &dyn Fn
         }
         String::from_utf8_lossy(&all).into_owned()
     });
-    let mut told = u32::MAX;
+    let (mut told, mut turn) = (u32::MAX, 0u32);
     let code = loop {
-        if job.stop.load(Relaxed) {
+        let full = turn.is_multiple_of(15) && room(on).is_some_and(|n| tight(n, job.least));
+        turn += 1;
+        if full || job.stop.load(Relaxed) {
             let _ = k.kill();
             let _ = k.wait();
-            return Err(Fail::Stopped);
+            return Err(if full { Fail::Full } else { Fail::Stopped });
         }
         match k.try_wait() {
             Ok(Some(c)) => break c.code(),
@@ -139,38 +168,49 @@ fn run(args: &[std::ffi::OsString], word: Option<&str>, job: &Job, tell: &dyn Fn
     let err = err.join().unwrap_or_default();
     // 1: only warnings
     if code == Some(0) || seven && code == Some(1) {
-        return Ok(());
+        return Ok(if code == Some(1) { err } else { String::new() });
     }
     let low = err.to_lowercase();
     if low.contains("wrong password") || low.contains("encrypted archive") || low.contains("break signaled") || low.contains("passphrase") {
         return Err(Fail::Locked);
     }
-    if ["is not archive", "cannot open the file as", "unrecognized archive", "unexpected end of archive", "headers error"].iter().any(|s| low.contains(s)) {
+    if ["is not archive", "cannot open the file as", "unrecognized archive", "unexpected end of archive", "headers error", "crc failed", "data error"].iter().any(|s| low.contains(s)) {
         return Err(Fail::Broken);
     }
-    let l: Vec<&str> = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    Err(Fail::Say(l.iter().rev().find(|l| l.starts_with("ERROR")).or(l.last()).map_or_else(|| format!("{code:?}"), |l| l.chars().take(200).collect())))
+    let l: Vec<&str> = err.lines().map(|l| l.trim().trim_start_matches("ERROR:").trim()).filter(|l| !l.is_empty()).collect();
+    Err(Fail::Say(l.last().map_or_else(|| format!("7-Zip: {code:?}"), |l| l.chars().take(200).collect())))
 }
-fn unpack(file: &Path, into: &Path, word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<(), Fail> {
+/// `-aou`: Linux has `A.txt` and `a.txt` in the same folder, and here the second would take the place of the first.
+/// True: the links of a Linux archive stayed out. Windows only lets an administrator make them, and the files come all the same.
+fn unpack(file: &Path, into: &Path, word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<bool, Fail> {
     std::fs::create_dir_all(into).map_err(|e| Fail::Say(e.to_string()))?;
     let seven = engine().1;
-    let args: Vec<std::ffi::OsString> = if seven {
+    let mut args: Vec<std::ffi::OsString> = if seven {
         let mut o = std::ffi::OsString::from("-o");
         o.push(into);
-        let mut l: Vec<std::ffi::OsString> = ["x", "-y", "-bso0", "-bse2", "-bsp1", "-sccUTF-8"].map(Into::into).into();
+        let mut l: Vec<std::ffi::OsString> = ["x", "-y", "-aou", "-bso0", "-bse2", "-bsp1", "-sccUTF-8"].map(Into::into).into();
         l.extend([o, "--".into(), file.into()]);
         l
     } else {
         vec!["-x".into(), "-f".into(), file.into(), "-C".into(), into.into()]
     };
-    run(&args, word, job, tell)?;
+    let mut links = false;
+    match run(&args, into, word, job, tell) {
+        Err(Fail::Say(s)) if seven && s.contains(" link") => {
+            std::fs::remove_dir_all(into).and_then(|()| std::fs::create_dir(into)).map_err(|e| Fail::Say(e.to_string()))?;
+            args.insert(1, "-snl-".into());
+            run(&args, into, word, job, tell)?;
+            links = true;
+        }
+        r => drop(r?),
+    }
     // `x.tar.gz` has only a `tar` inside, and that is what nobody wants
-    let mut l = std::fs::read_dir(into).into_iter().flatten().flatten().map(|e| e.path());
+    let mut l = inside(into).map(|e| e.path());
     if let (true, Some(one), None) = (seven, l.next(), l.next()) && one.is_file() && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("tar")) && !file.extension().is_some_and(|e| ["zip", "7z", "rar"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
-        unpack(&one, into, None, job, tell)?;
+        links |= unpack(&one, into, None, job, tell)?;
         let _ = std::fs::remove_file(one);
     }
-    Ok(())
+    Ok(links)
 }
 /// Writes it down beside the file, which keeps its date and stays read only if it was.
 #[allow(clippy::permissions_set_readonly_false)] // Windows: only the attribute
@@ -199,7 +239,7 @@ fn mark(file: &Path, dir: &Path) {
     let Ok(zone) = std::fs::read(beside(file)) else { return };
     let mut next = vec![dir.to_path_buf()];
     while let Some(d) = next.pop() {
-        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        for e in inside(&d) {
             match e.file_type() {
                 Ok(t) if t.is_dir() => next.push(e.path()),
                 Ok(t) if t.is_file() => stamp(&e.path(), &beside(&e.path()), &zone),
@@ -215,16 +255,22 @@ impl Aside {
     /// On the disk where the files go, so that they only change place at the end.
     fn new(to: &Path) -> Result<Self, Fail> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!("DarkHub-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed));
         let temp = std::env::temp_dir();
         let disk = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
-        let near = to.join(format!(".{name}"));
-        if disk(&temp) != disk(to) && std::fs::create_dir(&near).is_ok() {
-            return Ok(Self(near));
+        loop {
+            let name = format!("DarkHub-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed));
+            let near = to.join(format!(".{name}"));
+            if disk(&temp) != disk(to) && std::fs::create_dir(&near).is_ok() {
+                return Ok(Self(near));
+            }
+            let far = temp.join(name);
+            match std::fs::create_dir(&far) {
+                Ok(()) => return Ok(Self(far)),
+                // of one that was ended in the middle: what is in it would come out with these files
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(Fail::Say(e.to_string())),
+            }
         }
-        let far = temp.join(name);
-        std::fs::create_dir_all(&far).map_err(|e| Fail::Say(e.to_string()))?;
-        Ok(Self(far))
     }
 }
 impl Drop for Aside {
@@ -233,8 +279,20 @@ impl Drop for Aside {
     }
 }
 
+/// The names that 7-Zip could not read, from its list at the end: `C:\x\a.txt : why`.
+fn left_out(warned: &str) -> Option<String> {
+    let mut l: Vec<&str> = warned.lines().filter_map(|l| l.split_once(" : ")).map(|x| x.0.rsplit('\\').next().unwrap_or(x.0).trim()).filter(|n| !n.is_empty()).collect();
+    l.dedup();
+    if warned.trim().is_empty() {
+        return None;
+    }
+    let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
+    let some = l.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    Some(if l.is_empty() { t.tx("O compactado ficou incompleto: alguns arquivos não puderam ser lidos.", "The archive is incomplete: some files could not be read.").into() } else { format!("{} {some}{}", t.tx("O compactado ficou SEM estes arquivos, que não puderam ser lidos:", "The archive is WITHOUT these files, which could not be read:"), if l.len() > 3 { "…" } else { "" }) })
+}
+
 /// Does it and waits. `over`: as in `shell::work`.
-pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, tell: &dyn Fn(u32)) -> Result<Done, Fail> {
+pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, talk: &Arc<Talk>, tell: &dyn Fn(u32)) -> Result<Done, Fail> {
     match w {
         Work::Out(file, to) => {
             let base = match to {
@@ -244,9 +302,9 @@ pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, tell: &dyn Fn(
             let aside = Aside::new(&base)?;
             let name = stem(file);
             let into = aside.0.join("in").join(&name);
-            unpack(file, &into, word, job, tell)?;
+            let links = unpack(file, &into, word, job, tell)?;
             mark(file, &into);
-            let mut l: Vec<PathBuf> = std::fs::read_dir(&into).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            let mut l: Vec<PathBuf> = inside(&into).map(|e| e.path()).collect();
             if l.is_empty() {
                 return Err(Fail::Empty);
             }
@@ -260,10 +318,14 @@ pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, tell: &dyn Fn(
                 std::fs::rename(from, &ready).map_err(|e| Fail::Say(e.to_string()))?;
                 l = vec![ready];
             }
-            // Windows asks about what is there already, and for an administrator where it takes one
-            let mut d = shell::work(Do::Move(l, base), over, over == 0);
+            // the window asks about what is there already, and Windows for an administrator where it takes one
+            let mut d = shell::work(Do::Move(l, base), over, talk);
             // what undoes it is the Recycle Bin: the folder they came from is gone
-            d.back = d.back.into_iter().map(|b| if let Back::Move(p, ..) = b { Back::Bin(p) } else { b }).collect();
+            d.back = d.back.into_iter().filter(|b| !matches!(b, Back::Dir(_))).map(|b| if let Back::Move(p, ..) = b { Back::Bin(p) } else { b }).collect();
+            if links && d.error.is_none() && !d.new.is_empty() {
+                let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
+                d.error = Some(t.tx("Os arquivos foram extraídos. Só ficaram de fora os links do Linux, que o Windows não cria sem administrador.", "The files were extracted. Only the Linux links stayed out: Windows does not make them without administrator.").into());
+            }
             Ok(d)
         }
         Work::In(files, out) => {
@@ -272,6 +334,12 @@ pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, tell: &dyn Fn(
             let out = ours.as_ref().unwrap_or(out);
             if word.is_some() && !engine().1 {
                 return Err(Fail::NoWord);
+            }
+            // of a search, they may be in many folders; inside the archive they are all together
+            let mut names = std::collections::HashSet::new();
+            if let Some(n) = files.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).find(|n| !names.insert(n.to_lowercase())) {
+                let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
+                return Err(Fail::Say(format!("{} {n}. {}", t.tx("Há mais de um com o nome", "There is more than one with the name"), t.tx("Mude o nome de um deles ou compacte um de cada vez.", "Give one of them another name or compress one at a time."))));
             }
             let aside = Aside::new(&std::env::temp_dir())?;
             let zip = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
@@ -291,15 +359,15 @@ pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, tell: &dyn Fn(
                 at.push(&list);
                 args.extend([out.into(), at]);
             } else {
-                args = vec!["-a".into(), "-c".into(), "-f".into(), out.into(), "-C".into(), files[0].parent().unwrap_or(Path::new("")).into()];
-                args.extend(files.iter().filter_map(|p| p.file_name()).map(|n| Path::new(".").join(n).into()));
+                args = vec!["-a".into(), "-c".into(), "-f".into(), out.into()];
+                args.extend(files.iter().filter_map(|p| Some(["-C".into(), p.parent()?.into(), Path::new(".").join(p.file_name()?).into()])).flatten());
             }
-            if let Err(e) = run(&args, word, job, tell) {
+            let left = run(&args, out.parent().unwrap_or(out), word, job, tell).inspect_err(|_| {
                 let _ = std::fs::remove_file(out);
                 let _ = std::fs::remove_file(PathBuf::from(format!("{}.tmp", out.display())));
-                return Err(e);
-            }
-            Ok(Done { new: vec![out.clone()], back: vec![Back::Bin(out.clone())], error: None })
+            })?;
+            // somebody may delete the files because they are in the archive: one that is not there has to be told
+            Ok(Done { new: vec![out.clone()], back: vec![Back::Bin(out.clone())], error: left_out(&left), ..Default::default() })
         }
     }
 }
@@ -310,13 +378,14 @@ mod tests {
     use crate::disk::tests::Temp;
 
     fn go(w: Work, word: Option<&str>) -> Result<Done, Fail> {
-        work(&w, word, &Job::default(), 0, &|_| {})
+        work(&w, word, &Job::default(), 0, &crate::shell::tests::quiet(), &|_| {})
     }
     #[test]
     fn names() {
         for (a, b) in [("x.tar.gz", "x"), ("Ja Vou v1.2.zip", "Ja Vou v1.2"), ("a.part1.rar", "a"), ("b.7z.001", "b"), ("c.party.rar", "c.party"), (".zip", ".zip")] {
             assert_eq!(stem(Path::new(a)), b);
         }
+        assert!(later("x.part2.rar") && later("x.Part10.rar") && !later("x.part1.rar") && !later("x.part01.rar") && !later("party.rar"));
         assert!(opens("A.ZIP") && opens("x.rar") && opens("w.iso") && opens("x.tgz") && !opens("x.exe"));
         assert_eq!((percent(b"\r 43% 12 - a\r\r 57%"), percent(b"x%"), percent(b"-")), (Some(57), None, None));
     }
@@ -384,7 +453,194 @@ mod tests {
         assert_eq!(go(Work::Out(t.0.join("bad.zip"), To::Here), None).unwrap_err(), Fail::Broken);
         let job = Job::default();
         job.stop.store(true, Relaxed);
-        assert_eq!(work(&Work::Out(t.0.join("s.zip"), To::Here), None, &job, 0, &|_| {}).unwrap_err(), Fail::Stopped);
+        assert_eq!(work(&Work::Out(t.0.join("s.zip"), To::Here), None, &job, 0, &crate::shell::tests::quiet(), &|_| {}).unwrap_err(), Fail::Stopped);
+    }
+    #[test]
+    fn what_could_not_be_read_is_told() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = Temp::new("used").with(&["d/", "d/a.txt", "d/preso.txt"]);
+        let f = std::fs::File::options().read(true).share_mode(0).open(t.0.join("d/preso.txt")).unwrap();
+        for end in ["zip", "7z"] {
+            let d = go(Work::In(vec![t.0.join("d")], t.0.join(format!("x.{end}"))), None).unwrap();
+            assert!(d.new[0].is_file() && d.error.as_ref().is_some_and(|e| e.contains("preso.txt") && !e.contains("a.txt")), "{d:?}");
+        }
+        drop(f);
+        assert_eq!(go(Work::In(vec![t.0.join("d")], t.0.join("y.zip")), None).unwrap().error, None);
+    }
+    /// One entry of a `tar`, with any name.
+    fn tar(l: &[(&str, &str)]) -> Vec<u8> {
+        let mut out = vec![];
+        for (name, text) in l {
+            let mut h = [0u8; 512];
+            h[..name.len()].copy_from_slice(name.as_bytes());
+            h[100..107].copy_from_slice(b"0000644");
+            h[124..135].copy_from_slice(format!("{:011o}", text.len()).as_bytes());
+            h[136..147].copy_from_slice(b"14000000000");
+            h[148..156].copy_from_slice(b"        ");
+            h[156] = b'0';
+            h[257..265].copy_from_slice(b"ustar\x0000");
+            let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+            h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            out.extend(h);
+            out.extend(text.as_bytes());
+            out.resize(out.len().div_ceil(512) * 512, 0);
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+    /// An archive made to write outside of the folder where it is opened, or over what is there.
+    #[test]
+    fn nothing_comes_out_beside_its_folder() {
+        let t = Temp::new("bad").with(&["a/", "a/b/", "a/mine.txt"]);
+        let evil = tar(&[("../mal1.txt", "x"), ("..\\..\\mal2.txt", "x"), ("C:/mal3-darkhub.txt", "x"), ("/mal4-darkhub.txt", "x"), ("d/../../mal5.txt", "x"), ("bom.txt", "ok")]);
+        std::fs::write(t.0.join("a/b/x.tar"), evil).unwrap();
+        for to in [To::Folder, To::Here] {
+            println!("{:?}", go(Work::Out(t.0.join("a/b/x.tar"), to), None));
+        }
+        let mut l = vec![];
+        crate::disk::search(&t.0, "mal", true, &AtomicBool::new(false), |x| l.extend(x));
+        assert!(l.iter().all(|e| e.path.starts_with(t.0.join("a/b"))), "{l:?}");
+        assert!(!std::env::temp_dir().join("mal1.txt").exists() && !Path::new(r"C:\mal3-darkhub.txt").exists() && !Path::new(r"C:\mal4-darkhub.txt").exists());
+        assert_eq!(std::fs::read_to_string(t.0.join("a/mine.txt")).unwrap(), "a/mine.txt");
+    }
+    /// Written by hand: a tar with a file and a link to it.
+    #[test]
+    fn the_links_of_linux_do_not_keep_the_files_in() {
+        let t = Temp::new("links");
+        let b = all(vec![entry("um.txt", b'0', "", b"oi"), entry("link", b'2', "um.txt", b"")]);
+        std::fs::write(t.0.join("x.tar"), b).unwrap();
+        let d = go(Work::Out(t.0.join("x.tar"), To::Folder), None).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(std::fs::read(t.0.join("x").join("um.txt")).unwrap(), b"oi");
+        // where links can be made it is there; where not, it is told
+        assert_eq!(d.error.is_some(), std::fs::symlink_metadata(t.0.join("x").join("link")).is_err(), "{:?}", d.error);
+    }
+    fn entry(name: &str, kind: u8, to: &str, text: &[u8]) -> Vec<u8> {
+        let mut h = vec![0u8; 512];
+        for (at, x) in [(0, name.as_bytes()), (100, b"0000644\0"), (108, b"0000000\0"), (116, b"0000000\0"), (124, format!("{:011o}\0", text.len()).as_bytes()), (136, b"00000000000\0"), (148, b"        "), (156, &[kind]), (157, to.as_bytes()), (257, b"ustar\x0000")] {
+            h[at..at + x.len()].copy_from_slice(x);
+        }
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        h.extend(text);
+        h.resize(h.len().next_multiple_of(512), 0);
+        h
+    }
+    fn all(l: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut b = l.concat();
+        b.resize(b.len() + 1024, 0);
+        b
+    }
+    fn names_in(d: &Path) -> Vec<String> {
+        let mut l: Vec<String> = inside(d).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        l.sort();
+        l
+    }
+    /// Linux keeps `A.txt` beside `a.txt`: whoever deleted the archive after this would have lost one of them.
+    #[test]
+    fn two_that_are_one_here_both_come_out() {
+        let t = Temp::new("caps");
+        std::fs::write(t.0.join("c.tar"), all(vec![entry("d/A.txt", b'0', "", b"upper"), entry("d/a.txt", b'0', "", b"lower"), entry("b.txt", b'0', "", b"")])).unwrap();
+        let d = go(Work::Out(t.0.join("c.tar"), To::Folder), None).unwrap();
+        let l = names_in(&d.new[0].join("d"));
+        let mut s: Vec<String> = l.iter().map(|n| std::fs::read_to_string(d.new[0].join("d").join(n)).unwrap()).collect();
+        s.sort();
+        assert_eq!(s, ["lower", "upper"], "{l:?}");
+    }
+    /// A link that leads out of the folder, and then a file through it.
+    #[test]
+    fn a_link_does_not_let_anything_out() {
+        let t = Temp::new("out").with(&["mine/", "mine/a.txt"]);
+        let mine = t.0.join("mine");
+        for (n, to) in ["../mine", "../../../mine", &mine.display().to_string().replace('\\', "/")].iter().enumerate() {
+            let f = t.0.join(format!("e{n}.tar"));
+            std::fs::write(&f, all(vec![entry("d", b'2', to, b""), entry("d/a.txt", b'0', "", b"bad"), entry("d/b.txt", b'0', "", b"bad"), entry("ok.txt", b'0', "", b"ok")])).unwrap();
+            for to in [To::Folder, To::Here] {
+                println!("{:?}", go(Work::Out(f.clone(), to), None));
+                assert_eq!((names_in(&mine), std::fs::read_to_string(mine.join("a.txt")).unwrap().as_str()), (vec!["a.txt".to_string()], "mine/a.txt"));
+            }
+        }
+        std::fs::write(t.0.join("h.tar"), all(vec![entry("h.txt", b'1', "../mine/a.txt", b""), entry("h.txt", b'0', "", b"bad")])).unwrap();
+        println!("{:?}", go(Work::Out(t.0.join("h.tar"), To::Folder), None));
+        assert_eq!(std::fs::read_to_string(mine.join("a.txt")).unwrap(), "mine/a.txt");
+    }
+    #[test]
+    fn what_goes_wrong_is_told_in_words() {
+        let t = Temp::new("words").with(&["x/", "y/", "x/a.txt", "y/A.txt", "b.txt"]);
+        // of a search, two with the same name
+        let two = vec![t.0.join("x").join("a.txt"), t.0.join("y").join("A.txt")];
+        for end in ["zip", "7z"] {
+            let Err(Fail::Say(s)) = go(Work::In(two.clone(), t.0.join(format!("two.{end}"))), None) else { panic!() };
+            assert!(s.contains("A.txt") && s.len() > 40, "{s}");
+        }
+        // changed by a bad disk, cut in the middle, empty, not there, one part missing
+        let big: Vec<u8> = (0..150_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) ^ n.rotate_left(13)).to_le_bytes()).collect();
+        std::fs::write(t.0.join("big.bin"), &big).unwrap();
+        go(Work::In(vec![t.0.join("big.bin"), t.0.join("b.txt")], t.0.join("c.zip")), None).unwrap();
+        let mut b = std::fs::read(t.0.join("c.zip")).unwrap();
+        b[5000] ^= 0xFF;
+        std::fs::write(t.0.join("bent.zip"), &b).unwrap();
+        std::fs::write(t.0.join("cut.zip"), &b[..b.len() / 2]).unwrap();
+        std::fs::write(t.0.join("zero.zip"), "").unwrap();
+        assert!(proc::hidden(engine().0).args(["a", "-v200k", "-mx0"]).arg(t.0.join("v.7z")).arg(t.0.join("big.bin")).output().unwrap().status.success());
+        assert!(go(Work::Out(t.0.join("v.7z.001"), To::Folder), None).unwrap().new[0].join("big.bin").is_file());
+        std::fs::remove_file(t.0.join("v.7z.002")).unwrap();
+        for f in ["bent.zip", "cut.zip", "zero.zip", "v.7z.001"] {
+            assert_eq!(go(Work::Out(t.0.join(f), To::At(t.0.join("x"))), None).unwrap_err(), Fail::Broken, "{f}");
+        }
+        let Err(Fail::Say(s)) = go(Work::Out(t.0.join("gone.zip"), To::Folder), None) else { panic!() };
+        assert!(!s.contains("ERROR") && s.len() > 10, "{s}");
+        assert_eq!(names_in(&t.0.join("x")), ["a.txt"], "nothing half done stays");
+    }
+    /// Names that Windows does not take, and a folder in a folder in a folder.
+    #[test]
+    fn strange_names_and_long_places_come_out() {
+        let t = Temp::new("odd");
+        std::fs::write(t.0.join("o.tar"), all(["CON.txt", "fim.txt. ", "a:b.txt", "a?b*.txt", ".oculto", "ok é 🙂.txt"].iter().map(|n| entry(n, b'0', "", n.as_bytes())).collect())).unwrap();
+        assert_eq!(names_in(&go(Work::Out(t.0.join("o.tar"), To::Folder), None).unwrap().new[0]).len(), 6);
+        let deep = std::iter::repeat_n("uma pasta com um nome bem comprido", 9).collect::<PathBuf>();
+        std::fs::create_dir_all(t.0.join("long").join(&deep)).unwrap();
+        std::fs::write(t.0.join("long").join(&deep).join("a.txt"), "deep").unwrap();
+        go(Work::In(vec![t.0.join("long")], t.0.join("l.7z")), None).unwrap();
+        let d = go(Work::Out(t.0.join("l.7z"), To::Folder), None).unwrap();
+        assert_eq!(std::fs::read_to_string(d.new[0].join("long").join(&deep).join("a.txt")).unwrap(), "deep");
+    }
+    /// Given up in the middle: what comes out is all or nothing, and nothing stays in the temporary folder.
+    #[test]
+    fn given_up_in_the_middle_nothing_stays() {
+        let t = Temp::new("middle").with(&["to/"]);
+        let big: Vec<u8> = (0..12_000_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) ^ n.rotate_left(13)).to_le_bytes()).collect();
+        std::fs::write(t.0.join("big.bin"), &big).unwrap();
+        let halt = |w: Work| {
+            // the first time that it tells how far it is, 7-Zip has just begun
+            let job = Job::default();
+            work(&w, None, &job, 0, &crate::shell::tests::quiet(), &|_| job.stop.store(true, Relaxed)).map(|d| d.new)
+        };
+        assert_eq!(halt(Work::In(vec![t.0.join("big.bin")], t.0.join("b.7z"))), Err(Fail::Stopped));
+        assert_eq!(names_in(&t.0), ["big.bin", "to"]);
+        assert!(proc::hidden(engine().0).args(["a", "-mx1"]).arg(t.0.join("b.7z")).arg(t.0.join("big.bin")).output().unwrap().status.success());
+        let r = halt(Work::Out(t.0.join("b.7z"), To::At(t.0.join("to"))));
+        assert_eq!((r, names_in(&t.0.join("to")).len()), (Err(Fail::Stopped), 0));
+        let ours = format!("DarkHub-{}-", std::process::id());
+        // the other tests have theirs: the ones as large as this
+        assert!(!inside(&std::env::temp_dir()).filter(|e| e.file_name().to_string_lossy().starts_with(&ours)).any(|e| crate::disk::weigh(&e.path(), &AtomicBool::new(false)).is_some_and(|w| w.2 > 1 << 20)));
+    }
+    #[test]
+    fn a_small_disk_takes_archives_too() {
+        let least = Job::default().least;
+        let mb = |n: u64| n << 20;
+        assert!(!tight((mb(200), mb(256)), least) && tight((mb(5), mb(256)), least));
+        assert!(tight((mb(250), mb(500_000)), least) && !tight((mb(400), mb(500_000)), least));
+    }
+    #[test]
+    fn it_stops_before_the_disk_is_full() {
+        let t = Temp::new("full").with(&["a.txt"]);
+        let job = Job { least: (u64::MAX, 1), ..Default::default() };
+        let out = t.0.join("x.zip");
+        assert_eq!(work(&Work::In(vec![t.0.join("a.txt")], out.clone()), None, &job, 0, &crate::shell::tests::quiet(), &|_| {}).unwrap_err(), Fail::Full);
+        assert!(!out.exists());
+        go(Work::In(vec![t.0.join("a.txt")], out.clone()), None).unwrap();
+        assert_eq!(work(&Work::Out(out, To::Folder), None, &job, 0, &crate::shell::tests::quiet(), &|_| {}).unwrap_err(), Fail::Full);
+        assert!(!t.0.join("x").exists());
     }
     #[test]
     fn a_tar_inside_another_comes_out_whole() {

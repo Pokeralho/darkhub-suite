@@ -324,7 +324,7 @@ impl Web {
 }
 
 thread_local!(static OPEN: RefCell<Vec<(Weak<Drawing>, ICoreWebView2Controller)>> = const { RefCell::new(Vec::new()) });
-/// Said by the app again and again: DarkHub is minimised or another window covers it, or it is back. A browser does not know
+/// Said by the app again and again: DarkHub is minimized or another window covers it, or it is back. A browser does not know
 /// and would go on drawing. One that plays goes on as it is: somebody may be listening.
 pub fn covered(on: bool) {
     // nothing stays borrowed while a browser answers

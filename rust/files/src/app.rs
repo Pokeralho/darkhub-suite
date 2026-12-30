@@ -3,6 +3,8 @@
 use crate::disk::{self, By, Drive, Entry, Kind, Order, View};
 use crate::pack::{self, Fail, Job, To, Work};
 use crate::shell::{self, Back, Do, Done, Guests, Thumbs};
+use crate::task::{End, Talk};
+use crate::tell::{self, Failed};
 use crate::view::Show;
 use dh_core::i18n::I18n;
 use dh_core::{motion, settings};
@@ -40,10 +42,19 @@ impl Default for Prefs {
 }
 
 pub enum News {
-    Read { tab: u64, seq: u64, got: Result<Vec<Entry>, String>, print: u64, branch: Option<String> },
-    Found { tab: u64, seq: u64, list: Vec<Entry>, end: bool },
-    Done(Done, Did),
-    Drives(Vec<Drive>),
+    /// `order`: the one they come in.
+    Read { tab: u64, seq: u64, got: std::io::Result<Vec<Entry>>, order: Order, print: u64, branch: Option<String> },
+    /// `end`: it looked at everything, or (true) there was too much.
+    Found { tab: u64, seq: u64, list: Vec<Entry>, end: Option<bool> },
+    /// What a search had found, as it is now.
+    Again { tab: u64, seq: u64, list: Vec<Entry> },
+    Done(Done, Did, Was),
+    /// The disks of this PC, or (true) the ones of others.
+    Drives(bool, Vec<Drive>),
+    /// A disk came or went.
+    Plugged,
+    /// The folder that a shortcut leads to, for this tab.
+    Leads(u64, PathBuf),
     Thumb(PathBuf, i32, Option<ColorImage>),
     Text(PathBuf, Option<String>),
     Weight(PathBuf, (u64, u64, u64)),
@@ -53,11 +64,16 @@ pub enum News {
     /// An archive that asks for its password. True: the one that was given is wrong.
     Locked(Work, bool),
 }
+/// What was chosen, and written in the search, when something began.
+pub type Was = (HashSet<PathBuf>, String);
 /// What to say when it ends.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Did {
     Quiet,
-    Binned(usize),
+    Binned,
+    Moved,
+    /// Its end, which tells the kind, is another one.
+    Ended,
     /// Made now: its name comes next.
     Made,
     Undone,
@@ -69,6 +85,8 @@ pub enum Did {
     Letters,
     /// Without 7-Zip there are no passwords.
     NoWord,
+    /// The disk has no room.
+    Full,
 }
 /// To the window, from any thread.
 #[derive(Clone)]
@@ -106,6 +124,8 @@ pub struct Tab {
     pub error: Option<String>,
     pub loading: bool,
     pub looking: Option<Arc<AtomicBool>>,
+    /// The search found too much to show.
+    pub more: bool,
     pub branch: Option<String>,
     pub print: u64,
     /// To choose once they are there.
@@ -131,8 +151,32 @@ impl Tab {
         self.cursor = None;
         disk::sort(self.list_mut(), order);
         self.sift();
-        self.cursor = was.and_then(|p| (0..self.shown.len()).find(|n| self.at(*n).is_some_and(|e| e.path == p)));
+        self.cursor = was.and_then(|p| self.find_path(&p));
         self.anchor = self.cursor.unwrap_or(0);
+    }
+    /// Where a file is in what is shown.
+    pub fn find_path(&self, p: &Path) -> Option<usize> {
+        (0..self.shown.len()).find(|n| self.at(*n).is_some_and(|e| e.path == p))
+    }
+    /// Another list in the place of the one that is here: the same files stay chosen, and the cursor on its own, or where it
+    /// was when that one is gone. `new`: to be chosen instead.
+    fn renew(&mut self, l: Vec<Entry>, new: Vec<PathBuf>) {
+        let on: HashSet<PathBuf> = self.chosen().map(|e| e.path.clone()).collect();
+        let (was, place) = (self.cursor.and_then(|c| self.at(c)).map(|e| e.path.clone()), self.cursor);
+        self.cursor = None;
+        *self.list_mut() = l;
+        self.list_mut().iter_mut().for_each(|e| e.on = on.contains(&e.path));
+        self.sift();
+        let new: HashSet<PathBuf> = new.into_iter().collect();
+        let there: Vec<usize> = if new.is_empty() { vec![] } else { (0..self.shown.len()).filter(|n| self.at(*n).is_some_and(|e| new.contains(&e.path))).collect() };
+        if !there.is_empty() {
+            self.none();
+            there.into_iter().for_each(|n| self.toggle(n));
+            self.follow = true;
+        } else if let Some(k) = place {
+            self.cursor = was.and_then(|p| self.find_path(&p)).or(self.shown.len().checked_sub(1).map(|last| k.min(last)));
+            self.anchor = self.cursor.unwrap_or(0);
+        }
     }
     pub fn at(&self, n: usize) -> Option<&Entry> {
         self.list().get(*self.shown.get(n)?)
@@ -154,7 +198,7 @@ impl Tab {
         }
         self.parts = disk::parts(self.list(), &shown, self.order);
         self.shown = shown;
-        self.cursor = cursor.and_then(|c| (0..self.shown.len()).find(|n| self.at(*n).is_some_and(|e| e.path == c)));
+        self.cursor = cursor.and_then(|c| self.find_path(&c));
         self.anchor = self.cursor.unwrap_or(0);
     }
     pub fn choose(&mut self, n: usize) {
@@ -194,9 +238,26 @@ impl Tab {
         }
     }
 }
+/// What went wrong with an archive, in the words of a person.
+fn wrong(t: &I18n, did: Did) -> Option<&str> {
+    Some(match did {
+        Did::Broken => t.tx("Este arquivo está danificado ou não é um compactado", "This file is damaged or is not an archive"),
+        Did::NoWord => t.tx("Falta o 7-Zip do DarkHub para usar senha. Instale o DarkHub de novo.", "The 7-Zip of DarkHub, needed for a password, is missing. Install DarkHub again."),
+        Did::Full => t.tx("Parado: o disco ficaria sem espaço", "Stopped: the disk would run out of space"),
+        Did::Letters => t.tx("A senha de um ZIP não aceita acentos. O 7z aceita.", "The password of a ZIP takes only plain letters. A 7z takes any."),
+        Did::Empty => t.tx("Não há nada dentro deste compactado", "There is nothing in this archive"),
+        _ => return None,
+    })
+}
 /// `D:\` has no name of its own.
 pub fn named(d: &Path) -> String {
     d.file_name().map_or_else(|| d.display().to_string().trim_end_matches('\\').into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// It always ends with the name of the program, which `swap.rs` of the desktop looks for.
+fn title(dir: Option<&Path>) -> String {
+    let d = dir.map(named).filter(|d| !d.is_empty()).map(|d| d.chars().take(120).collect::<String>() + " - ");
+    d.unwrap_or_default() + "DarkHub Files"
 }
 
 /// What the person asked for while the window was drawn, done once nothing is borrowed.
@@ -213,6 +274,10 @@ pub enum Act {
     Tab(Option<PathBuf>),
     Pick(usize),
     Close(usize),
+    /// All but this one.
+    Others(usize),
+    /// The last tab that was closed.
+    Reopen,
     Copy,
     Cut,
     Paste,
@@ -223,9 +288,12 @@ pub enum Act {
     Folder,
     File,
     Undo,
-    Props,
+    /// Of the chosen ones, or of this.
+    Props(Option<PathBuf>),
     With,
-    More,
+    Admin,
+    /// The menu of Windows.
+    More(Option<PathBuf>),
     Terminal,
     Code,
     Path,
@@ -253,6 +321,8 @@ pub enum Act {
     Drop(Vec<PathBuf>, PathBuf, bool),
     Windows,
     Trash,
+    /// Windows asks before.
+    EmptyTrash,
 }
 
 /// The one folder that is looked at again and again, by a thread of its own. No handle is kept on it: a disk can be taken out.
@@ -264,6 +334,15 @@ struct Watch {
     seq: u64,
     print: u64,
     order: Order,
+    /// It could not be read: once it can, it is shown again.
+    bad: bool,
+}
+/// Something written or asked by another program, once the disk told what it is.
+struct Way {
+    path: PathBuf,
+    file: bool,
+    /// Written in the address: a file is opened. If not, it is shown in its folder, in a tab.
+    typed: bool,
 }
 /// The password of an archive, being written.
 pub struct Word {
@@ -277,12 +356,16 @@ pub struct Rename {
     pub path: PathBuf,
     pub text: String,
     pub first: bool,
+    /// These get the name, each with its number: the ones that were chosen when it began, whatever is chosen when it ends.
+    pub many: Vec<PathBuf>,
 }
 #[derive(Default)]
 pub struct Look {
     pub path: Option<PathBuf>,
     pub text: Option<String>,
     pub weight: Option<(u64, u64, u64)>,
+    /// When it was changed, and whether the panel was there: another answer is another look.
+    of: (u64, bool),
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -297,16 +380,33 @@ pub struct App {
     pub window: isize,
     pub guests: Guests,
     pub thumbs: Thumbs,
-    /// `None` inside: being made, or there is none.
-    pub pics: HashMap<(PathBuf, i32), Option<TextureHandle>>,
+    /// `None` inside: being made, or there is none. With the frame that last needed it.
+    pub pics: HashMap<(PathBuf, i32), (Option<TextureHandle>, u64)>,
     pub drives: Vec<Drive>,
     pub places: Vec<(&'static str, PathBuf)>,
     undo: Vec<Vec<Back>>,
+    /// The one going back now, and how many more were asked for: one at a time, as each may need the one before.
+    undoing: Option<Vec<Back>>,
+    undo_next: usize,
+    /// What was cut and is being moved, and the number of the clipboard since.
+    cutting: Option<(Vec<PathBuf>, u32)>,
+    closed: Vec<(usize, Tab)>,
+    ways: Vec<Receiver<Vec<Way>>>,
+    asking: [Arc<AtomicBool>; 2],
     pub busy: usize,
     pub toast: Option<(String, bool, f64)>,
     pub cut: Option<(HashSet<PathBuf>, u32)>,
+    /// What copies, moves and deletes now: how far it is, and what it asks.
+    pub tasks: Vec<Arc<Talk>>,
+    pub failed: Option<Failed>,
+    /// The answer is also for the others.
+    pub every: bool,
+    /// Asked whether to close in the middle.
+    pub leave: bool,
     /// Asked before they are deleted for good.
     pub doomed: Option<Vec<PathBuf>>,
+    /// Programs that look like something else: asked before they are opened.
+    pub risky: Option<Vec<PathBuf>>,
     pub rename: Option<Rename>,
     pub word: Option<Word>,
     /// The ones that wait for that one to be answered.
@@ -326,6 +426,8 @@ pub struct App {
     pub typed: (String, f64),
     /// The mouse button went up outside, and nobody told the window.
     lifted: bool,
+    /// What Windows calls the window: in Alt+Tab, two of them are told apart by it.
+    title: String,
     paste: bool,
     /// This Ctrl+V already counted; and the V that came as a letter.
     pasted: bool,
@@ -338,9 +440,8 @@ pub struct App {
     pub over: Option<PathBuf>,
     pub code: Option<PathBuf>,
     pub shot: Option<crate::Shot>,
-    drives_read: f64,
     /// Closed while Windows still works for it.
-    leaving: bool,
+    pub leaving: bool,
     pub show: Show,
 }
 
@@ -382,17 +483,14 @@ impl App {
         let thumbs = Thumbs::new(move |path, side, i| p.send(News::Thumb(path, side, i)));
         dh_core::sys::set_window(window);
         let p = post.clone();
-        std::thread::spawn(move || {
-            p.send(News::Drives(disk::drives()));
-            if let Some(c) = code() {
-                p.send(News::Code(c));
-            }
-        });
+        std::thread::spawn(move || if let Some(c) = code() { p.send(News::Code(c)) });
         let t = I18n::new(settings::lang());
         dh_core::ui::set_words(ctx, &t);
-        Self {
-            t, prefs: if cfg!(test) { Default::default() } else { settings::load("files") }, tabs: vec![Tab { id: 1, ..Default::default() }], now: 0, ids: 1, news, post, window, guests: Default::default(), thumbs, pics: HashMap::new(), drives: vec![], places: disk::places(), undo: vec![], busy: 0, toast: None, cut: None, doomed: None, rename: None, word: None, words: vec![], jobs: vec![], outs: vec![], to: Default::default(), address: None, to_find: false, watch: Default::default(), seen: Arc::new(AtomicBool::new(true)), look: Look::default(), drag: None, band: None, typed: Default::default(), lifted: false, paste: false, pasted: false, letter: false, out: false, held: false, drops: vec![], over: None, code: None, shot: None, drives_read: 0.0, leaving: false, show: Show::default(),
-        }
+        let mut a = Self {
+            t, prefs: if cfg!(test) { Default::default() } else { settings::load("files") }, tabs: vec![Tab { id: 1, ..Default::default() }], now: 0, ids: 1, news, post, window, guests: Default::default(), thumbs, pics: HashMap::new(), drives: vec![], places: disk::places(), undo: vec![], undoing: None, undo_next: 0, cutting: None, closed: vec![], ways: vec![], asking: Default::default(), busy: 0, toast: None, cut: None, doomed: None, risky: None, rename: None, word: None, words: vec![], jobs: vec![], outs: vec![], to: Default::default(), address: None, to_find: false, watch: Default::default(), seen: Arc::new(AtomicBool::new(true)), look: Look::default(), drag: None, band: None, typed: Default::default(), lifted: false, title: String::new(), paste: false, pasted: false, letter: false, out: false, held: false, drops: vec![], over: None, code: None, shot: None, leaving: false, tasks: vec![], failed: None, every: false, leave: false, show: Show::default(),
+        };
+        a.look_drives();
+        a
     }
     pub fn tab(&mut self) -> &mut Tab {
         let n = self.now.min(self.tabs.len() - 1);
@@ -404,17 +502,63 @@ impl App {
 
     /// Folders, or files to show in theirs, each in a tab.
     fn call(&mut self, l: Vec<String>) {
-        for s in l {
-            // as the one of Windows: the folder, with this chosen in it
-            let only = s.strip_prefix("/select,");
-            let Some(p) = disk::place(only.unwrap_or(&s), None) else {
-                if s.trim().len() > 6 {
-                    shell::windows_shows(&s); // `shell:RecycleBinFolder` and others that are not on a disk
+        self.ask(l, None, false);
+    }
+    /// What the person wrote in the address.
+    pub fn visit(&mut self, s: String) {
+        let d = self.here().dir.clone().or_else(|| std::env::var_os("USERPROFILE").map(Into::into)).unwrap_or_default();
+        // as in the explorer of Windows: a prompt that begins in this folder
+        match (s.trim().to_lowercase().as_str(), std::env::var_os("SystemRoot").map(PathBuf::from)) {
+            ("cmd", Some(w)) => shell::start(w.join(r"System32\cmd.exe"), String::new(), d),
+            ("powershell", Some(w)) => shell::start(w.join(POWERSHELL), String::new(), d),
+            ("wt", _) => self.terminal(d),
+            _ => self.ask(vec![s], Some(d), true),
+        }
+    }
+    fn terminal(&self, d: PathBuf) {
+        // by its whole path: a program with that name in the folder is not the one that is wanted
+        let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default().join(POWERSHELL);
+        let wt = dh_core::sys::on_path("wt.exe");
+        let args = if wt.is_some() { wt_args(&d) } else { String::new() };
+        shell::start(wt.unwrap_or(windows), args, d);
+    }
+    /// The disk tells what each one is, away from the window: another computer may take half a minute to say no.
+    fn ask(&mut self, l: Vec<String>, from: Option<PathBuf>, typed: bool) {
+        if l.is_empty() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let post = self.post.clone();
+        std::thread::spawn(move || {
+            let ways = l.iter().filter_map(|s| {
+                // as the one of Windows: the folder, with this chosen in it
+                let only = s.strip_prefix("/select,");
+                let Some(p) = disk::place(only.unwrap_or(s), from.as_deref()) else {
+                    if s.trim().len() > 6 {
+                        shell::windows_shows(s); // `shell:RecycleBinFolder` and others that are not on a disk
+                    }
+                    return None;
+                };
+                let path = disk::real(p);
+                Some(Way { file: path.is_file() || only.is_some() && path.exists() && path.parent().is_some(), path, typed })
+            }).collect();
+            if tx.send(ways).is_ok() {
+                post.wake();
+            }
+        });
+        // nearly always it is known at once, and nothing blinks
+        if let Ok(w) = rx.recv_timeout(Duration::from_millis(250)) { self.follow(w) } else { self.ways.push(rx) }
+    }
+    fn follow(&mut self, l: Vec<Way>) {
+        for w in l {
+            let dir = if w.file { w.path.parent().map(Path::to_path_buf) } else { Some(w.path.clone()) };
+            if w.typed {
+                self.go(dir);
+                if w.file {
+                    self.open(vec![w.path], false);
                 }
                 continue;
-            };
-            let file = p.is_file() || only.is_some() && p.exists() && p.parent().is_some();
-            let dir = if file { p.parent().map(Path::to_path_buf) } else { Some(p.clone()) };
+            }
             // the one that is there already
             if let Some(n) = self.tabs.iter().position(|t| t.dir.is_some() && t.dir == dir) {
                 self.now = n;
@@ -424,8 +568,10 @@ impl App {
                 }
                 self.go(dir);
             }
-            if file {
-                self.tab().want = vec![p];
+            if w.file {
+                self.tab().find.clear();
+                self.sifted();
+                self.tab().want = vec![w.path];
                 self.load();
             }
         }
@@ -448,13 +594,11 @@ impl App {
         self.arrive();
     }
     fn arrive(&mut self) {
-        for (p, s) in self.thumbs.forget() {
-            self.pics.remove(&(p, s));
+        for k in self.thumbs.forget(|_| false) {
+            self.pics.remove(&k);
         }
-        if self.pics.len() > 500 {
-            self.pics.clear();
-        }
-        (self.rename, self.address, self.band) = (None, None, None);
+        self.end_name();
+        (self.address, self.band) = (None, None);
         let t = self.tab();
         if let Some(s) = t.looking.take() {
             s.store(true, Relaxed);
@@ -463,14 +607,27 @@ impl App {
         t.shown.clear();
         t.find.clear();
         (t.hits, t.cursor, t.anchor, t.error, t.branch, t.scroll_to) = (None, None, 0, None, None, Some(0.0));
-        let d = t.dir.clone();
-        if let Some(d) = d {
-            self.prefs.recent.retain(|r| *r != d);
-            self.prefs.recent.insert(0, d);
+        self.load();
+    }
+    /// Opened lately, or (false) not there any more.
+    fn recent(&mut self, d: &Path, there: bool) {
+        // a name that is not a text would not let any preference be written
+        if there && self.prefs.recent.first().is_some_and(|r| r == d) || d.to_str().is_none() {
+            return;
+        }
+        let was = self.prefs.recent.len();
+        self.prefs.recent.retain(|r| r != d);
+        if there {
+            self.prefs.recent.insert(0, d.into());
             self.prefs.recent.truncate(12);
+        }
+        if there || self.prefs.recent.len() != was {
             self.save();
         }
-        self.load();
+    }
+    /// Everything on the screen again, also what a search shows.
+    fn reload(&mut self) {
+        if self.here().hits.is_some() { self.deep() } else { self.load() }
     }
     /// Reads the folder of this tab again.
     pub fn load(&mut self) {
@@ -492,35 +649,55 @@ impl App {
             if let Ok(l) = &mut got {
                 disk::sort(l, order);
             }
-            post.send(News::Read { tab, seq, got: got.map_err(|e| e.to_string()), print, branch: disk::branch(&d) });
+            post.send(News::Read { tab, seq, got, order, print, branch: disk::branch(&d) });
         });
     }
     pub fn look_drives(&mut self) {
-        let post = self.post.clone();
-        std::thread::spawn(move || post.send(News::Drives(disk::drives())));
+        // the ones of other computers on their own: one that is off would hold all the others for half a minute
+        for net in [false, true] {
+            let (post, asking) = (self.post.clone(), self.asking[usize::from(net)].clone());
+            if !asking.swap(true, Relaxed) {
+                std::thread::spawn(move || {
+                    let l = disk::drives(net);
+                    asking.store(false, Relaxed);
+                    post.send(News::Drives(net, l));
+                });
+            }
+        }
     }
     /// The folder on the screen, once a second while somebody can see it.
     fn keep_looking(&self) {
         let (w, seen, post) = (Arc::downgrade(&self.watch), self.seen.clone(), self.post.clone());
         std::thread::spawn(move || {
-            let mut slow = 0;
+            let (mut slow, mut letters) = (0, disk::letters());
             loop {
                 std::thread::sleep(Duration::from_millis(1000));
                 let Some(w) = w.upgrade() else { return };
-                let (tab, dir, hidden, seq, print, order) = {
+                if std::mem::replace(&mut letters, disk::letters()) != letters {
+                    post.send(News::Plugged);
+                }
+                let (tab, dir, hidden, seq, print, order, bad) = {
                     let w = w.lock().unwrap_or_else(|e| e.into_inner());
-                    (w.tab, w.dir.clone(), w.hidden, w.seq, w.print, w.order)
+                    (w.tab, w.dir.clone(), w.hidden, w.seq, w.print, w.order, w.bad)
                 };
                 slow = if slow > 0 { slow - 1 } else { 0 };
                 let Some(d) = dir.filter(|_| seen.load(Relaxed) && slow == 0) else { continue };
                 let from = std::time::Instant::now();
-                let Ok(mut l) = disk::read(&d, hidden) else { continue };
+                let got = disk::read(&d, hidden);
                 // a large folder or a slow disk is not asked all the time
                 slow = (from.elapsed().as_millis() / 10).min(30) as u32;
-                let now = disk::print(&l);
-                if now != print {
-                    disk::sort(&mut l, order);
-                    post.send(News::Read { tab, seq, got: Ok(l), print: now, branch: disk::branch(&d) });
+                match got {
+                    // deleted, or its disk was taken out: files that are gone do not stay on the screen
+                    Err(e) => if !bad {
+                        post.send(News::Read { tab, seq, got: Err(e), order, print: 0, branch: None });
+                    },
+                    Ok(mut l) => {
+                        let now = disk::print(&l);
+                        if now != print || bad {
+                            disk::sort(&mut l, order);
+                            post.send(News::Read { tab, seq, got: Ok(l), order, print: now, branch: disk::branch(&d) });
+                        }
+                    }
                 }
             }
         });
@@ -536,12 +713,22 @@ impl App {
         t.none();
         t.seq += 1;
         let (tab, seq, words, stop) = (t.id, t.seq, t.find.clone(), Arc::new(AtomicBool::new(false)));
-        (t.looking, t.hits, t.loading, t.scroll_to) = (Some(stop.clone()), Some(vec![]), false, Some(0.0));
+        (t.looking, t.hits, t.loading, t.more, t.scroll_to) = (Some(stop.clone()), Some(vec![]), false, false, Some(0.0));
         t.sift();
         std::thread::spawn(move || {
-            disk::search(&d, &words, hidden, &stop, |list| post.send(News::Found { tab, seq, list, end: false }));
-            post.send(News::Found { tab, seq, list: vec![], end: true });
+            let more = disk::search(&d, &words, hidden, &stop, |list| post.send(News::Found { tab, seq, list, end: None }));
+            post.send(News::Found { tab, seq, list: vec![], end: Some(more) });
         });
+    }
+    /// After something changed among what a search found: only those are looked at again, and not the whole disk.
+    fn found_again(&mut self) {
+        let t = self.tab();
+        let Some(root) = t.dir.clone().filter(|_| t.looking.is_none()) else { return self.deep() };
+        t.seq += 1;
+        let (tab, seq, mut seen) = (t.id, t.seq, HashSet::new());
+        let l: Vec<PathBuf> = t.list().iter().map(|e| &e.path).chain(&t.want).filter(|p| seen.insert(*p)).cloned().collect();
+        let post = self.post.clone();
+        std::thread::spawn(move || post.send(News::Again { tab, seq, list: l.iter().filter_map(|p| Entry::again(p, &root)).collect() }));
     }
     /// What was typed changed.
     pub fn sifted(&mut self) {
@@ -556,52 +743,80 @@ impl App {
         t.scroll_to = Some(0.0);
     }
 
+    fn was(&self) -> Was {
+        (self.here().paths().into_iter().collect(), self.here().find.clone())
+    }
+    fn talk(&mut self) -> Arc<Talk> {
+        let post = self.post.clone();
+        let t = Arc::new(Talk::new(move || post.wake()));
+        self.tasks.push(t.clone());
+        t
+    }
     pub fn work(&mut self, what: Do, did: Did) {
-        let (post, over) = (self.post.clone(), self.window);
+        let (post, over, was, talk) = (self.post.clone(), self.window, self.was(), self.talk());
         self.busy += 1;
-        std::thread::spawn(move || post.send(News::Done(shell::work(what, over, over == 0), did)));
+        std::thread::spawn(move || {
+            let end = End(talk);
+            let d = shell::work(what, over, &end.0);
+            drop(end); // the window knows by this that it ended
+            post.send(News::Done(d, did, was));
+        });
+    }
+    /// Closed in the middle: it ends out of the way, or what is left of it is not done.
+    pub fn go_away(&mut self, stop: bool) {
+        self.leaving = true;
+        if stop {
+            self.tasks.iter().for_each(|t| t.stop.store(true, Relaxed));
+            self.jobs.iter().for_each(|j| j.0.stop.store(true, Relaxed));
+            shell::hide(self.window);
+        } else {
+            shell::show(self.window, true);
+        }
     }
     pub fn news(&mut self, ctx: &egui::Context) {
+        for rx in std::mem::take(&mut self.ways) {
+            match rx.try_recv() {
+                Ok(l) => self.follow(l),
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.ways.push(rx),
+                Err(_) => {}
+            }
+        }
         while let Ok(n) = self.news.try_recv() {
             match n {
-                News::Read { tab, seq, got, print, branch } => {
+                News::Read { tab, seq, got, order, print, branch } => {
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.seq == seq) else { continue };
                     (t.loading, t.branch, t.print) = (false, branch, print);
+                    let Some(d) = t.dir.clone() else { continue };
+                    let there = got.is_ok();
                     match got {
                         Err(e) => {
                             t.items.clear();
-                            t.error = Some(e);
+                            t.sift();
+                            t.error = Some(why(&self.t, &e));
                         }
-                        Ok(l) => {
-                            // the same ones stay chosen
-                            let on: HashSet<PathBuf> = t.items.iter().filter(|e| e.on).map(|e| e.path.clone()).collect();
-                            let old: HashMap<PathBuf, u64> = t.items.iter().filter(|e| e.kind.pictured()).map(|e| (e.path.clone(), e.time)).collect();
-                            t.error = None;
-                            t.items = l;
+                        Ok(mut l) => {
                             // it may have been read before the person changed the order
-                            disk::sort(&mut t.items, t.order);
-                            for e in &mut t.items {
-                                e.on = on.contains(&e.path);
-                                if old.get(&e.path).is_some_and(|o| *o != e.time) {
-                                    self.pics.retain(|k, _| k.0 != e.path);
+                            if (order.by, order.down, order.group) != (t.order.by, t.order.down, t.order.group) {
+                                disk::sort(&mut l, t.order);
+                            }
+                            let old: HashMap<&Path, u64> = t.items.iter().filter(|e| e.kind.pictured()).map(|e| (&*e.path, e.time)).collect();
+                            let other: HashSet<PathBuf> = l.iter().filter(|e| old.get(&*e.path).is_some_and(|o| *o != e.time)).map(|e| e.path.clone()).collect();
+                            if !other.is_empty() {
+                                self.pics.retain(|k, _| !other.contains(&k.0));
+                            }
+                            t.error = None;
+                            let want = std::mem::take(&mut t.want);
+                            if t.hits.is_some() {
+                                t.items = l;
+                            } else {
+                                if !want.is_empty() {
+                                    t.find.clear();
                                 }
+                                t.renew(l, want);
                             }
                         }
                     }
-                    let want = std::mem::take(&mut t.want);
-                    if want.is_empty() {
-                        t.sift();
-                    } else if t.hits.is_none() {
-                        t.none();
-                        t.find.clear();
-                        t.sift();
-                        for n in 0..t.shown.len() {
-                            if t.at(n).is_some_and(|e| want.contains(&e.path)) {
-                                t.toggle(n);
-                                t.follow = true;
-                            }
-                        }
-                    }
+                    self.recent(&d, there);
                 }
                 News::Found { tab, seq, list, end } => {
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.seq == seq) else { continue };
@@ -609,17 +824,28 @@ impl App {
                         h.extend(list);
                         t.reorder();
                     }
-                    if end {
-                        t.looking = None;
+                    if let Some(more) = end {
+                        (t.looking, t.more) = (None, more);
                     }
-                    t.sift();
                 }
-                News::Done(d, did) => self.done(d, did, ctx),
-                News::Drives(d) => self.drives = d,
+                News::Again { tab, seq, mut list } => {
+                    let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.seq == seq && t.hits.is_some()) else { continue };
+                    let want = std::mem::take(&mut t.want);
+                    disk::sort(&mut list, t.order);
+                    t.renew(list, want);
+                }
+                News::Done(d, did, was) => self.done(d, did, &was, ctx),
+                News::Drives(net, l) => {
+                    self.drives.retain(|d| (d.icon == "Network") != net);
+                    self.drives.extend(l);
+                    self.drives.sort_by(|a, b| a.root.cmp(&b.root));
+                }
+                News::Plugged => self.look_drives(),
+                News::Leads(tab, d) => if self.here().id == tab { self.go(Some(d)) },
                 News::Thumb(p, side, i) => {
                     // forgotten while it was being made: not needed any more
                     if let Some(x) = self.pics.get_mut(&(p.clone(), side)) {
-                        *x = i.map(|i| ctx.load_texture(p.to_string_lossy(), i, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear))));
+                        x.0 = i.map(|i| ctx.load_texture(p.to_string_lossy(), i, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear))));
                     }
                 }
                 News::Text(p, s) => if self.look.path.as_ref() == Some(&p) {
@@ -637,7 +863,19 @@ impl App {
             }
         }
     }
-    fn done(&mut self, d: Done, did: Did, ctx: &egui::Context) {
+    fn done(&mut self, d: Done, did: Did, was: &Was, ctx: &egui::Context) {
+        let gave_up = d.stopped && d.new.is_empty() && d.back.is_empty();
+        if did == Did::Undone {
+            self.undoing = None;
+            if !d.left.is_empty() {
+                self.undo.push(d.left.clone()); // given up, or in use: it can still go back
+                self.undo_next = 0;
+            }
+        }
+        if did == Did::Moved && let Some((l, n)) = self.cutting.take() && gave_up && n == shell::clip_number() {
+            // nothing was moved: what was cut can still be pasted
+            self.cut = shell::copy(self.window, &l, true).map(|n| (l.into_iter().collect(), n));
+        }
         self.busy = self.busy.saturating_sub(1);
         let until = ctx.input(|i| i.time) + 6.0;
         if !d.back.is_empty() {
@@ -646,36 +884,66 @@ impl App {
                 self.undo.remove(0);
             }
         }
+        // what joined a folder or took the place of a file has nowhere to go back to
+        let lost = if did == Did::Undone { 0 } else { d.new.len().saturating_sub(d.back.iter().filter(|b| !matches!(b, Back::Dir(_))).count()) };
+        if lost > 0 && d.back.is_empty() {
+            self.undo.push(vec![]); // the next Ctrl+Z is about this one: it must not take back the one before
+        }
+        let joined = match lost {
+            0 => String::new(),
+            1 => self.t.tx(". 1 substituiu o que já estava lá, ou se juntou a ele, e não volta com o Desfazer", ". 1 replaced what was there already, or joined it, and does not come back with Undo").into(),
+            n => format!(". {n} {}", self.t.tx("substituíram o que já estava lá, ou se juntaram a ele, e não voltam com o Desfazer", "replaced what was there already, or joined it, and do not come back with Undo")),
+        };
+        if !d.failed.is_empty() {
+            self.failed = Some(Failed { list: d.failed, again: d.again, did });
+        }
         if let Some(e) = d.error {
             self.toast = Some((e, false, until + 4.0));
-        } else if let (Did::Binned(n), false) = (did, d.back.is_empty()) {
+        } else if let (Did::Binned, false) = (did, d.back.is_empty()) {
+            let n = d.back.len();
             self.toast = Some((if n == 1 { self.t.tx("1 item na Lixeira", "1 item in the Recycle Bin").into() } else { format!("{n} {}", self.t.tx("itens na Lixeira", "items in the Recycle Bin")) }, true, until));
+        } else if gave_up {
+            // the person closed the window of Windows, and knows it
+        } else if let (Did::Moved, false) = (did, d.new.is_empty()) {
+            let n = d.new.len();
+            self.toast = Some((if n == 1 { self.t.tx("1 item movido", "1 item moved").into() } else { format!("{n} {}", self.t.tx("itens movidos", "items moved")) } + &joined, !d.back.is_empty(), until + if joined.is_empty() { 0.0 } else { 4.0 }));
+        } else if did == Did::Quiet && !joined.is_empty() {
+            self.toast = Some((joined.trim_start_matches(". ").into(), !d.back.is_empty(), until + 4.0));
+        } else if did == Did::Ended && !d.back.is_empty() {
+            self.toast = Some((self.t.tx("O final do nome mudou: o arquivo pode abrir em outro programa, ou não abrir", "The end of the name changed: the file may open in another program, or not at all").into(), true, until + 2.0));
+        } else if did == Did::Undone && !d.left.is_empty() {
+            self.toast = Some((self.t.tx("Só uma parte voltou. O Desfazer ainda pode trazer o resto.", "Only a part went back. Undo can still bring the rest.").into(), true, until));
         } else if did == Did::Undone {
-            self.toast = Some((self.t.tx("Desfeito", "Undone").into(), false, until - 3.0));
+            let s = self.t.tx("Desfeito", "Undone");
+            self.toast = Some(if d.gone == 0 { (s.into(), false, until - 3.0) } else { (format!("{s}. {} {}", self.t.tx("Não estavam mais lá:", "Not there any more:"), d.gone), false, until) });
         } else if matches!(did, Did::Unpacked | Did::Packed) && !d.new.is_empty() {
             let one = d.new.first().filter(|_| d.new.len() == 1).map(|p| format!(": {}", named(p))).unwrap_or_default();
-            self.toast = Some((format!("{}{one}", if did == Did::Packed { self.t.tx("Compactado", "Compressed") } else { self.t.tx("Extraído", "Extracted") }), !d.back.is_empty(), until));
-        } else if did == Did::Broken {
-            self.toast = Some((self.t.tx("Este arquivo está danificado ou não é um compactado", "This file is damaged or is not an archive").into(), false, until + 2.0));
-        } else if did == Did::NoWord {
-            self.toast = Some((self.t.tx("Falta o 7-Zip do DarkHub para usar senha. Instale o DarkHub de novo.", "The 7-Zip of DarkHub, needed for a password, is missing. Install DarkHub again.").into(), false, until + 2.0));
-        } else if did == Did::Letters {
-            self.toast = Some((self.t.tx("A senha de um ZIP não aceita acentos. O 7z aceita.", "The password of a ZIP takes only plain letters. A 7z takes any.").into(), false, until + 2.0));
-        } else if did == Did::Empty {
-            self.toast = Some((self.t.tx("Não há nada dentro deste compactado", "There is nothing in this archive").into(), false, until));
+            self.toast = Some((format!("{}{one}", if did == Did::Packed { self.t.tx("Compactado", "Compressed") } else { self.t.tx("Extraído", "Extracted") }) + &joined, !d.back.is_empty(), until + if joined.is_empty() { 0.0 } else { 4.0 }));
+        } else if let Some(s) = wrong(&self.t, did) {
+            self.toast = Some((s.into(), false, until + 2.0));
         }
-        if did == Did::Made && let Some(p) = d.new.first() {
-            self.rename = Some(Rename { path: p.clone(), text: named(p), first: true });
+        let made = did == Did::Made && !d.new.is_empty();
+        if made {
+            self.rename = d.new.first().map(|p| Rename { path: p.clone(), text: named(p), first: true, many: vec![] });
         }
         if self.here().dir.is_some() {
             let here = self.here().dir.clone();
-            let new: Vec<PathBuf> = d.new.into_iter().filter(|p| p.parent().map(Path::to_path_buf) == here).collect();
-            if !new.is_empty() {
+            let deep = self.here().hits.is_some();
+            let new: Vec<PathBuf> = d.new.into_iter().chain(d.joined).filter(|p| deep || p.parent().map(Path::to_path_buf) == here).collect();
+            // what the person chose while it worked stays chosen: the next key would do something to files that they did not choose
+            if !new.is_empty() && (made || self.here().find == was.1 && self.here().chosen().all(|e| was.0.contains(&e.path))) {
                 self.tab().want = new;
             }
-            if self.here().hits.is_some() { self.deep() } else { self.load() }
+            if deep { self.found_again() } else { self.load() }
         }
         self.look_drives();
+        if did == Did::Undone && self.undo_next > 0 {
+            self.undo_next -= 1;
+            self.act(Act::Undo, ctx);
+        }
+    }
+    fn say(&mut self, s: impl Into<String>, secs: f64) {
+        self.toast = Some((s.into(), false, self.post.1.input(|i| i.time) + secs));
     }
 
     pub fn act(&mut self, a: Act, ctx: &egui::Context) {
@@ -699,15 +967,16 @@ impl App {
             },
             Act::Reload => {
                 self.pics.clear();
-                self.load();
+                self.reload();
                 self.look_drives();
             }
             Act::Open => {
                 let (dirs, files): (Vec<_>, Vec<_>) = self.here().chosen().map(|e| (e.dir, e.path.clone())).partition(|e| e.0);
-                if !files.is_empty() {
-                    shell::open(files.into_iter().map(|f| f.1).collect());
+                if files.len() > 20 || dirs.len() > 12 {
+                    return self.say(self.t.tx("É muita coisa para abrir de uma vez. Escolha até 20 arquivos ou 12 pastas.", "That is too much to open at once. Choose up to 20 files or 12 folders.").to_string(), 6.0);
                 }
-                let mut dirs = dirs.into_iter().take(12).map(|d| d.1);
+                self.open(files.into_iter().map(|f| f.1).collect(), false);
+                let mut dirs = dirs.into_iter().map(|d| d.1);
                 if let Some(d) = dirs.next() {
                     let rest: Vec<PathBuf> = dirs.collect();
                     self.go(Some(d));
@@ -729,7 +998,8 @@ impl App {
             }
             Act::Pick(n) => {
                 self.now = n.min(self.tabs.len() - 1);
-                (self.rename, self.address) = (None, None);
+                self.end_name();
+                self.address = None;
                 if self.here().hits.is_none() {
                     self.load();
                 }
@@ -739,8 +1009,16 @@ impl App {
                     return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if n < self.tabs.len() {
-                    if let Some(s) = self.tabs.remove(n).looking {
+                    self.end_name(); // what was being written in it
+                    let mut t = self.tabs.remove(n);
+                    if let Some(s) = t.looking.take() {
                         s.store(true, Relaxed);
+                    }
+                    if t.dir.is_some() {
+                        self.closed.push((n, Tab { id: t.id, dir: t.dir, back: t.back, next: t.next, order: t.order, ..Default::default() }));
+                        if self.closed.len() > 20 {
+                            self.closed.remove(0);
+                        }
                     }
                     if self.now > n || self.now == self.tabs.len() {
                         self.now -= 1;
@@ -750,6 +1028,16 @@ impl App {
                     }
                 }
             }
+            Act::Others(n) => {
+                for k in (0..self.tabs.len()).rev().filter(|k| *k != n) {
+                    self.act(Act::Close(k), ctx);
+                }
+            }
+            Act::Reopen => if let Some((n, t)) = self.closed.pop() {
+                self.now = n.min(self.tabs.len());
+                self.tabs.insert(self.now, t);
+                self.arrive();
+            },
             Act::Copy | Act::Cut => {
                 let l = self.here().paths();
                 if !l.is_empty() {
@@ -761,17 +1049,24 @@ impl App {
                 self.act(Act::PasteIn(d), ctx);
             },
             Act::PasteIn(d) => if let Some((l, cut)) = shell::paste(self.window) {
-                if cut {
-                    shell::clear(self.window);
-                    self.cut = None;
+                if !cut {
+                    return self.work(Do::Copy(l, d), Did::Quiet);
                 }
-                self.work(if cut { Do::Move(l, d) } else { Do::Copy(l, d) }, Did::Quiet);
+                if l.iter().all(|p| p.parent() == Some(&d)) {
+                    return; // already here, and still cut
+                }
+                shell::clear(self.window);
+                self.cut = None;
+                self.cutting = Some((l.clone(), shell::clip_number()));
+                self.work(Do::Move(l, d), Did::Moved);
             },
             Act::Bin => {
                 let l = self.here().paths();
-                if !l.is_empty() {
-                    let n = l.len();
-                    self.work(Do::Bin(l), Did::Binned(n));
+                if l.iter().any(|p| shell::binless(p)) {
+                    self.doomed = Some(l); // nothing takes them back from there: as with Shift
+                } else if !l.is_empty() {
+                    self.work(Do::Bin(l), Did::Binned);
+                    self.tab().none(); // the key pressed twice would look for them again
                 }
             }
             Act::Delete => {
@@ -779,28 +1074,44 @@ impl App {
                 self.doomed = (!l.is_empty()).then_some(l);
             }
             Act::Rename => {
-                let one = {
-                    let mut l = self.here().chosen();
-                    l.next().filter(|_| l.next().is_none()).map(|e| Rename { path: e.path.clone(), text: e.name.clone(), first: true })
-                };
-                self.rename = one.or(self.rename.take());
+                let l = self.here().paths();
+                if l.iter().any(|p| p.parent() != l[0].parent()) {
+                    return self.say(self.t.tx("Só dá para renomear juntos os que estão na mesma pasta", "Only the ones in the same folder can be renamed together").to_string(), 6.0);
+                }
+                let t = self.tab();
+                // of many, the one with the cursor is written, and the others take its name
+                let one = t.cursor.filter(|c| t.at(*c).is_some_and(|e| e.on)).or_else(|| t.find_path(l.first()?));
+                if let Some(n) = one {
+                    (t.cursor, t.follow) = (Some(n), true);
+                    let r = t.at(n).map(|e| Rename { path: e.path.clone(), text: e.name.clone(), first: true, many: if l.len() > 1 { l } else { vec![] } });
+                    self.rename = r;
+                }
             }
             Act::Folder | Act::File => if let Some(d) = self.here().dir.clone() {
-                let folder = a == Act::Folder;
-                let base = if folder { self.t.tx("Nova pasta", "New folder") } else { self.t.tx("Novo arquivo", "New file") };
-                let name = |n: usize| format!("{base}{}{}", if n > 1 { format!(" {n}") } else { String::new() }, if folder { "" } else { ".txt" });
-                let name = (1..).map(name).find(|n| !d.join(n).exists()).unwrap_or_default();
-                self.work(if folder { Do::Folder(d, name) } else { Do::File(d, name) }, Did::Made);
+                // it has to be in sight to get its name
+                if !self.here().find.is_empty() {
+                    self.tab().find.clear();
+                    self.sifted();
+                }
+                let t = &self.t;
+                self.work(if a == Act::Folder { Do::Folder(d, t.tx("Nova pasta", "New folder").into()) } else { Do::File(d, t.tx("Novo arquivo.txt", "New file.txt").into()) }, Did::Made);
             },
             Act::Undo => {
                 self.toast = None;
-                if let Some(b) = self.undo.pop() {
+                if self.undoing.is_some() {
+                    self.undo_next = (self.undo_next + 1).min(self.undo.len());
+                } else if let Some(b) = self.undo.pop() {
+                    if b.is_empty() {
+                        self.undo_next = 0;
+                        let s = self.t.tx("O último passo substituiu o que já estava lá, ou se juntou a ele, e não dá para desfazer", "The last step replaced what was there already, or joined it, and cannot be undone").to_owned();
+                        return self.say(s, 6.0);
+                    }
+                    self.undoing = Some(b.clone());
                     self.work(Do::Undo(b), Did::Undone);
                 }
             }
-            Act::Props => {
-                let l = self.here().paths();
-                let l = if l.is_empty() { self.here().dir.clone().into_iter().collect() } else { l };
+            Act::Props(p) => {
+                let l = self.those(p);
                 if !l.is_empty() {
                     shell::properties(l);
                 }
@@ -808,30 +1119,27 @@ impl App {
             Act::With => if let Some(e) = self.here().chosen().find(|e| !e.dir) {
                 shell::open_with(e.path.clone());
             },
-            Act::More => {
-                let l = self.here().paths();
-                let l = if l.is_empty() { self.here().dir.clone().into_iter().collect() } else { l };
+            Act::Admin => if let Some(e) = self.here().chosen().find(|e| !e.dir) {
+                shell::as_administrator(e.path.clone());
+            },
+            Act::More(p) => {
+                let l = self.those(p);
                 if !l.is_empty() {
                     shell::menu(l, || {}); // what it changes, the watcher sees
                 }
             }
             Act::Terminal => if let Some(d) = self.folder() {
-                let wt = dh_core::sys::on_path("wt.exe");
-                let s = d.display().to_string();
-                // a `\` before the quote would be read as part of it
-                let args = if wt.is_some() { format!("-d \"{}\"", s.replace('\\', "/")) } else { String::new() };
-                shell::start(wt.unwrap_or_else(|| "powershell.exe".into()), args, d);
+                self.terminal(d);
             },
             Act::Code => if let (Some(d), Some(c)) = (self.here().chosen().next().map(|e| e.path.clone()).or_else(|| self.here().dir.clone()), self.code.clone()) {
                 let s = d.display().to_string();
                 shell::start(c, format!("\"{}{}\"", s, if s.ends_with('\\') { "\\" } else { "" }), self.here().dir.clone().unwrap_or(d));
             },
             Act::Path => {
-                let l = self.here().paths();
-                let l = if l.is_empty() { self.here().dir.clone().into_iter().collect() } else { l };
+                let l = self.those(None);
                 ctx.copy_text(l.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\r\n"));
             }
-            Act::Pin(p) => if !self.prefs.pins.contains(&p) {
+            Act::Pin(p) => if !self.prefs.pins.contains(&p) && p.to_str().is_some() {
                 self.prefs.pins.push(p);
                 self.save();
             },
@@ -872,10 +1180,13 @@ impl App {
                     if word { self.ask_word(w, false) } else { self.pack(vec![w], None) }
                 }
             }
-            Act::Stop => self.jobs.iter().for_each(|j| j.0.stop.store(true, Relaxed)),
+            // only the one that the foot shows: the others go on, and get there after it
+            Act::Stop => if let Some(j) = self.jobs.first() {
+                j.0.stop.store(true, Relaxed);
+            },
             Act::Hidden => {
                 self.prefs.hide = !self.prefs.hide;
-                self.load();
+                self.reload();
             }
             Act::Preview => {
                 self.prefs.preview = !self.prefs.preview;
@@ -888,7 +1199,7 @@ impl App {
                 // into itself, or where it already is
                 let l: Vec<PathBuf> = l.into_iter().filter(|p| !to.starts_with(p) && !(cut && p.parent() == Some(&to))).collect();
                 if !l.is_empty() {
-                    self.work(if cut { Do::Move(l, to) } else { Do::Copy(l, to) }, Did::Quiet);
+                    if cut { self.work(Do::Move(l, to), Did::Moved) } else { self.work(Do::Copy(l, to), Did::Quiet) }
                 }
             }
             Act::Windows => {
@@ -896,6 +1207,26 @@ impl App {
                 shell::windows_shows(&d);
             }
             Act::Trash => shell::windows_shows("shell:RecycleBinFolder"),
+            Act::EmptyTrash => shell::empty_bin(),
+        }
+    }
+    /// This one, or the chosen ones, or the folder on the screen.
+    fn those(&self, p: Option<PathBuf>) -> Vec<PathBuf> {
+        let l = p.map_or_else(|| self.here().paths(), |p| vec![p]);
+        if l.is_empty() { self.here().dir.clone().into_iter().collect() } else { l }
+    }
+    /// As a double click. `sure`: a program that looks like something else was asked about.
+    pub fn open(&mut self, l: Vec<PathBuf>, sure: bool) {
+        if !sure && l.iter().any(|p| disk::trick(&named(p))) {
+            self.risky = Some(l);
+        } else if let [one] = &l[..] && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+            let (p, post, tab) = (one.clone(), self.post.clone(), self.here().id);
+            std::thread::spawn(move || match shell::leads(&p) {
+                Some(d) => post.send(News::Leads(tab, d)),
+                None => shell::open(vec![p]),
+            });
+        } else if !l.is_empty() {
+            shell::open(l);
         }
     }
     /// As the person left it. The ones of Windows begin as Windows has them: what came last on top, and pictures large.
@@ -918,7 +1249,7 @@ impl App {
             t.reorder();
         }
         t.follow = t.cursor.is_some();
-        if let Some(d) = self.here().dir.clone() {
+        if let Some(d) = self.here().dir.clone().filter(|d| d.to_str().is_some()) {
             self.prefs.own.remove(&d);
             if self.order_of(&d) != o {
                 if self.prefs.own.len() >= 300 && let Some(k) = self.prefs.own.keys().next().cloned() {
@@ -930,7 +1261,9 @@ impl App {
         self.save();
     }
     fn archives(&self) -> Vec<PathBuf> {
-        self.here().chosen().filter(|e| !e.dir && pack::opens(&e.name)).map(|e| e.path.clone()).collect()
+        let l: Vec<&Entry> = self.here().chosen().filter(|e| !e.dir && pack::opens(&e.name)).collect();
+        // all the parts of one: the first calls the others
+        l.iter().filter(|e| l.len() == 1 || !pack::later(&e.name)).map(|e| e.path.clone()).collect()
     }
     pub fn ask_word(&mut self, what: Work, wrong: bool) {
         let w = Word { what, text: String::new(), wrong, first: true };
@@ -943,39 +1276,63 @@ impl App {
             Work::Out(p, _) => (format!("{} {}", self.t.tx("Extraindo", "Extracting"), if l.len() == 1 { named(p) } else { format!("{} {}", l.len(), self.t.tx("arquivos", "files")) }), Did::Unpacked),
             Work::In(_, p) => (format!("{} {}", self.t.tx("Compactando", "Compressing"), named(p)), Did::Packed),
         };
-        let (job, post, over) = (Arc::new(Job::default()), self.post.clone(), self.window);
+        let (job, post, over, was, talk) = (Arc::new(Job::default()), self.post.clone(), self.window, self.was(), self.talk());
         self.jobs.push((job.clone(), name));
         self.busy += 1;
         std::thread::spawn(move || {
+            let last = End(talk);
             let (mut all, mut end, many) = (Done::default(), did, l.len() as u32);
+            let (t, mut bad) = (I18n::new(settings::lang()), Vec::<(String, String)>::new());
             for (n, w) in l.into_iter().enumerate() {
                 let tell = |p: u32| {
                     job.part.store((n as u32 * 100 + p) / many, Relaxed);
                     post.wake();
                 };
                 tell(0);
-                match pack::work(&w, word.as_deref(), &job, over, &tell) {
+                let name = match &w { Work::Out(p, _) | Work::In(_, p) => named(p) };
+                match pack::work(&w, word.as_deref(), &job, over, &last.0, &tell) {
                     Ok(d) => {
                         all.new.extend(d.new);
                         all.back.extend(d.back);
                         all.error = d.error.or(all.error);
+                        all.failed.extend(d.failed); // where they came from is gone: nothing to try again
+                        if last.0.stopped() { break }
                     }
                     Err(Fail::Stopped) => break,
                     Err(Fail::Locked) => post.send(News::Locked(w, word.is_some())),
-                    Err(Fail::Broken) => end = Did::Broken,
-                    Err(Fail::Empty) => end = Did::Empty,
+                    // of many, which one it was
+                    Err(f @ (Fail::Broken | Fail::Empty)) => {
+                        end = if f == Fail::Broken { Did::Broken } else { Did::Empty };
+                        bad.push((name, wrong(&t, end).unwrap_or_default().into()));
+                    }
                     Err(Fail::Letters) => end = Did::Letters,
                     Err(Fail::NoWord) => end = Did::NoWord,
-                    Err(Fail::Say(s)) => all.error = Some(s),
+                    Err(Fail::Full) => {
+                        end = Did::Full;
+                        break;
+                    }
+                    Err(Fail::Say(s)) => bad.push((name, s)),
                 }
             }
-            drop(job); // the window knows by this that it ended
-            post.send(News::Done(all, end));
+            if many == 1 && end == did {
+                all.error = bad.pop().map(|b| b.1).or(all.error);
+            } else if many > 1 && !bad.is_empty() {
+                let more = if bad.len() > 3 { format!("\n… (+{})", bad.len() - 3) } else { String::new() };
+                all.error = Some(bad.iter().take(3).map(|(n, s)| format!("{n}: {s}")).collect::<Vec<_>>().join("\n") + &more);
+            }
+            drop((job, last)); // the window knows by this that it ended
+            post.send(News::Done(all, end, was));
         });
     }
     /// The one folder that is chosen, or the one on the screen.
     fn folder(&self) -> Option<PathBuf> {
         self.here().chosen().find(|e| e.dir).map(|e| e.path.clone()).or_else(|| self.here().dir.clone())
+    }
+    pub fn closed_none(&self) -> bool {
+        self.closed.is_empty()
+    }
+    pub fn here_id(&self) -> Option<u64> {
+        self.tabs.get(self.now).map(|t| t.id)
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -985,45 +1342,97 @@ impl App {
             settings::save_later("files", &self.prefs);
         }
     }
-    /// The name was written.
-    pub fn renamed(&mut self, r: Rename) {
-        let name = r.text.trim().trim_end_matches('.');
-        if name.is_empty() || name == named(&r.path) {
-            return;
+    /// Going elsewhere while a name is written: it is taken as it is.
+    pub fn end_name(&mut self) {
+        if let Some(x) = self.rename.take().filter(|x| !x.first) {
+            self.renamed(&x);
         }
-        if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-            self.toast = Some((format!("{} \\ / : * ? \" < > |", self.t.tx("Um nome não pode ter", "A name cannot have")), false, self.post.1.input(|i| i.time) + 5.0));
-            return;
+    }
+    /// The name was written. False: it cannot be this one.
+    pub fn renamed(&mut self, r: &Rename) -> bool {
+        // Windows would take them away, and the name would not be the one that was written
+        let (name, old) = (r.text.trim().trim_end_matches(['.', ' ']), named(&r.path));
+        if name.is_empty() || name == old {
+            return true;
         }
-        self.work(Do::Rename(r.path, name.into()), Did::Quiet);
+        if let Some(no) = refused(&self.t, name) {
+            self.say(no, 6.0);
+            return false;
+        }
+        if !r.many.is_empty() {
+            self.work(Do::Number(r.many.clone(), name.into()), Did::Quiet);
+            return true;
+        }
+        let file = self.tabs.iter().flat_map(|t| t.list()).any(|e| e.path == r.path && !e.dir);
+        let ended = file && !disk::split(&old).1.eq_ignore_ascii_case(disk::split(name).1);
+        self.work(Do::Rename(vec![(r.path.clone(), name.into())]), if ended { Did::Ended } else { Did::Quiet });
+        true
+    }
+    /// Tab, while a name is written: the one after, or before.
+    pub fn next_name(&mut self, p: &Path, back: bool) {
+        let t = self.tab();
+        let n = t.find_path(p).and_then(|n| if back { n.checked_sub(1) } else { Some(n + 1) });
+        if let Some((n, e)) = n.and_then(|n| Some((n, t.at(n)?.clone()))) {
+            t.choose(n);
+            t.follow = true;
+            // from the next picture on: in this one the Tab key still moves the keyboard elsewhere
+            self.show.then = Some(Rename { path: e.path, text: e.name, first: true, many: vec![] });
+        }
     }
     /// A picture of it, asked the first time.
     pub fn pic(&mut self, p: &Path, side: i32, icon: bool) -> Option<TextureHandle> {
-        let k = (p.to_path_buf(), side);
-        if let Some(t) = self.pics.get(&k) {
-            return t.clone();
+        let (k, now) = ((p.to_path_buf(), side), self.post.1.cumulative_pass_nr());
+        if let Some(t) = self.pics.get_mut(&k) {
+            t.1 = now;
+            return t.0.clone();
         }
         self.thumbs.ask(k.0.clone(), side, icon);
-        self.pics.insert(k, None);
+        self.pics.insert(k, (None, now));
         None
+    }
+    /// Ten thousand pictures that went by do not stay in the memory of the card, and the ones that nobody waits for are not made.
+    fn tidy(&mut self) {
+        const MOST: usize = 256 << 20;
+        let now = self.post.1.cumulative_pass_nr();
+        let pics = &self.pics;
+        for k in self.thumbs.forget(|k| pics.get(k).is_some_and(|x| x.1 + 2 >= now)) {
+            self.pics.remove(&k);
+        }
+        let size = |t: &Option<TextureHandle>| t.as_ref().map_or(200, |t| t.byte_size());
+        let mut all: usize = self.pics.values().map(|x| size(&x.0)).sum();
+        if all > MOST {
+            let mut l: Vec<_> = self.pics.iter().filter(|x| x.1.1 + 2 < now).map(|(k, x)| (x.1, size(&x.0), k.clone())).collect();
+            l.sort_by_key(|x| x.0);
+            for (_, n, k) in l {
+                if all <= MOST / 4 * 3 {
+                    break;
+                }
+                self.pics.remove(&k);
+                all -= n;
+            }
+        }
     }
     /// What the panel at the right shows follows what is chosen.
     fn look(&mut self) {
         let one = {
             let mut l = self.here().chosen();
             match (l.next(), l.next()) {
-                (Some(e), None) => Some((e.path.clone(), e.dir, e.kind, e.away)),
+                (Some(e), None) => Some((e.path.clone(), e.dir, e.kind, e.away, e.time)),
                 _ => None,
             }
         };
-        if self.look.path.as_ref() == one.as_ref().map(|o| &o.0) {
+        let of = (one.as_ref().map_or(0, |o| o.4), self.prefs.preview);
+        let same = self.look.path.as_ref() == one.as_ref().map(|o| &o.0);
+        if same && self.look.of == of {
             return;
         }
         if let Some(s) = self.look.stop.take() {
             s.store(true, Relaxed);
         }
-        self.look = Look { path: one.as_ref().map(|o| o.0.clone()), ..Default::default() };
-        let Some((p, dir, kind, away)) = one.filter(|o| self.prefs.preview && !o.3) else { return };
+        // changed while it is on the screen: what was there stays until the new one comes
+        let old = if same { std::mem::take(&mut self.look) } else { Look::default() };
+        self.look = Look { path: one.as_ref().map(|o| o.0.clone()), of, stop: None, ..old };
+        let Some((p, dir, kind, ..)) = one.filter(|o| self.prefs.preview && !o.3) else { return };
         let post = self.post.clone();
         if dir {
             let stop = Arc::new(AtomicBool::new(false));
@@ -1035,13 +1444,43 @@ impl App {
                     post.send(News::Weight(p, w));
                 }
             });
-        } else if matches!(kind, Kind::Text | Kind::Code | Kind::Other) && !away {
+        } else if matches!(kind, Kind::Text | Kind::Code | Kind::Other) {
             std::thread::spawn(move || {
                 let s = disk::text(&p);
                 post.send(News::Text(p, s));
             });
         }
     }
+}
+
+const POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
+/// A `\` before the quote would be read as part of it, and after a `;` that is not marked comes another command.
+fn wt_args(d: &Path) -> String {
+    format!("-d \"{}\"", d.display().to_string().replace('\\', "/").replace(';', "\\;"))
+}
+/// Why a folder could not be read, in the words of a person.
+fn why(t: &I18n, e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match (e.kind(), e.raw_os_error()) {
+        (_, Some(21)) => t.tx("Não há nenhum disco nesta unidade.", "There is no disk in this drive.").into(),
+        (_, Some(53 | 54 | 59 | 64 | 67 | 121 | 1231 | 1232)) => t.tx("O outro computador não respondeu, ou não tem essa pasta.", "The other computer did not answer, or does not have that folder.").into(),
+        (NotFound, _) => t.tx("Ela não existe mais, mudou de nome ou o disco dela foi retirado.", "It is not there any more, has another name or its disk was taken out.").into(),
+        (PermissionDenied, _) => t.tx("O Windows não deixa a sua conta ver o que há aqui.", "Windows does not let your account see what is here.").into(),
+        (NotADirectory, _) => t.tx("Isto não é uma pasta.", "This is not a folder.").into(),
+        _ => e.to_string(),
+    }
+}
+/// Why a file cannot have this name.
+fn refused(t: &I18n, name: &str) -> Option<String> {
+    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) || name.chars().any(char::is_control) {
+        return Some(format!("{} \\ / : * ? \" < > |", t.tx("Um nome não pode ter", "A name cannot have")));
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_uppercase();
+    let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+    if port || ["CON", "PRN", "AUX", "NUL"].contains(&&*stem) {
+        return Some(format!("{stem}: {}", t.tx("o Windows guarda este nome para ele", "Windows keeps this name for itself")));
+    }
+    (name.encode_utf16().count() > 255).then(|| t.tx("O nome é longo demais: até 255 letras", "The name is too long: up to 255 letters").into())
 }
 
 /// Visual Studio Code, where its installers put it.
@@ -1061,21 +1500,39 @@ impl eframe::App for App {
     }
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.news(ctx);
-        // a copy still going on ends before the program does, without the window
+        self.tasks.retain(|t| !t.ended.load(Relaxed));
+        let slow = !self.jobs.is_empty() || self.tasks.iter().any(|t| tell::long(t) || t.asked().is_some());
+        // a copy still going on ends before the program does: a short one without the window, and about a long one it asks
         if self.busy > 0 && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.leaving = true;
-            shell::hide(self.window);
-        } else if self.leaving && self.busy == 0 {
+            if slow {
+                self.leave = true;
+            } else if !self.leaving {
+                self.leaving = true;
+                shell::hide(self.window);
+            }
+        } else if self.leaving && self.busy > 0 {
+            if self.tasks.iter().any(|t| t.asked().is_some()) {
+                self.leaving = false; // it cannot go on without the person
+                shell::show(self.window, false);
+            }
+        } else if self.leaving && self.failed.is_some() {
+            self.leaving = false;
+            shell::show(self.window, false);
+        } else if self.leaving {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.seen.store(ctx.input(|i| i.viewport().visible()) != Some(false), Relaxed);
-        let t = self.here();
-        *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Watch { tab: t.id, dir: t.dir.clone().filter(|_| !t.loading && t.hits.is_none() && t.error.is_none() && self.rename.is_none()), hidden: !self.prefs.hide, seq: t.seq, print: t.print, order: t.order };
+        self.watched();
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.frame(ui);
         let ctx = ui.ctx().clone();
+        let title = title(self.here().dir.as_deref());
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         crate::take_shot(self, &ctx);
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -1089,6 +1546,11 @@ impl eframe::App for App {
     }
 }
 impl App {
+    /// What the thread of `keep_looking` looks at from now on.
+    fn watched(&self) {
+        let t = self.here();
+        *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Watch { tab: t.id, dir: t.dir.clone().filter(|_| !t.loading && t.hits.is_none() && self.rename.is_none()), hidden: !self.prefs.hide, seq: t.seq, print: t.print, order: t.order, bad: t.error.is_some() };
+    }
     fn hear(&mut self, raw: &egui::RawInput) {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
         // Ctrl+V only says something when there is a text in the clipboard, and here there are files
@@ -1107,16 +1569,15 @@ impl App {
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let paste = std::mem::take(&mut self.paste);
-        // coming back to the window: a disk may have come or gone
-        let time = ctx.input(|i| i.time);
-        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) && time - self.drives_read > 3.0 {
-            self.drives_read = time;
+        // coming back to the window: a card may have come or gone, and there may be more or less room
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
             self.look_drives();
         }
         if self.cut.as_ref().is_some_and(|c| c.1 != shell::clip_number()) {
             self.cut = None;
         }
         self.jobs.retain(|j| Arc::strong_count(&j.0) > 1);
+        self.tasks.retain(|t| !t.ended.load(Relaxed));
         if let Some(d) = self.to.poll() {
             let l = std::mem::take(&mut self.outs).into_iter().map(|p| Work::Out(p, To::At(d.clone()))).collect();
             self.pack(l, None);
@@ -1128,6 +1589,7 @@ impl App {
         for a in acts {
             self.act(a, &ctx);
         }
+        self.tidy();
     }
     /// The files left the window: from here Windows carries them. It returns when they are let go.
     pub fn carry(&mut self, l: &[PathBuf]) {
@@ -1156,6 +1618,7 @@ mod tests {
                 a
             });
             a.news(&ui.ctx().clone());
+            a.watched();
             a.frame(ui);
         }, None);
         settle(&mut h, |a| !a.here().loading && !a.here().items.is_empty());
@@ -1166,7 +1629,9 @@ mod tests {
     }
     /// Windows and the disk answer in their time.
     fn settle(h: &mut Harness<'static, Option<App>>, done: impl Fn(&App) -> bool) {
-        for _ in 0..400 {
+        // a folder that took long to answer once is only looked at again after 30 s
+        let end = std::time::Instant::now() + Duration::from_secs(45);
+        while std::time::Instant::now() < end {
             h.step();
             if h.state().as_ref().is_some_and(&done) {
                 h.step();
@@ -1194,6 +1659,13 @@ mod tests {
         h.step();
     }
 
+    #[test]
+    fn the_window_has_the_name_of_its_folder() {
+        assert_eq!(title(Some(Path::new(r"C:\Fotos\Praia"))), "Praia - DarkHub Files");
+        assert_eq!((title(Some(Path::new("D:\\"))), title(None)), ("D: - DarkHub Files".into(), "DarkHub Files".into()));
+        let long = title(Some(Path::new(&"x".repeat(250))));
+        assert!(long.len() < 200 && long.ends_with(" - DarkHub Files"));
+    }
     #[test]
     fn the_mouse_and_the_arrows_choose() {
         let t = Temp::new("choose").with(&["dir/", "a.txt", "b.txt", "c.txt"]);
@@ -1290,6 +1762,677 @@ mod tests {
         (0..12).for_each(|_| h.step());
         assert!(h.query_by_label("Renomear").is_none());
     }
+    fn the<'a>(h: &'a mut Harness<'static, Option<App>>) -> &'a mut App {
+        h.state_mut().as_mut().unwrap()
+    }
+    fn write(h: &mut Harness<'static, Option<App>>, s: &str, end: Key) {
+        h.step();
+        h.step();
+        h.event(Event::Text(s.into()));
+        h.step();
+        h.key_press(end);
+        h.step();
+    }
+    #[test]
+    fn a_name_that_cannot_be_is_written_again() {
+        let t = Temp::new("badname").with(&["a.txt", "b.txt"]);
+        let mut h = open(&t);
+        let a = at(&h, "a.txt");
+        press(&mut h, a, Modifiers::NONE);
+        for bad in ["x?y", "NUL", "com1", "lpt9.old"] {
+            h.key_press(Key::F2);
+            write(&mut h, bad, Key::Enter);
+            assert!(app(&h).rename.as_ref().is_some_and(|r| r.text.starts_with(bad)) && app(&h).toast.is_some(), "{bad}");
+            h.key_press(Key::Escape);
+            (0..3).for_each(|_| h.step());
+            assert!(app(&h).rename.is_none());
+        }
+        assert!(t.0.join("a.txt").exists());
+        // another tab before the end: the name is taken
+        h.key_press(Key::F2);
+        (0..3).for_each(|_| h.step());
+        the(&mut h).rename.as_mut().unwrap().text = "a2.txt".into();
+        h.step();
+        let ctx = h.ctx.clone();
+        the(&mut h).act(Act::Tab(None), &ctx);
+        h.step();
+        settle(&mut h, |a| a.busy == 0);
+        assert!(app(&h).rename.is_none() && t.0.join("a2.txt").exists());
+        the(&mut h).act(Act::Undo, &ctx);
+        settle(&mut h, |a| a.busy == 0);
+        the(&mut h).act(Act::Close(1), &ctx);
+        settle(&mut h, |a| a.here().find_path(&t.0.join("a.txt")).is_some() && !a.here().loading);
+        // the tab is closed before the end: the name is taken too
+        the(&mut h).act(Act::Tab(Some(t.0.clone())), &ctx);
+        settle(&mut h, |a| a.here().find_path(&t.0.join("a.txt")).is_some() && !a.here().loading);
+        the(&mut h).rename = Some(Rename { path: t.0.join("a.txt"), text: "a3.txt".into(), first: false, many: vec![] });
+        the(&mut h).act(Act::Close(1), &ctx);
+        settle(&mut h, |a| a.busy == 0 && a.tabs.len() == 1);
+        assert!(t.0.join("a3.txt").exists());
+        the(&mut h).act(Act::Undo, &ctx);
+        settle(&mut h, |a| a.busy == 0 && a.here().find_path(&t.0.join("a.txt")).is_some() && !a.here().loading);
+        let a = at(&h, "a.txt");
+        press(&mut h, a, Modifiers::NONE);
+        // the file goes while its name is being written: the keyboard goes on
+        h.key_press(Key::F2);
+        (0..3).for_each(|_| h.step());
+        std::fs::remove_file(t.0.join("a.txt")).unwrap();
+        the(&mut h).load();
+        settle(&mut h, |a| a.here().items.len() == 1);
+        (0..3).for_each(|_| h.step());
+        assert!(app(&h).rename.is_none());
+        h.key_press(Key::ArrowDown);
+        h.step();
+        assert_eq!(chosen(&h), ["b.txt"]);
+        // another end: it says so, and can go back
+        h.key_press(Key::F2);
+        (0..3).for_each(|_| h.step());
+        the(&mut h).rename.as_mut().unwrap().text = "b.md".into();
+        h.key_press(Key::Enter);
+        settle(&mut h, |a| a.busy == 0 && a.here().items.iter().any(|e| e.name == "b.md"));
+        assert!(app(&h).toast.as_ref().is_some_and(|x| x.1));
+    }
+    #[test]
+    fn many_names_at_once_and_one_after_the_other() {
+        let t = Temp::new("names").with(&["a.txt", "b.png", "c.txt", "foto (1).png"]);
+        let mut h = open(&t);
+        let (a, c) = (at(&h, "a.txt"), at(&h, "c.txt"));
+        press(&mut h, a, Modifiers::NONE);
+        press(&mut h, c, Modifiers::SHIFT);
+        h.key_press(Key::F2);
+        write(&mut h, "foto", Key::Enter);
+        settle(&mut h, |a| a.busy == 0 && !a.here().loading && a.can_undo());
+        assert_eq!(app(&h).here().items.iter().map(|e| &*e.name).collect::<Vec<_>>(), ["foto (1).png", "foto (1).txt", "foto (2).png", "foto (3).txt"]);
+        assert_eq!(std::fs::read_to_string(t.0.join("foto (1).png")).unwrap(), "foto (1).png", "the one that was there stays");
+        h.key_press_modifiers(Modifiers::CTRL, Key::Z);
+        settle(&mut h, |a| a.busy == 0 && a.here().items.iter().any(|e| e.name == "b.png"));
+        assert_eq!(app(&h).here().items.len(), 4);
+        // a click on another file ends the name, and that one is not touched
+        let (a, c, b) = (at(&h, "a.txt"), at(&h, "c.txt"), at(&h, "b.png"));
+        press(&mut h, a, Modifiers::NONE);
+        press(&mut h, c, Modifiers::CTRL | Modifiers::COMMAND);
+        h.key_press(Key::F2);
+        (0..3).for_each(|_| h.step());
+        the(&mut h).rename.as_mut().unwrap().text = "w".into();
+        h.step();
+        press(&mut h, b, Modifiers::NONE);
+        settle(&mut h, |a| a.busy == 0 && a.rename.is_none() && !a.here().loading && a.here().items.iter().any(|e| e.name == "w (2).txt"));
+        assert!(t.0.join("b.png").exists() && t.0.join("w (1).txt").exists() && !t.0.join("a.txt").exists());
+        h.key_press_modifiers(Modifiers::CTRL, Key::Z);
+        settle(&mut h, |a| a.busy == 0 && !a.here().loading && a.here().items.iter().any(|e| e.name == "a.txt"));
+        // Tab takes this name and goes to the next
+        let a = at(&h, "a.txt");
+        press(&mut h, a, Modifiers::NONE);
+        h.key_press(Key::F2);
+        write(&mut h, "z", Key::Tab);
+        settle(&mut h, |a| a.busy == 0 && a.rename.as_ref().is_some_and(|r| r.path.ends_with("b.png")));
+        write(&mut h, "y", Key::Enter);
+        settle(&mut h, |a| a.busy == 0 && a.rename.is_none() && a.here().items.iter().any(|e| e.name == "y.png"));
+        assert!(t.0.join("z.txt").exists() && t.0.join("y.png").exists());
+    }
+    #[test]
+    fn the_cursor_stays_on_its_file_and_a_folder_that_goes_says_so() {
+        let t = Temp::new("goes").with(&["in/", "in/b.txt", "in/c.txt", "in/d.txt"]);
+        let mut h = open(&t);
+        the(&mut h).keep_looking();
+        the(&mut h).go(Some(t.0.join("in")));
+        settle(&mut h, |a| a.here().items.len() == 3);
+        assert_eq!(app(&h).prefs.recent.first(), Some(&t.0.join("in")));
+        let c = at(&h, "c.txt");
+        press(&mut h, c, Modifiers::NONE);
+        std::fs::write(t.0.join("in/a.txt"), "").unwrap(); // by another program
+        settle(&mut h, |a| a.here().items.len() == 4);
+        let on = |h: &Harness<'static, Option<App>>| app(h).here().cursor.and_then(|c| app(h).here().at(c)).map(|e| e.name.clone());
+        assert_eq!((chosen(&h), on(&h).as_deref()), (vec!["c.txt".to_string()], Some("c.txt")));
+        std::fs::remove_file(t.0.join("in/c.txt")).unwrap();
+        settle(&mut h, |a| a.here().items.len() == 3);
+        assert!(chosen(&h).is_empty(), "nothing takes the place of what was chosen");
+        h.key_press(Key::ArrowDown);
+        h.step();
+        assert_eq!(chosen(&h), ["d.txt"], "not from the top again");
+        // the folder is deleted, and comes back
+        std::fs::remove_dir_all(t.0.join("in")).unwrap();
+        settle(&mut h, |a| a.here().error.is_some());
+        assert!(app(&h).here().shown.is_empty() && !app(&h).prefs.recent.contains(&t.0.join("in")));
+        std::fs::create_dir(t.0.join("in")).unwrap();
+        std::fs::write(t.0.join("in/new.txt"), "").unwrap();
+        settle(&mut h, |a| a.here().error.is_none() && a.here().items.len() == 1);
+    }
+    #[test]
+    fn a_search_lives_through_what_happens_to_it() {
+        let t = Temp::new("deep").with(&["x/", "x/achado 1.txt", "x/achado 2.txt", "achado 3.txt", "other.txt"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        the(&mut h).tab().find = "achado".into();
+        the(&mut h).sifted();
+        the(&mut h).act(Act::Deep, &ctx);
+        // while it looks: it would never end
+        the(&mut h).act(Act::Reload, &ctx);
+        settle(&mut h, |a| a.here().looking.is_none() && a.here().shown.len() == 3);
+        the(&mut h).act(Act::Hidden, &ctx);
+        settle(&mut h, |a| a.here().looking.is_none() && a.here().shown.len() == 3);
+        the(&mut h).act(Act::Hidden, &ctx);
+        settle(&mut h, |a| a.here().looking.is_none() && a.here().shown.len() == 3);
+        // one gets another name, one goes: the others are not looked for again
+        let n = app(&h).here().find_path(&t.0.join("x/achado 1.txt")).or(app(&h).here().find_path(&t.0.join("x").join("achado 1.txt"))).unwrap();
+        the(&mut h).tab().choose(n);
+        the(&mut h).renamed(&Rename { path: t.0.join("x").join("achado 1.txt"), text: "novo.txt".into(), first: false, many: vec![] });
+        settle(&mut h, |a| a.busy == 0 && a.here().chosen().any(|e| e.name == "novo.txt"));
+        assert!(app(&h).here().looking.is_none() && app(&h).here().shown.len() == 3);
+        the(&mut h).work(Do::Delete(vec![t.0.join("x").join("novo.txt")]), Did::Quiet);
+        settle(&mut h, |a| a.busy == 0 && a.here().shown.len() == 2);
+        // a new folder comes out of the search to get its name
+        the(&mut h).act(Act::Folder, &ctx);
+        settle(&mut h, |a| a.busy == 0 && a.rename.is_some() && a.here().hits.is_none() && a.here().items.iter().any(|e| e.name == "Nova pasta"));
+    }
+    #[test]
+    fn tabs_close_come_back_and_change_places() {
+        let t = Temp::new("tabs").with(&["a/", "b/", "c/"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        for d in ["a", "b", "c"] {
+            the(&mut h).act(Act::Tab(Some(t.0.join(d))), &ctx);
+        }
+        let names = |h: &Harness<'static, Option<App>>| app(h).tabs.iter().skip(1).map(|t| named(t.dir.as_ref().unwrap())).collect::<Vec<_>>();
+        assert_eq!(names(&h), ["a", "b", "c"]);
+        h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+        h.step();
+        assert_eq!(app(&h).now, 0);
+        the(&mut h).act(Act::Close(2), &ctx);
+        assert_eq!(names(&h), ["a", "c"]);
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::SHIFT, Key::T);
+        settle(&mut h, |a| a.tabs.len() == 4 && !a.here().loading);
+        assert_eq!((names(&h), app(&h).now), (vec!["a".into(), "b".into(), "c".into()], 2));
+        // the last one taken to the place of the second
+        h.step();
+        let of = |h: &Harness<'static, Option<App>>, n: &str| h.query_all_by_label(n).map(|n| n.rect()).find(|r| r.top() < 40.0).unwrap().center();
+        let (from, to) = (of(&h, "c"), of(&h, "a"));
+        h.event(Event::PointerMoved(from));
+        h.step();
+        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        for k in 1..=8 {
+            h.event(Event::PointerMoved(from.lerp(to, k as f32 / 8.0)));
+            h.step();
+        }
+        h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.step();
+        assert_eq!((names(&h), app(&h).now), (vec!["c".into(), "a".into(), "b".into()], 1));
+        the(&mut h).act(Act::Others(1), &ctx);
+        assert_eq!((app(&h).tabs.len(), app(&h).here().dir.clone()), (1, Some(t.0.join("c"))));
+    }
+    #[test]
+    fn forty_tabs_stay_beside_the_buttons_of_the_window() {
+        use egui_kittest::kittest::NodeT;
+        let t = Temp::new("forty").with(&["a/"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        (0..40).for_each(|_| the(&mut h).act(Act::Tab(Some(t.0.join("a"))), &ctx));
+        for now in [40, 0, 17, 40] {
+            the(&mut h).act(Act::Pick(now), &ctx);
+            (0..3).for_each(|_| h.step());
+            let end = h.ctx.content_rect().right() - 46.0 * 3.0;
+            let plus = h.get_by_label("Nova aba (Ctrl+T)").rect();
+            assert!(plus.right() <= end, "{plus:?}");
+            assert!(h.query_all_by_role(egui::accesskit::Role::Tab).any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True) && n.rect().right() < plus.left()), "{now}");
+        }
+    }
+    #[test]
+    fn the_rectangle_of_the_mouse_and_the_other_keys() {
+        let t = Temp::new("band").with(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+        let mut h = open(&t);
+        // from the empty part below, up to the second one
+        let (b, d) = (at(&h, "b.txt"), at(&h, "d.txt"));
+        let (from, to) = (d + vec2(120.0, 70.0), b);
+        h.event(Event::PointerMoved(from));
+        h.step();
+        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        for k in 1..=6 {
+            h.event(Event::PointerMoved(from.lerp(to, k as f32 / 6.0)));
+            h.step();
+        }
+        h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.step();
+        assert_eq!(chosen(&h), ["b.txt", "c.txt", "d.txt"]);
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        h.event(Event::Key { key: Key::C, physical_key: None, pressed: true, repeat: false, modifiers: ctrl | Modifiers::SHIFT });
+        h.step();
+        let text = h.output().platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(s) = c { Some(s.clone()) } else { None });
+        assert_eq!(text.map(|s| s.lines().count()), Some(3));
+        for (m, k) in [(Modifiers::ALT, Key::D), (Modifiers::NONE, Key::F4), (ctrl, Key::L)] {
+            h.key_press_modifiers(m, k);
+            (0..3).for_each(|_| h.step());
+            assert!(app(&h).address.is_some(), "{k:?}");
+            h.key_press(Key::Escape);
+            (0..3).for_each(|_| h.step());
+            assert!(app(&h).address.is_none(), "{k:?}");
+        }
+        for (m, k) in [(Modifiers::NONE, Key::F3), (ctrl, Key::E), (ctrl, Key::F)] {
+            h.key_press_modifiers(m, k);
+            (0..3).for_each(|_| h.step());
+            h.event(Event::Text("b".into()));
+            (0..3).for_each(|_| h.step());
+            assert_eq!(app(&h).here().find, "b", "{k:?}");
+            h.key_press(Key::Escape);
+            (0..3).for_each(|_| h.step());
+            assert_eq!(app(&h).here().find, "", "{k:?}");
+        }
+    }
+    #[test]
+    fn too_much_is_not_opened_at_once() {
+        let names: Vec<String> = (0..21).map(|n| format!("{n}.txt")).collect();
+        let t = Temp::new("much").with(&names.iter().map(|s| &**s).collect::<Vec<_>>());
+        let mut h = open(&t);
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+        h.step();
+        h.key_press(Key::Enter);
+        h.step();
+        assert!(app(&h).toast.as_ref().is_some_and(|x| x.0.contains("20")));
+    }
+    #[test]
+    fn a_disguised_program_is_asked_about() {
+        let t = Temp::new("trick").with(&["foto.jpg.scr", "b.txt"]);
+        let mut h = open(&t);
+        let p = at(&h, "foto.jpg.scr");
+        press(&mut h, p, Modifiers::NONE);
+        h.key_press(Key::Enter);
+        (0..12).for_each(|_| h.step());
+        assert!(app(&h).risky.is_some() && h.query_by_label("Abrir mesmo assim").is_some());
+        h.key_press(Key::Escape);
+        (0..3).for_each(|_| h.step());
+        assert!(app(&h).risky.is_none());
+    }
+    /// The files of a long copy arrive while the person already chose others: the Delete key would take the wrong ones.
+    #[test]
+    fn what_ends_later_does_not_take_the_choice_away() {
+        let t = Temp::new("choice").with(&["a.txt", "b.txt", "new.txt"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        let done = || Done { new: vec![t.0.join("new.txt")], back: vec![Back::Bin(t.0.join("new.txt"))], ..Default::default() };
+        let b = at(&h, "b.txt");
+        press(&mut h, b, Modifiers::NONE);
+        the(&mut h).done(done(), Did::Quiet, &([t.0.join("a.txt")].into(), String::new()), &ctx);
+        settle(&mut h, |a| !a.here().loading);
+        assert_eq!(chosen(&h), ["b.txt"]);
+        the(&mut h).done(done(), Did::Quiet, &([t.0.join("b.txt")].into(), String::new()), &ctx);
+        settle(&mut h, |a| !a.here().loading);
+        assert_eq!(chosen(&h), ["new.txt"]);
+    }
+    #[test]
+    fn undo_goes_one_at_a_time_and_is_not_lost() {
+        let t = Temp::new("undo").with(&["a.txt", "d/"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        the(&mut h).work(Do::Rename(vec![(t.0.join("a.txt"), "b.txt".into())]), Did::Quiet);
+        settle(&mut h, |a| a.busy == 0);
+        the(&mut h).work(Do::Move(vec![t.0.join("b.txt")], t.0.join("d")), Did::Moved);
+        settle(&mut h, |a| a.busy == 0);
+        assert!(t.0.join("d/b.txt").exists() && app(&h).toast.as_ref().is_some_and(|x| x.1));
+        the(&mut h).act(Act::Undo, &ctx);
+        the(&mut h).act(Act::Undo, &ctx); // before the first one ended, and it needs it
+        settle(&mut h, |a| a.busy == 0 && a.undo.is_empty());
+        assert!(t.0.join("a.txt").exists() && !t.0.join("d/b.txt").exists());
+        // given up in a window of Windows: it can still go back
+        let a = the(&mut h);
+        (a.toast, a.undoing) = (None, Some(vec![Back::Bin(t.0.join("x"))]));
+        a.done(Done { stopped: true, left: vec![Back::Bin(t.0.join("x"))], ..Default::default() }, Did::Undone, &Default::default(), &ctx);
+        assert!(a.can_undo() && a.toast.is_none());
+    }
+    #[test]
+    fn a_copy_over_another_file_says_it_does_not_come_back() {
+        let t = Temp::new("over").with(&["a.txt"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        the(&mut h).work(Do::Rename(vec![(t.0.join("a.txt"), "b.txt".into())]), Did::Quiet);
+        settle(&mut h, |a| a.busy == 0);
+        let over = || Done { new: vec![t.0.join("b.txt")], ..Default::default() };
+        the(&mut h).done(over(), Did::Quiet, &Default::default(), &ctx);
+        assert!(app(&h).toast.as_ref().is_some_and(|x| x.0.starts_with("1 substituiu") && !x.1), "{:?}", app(&h).toast);
+        // Ctrl+Z is about the copy, and leaves the name from before alone
+        the(&mut h).act(Act::Undo, &ctx);
+        assert!(app(&h).busy == 0 && app(&h).toast.as_ref().is_some_and(|x| x.0.contains("não dá para desfazer")));
+        assert!(t.0.join("b.txt").exists());
+        // the next one takes that back
+        the(&mut h).act(Act::Undo, &ctx);
+        settle(&mut h, |a| a.busy == 0 && !a.can_undo());
+        assert!(t.0.join("a.txt").exists());
+        // some are new and one took a place: what is new goes back
+        let some = Done { new: vec![t.0.join("a.txt"), t.0.join("c.txt")], back: vec![Back::Bin(t.0.join("c.txt"))], ..Default::default() };
+        the(&mut h).done(some, Did::Quiet, &Default::default(), &ctx);
+        assert!(app(&h).toast.as_ref().is_some_and(|x| x.1) && app(&h).undo.len() == 1);
+    }
+    #[test]
+    fn the_window_asks_about_two_with_the_same_name() {
+        let _sweep = crate::shell::tests::sweep();
+        let t = Temp::new("work-clash").with(&["a.txt", "b.txt", "c.txt", "to/", "to/a.txt", "to/b.txt", "to/c.txt"]);
+        let read = |s: &str| std::fs::read_to_string(t.0.join(s)).unwrap_or_default();
+        let mut h = open(&t);
+        let all: Vec<PathBuf> = ["a.txt", "b.txt", "c.txt"].map(|n| t.0.join(n)).into();
+        let go = |h: &mut Harness<'static, Option<App>>| {
+            the(h).work(Do::Copy(all.clone(), t.0.join("to")), Did::Quiet);
+            settle(h, |a| a.tasks.iter().any(|t| t.asked().is_some()));
+            (0..3).for_each(|_| h.step());
+        };
+        // Escape: nothing is done, and nothing is said
+        go(&mut h);
+        h.key_press(Key::Escape);
+        settle(&mut h, |a| a.busy == 0);
+        assert!(read("to/a.txt") == "to/a.txt" && app(&h).toast.is_none() && app(&h).failed.is_none() && app(&h).tasks.is_empty());
+        // the first one takes the place, and the others get a number
+        go(&mut h);
+        h.get_by_label("Substituir").click();
+        settle(&mut h, |a| a.tasks.iter().any(|t| matches!(t.asked(), Some(crate::task::Ask::Clash(c)) if c.left == 2)));
+        (0..3).for_each(|_| h.step());
+        h.get_by_label("Fazer o mesmo com o outro").click();
+        (0..3).for_each(|_| h.step());
+        h.get_by_label("Manter os dois").click();
+        settle(&mut h, |a| a.busy == 0);
+        assert_eq!(["to/a.txt", "to/b.txt", "to/b (2).txt", "to/c.txt", "to/c (2).txt"].map(read), ["a.txt", "to/b.txt", "b.txt", "to/c.txt", "c.txt"]);
+        assert!(app(&h).toast.as_ref().is_some_and(|x| x.0.starts_with("1 substituiu") && x.1) && !app(&h).every, "{:?}", app(&h).toast);
+    }
+    #[test]
+    fn what_could_not_be_done_is_told_and_tried_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _sweep = crate::shell::tests::sweep();
+        let t = Temp::new("work-fail").with(&["a.txt", "b.txt", "to/"]);
+        let mut h = open(&t);
+        let f = std::fs::File::options().read(true).share_mode(0).open(t.0.join("a.txt")).unwrap();
+        the(&mut h).work(Do::Move(vec![t.0.join("a.txt"), t.0.join("b.txt")], t.0.join("to")), Did::Moved);
+        settle(&mut h, |a| a.busy == 0);
+        (0..3).for_each(|_| h.step());
+        assert!(t.0.join("to/b.txt").exists() && t.0.join("a.txt").exists());
+        let l = &app(&h).failed.as_ref().unwrap().list;
+        assert!(l.len() == 1 && l[0].0.ends_with("a.txt") && l[0].1.starts_with("Está aberto em"), "{l:?}");
+        drop(f);
+        h.get_by_label("Tentar de novo").click();
+        settle(&mut h, |a| a.busy == 0 && a.failed.is_none());
+        assert!(t.0.join("to/a.txt").exists() && !t.0.join("a.txt").exists());
+    }
+    #[test]
+    fn the_wheel_with_ctrl_and_the_cursor_alone() {
+        let t = Temp::new("wheel").with(&["a.txt", "b.txt", "c.txt"]);
+        let mut h = open(&t);
+        let a = at(&h, "a.txt");
+        press(&mut h, a, Modifiers::NONE);
+        h.key_press_modifiers(Modifiers::CTRL, Key::ArrowDown);
+        h.step();
+        h.key_press_modifiers(Modifiers::CTRL, Key::ArrowDown);
+        h.step();
+        assert_eq!(chosen(&h), ["a.txt"]);
+        h.key_press_modifiers(Modifiers::CTRL, Key::Space);
+        h.step();
+        assert_eq!(chosen(&h), ["a.txt", "c.txt"]);
+        let wheel = |up: f32, h: &mut Harness<'static, Option<App>>| {
+            h.event(Event::ModifiersChanged(Modifiers::CTRL | Modifiers::COMMAND));
+            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, up), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::CTRL | Modifiers::COMMAND });
+            (0..30).for_each(|_| h.step());
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.step();
+            app(h).here().order.view
+        };
+        let up = [wheel(1.0, &mut h), wheel(1.0, &mut h), wheel(1.0, &mut h)];
+        assert_eq!(up, [View::List, View::Tiles, View::Medium]);
+        assert_eq!(wheel(-1.0, &mut h), View::Tiles);
+    }
+    /// Nothing moves: nothing is drawn, and the PC of the person rests.
+    #[test]
+    fn at_rest_nothing_is_drawn() {
+        let t = Temp::new("rest").with(&["dir/", "a.txt", "b.png"]);
+        let mut h = open(&t);
+        let a = at(&h, "a.txt");
+        press(&mut h, a, Modifiers::NONE);
+        std::thread::sleep(Duration::from_millis(600));
+        (0..120).for_each(|_| h.step());
+        h.run();
+        the(&mut h).go(None);
+        (0..120).for_each(|_| h.step());
+        h.run();
+    }
+    #[test]
+    fn pictures_that_went_by_leave_the_memory() {
+        let t = Temp::new("pics").with(&["a.txt"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        for n in 0..400 {
+            let i = ctx.load_texture("x", ColorImage::filled([512, 512], egui::Color32::RED), Default::default());
+            the(&mut h).pics.insert((t.0.join(format!("{n}.png")), 512), (Some(i), 0));
+        }
+        (0..4).for_each(|_| h.step());
+        let all: usize = app(&h).pics.values().filter_map(|x| x.0.as_ref()).map(|t| t.byte_size()).sum();
+        assert!(all <= 256 << 20 && all > 100 << 20, "{all}");
+        // the ones that nobody waits for any more are not made
+        for n in 0..500 {
+            the(&mut h).pic(&t.0.join(format!("late {n}.png")), 128, false);
+        }
+        (0..5).for_each(|_| h.step());
+        assert!(app(&h).pics.values().filter(|x| x.0.is_none()).count() < 60);
+    }
+    #[test]
+    fn a_long_message_stays_in_the_window() {
+        let t = Temp::new("toast").with(&["a.txt"]);
+        let mut h = open(&t);
+        h.set_size(vec2(640.0, 420.0));
+        for undo in [false, true] {
+            let s = format!("O compactado ficou SEM estes arquivos: {}.pdf", "um nome comprido ".repeat(14));
+            the(&mut h).toast = Some((s.clone(), undo, 1e9));
+            (0..20).for_each(|_| h.step());
+            let r = h.get_by_label(&s).rect();
+            let b = h.query_by_label("Desfazer").map(|b| b.rect());
+            assert!(r.left() > 208.0 && r.right() < 640.0 && r.bottom() < 420.0 && r.top() > 86.0, "{r:?}");
+            assert!(b.is_none_or(|b| b.right() < 640.0 && b.left() >= r.right()) && b.is_some() == undo, "{b:?}");
+        }
+    }
+    #[test]
+    fn the_panel_follows_the_file_and_ctrl_d_bins_it() {
+        let _sweep = crate::shell::tests::sweep();
+        let t = Temp::new("work-look").with(&["a.txt", "d/", "d/b.txt"]);
+        let mut h = open(&t);
+        h.set_size(vec2(1180.0, 740.0));
+        let a = at(&h, "a.txt");
+        press(&mut h, a, Modifiers::NONE);
+        settle(&mut h, |a| a.look.text.as_deref() == Some("a.txt"));
+        std::fs::write(t.0.join("a.txt"), "another").unwrap(); // by another program
+        the(&mut h).load();
+        settle(&mut h, |a| a.look.text.as_deref() == Some("another"));
+        let d = at(&h, "d");
+        press(&mut h, d, Modifiers::NONE);
+        settle(&mut h, |a| a.look.weight == Some((1, 0, 7)));
+        assert_eq!(app(&h).look.text, None);
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::D);
+        settle(&mut h, |a| a.busy == 0 && !a.here().loading && a.here().items.len() == 1);
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::Z);
+        settle(&mut h, |a| a.busy == 0 && !a.here().loading && a.here().items.len() == 2);
+        assert!(t.0.join("d").join("b.txt").exists());
+    }
+    /// A long copy ends while the person writes in the search: what was written stays.
+    #[test]
+    fn what_ends_later_does_not_take_the_search_away() {
+        let t = Temp::new("typing").with(&["a.txt", "b.txt", "new.txt"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        let done = || Done { new: vec![t.0.join("new.txt")], ..Default::default() };
+        the(&mut h).tab().find = "b".into();
+        the(&mut h).sifted();
+        the(&mut h).done(done(), Did::Quiet, &Default::default(), &ctx);
+        settle(&mut h, |a| !a.here().loading);
+        assert_eq!((app(&h).here().find.as_str(), app(&h).here().shown.len()), ("b", 1));
+        // nothing was written meanwhile: the new one comes into sight
+        the(&mut h).done(done(), Did::Quiet, &(HashSet::new(), "b".into()), &ctx);
+        settle(&mut h, |a| !a.here().loading);
+        assert_eq!((app(&h).here().find.as_str(), chosen(&h)), ("", vec!["new.txt".to_string()]));
+    }
+    fn carry_to(h: &mut Harness<'static, Option<App>>, from: Pos2, to: Pos2) {
+        h.event(Event::PointerMoved(from));
+        h.step();
+        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        for k in 1..=6 {
+            h.event(Event::PointerMoved(from.lerp(to, k as f32 / 6.0)));
+            h.step();
+        }
+        h.step();
+        h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        (0..3).for_each(|_| h.step());
+    }
+    /// What a search found is in many folders: a hand that shakes over the list must not take a file out of its own.
+    #[test]
+    fn a_result_let_go_on_the_list_stays_where_it_was() {
+        let t = Temp::new("shake").with(&["x/", "x/achado 1.txt", "achado 2.txt", "achado pasta/"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        the(&mut h).tab().find = "achado".into();
+        the(&mut h).act(Act::Deep, &ctx);
+        settle(&mut h, |a| a.here().looking.is_none() && a.here().shown.len() == 3);
+        let a = at(&h, "achado 1.txt");
+        carry_to(&mut h, a, a + vec2(60.0, 150.0));
+        settle(&mut h, |a| a.busy == 0);
+        assert!(t.0.join("x/achado 1.txt").exists(), "{:?}", app(&h).toast);
+        // two of different folders get no name together, and it says why
+        the(&mut h).tab().all();
+        the(&mut h).act(Act::Rename, &ctx);
+        assert!(app(&h).rename.is_none() && app(&h).toast.is_some());
+        the(&mut h).tab().none();
+        // onto a folder that was found, it goes
+        let (a, d) = (at(&h, "achado 1.txt"), at(&h, "achado pasta"));
+        carry_to(&mut h, a, d);
+        settle(&mut h, |a| a.busy == 0);
+        assert!(t.0.join("achado pasta/achado 1.txt").exists());
+    }
+    #[test]
+    fn a_key_that_is_held_counts_once() {
+        let _sweep = crate::shell::tests::sweep();
+        let t = Temp::new("work-held").with(&["a.txt", "b.txt", "c.txt"]);
+        let mut h = open(&t);
+        for (a, b) in [("a.txt", "a2.txt"), ("b.txt", "b2.txt"), ("c.txt", "c2.txt")] {
+            the(&mut h).work(Do::Rename(vec![(t.0.join(a), b.into())]), Did::Quiet);
+            settle(&mut h, |a| a.busy == 0);
+        }
+        settle(&mut h, |a| !a.here().loading && a.here().items.iter().any(|e| e.name == "c2.txt"));
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let down = |h: &mut Harness<'static, Option<App>>, key, modifiers| {
+            for repeat in [false, true, true, true, true] {
+                h.event(Event::Key { key, physical_key: None, pressed: true, repeat, modifiers });
+                h.step();
+            }
+            h.event(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+            settle(h, |a| a.busy == 0);
+            settle(h, |a| !a.here().loading);
+        };
+        down(&mut h, Key::Z, ctrl);
+        let l = |h: &Harness<'static, Option<App>>| app(h).here().items.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(l(&h), ["a2.txt", "b2.txt", "c.txt"], "one at a time");
+        let p = at(&h, "a2.txt");
+        press(&mut h, p, Modifiers::NONE);
+        down(&mut h, Key::Delete, Modifiers::NONE);
+        assert_eq!(l(&h), ["b2.txt", "c.txt"]);
+        down(&mut h, Key::N, ctrl | Modifiers::SHIFT);
+        assert_eq!(l(&h), ["Nova pasta", "b2.txt", "c.txt"]);
+        h.key_press(Key::Escape);
+        (0..3).for_each(|_| h.step());
+        down(&mut h, Key::T, ctrl);
+        assert_eq!(app(&h).tabs.len(), 2);
+        // twice before the first one ends: the second has nothing to delete, and says nothing
+        let ctx = h.ctx.clone();
+        the(&mut h).act(Act::Close(1), &ctx);
+        settle(&mut h, |a| !a.here().loading && !a.here().items.is_empty());
+        let p = at(&h, "c.txt");
+        press(&mut h, p, Modifiers::NONE);
+        for _ in 0..2 {
+            the(&mut h).act(Act::Bin, &ctx);
+        }
+        assert_eq!(app(&h).busy, 1);
+        settle(&mut h, |a| a.busy == 0);
+        assert!(app(&h).toast.as_ref().is_some_and(|x| x.1), "{:?}", app(&h).toast);
+        // and writing, a key that is held writes
+        h.key_press_modifiers(ctrl, Key::F);
+        write(&mut h, "bbbb", Key::ArrowRight);
+        for repeat in [false, true, true] {
+            h.event(Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        assert_eq!(app(&h).here().find, "b");
+    }
+    /// How many went, what cannot come back, and which of the archives is a bad one.
+    #[test]
+    fn what_is_said_is_what_happened() {
+        let _sweep = crate::shell::tests::sweep();
+        let t = Temp::new("work-said").with(&["a.txt", "bad.zip", "bad2.zip", "to/", "to/a.txt", "b.txt", "d/", "d/x.txt", "to/d/"]);
+        let mut h = open(&t);
+        let ctx = h.ctx.clone();
+        let said = |h: &Harness<'static, Option<App>>| app(h).toast.clone().map(|x| (x.0, x.1)).unwrap();
+        pack::work(&Work::In(vec![t.0.join("a.txt")], t.0.join("good.zip")), None, &Job::default(), 0, &crate::shell::tests::quiet(), &|_| {}).unwrap();
+        the(&mut h).pack(["bad.zip", "good.zip", "bad2.zip"].map(|s| Work::Out(t.0.join(s), To::Folder)).into(), None);
+        settle(&mut h, |a| a.busy == 0);
+        let s = said(&h).0;
+        assert!(s.contains("bad.zip: ") && s.contains("bad2.zip: ") && !s.contains("good") && app(&h).undo.len() == 1, "{s}");
+        the(&mut h).pack(vec![Work::Out(t.0.join("bad.zip"), To::Folder)], None);
+        settle(&mut h, |a| a.busy == 0);
+        assert!(!said(&h).0.contains("bad.zip"), "only one: it is known which");
+        // one took the place of another, and that one cannot come back
+        the(&mut h).work(Do::Move(["a.txt", "b.txt", "d"].map(|n| t.0.join(n)).into(), t.0.join("to")), Did::Moved);
+        settle(&mut h, |a| a.tasks.iter().any(|t| t.asked().is_some()));
+        app(&h).tasks[0].answer(crate::task::Answer::Replace, false);
+        settle(&mut h, |a| a.busy == 0);
+        let s = said(&h);
+        assert!(s.0.starts_with("3 itens movidos. 1 ") && s.1, "{s:?}");
+        // only a part goes back: it says so, and the rest can still go
+        let a = the(&mut h);
+        a.undoing = Some(vec![]);
+        a.done(Done { new: vec![t.0.join("b.txt")], stopped: true, left: vec![Back::Bin(t.0.join("bad2.zip"))], ..Default::default() }, Did::Undone, &Default::default(), &ctx);
+        let n = app(&h).undo.len();
+        assert!(said(&h).1 && !said(&h).0.contains("Desfeito"));
+        the(&mut h).act(Act::Undo, &ctx);
+        assert_eq!(app(&h).undo.len(), n - 1);
+        settle(&mut h, |a| a.busy == 0);
+        assert_eq!(said(&h), ("Desfeito".to_string(), false));
+    }
+    #[test]
+    fn what_is_written_in_the_address() {
+        let t = Temp::new("Address").with(&["Sub/", "a.txt"]);
+        let mut h = open(&t);
+        let recent = app(&h).prefs.recent.clone();
+        the(&mut h).visit("sub".into());
+        settle(&mut h, |a| a.here().dir.as_ref().is_some_and(|d| d.to_string_lossy().ends_with("Sub")) && !a.here().loading);
+        the(&mut h).visit("nao existe".into());
+        settle(&mut h, |a| a.here().error.as_ref().is_some_and(|e| e.contains("não existe")));
+        assert_eq!(app(&h).prefs.recent.len(), recent.len() + 1);
+        the(&mut h).visit("..".into());
+        settle(&mut h, |a| a.here().error.is_none() && !a.here().loading);
+        let ctx = h.ctx.clone();
+        the(&mut h).act(Act::Back, &ctx);
+        the(&mut h).act(Act::Back, &ctx);
+        settle(&mut h, |a| a.here().error.is_none() && a.here().dir.as_ref().is_some_and(|d| d.ends_with("Sub")));
+    }
+    #[test]
+    fn the_disks_of_others_come_later() {
+        let t = Temp::new("net").with(&["a.txt"]);
+        let mut h = open(&t);
+        let d = |l: char, icon| Drive { root: format!("{l}:\\").into(), name: String::new(), icon, all: 0, free: 0, shut: icon == "Network" };
+        std::thread::sleep(Duration::from_millis(300));
+        h.step();
+        let post = app(&h).post.clone();
+        post.send(News::Drives(true, vec![d('Z', "Network")]));
+        post.send(News::Drives(false, vec![d('D', "Usb"), d('C', "HardDrive")]));
+        h.step();
+        assert_eq!(app(&h).drives.iter().map(|d| d.root.display().to_string()).collect::<Vec<_>>(), ["C:\\", "D:\\", "Z:\\"]);
+        the(&mut h).go(None);
+        (0..3).for_each(|_| h.step());
+    }
+    #[test]
+    fn words_and_commands() {
+        let t = I18n::new(dh_core::i18n::Lang::En);
+        assert_eq!(wt_args(Path::new(r"C:\a;calc.exe b")), "-d \"C:/a\\;calc.exe b\"");
+        assert!(["a:b", "a\tb", "nul.txt", "LPT1", "aux"].iter().all(|n| refused(&t, n).is_some()) && refused(&t, &"é".repeat(256)).is_some());
+        assert!(["console.txt", "com", "com10", "nulo", ".git", "a.b.c"].iter().all(|n| refused(&t, n).is_none()));
+        let l = [r"C:\x\a.jpg", r"C:\x\b.PNG", r"C:\x\p (3).jpg"].map(PathBuf::from);
+        let names = |name: &str, there: &str| shell::numbered(&l, name, |p| p.ends_with(there) || p.ends_with("p (3).jpg")).into_iter().map(|x| x.1).collect::<Vec<_>>();
+        assert_eq!(names("p", "none"), ["p (1).jpg", "p (2).PNG"], "the third has its name already");
+        assert_eq!(names("p.jpg", "p (1).jpg"), ["p (2).jpg", "p (3).PNG", "p (4).jpg"]);
+        for code in [2, 3, 5, 21, 53, 1231, 267] {
+            assert!(!why(&t, &std::io::Error::from_raw_os_error(code)).contains("os error"), "{code}");
+        }
+    }
     fn menu(h: &mut Harness<'static, Option<App>>, p: Pos2) {
         for pressed in [true, false] {
             h.event(Event::PointerMoved(p));
@@ -1321,7 +2464,7 @@ mod tests {
         assert!(t.0.join("a/a.txt").is_file() && app(&h).can_undo() && app(&h).jobs.is_empty());
         // the ones with a password ask for it, one at a time
         for s in ["r.7z", "s.7z"] {
-            pack::work(&Work::In(vec![t.0.join("a.txt")], t.0.join(s)), Some("abc"), &Job::default(), 0, &|_| {}).unwrap();
+            pack::work(&Work::In(vec![t.0.join("a.txt")], t.0.join(s)), Some("abc"), &Job::default(), 0, &crate::shell::tests::quiet(), &|_| {}).unwrap();
         }
         h.state_mut().as_mut().unwrap().pack(["r.7z", "s.7z"].map(|s| Work::Out(t.0.join(s), To::Folder)).into(), None);
         settle(&mut h, |a| a.word.is_some() && a.words.len() == 1);

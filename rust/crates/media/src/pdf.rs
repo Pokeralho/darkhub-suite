@@ -135,11 +135,37 @@ pub fn text(file: &Path, cancel: &AtomicBool) -> R<String> {
         if i > 0 {
             out.push_str("\n\n");
         }
-        // a hyphen at the end of a line comes as a mark
-        out.push_str(&String::from_utf16_lossy(&u).replace("\r\n", "\n").replace(['\u{2}', '\u{fffe}'], "-"));
+        out.push_str(&String::from_utf16_lossy(&u).replace("\r\n", "\n"));
         Ok(())
     })?;
-    Ok(out.trim().to_string())
+    Ok(joined(out.trim()))
+}
+
+/// A hyphen at the end of a line comes as a mark, and the two halves of the word side by side. Whether the hyphen is part
+/// of the word is asked to the rest of the text: "docu-mento" is written whole somewhere, "guarda-chuva" is not.
+fn joined(s: &str) -> String {
+    const MARK: [char; 2] = ['\u{2}', '\u{fffe}'];
+    // what Portuguese ties to a verb
+    const TIED: [&str; 16] = ["me", "te", "se", "lhe", "lhes", "nos", "vos", "lo", "la", "los", "las", "no", "na", "nas", "o", "a"];
+    if !s.contains(MARK) {
+        return s.into();
+    }
+    let low = s.to_lowercase();
+    let known: std::collections::HashSet<&str> = low.split(|c: char| !c.is_alphanumeric() && c != '-').collect();
+    let mut parts = s.split(MARK);
+    let mut out = parts.next().unwrap_or("").to_string();
+    for p in parts {
+        let left = out.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_lowercase();
+        let right = p.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("");
+        let word = |x: &str| !x.is_empty() && x.chars().all(char::is_alphabetic);
+        let low = right.to_lowercase();
+        let whole = word(&left) && word(right) && right.starts_with(char::is_lowercase) && (known.contains(format!("{left}{low}").as_str()) || !known.contains(format!("{left}-{low}").as_str()) && !TIED.contains(&low.as_str()));
+        if !whole {
+            out.push('-');
+        }
+        out.push_str(p);
+    }
+    out
 }
 
 /// Every page at 144 dpi, handed over one at a time: a whole book would not fit in memory.
@@ -170,6 +196,11 @@ pub fn pictures(file: &Path, cancel: &AtomicBool, mut each: impl FnMut(image::Rg
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn words_cut_at_the_end_of_a_line() {
+        assert_eq!(joined("O docu\u{2}mento. Um guarda\u{fffe}chuva, o guarda-chuva. Ele foi\u{2}se. De 10\u{2}20. A Ana\u{2}Rita. Fim\u{2}"), "O documento. Um guarda-chuva, o guarda-chuva. Ele foi-se. De 10-20. A Ana-Rita. Fim-");
+        assert_eq!(joined("a pes\u{2}te, a peste"), "a peste, a peste");
+    }
     /// A page with text and a filled form field, and an empty second page.
     #[test]
     fn text_and_pictures() {

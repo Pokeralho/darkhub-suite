@@ -176,6 +176,7 @@ struct State {
 struct Kg {
     s: Mutex<State>,
     file: PathBuf,
+    disk: Mutex<()>,
     site: String,
     a: ureq::Agent,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -229,15 +230,18 @@ impl Kg {
         let s = State { d, token, status: None, offers: vec![], me: None, dash: None, names: BTreeMap::new(), hits: vec![], msg, busy: 0, loaded: false, ended: false, fresh: None, qr: None };
         let site = server();
         let a = if site == SITE { crate::api(Duration::from_secs(20)) } else { ureq::Agent::config_builder().http_status_as_error(false).build().into() };
-        Self { s: Mutex::new(s), file, site, a, wake: Box::new(wake), pt: AtomicBool::new(pt), unread }
+        Self { s: Mutex::new(s), file, disk: Mutex::new(()), site, a, wake: Box::new(wake), pt: AtomicBool::new(pt), unread }
     }
-    fn save(&self, s: &mut State) {
+    /// Writes what there is now, whoever changed it. The window waits for the state on every frame, and not for the disk.
+    fn save(&self) {
         if self.unread {
-            s.msg = Some(Err(held()));
+            lock(&self.s).msg = Some(Err(held()));
             return;
         }
-        if let Err(e) = settings::write_atomic(&self.file, &serde_json::to_vec_pretty(&s.d).expect("plain data")) {
-            s.msg = Some(Err(say!("Não foi possível salvar: {}", "Could not save: {}", e)));
+        let _one = lock(&self.disk);
+        let json = serde_json::to_vec_pretty(&lock(&self.s).d).expect("plain data");
+        if let Err(e) = settings::write_atomic(&self.file, &json) {
+            lock(&self.s).msg = Some(Err(say!("Não foi possível salvar: {}", "Could not save: {}", e)));
         }
     }
     fn keep(&self, token: Option<String>) {
@@ -248,7 +252,8 @@ impl Kg {
             (s.me, s.dash) = (None, None);
         }
         s.token = token;
-        self.save(&mut s);
+        drop(s);
+        self.save();
     }
 
     fn ask<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Res<T> {
@@ -380,8 +385,8 @@ impl Kg {
         std::thread::spawn(move || {
             let mut s = lock(&me.s);
             (s.d.notify, s.d.auto_pause) = (warn, pause);
-            me.save(&mut s);
             drop(s);
+            me.save();
             (me.wake)();
         });
     }
@@ -404,6 +409,7 @@ impl Kg {
     }
 
     fn sign_in(self: &Arc<Self>, target: Value) {
+        self.stop_sign_in(); // one that is still waiting would go on with no code on screen
         let stop = Arc::new(AtomicBool::new(false));
         lock(&self.s).qr = Some((Attempt::default(), stop.clone()));
         let me = self.clone();
@@ -416,10 +422,8 @@ impl Kg {
                 *id = a.id.clone();
                 loop {
                     let over = a.state == "done" || a.state == "failed";
-                    if let Some(q) = &mut lock(&me.s).qr
-                        && Arc::ptr_eq(&q.1, &stop)
-                    {
-                        q.0 = a.clone();
+                    if let Some(q) = mine(&mut lock(&me.s), &stop) {
+                        *q = a.clone();
                     }
                     (me.wake)();
                     if over {
@@ -441,14 +445,14 @@ impl Kg {
             }
             match r {
                 Ok(true) => {
-                    lock(&me.s).qr = None;
+                    lock(&me.s).qr.take_if(|q| Arc::ptr_eq(&q.1, &stop));
                     me.go(|k| k.dashboard().map(|()| Some(say!("Conta Steam conectada. Ela começa a farmar em alguns segundos.", "Steam account connected. It starts farming in a few seconds."))));
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    if let Some(q) = &mut lock(&me.s).qr {
-                        q.0.error = Some(if me.pt.load(Relaxed) { e.say.pt } else { e.say.en });
-                        q.0.state = "failed".into();
+                    if let Some(q) = mine(&mut lock(&me.s), &stop) {
+                        q.error = Some(if me.pt.load(Relaxed) { e.say.pt } else { e.say.en });
+                        q.state = "failed".into();
                     }
                 }
             }
@@ -499,7 +503,8 @@ impl Kg {
                     s.d.sent.extend(new.into_iter().map(|a| a.0));
                     let extra = s.d.sent.len().saturating_sub(300);
                     s.d.sent.drain(..extra);
-                    self.save(&mut s);
+                    drop(s);
+                    self.save();
                 }
                 last = Some(d);
                 (self.wake)();
@@ -520,7 +525,8 @@ impl Kg {
                 let mut s = lock(&self.s);
                 if !s.d.paused_by_us.contains(&id) {
                     s.d.paused_by_us.push(id.clone());
-                    self.save(&mut s);
+                    drop(s);
+                    self.save();
                 }
             }
             if let Err(e) = self.tell("PATCH", &format!("/api/accounts/{}", enc(&id)), Some(json!({ "paused": true }))) {
@@ -536,12 +542,15 @@ impl Kg {
                 Err(e) if e.code != 404 => return Err(e), // an account removed meanwhile has nothing to resume
                 _ => {}
             }
-            let mut s = lock(&self.s);
-            s.d.paused_by_us.retain(|x| *x != id);
-            self.save(&mut s);
+            lock(&self.s).d.paused_by_us.retain(|x| *x != id);
+            self.save();
         }
         Ok(())
     }
+}
+/// The code on screen, if it still is the one of this attempt: it may have been closed and another asked for.
+fn mine<'a>(s: &'a mut State, stop: &Arc<AtomicBool>) -> Option<&'a mut Attempt> {
+    s.qr.as_mut().filter(|q| Arc::ptr_eq(&q.1, stop)).map(|q| &mut q.0)
 }
 fn enc(s: &str) -> String {
     percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
@@ -705,6 +714,9 @@ mod tests {
         assert_eq!(page::price(1290), "R$ 12,90");
     }
 
+    fn until(f: impl Fn() -> bool) {
+        assert!((0..400).any(|_| f() || { std::thread::sleep(Duration::from_millis(10)); false }), "it did not happen");
+    }
     fn a_pause(b: &[u8]) -> bool {
         b.ends_with(b"true}")
     }
@@ -832,6 +844,52 @@ mod tests {
             assert_eq!((s.token.is_none(), s.ended), (gone, gone), "{say}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A disk that takes its time does not hold the window, and what is written is what there is at the end.
+    #[test]
+    fn the_window_does_not_wait_for_the_disk() {
+        let f = std::env::temp_dir().join(format!("dh-kg-slow-{}.json", std::process::id()));
+        let k = Arc::new(Kg::open(f.clone(), Path::new("none"), true, || {}));
+        let slow = lock(&k.disk);
+        k.prefs(false, false);
+        until(|| k.s.try_lock().is_ok_and(|s| !s.d.auto_pause)); // the change is there and nobody holds the state
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(k.s.try_lock().is_ok() && !f.exists());
+        drop(slow);
+        until(|| std::fs::read_to_string(&f).is_ok_and(|s| s.contains(r#""auto_pause": false"#)));
+        drop(lock(&k.disk));
+        std::fs::remove_file(f).unwrap();
+    }
+
+    /// The code was closed and another asked for: what comes late from the first is not shown over the second.
+    #[test]
+    fn a_late_answer_does_not_touch_the_new_code() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut k = Kg::open(std::env::temp_dir().join(format!("dh-kg-none-{}.json", std::process::id())), Path::new("none"), true, || {});
+        k.site = format!("http://{}", l.local_addr().unwrap());
+        k.a = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let k = Arc::new(k);
+        let (first, over) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let done = over.clone();
+        serve(l, move |line, _, _| {
+            if line == "POST /api/steam-login" && first.swap(false, Relaxed) {
+                std::thread::sleep(Duration::from_millis(400));
+                done.store(true, Relaxed);
+                return (500, "", json!({ "error": "the first failed" }));
+            }
+            (200, "", json!({ "id": "2", "state": "waiting", "qrUrl": "https://example.org/2" }))
+        });
+        k.sign_in(json!({}));
+        std::thread::sleep(Duration::from_millis(100));
+        k.sign_in(json!({}));
+        until(|| over.load(Relaxed) && lock(&k.s).qr.as_ref().is_some_and(|q| q.0.id == "2"));
+        std::thread::sleep(Duration::from_millis(200));
+        let s = lock(&k.s);
+        let q = &s.qr.as_ref().unwrap().0;
+        assert_eq!((q.state.as_str(), &q.error), ("waiting", &None));
+        drop(s);
+        k.stop_sign_in();
     }
 
     #[test]

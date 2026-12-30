@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-29T23:24:16. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2026-12-30T17:13:03. NAO edite a mao: rode `npm run map`. -->
 
 # Catalogo de operacoes registradas (133)
 

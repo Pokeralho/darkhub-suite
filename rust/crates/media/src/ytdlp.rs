@@ -66,12 +66,25 @@ impl Default for Options {
     fn default() -> Self {
         let s = String::new;
         Self {
-            dir: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads"),
+            dir: downloads(),
             audio: false, sound: "mp3".into(), height: 1080, container: "mp4".into(), codec: "best".into(), cover: true, tags: true, subtitles: false, auto_subtitles: false, languages: "pt.*,en.*".into(), chapters: "embed".into(),
             sponsor: vec![], sponsor_mark: false, rate: s(), skip_done: false, cover_file: false, description: false, client: s(), interval: 0, cookies_browser: None, cookies_file: None,
             playlist: false, format: s(), from: s(), to: s(), seconds: 0.0, items: s(),
         }
     }
+}
+
+/// The folder of downloads as Windows has it: many people move it to another disk.
+fn downloads() -> PathBuf {
+    use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    let known = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+            let s = p.to_string().ok();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.as_ptr().cast()));
+            s
+        })
+    };
+    known.map_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Downloads"), Into::into)
 }
 
 /// A failure: `code` has a text in the catalogue (`youtube.err.*`), `detail` is the original message.
@@ -366,6 +379,7 @@ pub fn classify(stderr: &str) -> Fail {
         ("format", r"(?i)requested format is not available"),
         ("folder", r"(?i)unable to (create directory|open for writing)|WinError (3|5|21)\b"),
         ("disk", r"(?i)no space left|errno 28"),
+        ("refused", r"(?i)HTTP Error 403"),
         ("network", r"(?i)getaddrinfo|timed out|connection (reset|refused|aborted)|unable to connect|network is unreachable|failed to resolve"),
     ];
     let code = rules.iter().find(|(_, r)| regex::Regex::new(r).unwrap().is_match(&text)).map_or("unknown", |r| r.0);
@@ -527,7 +541,8 @@ pub fn download(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool, progr
     let args = download_args(url, o, &tools.join(if o.audio { "done-audio.txt" } else { "done-video.txt" }))?;
     let exe = engine(tools, false, cancel)?;
     let mut p = Parser { cut: piece_length(o).filter(|l| *l > 0.0), ..Default::default() };
-    let r = run(&exe, &args, Duration::from_secs(300), cancel, |l| {
+    // yt-dlp gives up on a silent site by itself; ffmpeg says nothing while it turns ten hours of music into MP3
+    let r = run(&exe, &args, Duration::from_secs(3 * 3600), cancel, |l| {
         p.push(&l);
         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p.now.clone();
     })?;
@@ -634,6 +649,8 @@ mod tests {
     fn errors_and_sums() {
         assert_eq!(classify("WARNING: x\nERROR: [youtube] a: Sign in to confirm you're not a bot").code, "bot");
         assert_eq!(classify("ERROR: Unsupported URL: x").code, "unsupported");
+        assert_eq!(classify("ERROR: unable to download video data: HTTP Error 403: Forbidden").code, "refused");
+        assert!(downloads().is_dir());
         for (s, code) in [("This video is unavailable", "unavailable"), ("Video unavailable. This video is private", "private"), ("This video is not available", "unavailable"), ("The uploader has not made this video available in your country", "geo"), ("Requested format is not available. Use --list-formats", "format")] {
             assert_eq!(classify(&format!("ERROR: [youtube] a: {s}")).code, code, "{s}");
         }

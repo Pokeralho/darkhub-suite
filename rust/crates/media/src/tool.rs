@@ -15,6 +15,10 @@ pub fn shipped(packed: &str, repo: &str) -> Option<PathBuf> {
 pub fn ffmpeg() -> Option<PathBuf> {
     crate::ytdlp::ffmpeg()
 }
+/// Opens the archives.
+pub fn seven() -> Option<PathBuf> {
+    sys::bundled("7zip/7z.exe").or_else(|| sys::bundled("vendor/7zip/7z.exe"))
+}
 /// DirectXTex: DDS with BC1 to BC7 and mipmaps.
 pub fn texconv() -> Option<PathBuf> {
     shipped("imagetools/texconv.exe", "vendor/imagetools/texconv.exe")
@@ -151,23 +155,69 @@ pub fn name(p: &Path) -> String {
 /// "name.ext", else "name (2).ext"...: never a file that exists nor one already promised to another item.
 pub fn free_name(dir: &Path, base: &str, ext: &str, taken: &mut Vec<PathBuf>) -> PathBuf {
     let dot = if ext.is_empty() { "" } else { "." };
-    let p = (1u64..).map(|i| dir.join(if i == 1 { format!("{base}{dot}{ext}") } else { format!("{base} ({i}){dot}{ext}") })).find(|p| !p.exists() && !taken.iter().any(|t| t.as_os_str().eq_ignore_ascii_case(p.as_os_str()))).expect("endless names");
+    // "É" and "é" are the same for Windows too
+    let same = |a: &Path, b: &Path| {
+        let (x, y) = (a.file_name().unwrap_or_default(), b.file_name().unwrap_or_default());
+        (x.eq_ignore_ascii_case(y) || (x.len() == y.len() && !x.is_ascii() && x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())) && a.parent() == b.parent()
+    };
+    let p = (1u64..).map(|i| dir.join(if i == 1 { format!("{base}{dot}{ext}") } else { format!("{base} ({i}){dot}{ext}") })).find(|p| !p.exists() && !taken.iter().any(|t| same(t, p))).expect("endless names");
     taken.push(p.clone());
     p
 }
 
+/// For the calls of Windows, which stop at 260 letters without this.
+pub fn long(p: &Path) -> windows::core::HSTRING {
+    let s = p.as_os_str();
+    if s.len() < 240 || !p.is_absolute() || s.to_string_lossy().starts_with(r"\\?\") {
+        return s.into();
+    }
+    let whole = std::path::absolute(p).unwrap_or_else(|_| p.into()).display().to_string();
+    match whole.strip_prefix(r"\\") {
+        Some(net) => format!(r"\\?\UNC\{net}"),
+        None => format!(r"\\?\{whole}"),
+    }
+    .into()
+}
 /// Moves a finished file into place; copies when it is on another drive. Fails instead of replacing.
 pub fn place(from: &Path, to: &Path) -> Result<(), String> {
     use windows::Win32::Storage::FileSystem::{MOVEFILE_COPY_ALLOWED, MoveFileExW};
-    use windows::core::HSTRING;
-    unsafe { MoveFileExW(&HSTRING::from(from), &HSTRING::from(to), MOVEFILE_COPY_ALLOWED) }.map_err(|e| e.message())
+    unsafe { MoveFileExW(&long(from), &long(to), MOVEFILE_COPY_ALLOWED) }.map_err(said)
+}
+/// With the number, as the errors of Rust: it is by it that the pages know a full disk or a file in use, in any language of Windows.
+pub fn said(e: windows::core::Error) -> String {
+    let n = e.code().0 as u32;
+    if n >> 16 == 0x8007 { std::io::Error::from_raw_os_error((n & 0xFFFF) as i32).to_string() } else { e.message() }
+}
+/// Another program has the file open. The last three are of the replacing of a file.
+pub fn busy(e: &str) -> bool {
+    [32, 33, 1175, 1176, 1177].iter().any(|n| e.contains(&format!("(os error {n})")))
+}
+/// The disk is full.
+pub fn full(e: &str) -> bool {
+    e.contains("(os error 112)") || e.contains("o space left")
 }
 
-/// Where each folder made in a place of the user is written down, for the next start when the app dies before removing it.
+/// Where each folder or file made in a place of the user is written down, for the next start when the app dies before removing it.
 fn notes() -> PathBuf {
     if cfg!(test) { std::env::temp_dir().join("dh-temp-notes-test") } else { dh_core::settings::data_dir().join("temp-folders") }
 }
-/// Removes what a crash or a closed app left behind: only folders written down here, and none in use by another copy.
+/// The note of `at`, kept open while it is in use. `more`: a second line.
+fn note(at: &Path, more: Option<&Path>) -> Option<(std::fs::File, PathBuf)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let n = notes().join(name(at));
+    let mut s = std::path::absolute(at).ok()?.to_str()?.to_string();
+    if let Some(m) = more {
+        s = format!("{s}\n{}", std::path::absolute(m).ok()?.to_str()?);
+    }
+    std::fs::create_dir_all(notes()).ok()?;
+    let mut f = std::fs::File::options().write(true).create_new(true).share_mode(0).open(&n).ok()?;
+    f.write_all(s.as_bytes()).ok()?;
+    Some((f, n))
+}
+fn hex(s: &str, long: usize) -> bool {
+    s.len() == long && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+/// Removes what a crash or a closed app left behind: only what is written down here, and nothing in use by another copy.
 pub fn sweep() {
     use std::os::windows::fs::OpenOptionsExt;
     for note in std::fs::read_dir(notes()).into_iter().flatten().flatten().map(|e| e.path()) {
@@ -176,9 +226,18 @@ pub fn sweep() {
         let mut s = String::new();
         let read = f.read_to_string(&mut s);
         drop(f);
-        let d = PathBuf::from(s);
-        let ours = read.is_ok() && name(&d) == name(&note) && d.is_absolute() && name(&d).strip_prefix(".darkhub-").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-        if ours && d.symlink_metadata().is_ok_and(|m| m.is_dir()) && std::fs::remove_dir_all(&d).is_err() {
+        let (d, last) = s.split_once('\n').map_or((s.as_str(), None), |(d, l)| (d, Some(Path::new(l))));
+        let d = PathBuf::from(d);
+        let folder = name(&d).strip_prefix(".darkhub-").is_some_and(|h| hex(h, 16));
+        let file = last.is_some() && name(&d).strip_prefix(FRESH).is_some_and(|n| hex(n.split('.').next().unwrap_or(""), 12));
+        let ours = read.is_ok() && name(&d) == name(&note) && d.is_absolute() && (folder || file);
+        let gone = match d.symlink_metadata() {
+            Ok(m) if ours && folder && m.is_dir() => std::fs::remove_dir_all(&d).is_ok(),
+            // when the file whose place it was taking is not there, this may be the only copy left
+            Ok(m) if ours && file && m.is_file() => last.is_some_and(Path::is_file) && std::fs::remove_file(&d).is_ok(),
+            _ => true,
+        };
+        if !gone {
             continue;
         }
         // a drive that is not here today may come back
@@ -203,19 +262,12 @@ impl Temp {
         }
     }
     fn make(dir: &Path, note: bool) -> std::io::Result<Self> {
-        use std::os::windows::fs::OpenOptionsExt;
         let mut r = [0; 8];
         getrandom::fill(&mut r).map_err(|e| std::io::Error::other(e.to_string()))?;
         let d = dir.join(format!(".darkhub-{:016x}", u64::from_le_bytes(r)));
         // without the note the work still goes on
-        let note = note.then(|| {
-            let n = notes().join(name(&d));
-            std::fs::create_dir_all(notes()).ok()?;
-            let mut f = std::fs::File::options().write(true).create_new(true).share_mode(0).open(&n).ok()?;
-            f.write_all(std::path::absolute(&d).ok()?.to_str()?.as_bytes()).ok()?;
-            Some((f, n))
-        });
-        let t = Self(d, note.flatten());
+        let note = note.then(|| self::note(&d, None)).flatten();
+        let t = Self(d, note);
         let create = || std::fs::create_dir(&t.0);
         if sys::elevated() { as_person(create).unwrap_or_else(create) } else { create() }?;
         Ok(t)
@@ -239,9 +291,71 @@ impl Drop for Temp {
     }
 }
 
+const FRESH: &str = ".dhmeta-";
+/// New content on its way to the place of the file `last`. It goes away at the end, and at the next start when DarkHub is ended before
+/// that, but never when it is the only copy left.
+pub struct Fresh {
+    pub at: PathBuf,
+    last: PathBuf,
+    note: Option<(std::fs::File, PathBuf)>,
+}
+impl Fresh {
+    /// In the folder of the result: taking its place is then a rename. Nothing is written yet.
+    pub fn beside(dir: &Path, ext: &str, last: &Path) -> Result<Self, String> {
+        let mut r = [0; 6];
+        getrandom::fill(&mut r).map_err(|e| e.to_string())?;
+        let at = dir.join(format!("{FRESH}{}{}{ext}", r.iter().map(|b| format!("{b:02x}")).collect::<String>(), if ext.is_empty() { "" } else { "." }));
+        Ok(Self { note: note(&at, Some(last)), at, last: last.into() })
+    }
+}
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        if self.last.exists() {
+            let _ = std::fs::remove_file(&self.at);
+        }
+        if let Some((f, n)) = self.note.take() {
+            drop(f);
+            if !self.at.exists() {
+                let _ = std::fs::remove_file(n);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// DarkHub was ended while it wrote beside a file: the next start removes that, but not what may be the only copy.
+    #[test]
+    fn an_unfinished_file_goes_at_the_next_start() {
+        let t = Temp::new().unwrap();
+        let last = t.0.join("música 日本.mp3");
+        let begin = || {
+            let mut f = Fresh::beside(&t.0, "mp3", &last).unwrap();
+            std::fs::write(&f.at, "half").unwrap();
+            let r = (f.at.clone(), f.note.take().unwrap().1);
+            std::mem::forget(f);
+            r
+        };
+        let (at, note) = begin();
+        sweep();
+        assert!(at.exists() && note.exists(), "the file it was for is not there");
+        drop(Fresh { at: at.clone(), last: last.clone(), note: None });
+        assert!(at.exists());
+        std::fs::write(&last, "whole").unwrap();
+        let live = Fresh::beside(&t.0, "", &last).unwrap();
+        std::fs::write(&live.at, "now").unwrap();
+        sweep();
+        assert!(!at.exists() && !note.exists() && live.at.exists() && std::fs::read(&last).unwrap() == b"whole");
+        let (at, note) = (live.at.clone(), live.note.as_ref().unwrap().1.clone());
+        drop(live);
+        assert!(!at.exists() && !note.exists());
+        // a note that somebody wrote does not choose what goes
+        let bad = notes().join("música 日本.mp3");
+        std::fs::write(&bad, format!("{0}\n{0}", last.display())).unwrap();
+        sweep();
+        assert!(last.exists() && !bad.exists());
+    }
     #[test]
     fn runs_are_bounded() {
         let no = AtomicBool::new(false);

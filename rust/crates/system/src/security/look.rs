@@ -4,7 +4,7 @@ use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::work::{Out, Stream};
 use dh_core::{motion, ui};
-use eframe::egui::{self, Align, Color32, FontId, Key, Layout, Margin, PointerButton, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align, Color32, FontId, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 
 /// Something read on another thread: what it said last stays on screen while it is read again.
 pub struct Known<T> {
@@ -58,11 +58,7 @@ impl<T: Send + 'static> Known<T> {
 pub fn inner(ui: &mut Ui, t: &I18n, icon: &'static str, title: &str, sub: &str, actions: impl FnOnce(&mut Ui)) -> bool {
     let here = ui::here(ui.ctx());
     ui::set_here(ui.ctx(), ui::Here { icon, ..here });
-    ui::inner(ui, t.tx("Voltar", "Back"), title, sub, actions) | goes_back(ui)
-}
-/// The key and the button of the mouse that go back, when they are not for something else.
-fn goes_back(ui: &Ui) -> bool {
-    !egui::Popup::is_any_open(ui.ctx()) && ui.ctx().memory(|m| m.top_modal_layer().is_none()) && ui.input(|i| i.pointer.button_pressed(PointerButton::Extra1) || i.key_pressed(Key::Escape)) && !ui.ctx().egui_wants_keyboard_input()
+    ui::inner(ui, t.tx("Voltar", "Back"), title, sub, actions)
 }
 /// Another part opened: it starts at its top.
 pub fn to_top(ui: &Ui) {
@@ -247,7 +243,7 @@ pub fn timeline<T>(ui: &mut Ui, t: &I18n, l: &[T], at: impl Fn(&T) -> i64, each:
             ui::section(ui, &match day(x) {
                 Some(d) if d == today => t.tx("Hoje", "Today").into(),
                 Some(d) if d == today - chrono::Duration::days(1) => t.tx("Ontem", "Yesterday").into(),
-                d => d.map_or_else(|| "--".into(), |d| d.format("%d/%m/%Y").to_string()),
+                d => d.map_or_else(|| "--".into(), |d| d.format(t.tx("%d/%m/%Y", "%Y-%m-%d")).to_string()),
             });
         }
         let (icon, tint, name, about) = each(x);
@@ -289,7 +285,7 @@ fn since(t: &I18n, ms: i64, now: chrono::NaiveDateTime) -> String {
         0 => format!("{} {hour}", t.tx("hoje às", "today at")),
         1 => format!("{} {hour}", t.tx("ontem às", "yesterday at")),
         n @ 2..=30 => t.tx("há {n} dias", "{n} days ago").replace("{n}", &n.to_string()),
-        _ => format!("{} {}", t.tx("em", "on"), d.format("%d/%m/%Y")),
+        _ => format!("{} {}", t.tx("em", "on"), d.format(t.tx("%d/%m/%Y", "%Y-%m-%d"))),
     }
 }
 
@@ -332,6 +328,6 @@ mod tests {
         let at = |d: i64, h: i64| (now - chrono::Duration::days(d) + chrono::Duration::hours(h)).and_local_timezone(chrono::Local).unwrap().timestamp_millis();
         assert_eq!(since(&pt, at(0, -1), now), "hoje às 09:00");
         assert_eq!(since(&en, at(1, 5), now), "yesterday at 15:00");
-        assert_eq!((since(&pt, at(3, 0), now), since(&en, at(60, 0), now)), ("há 3 dias".into(), "on 26/10/2026".into()));
+        assert_eq!((since(&pt, at(3, 0), now), since(&en, at(60, 0), now)), ("há 3 dias".into(), "on 2026-10-26".into()));
     }
 }

@@ -64,6 +64,32 @@ fn my_pc_on_screen() {
     }
 }
 
+/// What the person does not want to hear about is not announced in "My PC", and the card does not say that it is up to date.
+#[test]
+fn an_ignored_driver_is_quiet_everywhere() {
+    for lang in [Lang::Pt, Lang::En] {
+        let w = |pt: &'static str, en: &'static str| if lang == Lang::Pt { pt } else { en };
+        let mut s = pc();
+        let nv = s.devices[0].clone();
+        s.take(News::Maker(Vendor::Nvidia, vec![Package { version: "630.10".into(), installed: "621.47".into(), ..package(Vendor::Nvidia, &[&nv], "630.10") }], vec![]));
+        s.take(News::Updates(s.updates.clone(), Wu::Ok));
+        let mut p = page(Tab::Pc, s);
+        p.choices.ignored = p.s.items.iter().map(Choices::key).collect();
+        assert_eq!(p.choices.ignored.len(), 2);
+        let mut h = screen(p, lang);
+        wait(&mut h, "RTX 5060");
+        all(&h, &[w("ignorar a versão 630.10", "ignore version 630.10")]);
+        assert!(!has(&h, w("driver mais novo", "newer driver")) && !has(&h, w("Em dia", "Up to date")));
+        h.get_by_label_contains(w("Rede", "Network")).click();
+        h.run_steps(4);
+        assert!(has(&h, "Wi-Fi 7265") && !has(&h, w("Nova:", "New:")));
+        h.state_mut().tab = Tab::Updates;
+        h.state_mut().s.devices.retain(|d| !d.needs());
+        h.run_steps(3);
+        all(&h, &[w("Nada além do que você ignorou", "Nothing besides what you ignored"), w("drivers ignorados", "ignored drivers")]);
+    }
+}
+
 #[test]
 fn updates_on_screen() {
     for lang in [Lang::Pt, Lang::En] {

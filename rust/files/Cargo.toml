@@ -19,7 +19,7 @@ chrono.workspace = true
 image.workspace = true
 raw-window-handle = "0.6"
 windows-core = "0.62"
-windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_SystemServices", "Win32_UI_Shell_Common"] }
+windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_RestartManager", "Win32_System_SystemServices", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem"] }
 
 [dev-dependencies]
 egui_kittest.workspace = true

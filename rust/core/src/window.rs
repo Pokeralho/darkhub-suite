@@ -20,7 +20,7 @@ pub fn place(window: isize) -> Option<([i32; 4], bool)> {
     let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
     unsafe { GetWindowPlacement(h, &mut p) }.ok()?;
     let r = p.rcNormalPosition;
-    // a minimised window remembers if it comes back maximised
+    // a minimized window remembers if it comes back maximised
     let max = unsafe { IsZoomed(h) }.as_bool() || p.showCmd == SW_SHOWMINIMIZED.0 as u32 && p.flags.contains(WPF_RESTORETOMAXIMIZED);
     Some(([r.left, r.top, r.right, r.bottom], max))
 }

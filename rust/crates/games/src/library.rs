@@ -379,7 +379,14 @@ pub fn from_electron(v: &Value) -> Vec<Game> {
 
 /// Tests have a library of their own, never the one of who runs them.
 fn file() -> PathBuf {
-    if cfg!(test) { std::env::temp_dir().join(format!("dh-library-{}.json", std::process::id())) } else { settings::data_dir().join("library.json") }
+    let f = settings::data_dir().join("library.json");
+    #[cfg(test)]
+    {
+        // the folder is of this test program, and what the last run left there is not of this one
+        static NEW: std::sync::Once = std::sync::Once::new();
+        NEW.call_once(|| ["json", "json.bak"].iter().for_each(|x| _ = std::fs::remove_file(f.with_extension(x))));
+    }
+    f
 }
 
 /// None until it could be read. Held only to look at the pointer or to change it: the window never waits for the disk.

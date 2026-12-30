@@ -49,6 +49,8 @@ Var OldDir
 Var OldExe
 Var OldUninstaller
 Var Updating
+; What is out of its place: 0 nothing, 1 the old version (in .old), 2 also pieces of the new one, in the folder of DarkHub
+Var Owed
 
 !macro Has FLAG OUT
   ${GetParameters} $R0
@@ -99,7 +101,8 @@ Function SkipOnUpdate
 FunctionEnd
 
 ; Only what runs from this folder. It is asked to close and gets SECONDS to leave by itself: the program gives back the
-; temporary settings of low latency on the way out, and the file explorer ends the copy it is making.
+; temporary settings of low latency on the way out, the file explorer ends the copy it is making, and the helper of the
+; sensors gives the fans back to the motherboard.
 !macro Close DIR SECONDS
   System::Call 'kernel32::OpenEventW(i 2, i 0, w "Local\DarkHubNative.Quit") p.R8'
   ${If} $R8 P<> 0
@@ -107,7 +110,7 @@ FunctionEnd
     System::Call 'kernel32::CloseHandle(p R8)'
   ${EndIf}
   ; sysnative: this installer is 32-bit, and the 32-bit PowerShell cannot see where a 64-bit program runs from
-  nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "$$d='${DIR}\'; function Get-Ours { Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') } }; Get-Ours | Where-Object Name -eq 'DarkHubFiles' | ForEach-Object { $$null = $$_.CloseMainWindow() }; for ($$i=0; $$i -lt ${SECONDS} -and (Get-Ours | Where-Object Name -in 'DarkHub','DarkHubFiles'); $$i++) { Start-Sleep 1 }; Get-Ours | Stop-Process -Force"`
+  nsExec::Exec `$WINDIR\sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "$$d='${DIR}\'; function Get-Ours { Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, 'OrdinalIgnoreCase') } }; Get-Ours | Where-Object Name -eq 'DarkHubFiles' | ForEach-Object { $$null = $$_.CloseMainWindow() }; for ($$i=0; $$i -lt ${SECONDS} -and (Get-Ours | Where-Object Name -in 'DarkHub','DarkHubFiles','DarkHub.HwSensors'); $$i++) { Start-Sleep 1 }; Get-Ours | Stop-Process -Force"`
   Pop $0
   Sleep 500
 !macroend
@@ -136,6 +139,22 @@ FunctionEnd
   StrCpy $5 "${TO}"
   Call MoveAll
 !macroend
+; The old version goes back to its place. What did not go now is tried again: until then .old is the only copy of it.
+Function GoBack
+  ${If} $Owed == 2
+    !insertmacro MoveAll "$INSTDIR" "$INSTDIR.new"
+    ${If} $6 == 0
+      StrCpy $Owed 1
+    ${EndIf}
+  ${EndIf}
+  ${If} $Owed == 1
+    !insertmacro MoveAll "$INSTDIR.old" "$INSTDIR"
+    ${If} $6 == 0
+      RMDir "$INSTDIR.old"
+      StrCpy $Owed 0
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 Section
   SetRegView 64
@@ -198,48 +217,85 @@ Section
 
   ; the version in use only steps aside, whole, and comes back if the new one cannot take its place
   StrCpy $2 0
+  StrCpy $Owed 0
   ${Do}
     !insertmacro Close "$INSTDIR" 10
-    ${If} ${FileExists} "$INSTDIR\*.*"
-      ${If} ${FileExists} "$INSTDIR.old\*.*"
-        !insertmacro Close "$INSTDIR.old" 0
-        RMDir /r "$INSTDIR.old"
-      ${EndIf}
-      ClearErrors
-      Rename "$INSTDIR" "$INSTDIR.old"
-    ${Else}
-      ClearErrors
+    ${If} $Owed != 0
+      Call GoBack
     ${EndIf}
-    ${IfNot} ${Errors}
-      Rename "$INSTDIR.new" "$INSTDIR"
-      ${IfNot} ${Errors}
-        ${ExitDo}
+    ${If} $Owed == 0
+      ${If} ${FileExists} "$INSTDIR\*.*"
+        ${If} ${FileExists} "$INSTDIR.old\*.*"
+          !insertmacro Close "$INSTDIR.old" 0
+          RMDir /r "$INSTDIR.old"
+        ${EndIf}
+        ClearErrors
+        Rename "$INSTDIR" "$INSTDIR.old"
+        ${IfNot} ${Errors}
+          StrCpy $Owed 1
+        ${EndIf}
+      ${Else}
+        ClearErrors
       ${EndIf}
-      Rename "$INSTDIR.old" "$INSTDIR"
+      ${IfNot} ${Errors}
+        Rename "$INSTDIR.new" "$INSTDIR"
+        ${IfNot} ${Errors}
+          ${ExitDo}
+        ${EndIf}
+        ${If} $Owed == 1
+          ClearErrors
+          Rename "$INSTDIR.old" "$INSTDIR"
+          ${IfNot} ${Errors}
+            StrCpy $Owed 0
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
     IntOp $2 $2 + 1
     ; a program opened from DarkHub 0.9 (a browser, a game) works in this folder, and it cannot change its name until that
     ; program ends. What is inside can: it goes piece by piece, and comes back if one of them does not
     ${If} $2 >= 2
+    ${AndIf} $Owed == 0
     ${AndIf} ${FileExists} "$INSTDIR\*.*"
     ${AndIfNot} ${FileExists} "$INSTDIR.old\*.*"
+      StrCpy $Owed 1
       !insertmacro MoveAll "$INSTDIR" "$INSTDIR.old"
       ${If} $6 == 0
+        StrCpy $Owed 2
         !insertmacro MoveAll "$INSTDIR.new" "$INSTDIR"
         ${If} $6 == 0
           RMDir "$INSTDIR.new"
           ${ExitDo}
         ${EndIf}
-        !insertmacro MoveAll "$INSTDIR" "$INSTDIR.new"
       ${EndIf}
-      !insertmacro MoveAll "$INSTDIR.old" "$INSTDIR"
-      RMDir "$INSTDIR.old"
+      Call GoBack
     ${EndIf}
+    ; there is no version to go back to (the Electron edition has left, or it is the first time): what a program is reading
+    ; can be copied, if not moved
+    ${If} $2 >= 4
+    ${AndIf} $Owed == 0
+    ${AndIfNot} ${FileExists} "$INSTDIR\DarkHub.exe"
+      ClearErrors
+      CreateDirectory "$INSTDIR"
+      CopyFiles /SILENT "$INSTDIR.new\*.*" "$INSTDIR"
+      ${IfNot} ${Errors}
+        RMDir /r "$INSTDIR.new"
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    ; while something of the old version is out of its place, putting it back is worth the wait
     ${If} $2 >= 5
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDRETRY +4
+    ${AndIf} $Owed == 0
+    ${OrIf} $2 >= 30
+      ${If} $Owed != 0
+        CreateDirectory "$INSTDIR"
+        CopyFiles /SILENT "$INSTDIR.old\*.*" "$INSTDIR"
+      ${EndIf}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BUSY)" /SD IDCANCEL IDRETRY again
       RMDir /r "$INSTDIR.new"
       SetErrorLevel 2
       Abort
+      again:
       StrCpy $2 0
     ${EndIf}
     Sleep 1000

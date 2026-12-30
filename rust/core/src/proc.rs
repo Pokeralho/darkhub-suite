@@ -329,10 +329,10 @@ mod tests {
     }
     #[test]
     fn a_line_being_redrawn_is_a_sign_of_life() {
-        let script = "1..8|%{[Console]::Error.Write(\"at $_`r\");Start-Sleep -Milliseconds 400};[Console]::Error.Write(\"`r`nERROR: x`r`nlast\")";
+        let script = "1..12|%{[Console]::Error.Write(\"at $_`r\");Start-Sleep -Milliseconds 500};[Console]::Error.Write(\"`r`nERROR: x`r`nlast\")";
         let mut c = hidden("powershell.exe");
         c.args(["-NoProfile", "-Command", script]);
-        let r = run(c, None, Duration::from_millis(2500), &AtomicBool::new(false), |_| {});
+        let r = run(c, None, Duration::from_millis(5000), &AtomicBool::new(false), |_| {});
         let e = r.unwrap_or_else(|e| panic!("{e}")).stderr;
         assert_eq!(e.lines().skip(1).collect::<Vec<_>>(), ["ERROR: x", "last"], "{e:?}");
     }

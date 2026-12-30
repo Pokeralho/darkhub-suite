@@ -105,12 +105,13 @@ impl I18n {
             out.push(dec);
             out.push_str(frac);
         }
-        if neg { format!("-{out}") } else { out }
+        // -0.4 with no decimals is a zero like any other
+        if neg && s.bytes().any(|c| (b'1'..=b'9').contains(&c)) { format!("-{out}") } else { out }
     }
     pub fn bytes(&self, b: f64) -> String {
         const U: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
         let (mut v, mut i) = (b, 0);
-        while v >= 1024.0 && i < U.len() - 1 {
+        while v >= 1023.5 && i < U.len() - 1 {
             v /= 1024.0;
             i += 1;
         }
@@ -127,6 +128,8 @@ mod tests {
         assert_eq!(i.num(1234567.891, 2), "1.234.567,89");
         assert_eq!(i.num(-1234.0, 0), "-1.234");
         assert_eq!(i.bytes(1536.0 * 1024.0), "1,5 MB");
+        assert_eq!((i.num(-0.4, 0), i.num(-0.4, 1)), ("0".into(), "-0,4".into()));
+        assert_eq!((i.bytes(1048570.0), i.bytes(1023.0)), ("1,0 MB".into(), "1.023 B".into()));
         i.lang = Lang::En;
         assert_eq!(i.num(1234.5, 1), "1,234.5");
     }

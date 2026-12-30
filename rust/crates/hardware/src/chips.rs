@@ -5,6 +5,32 @@ use crate::know::{Family, Limits, Line};
 #[rustfmt::skip]
 pub static CARDS: &[Family] = &[
     Family {
+        name: ["GeForce GTX 600 / 700", "GeForce GTX 600 / 700"],
+        fits: r"GeForce GTX (?:6[5-9]0|7[678]0)",
+        can: &[],
+        lines: &[
+            Line { what: ["Núcleo", "Core"], start: ["+50 MHz", "+50 MHz"], most: ["+100 MHz", "+100 MHz"], why: ["Dá FPS em qualquer jogo. Suba 15 MHz por vez.", "Gives FPS in any game. Go up 15 MHz at a time."] },
+            Line { what: ["Memória", "Memory"], start: ["+100 MHz", "+100 MHz"], most: ["+300 MHz", "+300 MHz"], why: ["Ajuda mais em resolução alta. Quando exagera, aparecem pontos na tela ou o driver reinicia.", "Helps more at high resolution. When overdone, dots show up on the screen or the driver restarts."] },
+            Line { what: ["Limite de energia", "Power limit"], start: ["o normal", "the normal one"], most: ["o máximo do controle", "the most of the slider"], why: ["Só rende se a placa não estiver quente.", "It only pays off if the card is not hot."] },
+            Line { what: ["Temperatura", "Temperature"], start: ["abaixo de 75 °C", "below 75 °C"], most: ["80 °C", "80 °C"], why: ["Placa desta idade costuma pedir limpeza e pasta térmica nova antes de overclock.", "A card of this age often asks for a cleaning and new thermal paste before an overclock."] },
+        ],
+        never: &[["Aplique ao abrir só depois do teste de estresse e de algumas horas de jogo.", "Apply it at opening only after the stress test and some hours of play."]],
+        tune: Some(Limits { core_start: 50, core_most: 100, memory_start: 100, memory_most: 300 }),
+    },
+    Family {
+        name: ["GeForce GTX 750 / 900", "GeForce GTX 750 / 900"],
+        fits: r"GeForce GTX (?:750|9[5-8]0)",
+        can: &[],
+        lines: &[
+            Line { what: ["Núcleo", "Core"], start: ["+50 MHz", "+50 MHz"], most: ["+125 MHz", "+125 MHz"], why: ["Dá FPS em qualquer jogo. Suba 15 MHz por vez.", "Gives FPS in any game. Go up 15 MHz at a time."] },
+            Line { what: ["Memória", "Memory"], start: ["+100 MHz", "+100 MHz"], most: ["+400 MHz", "+400 MHz"], why: ["Ajuda mais em resolução alta. Quando exagera, aparecem pontos na tela ou o driver reinicia.", "Helps more at high resolution. When overdone, dots show up on the screen or the driver restarts."] },
+            Line { what: ["Limite de energia", "Power limit"], start: ["o normal", "the normal one"], most: ["o máximo do controle", "the most of the slider"], why: ["Só rende se a placa não estiver quente.", "It only pays off if the card is not hot."] },
+            Line { what: ["Temperatura", "Temperature"], start: ["abaixo de 75 °C", "below 75 °C"], most: ["80 °C", "80 °C"], why: ["Placa desta idade costuma pedir limpeza e pasta térmica nova antes de overclock.", "A card of this age often asks for a cleaning and new thermal paste before an overclock."] },
+        ],
+        never: &[["Aplique ao abrir só depois do teste de estresse e de algumas horas de jogo.", "Apply it at opening only after the stress test and some hours of play."]],
+        tune: Some(Limits { core_start: 50, core_most: 125, memory_start: 100, memory_most: 400 }),
+    },
+    Family {
         name: ["GeForce GTX 1080", "GeForce GTX 1080"],
         fits: r"GeForce GTX 1080",
         can: &[],

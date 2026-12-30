@@ -322,6 +322,7 @@ pub fn scan_vbrs(dev: &mut dyn BlockDevice, max_lba: Option<u64>, prog: &mut Pro
     let check = |dev: &mut dyn BlockDevice, lba: u64, found: &mut Vec<(Vbr, &'static str)>| -> R<()> {
         let s = match read_sectors(dev, lba, 1) {
             Ok(s) => s,
+            Err(e) if crate::util::is_gone(&e) || !dev.alive() => return Err(Fail::new("device_gone", "o disco foi desconectado ou parou de responder")),
             Err(_) => return Ok(()), // unreadable sector: keep scanning
         };
         let Some(v) = detect_vbr(&s, lba, ss) else { return Ok(()) };

@@ -4,6 +4,26 @@ use std::borrow::Cow;
 
 pub const MAX_FILE: u64 = 16 << 20;
 
+/// What Windows-1252 has where ISO 8859-1 has control codes, from 0x80. The five that mean nothing stay as they are.
+const HIGH: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '•', '\u{2013}', '\u{2014}', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+];
+/// The file as text: UTF-8 as the browsers write it, UTF-16 of PowerShell, or the Windows-1252 that Excel leaves when somebody
+/// opens the list there and saves it. Without the last one a single accent made the whole list be refused.
+pub fn text(b: &[u8]) -> Secret {
+    // sized ahead: a text that grows leaves its old copy, with passwords, in memory
+    let mut out = Secret::new(String::with_capacity(b.len() * 3));
+    if let Ok(s) = std::str::from_utf8(b) {
+        out.push_str(s);
+    } else if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
+        char::decode_utf16(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]))).for_each(|c| out.push(c.unwrap_or('\u{fffd}')));
+    } else {
+        b.iter().for_each(|c| out.push(if (0x80..0xa0).contains(c) { HIGH[usize::from(c - 0x80)] } else { char::from(*c) }));
+    }
+    out
+}
+
 /// A field in quotes may hold separators, line breaks and quotes: doubled or, with `slash`, after a `\`. None: a quote never closes.
 fn rows(text: &str, sep: u8, slash: bool) -> Option<Vec<Vec<Cow<'_, str>>>> {
     let b = text.as_bytes();
@@ -106,6 +126,14 @@ mod tests {
         ] {
             assert_eq!(got(text), Some((vec![want.map(String::from)], refused)), "{text}");
         }
+        // saved again by Excel, and by PowerShell
+        let list = "url;username;password\na.com;joão;sen\u{2019}ã€\n";
+        let ansi: Vec<u8> = list.chars().map(|c| match c { '€' => 0x80, '\u{2019}' => 0x92, c => c as u8 }).collect();
+        let wide: Vec<u8> = list.encode_utf16().fold(vec![0xff, 0xfe], |mut v, c| { v.extend(c.to_le_bytes()); v });
+        for b in [list.as_bytes(), &ansi, &wide] {
+            assert_eq!(got(&text(b)), Some((vec![["a.com", "joão", "sen\u{2019}ã€", "", ""].map(String::from)], 0)));
+        }
+        assert!(read(&text(&[0x89, b'P', b'N', b'G', 0, 0xff, 0x0a, 0x81])).is_none());
         for s in ["", "a,b\n1,2", "url,username\na,b", "username,password\na,b", "url,password\na.com,\"cortado", "{\"version\": 1}"] {
             assert!(read(s).is_none(), "{s}");
         }

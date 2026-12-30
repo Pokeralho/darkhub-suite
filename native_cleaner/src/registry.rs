@@ -387,7 +387,8 @@ pub fn scan(src: &Sources) -> Vec<Finding> {
                 let Some(sk) = open(h, &format!("{k}\\{sub}"), false) else { continue };
                 let Some(text) = sk.value("").and_then(|v| v.text()) else { continue };
                 if let Some(p) = absolute(&expand_env(text.trim().trim_matches('"'))) {
-                    if missing(&p, wow) {
+                    // it may also be a command line: the program is there, and what follows its name is not a file
+                    if missing(&p, wow) && command_target(&text).is_none_or(|p| missing(&p, wow)) {
                         out.push(Finding { kind: "app_path", hive: h.clone(), key: format!("{k}\\{sub}"), value: None, data: text.clone(), missing: p.to_string_lossy().into() });
                     }
                 }

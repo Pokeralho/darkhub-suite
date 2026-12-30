@@ -48,6 +48,10 @@ pub trait Sys: Send + Sync {
     fn live(&self, what: &str) -> Result<(), String>;
     fn facts(&self) -> Facts;
     fn elevated(&self) -> bool;
+    /// The recorded power plan was deleted since then: it cannot come back.
+    fn plan_gone(&self, _plan: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -301,13 +305,25 @@ impl Engine {
     pub fn apply(&self, id: &str) -> Result<Outcome, String> {
         let item = self.cat.get(id).ok_or("unknown item")?;
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        let wants = self.cat.wants(item, &self.sys.facts(), &*self.sys);
-        for c in &item.conflicts {
-            if self.holds(c) {
-                self.undo_now(c)?;
-            }
+        let facts = self.sys.facts();
+        let wants = self.cat.wants(item, &facts, &*self.sys);
+        let mut gone = vec![];
+        for c in item.conflicts.iter().filter_map(|c| self.cat.get(c)).filter(|c| self.holds(&c.id)) {
+            self.undo_now(&c.id)?;
+            gone.push(c);
         }
-        let mut out = self.set(id, wants, !item.services.is_empty())?;
+        let mut out = match self.set(id, wants, !item.services.is_empty()) {
+            Ok(out) => out,
+            Err(mut why) => {
+                // the new one is not on: the one that gave way to it comes back
+                for c in gone {
+                    if let Err(e) = self.set(&c.id, self.cat.wants(c, &facts, &*self.sys), !c.services.is_empty()) {
+                        why += &format!(". Not restored: {}: {e}", c.id);
+                    }
+                }
+                return Err(why);
+            }
+        };
         out.later = self.live(item);
         Ok(out)
     }
@@ -499,8 +515,14 @@ impl Engine {
         if !self.cat.may_touch(&e.on) {
             return Err("not a setting of the Optimizer".into());
         }
+        // without this the way back would fail for ever, and the high performance plan would stay
+        let balanced = Some(Val::Text("balanced".into()));
+        let prev = match (&e.on, &e.prev) {
+            (Setting::Piece(p), Some(Val::Text(plan))) if p == "power" && self.sys.plan_gone(plan) => &balanced,
+            _ => &e.prev,
+        };
         let back = || -> Result<bool, String> {
-            Ok(match (&e.prev, self.sys.read(std::slice::from_ref(&e.on)).remove(0)?) {
+            Ok(match (prev, self.sys.read(std::slice::from_ref(&e.on)).remove(0)?) {
                 (None, None) => true,
                 (Some(a @ Val::Reg { .. }), Some(b)) => *a == b,
                 (Some(a @ Val::Text(_)), Some(b)) => meets(&e.on, a, &b),
@@ -513,7 +535,7 @@ impl Engine {
         if back()? {
             return Ok(());
         }
-        self.sys.write(&e.on, e.prev.as_ref())?;
+        self.sys.write(&e.on, prev.as_ref())?;
         if back()? { Ok(()) } else { Err("Windows did not keep the previous value".into()) }
     }
 
@@ -708,6 +730,8 @@ pub mod tests {
                 plan: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
                 cpu: "AMD Ryzen 7 5800X3D 8-Core Processor".into(),
                 meltdown: true,
+                battery: true,
+                standby: true,
                 msi: vec![r"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\VEN_10DE\3&1\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties".into()],
             };
             Arc::new(Self { w: Mutex::default(), facts, writes_left: Mutex::new(usize::MAX), admin: true })
@@ -728,6 +752,9 @@ pub mod tests {
     }
 
     impl Sys for Arc<Fake> {
+        fn plan_gone(&self, plan: &str) -> bool {
+            self.w.lock().unwrap().pieces.get("deleted plan").is_some_and(|p| p == plan)
+        }
         fn read(&self, on: &[Setting]) -> Vec<Read> {
             let w = self.w.lock().unwrap();
             on.iter().map(|s| Ok(match s {
@@ -1024,6 +1051,86 @@ pub mod tests {
         assert_eq!(power(), mine);
     }
 
+    /// Two tweaks that exclude each other: when the new one is refused, the one that gave way is on again.
+    #[test]
+    fn a_failure_gives_the_excluded_one_back() {
+        let dir = Dir::new("excluded");
+        let f = Fake::new(26100);
+        let (old, new) = ("tweak:disableMpo", "tweak:overlayMinFps");
+        assert!(catalog().get(new).unwrap().conflicts.iter().any(|c| c == old));
+        let no = Watched(f.clone(), |on: &Setting, to: Option<&Val>| if to.is_some() && on.to_string().contains("OverlayMinFPS") { Err("refused".into()) } else { Ok(()) });
+        let before = f.w.lock().unwrap().clone();
+        let e = Engine::new(catalog(), Box::new(no), dir.0.join("journal.json"));
+        e.apply(old).unwrap();
+        let on = f.w.lock().unwrap().clone();
+        assert!(e.apply(new).unwrap_err().contains("refused"));
+        assert_eq!((e.applied(), &*f.w.lock().unwrap()), (vec![old.to_string()], &on));
+        e.undo(old).unwrap();
+        assert_eq!(*f.w.lock().unwrap(), before);
+    }
+
+    /// Only the shortcut of Sticky, Toggle and Filter Keys is taken away: who uses them keeps them on.
+    #[test]
+    fn who_uses_sticky_keys_keeps_them() {
+        let dir = Dir::new("sticky");
+        let key = r"HKCU\Control Panel\Accessibility\";
+        let text = |s: &str| Val::Reg { kind: 1, data: format!("{s}\0").encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        for (id, part, now, then) in [("tweak:disableStickyKeys", "StickyKeys", "511", "507"), ("tweak:disableStickyKeys", "StickyKeys", "510", "506"), ("tweak:disableAccessibilityHotkeys", "Keyboard Response", "127", "123"), ("tweak:disableAccessibilityHotkeys", "ToggleKeys", "63", "59")] {
+            let f = Fake::new(26100);
+            f.put(&format!("{key}{part}"), "Flags", text(now));
+            let flags = || f.w.lock().unwrap().values.iter().find(|(k, _)| k.0.ends_with(&part.to_lowercase())).unwrap().1.clone();
+            let e = dir.engine(&f);
+            assert_eq!(e.status_of(id).unwrap().state, State::Off, "{part} {now}");
+            e.apply(id).unwrap();
+            assert_eq!((flags(), e.status_of(id).unwrap().state), (text(then), State::On));
+            e.undo(id).unwrap();
+            assert_eq!(flags(), text(now));
+        }
+        // off already, not by DarkHub: the way back turns on the shortcut and nothing else
+        let f = Fake::new(26100);
+        f.put(&format!("{key}StickyKeys"), "Flags", text("507"));
+        let e = dir.engine(&f);
+        assert_eq!(e.status_of("tweak:disableStickyKeys").unwrap(), Status { state: State::On, ours: false, by: None, usual: true });
+        e.reset("tweak:disableStickyKeys").unwrap();
+        assert_eq!(*f.w.lock().unwrap().values.values().next().unwrap(), text("511"));
+    }
+
+    /// What 1.2.0 set and this version does not any more is still given back by the record it left.
+    #[test]
+    fn records_of_dropped_settings_are_undone() {
+        let f = Fake::new(26100);
+        let word = |v: u32| Val::Reg { kind: 4, data: v.to_le_bytes().into() };
+        let old = [("optimizer:darkModeAndColors", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency"), ("optimizer:blockAdsAndSuggestions", r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "RotatingLockScreenEnabled"), ("optimizer:advancedNetwork", r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Psched", "NonBestEffortLimit")];
+        for (n, (id, key, name)) in old.into_iter().enumerate() {
+            let dir = Dir::new(&format!("retired{n}"));
+            assert!(!catalog().wants(catalog().get(id).unwrap(), &f.facts, &f).iter().any(|w| w.on.to_string().contains(name)), "{id} still sets {name}");
+            f.put(key, name, word(1));
+            let on = Setting::Reg { key: key.into(), name: name.into() };
+            let e = dir.engine(&f);
+            assert_eq!(e.import(|| vec![Entry { on: on.clone(), prev: Some(word(7)), made: None, want: word(1), owners: vec![id.into()] }]), Ok(1));
+            assert!(e.undo(id).unwrap().failed.is_empty());
+            assert_eq!(f.read(&[on]), [Ok(Some(word(7)))]);
+        }
+    }
+
+    /// Turned on by an older DarkHub, with one setting less than today: turning it on again adds it, and the way back is still the first one.
+    #[test]
+    fn a_tweak_that_grew_is_completed_and_undone() {
+        let (dir, f, id) = (Dir::new("grew"), Fake::new(26100), "tweak:fasterMenus");
+        let menus = &catalog().wants(catalog().get(id).unwrap(), &f.facts, &f)[0];
+        let Setting::Reg { key, name } = &menus.on else { panic!() };
+        let mine = crate::latency::sz("250");
+        f.put(key, name, menus.to.clone());
+        let e = dir.engine(&f);
+        e.import(|| vec![Entry { on: menus.on.clone(), prev: Some(mine.clone()), made: None, want: menus.to.clone(), owners: vec![id.into()] }]).unwrap();
+        assert!(matches!(e.status_of(id).unwrap().state, State::Partial(1, 3)));
+        e.apply(id).unwrap();
+        assert_eq!(e.status_of(id).unwrap().state, State::On);
+        assert!(e.undo(id).unwrap().failed.is_empty() && e.applied().is_empty());
+        assert_eq!(f.read(std::slice::from_ref(&menus.on)), [Ok(Some(mine))]);
+        assert_eq!(e.status_of(id).unwrap().state, State::Off);
+    }
+
     /// The record cannot be written: Windows is not touched, and nothing shows as changed or loses its way back.
     #[test]
     fn without_a_record_nothing_changes() {
@@ -1123,6 +1230,20 @@ pub mod tests {
         f.put(key, name, w.to.clone());
         let o = Engine::new(catalog(), Box::new(Deaf(f)), dir.0.join("journal.json")).reset("tweak:longPaths").unwrap();
         assert_eq!((o.changed, o.failed.len()), (0, 1), "{o:?}");
+    }
+
+    /// The plan of before was deleted while ours was on (the one of Fine tuning, for example): Balanced comes, and nothing stays pending.
+    #[test]
+    fn a_deleted_plan_gives_way_to_balanced() {
+        let (dir, f) = (Dir::new("no-plan"), Fake::new(26100));
+        let old = "44415248-5542-4c41-4e00-000000000001";
+        f.w.lock().unwrap().pieces.insert("power".into(), old.into());
+        let e = dir.engine(&f);
+        e.apply("optimizer:powerPlanHighPerformance").unwrap();
+        f.w.lock().unwrap().pieces.insert("deleted plan".into(), old.into());
+        let o = e.undo("optimizer:powerPlanHighPerformance").unwrap();
+        assert!(o.failed.is_empty() && e.applied().is_empty(), "{o:?}");
+        assert_eq!(f.w.lock().unwrap().pieces["power"], "381b4222-f694-41f0-9685-ff5bb260df2e");
     }
 
     /// A clock forced by hand: offered only while it is there, taken out whole, and put back as it was.

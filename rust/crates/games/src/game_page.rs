@@ -796,7 +796,8 @@ pub fn add(file: &Path) -> Res<String> {
                 Ok(g.id.clone())
             });
         }
-        _ => return Err(fail("Solte aqui um programa (.exe) ou o atalho de um jogo.", "Drop a program (.exe) or a game's shortcut here.")),
+        // several may be let go at once: which one
+        _ => return Err(fail("Só entram programas (.exe) e atalhos de jogos. Este ficou de fora:", "Only programs (.exe) and shortcuts of games can be added. This one was left out:").with(file.display())),
     };
     library::change(|l| {
         let key = fsx::key(&game.exe_path);

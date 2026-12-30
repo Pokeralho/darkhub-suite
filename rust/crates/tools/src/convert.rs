@@ -192,10 +192,11 @@ impl Cron {
         let all = |i: usize| self.star(i) || self.on[i].len() as u32 == if i == 4 { 7 } else { RANGES[i].1 - RANGES[i].0 + 1 };
         let mut out = vec![match () {
             _ if self.star(0) && self.star(1) => t.t("devx.cron.everyMin").into(),
-            _ if every(0).is_some() && self.star(1) => t.t("devx.cron.everyN").replace("{n}", every(0).unwrap_or_default()),
+            // a step past the end of the clock ("*/90") only happens at 0
+            _ if every(0).is_some() && mins.len() > 1 && self.star(1) => t.t("devx.cron.everyN").replace("{n}", every(0).unwrap_or_default()),
             _ if self.star(1) => t.t("devx.cron.minOfHour").replace("{m}", &nums(mins)),
             _ if all(0) => format!("{} {}", t.tx("A cada minuto das horas", "Every minute of hours"), nums(hours)),
-            _ if every(1).is_some() && mins.len() == 1 => t.t("devx.cron.minEveryH").replace("{m}", &nums(mins)).replace("{n}", every(1).unwrap_or_default()),
+            _ if every(1).is_some() && hours.len() > 1 && mins.len() == 1 => t.t("devx.cron.minEveryH").replace("{m}", &nums(mins)).replace("{n}", every(1).unwrap_or_default()),
             _ if mins.len() * hours.len() <= 6 => t.t("devx.cron.at").replace("{t}", &join(hours.iter().flat_map(|h| mins.iter().map(move |m| format!("{h:02}:{m:02}"))).collect())),
             _ => t.t("devx.cron.minHours").replace("{m}", &nums(mins)).replace("{h}", &nums(hours)),
         }];
@@ -353,9 +354,10 @@ mod tests {
     fn cron() {
         let t = I18n::new(Lang::En);
         let c = |s: &str| Cron::parse(s, &t);
-        for (s, want) in [("*/15 * * * *", "Every 15 minutes"), ("0 9 * * mon-fri", "At 09:00, Monday to Friday"), ("30 8,18 1 jan *", "At 08:30 and 18:30, on day(s) 1 of the month, in January"), ("@weekly", "At 00:00, on Sunday"), ("5 */2 * * *", "At minute 5, every 2 hours"), ("* 9,10 * * *", "Every minute of hours 9 and 10")] {
+        for (s, want) in [("*/15 * * * *", "Every 15 minutes"), ("0 9 * * mon-fri", "At 09:00, Monday to Friday"), ("30 8,18 1 jan *", "At 08:30 and 18:30, on day(s) 1 of the month, in January"), ("@weekly", "At 00:00, on Sunday"), ("5 */2 * * *", "At minute 5, every 2 hours"), ("* 9,10 * * *", "Every minute of hours 9 and 10"), ("0 */30 * * *", "At 00:00")] {
             assert_eq!(c(s).unwrap().explain(&t), want);
         }
+        assert_eq!(c("*/90 * * * *").unwrap().explain(&t), c("0 * * * *").unwrap().explain(&t));
         for s in ["* * * *", "60 * * * *", "*/0 * * * *", "5-1 * * * *", "a * * * *", "0 0 * * 8", "1- * * * *"] {
             assert!(c(s).is_err(), "{s}");
         }

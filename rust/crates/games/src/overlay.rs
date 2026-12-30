@@ -454,7 +454,17 @@ fn pick<'a>(want: &str, all: &'a [sys::Screen], game: Option<isize>) -> Option<&
     if want == "primary" {
         return main();
     }
-    all.iter().find(|m| m.key == want).or_else(|| all.iter().find(|m| Some(m.id) == game)).or_else(main)
+    chosen(want, all).or_else(|| all.iter().find(|m| Some(m.id) == game)).or_else(main)
+}
+/// The monitor that was chosen by its key: its name and its place on the desktop. Moved to another place in Windows, or beside
+/// a new one, it is still the only one with its name.
+pub fn chosen<'a>(want: &str, all: &'a [sys::Screen]) -> Option<&'a sys::Screen> {
+    all.iter().find(|m| m.key == want).or_else(|| {
+        // "Monitor" is what one without a name is called
+        let name = want.split_once('@').map(|w| w.0).filter(|n| !n.is_empty() && *n != "Monitor")?;
+        let mut same = all.iter().filter(|m| m.name == name);
+        same.next().filter(|_| same.next().is_none())
+    })
 }
 /// Programs with a window, to choose one by hand. On a thread.
 pub fn programs() -> Vec<(u32, String)> {
@@ -791,17 +801,23 @@ impl Engine {
 }
 
 /// The program that is measured, by its handle: another one may get its number after it closes.
-struct Alive(Option<fsx::Handle>, u32);
+struct Alive(Option<fsx::Handle>, u32, Option<Instant>);
 impl Alive {
     fn new(pid: u32) -> Self {
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
-        Self(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(fsx::Handle), pid)
+        Self(unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(fsx::Handle), pid, None)
     }
-    fn closed(&self) -> bool {
+    fn closed(&mut self) -> bool {
         match &self.0 {
             Some(h) => unsafe { windows::Win32::System::Threading::WaitForSingleObject(h.0, 0) == WAIT_OBJECT_0 },
-            // some protections refuse even this
-            None => !fsx::processes().iter().any(|p| p.0 == self.1),
+            // some protections refuse even this. The whole list of programs costs too much for every tick beside a game
+            None => {
+                if self.2.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    return false;
+                }
+                self.2 = Some(Instant::now());
+                !fsx::processes().iter().any(|p| p.0 == self.1)
+            }
         }
     }
 }
@@ -1186,7 +1202,7 @@ impl Worker {
         // a little early is better than one step late
         self.sample_at = t + c.settings.interval_ms as f64 / 1000.0 - 0.06;
         dh_core::sensors::every_second();
-        let snap = sensed().0.clone().unwrap_or_default();
+        let snap = sensed().snap(Instant::now()).unwrap_or_default();
         let g = snap.main_gpu();
         let frames = self.window.stats();
         let (gw, cw) = (g.and_then(|g| g.power).map(f64::from), snap.cpu_power.map(f64::from));
@@ -1197,7 +1213,8 @@ impl Worker {
             // counted with the frames above, or what one costs would be wrong
             if matches!(self.front, Front::Game | Front::Glass) { self.energy.push(t, gw, cw, self.nv.joules) } else { self.energy.skip(self.nv.joules) }
             for (h, v) in self.history.iter_mut().zip([frames.as_ref().map(|f| f.fps as f32), g.and_then(|g| g.load), snap.cpu_load, g.and_then(|g| g.temp), snap.cpu_temp]) {
-                h.extend(v);
+                // a second without a reading is a hole in the line, or the last one would look like the one of now
+                h.push(v.unwrap_or(f32::NAN));
                 if h.len() > layout::PAST {
                     h.remove(0);
                 }
@@ -1229,7 +1246,7 @@ impl Worker {
             self.save_at = None;
             settings::save_later(FILE, &*c);
         }
-        if self.who.as_ref().is_some_and(|w| w.1.closed()) {
+        if self.who.as_mut().is_some_and(|w| w.1.closed()) {
             self.finish();
         }
         if self.mind.on {
@@ -1370,9 +1387,19 @@ fn same(a: &Show, b: &Show) -> bool {
     a.visible == b.visible && Arc::ptr_eq(&a.layout, &b.layout) && Arc::ptr_eq(&a.now, &b.now) && (a.scale, a.opacity, a.area, a.dpi) == (b.scale, b.opacity, b.area, b.dpi) && a.tag == b.tag && a.keys == b.keys && a.t.lang == b.t.lang
 }
 
-/// The last sensor sample, and (time, GPU + CPU watts) of the last seconds for the calibration.
-type Sensed = (Option<Arc<Snapshot>>, Vec<(f64, f64)>);
-static SENSED: Mutex<Sensed> = Mutex::new((None, vec![]));
+/// The last sensor sample and when it came, and (time, GPU + CPU watts) of the last seconds for the calibration.
+struct Sensed {
+    last: Option<(Instant, Arc<Snapshot>)>,
+    watts: Vec<(f64, f64)>,
+}
+/// The sensors answer every 5 seconds at the slowest. Past this they stopped: an old number is not shown as the one of now.
+const SILENT: Duration = Duration::from_secs(10);
+impl Sensed {
+    fn snap(&self, now: Instant) -> Option<Arc<Snapshot>> {
+        self.last.as_ref().filter(|l| now.saturating_duration_since(l.0) < SILENT).map(|l| l.1.clone())
+    }
+}
+static SENSED: Mutex<Sensed> = Mutex::new(Sensed { last: None, watts: vec![] });
 fn sensed() -> MutexGuard<'static, Sensed> {
     held(&SENSED)
 }
@@ -1383,18 +1410,19 @@ pub fn follow() {
         let mut l = sensed();
         let w = s.main_gpu().and_then(|g| g.power).zip(s.cpu_power).filter(|(g, c)| *g > 0.0 && *c > 0.0);
         match w {
-            Some((g, c)) => l.1.push((start.elapsed().as_secs_f64(), f64::from(g + c))),
-            None => l.1.clear(), // a missing reading would end up in the result as hidden load
+            Some((g, c)) => l.watts.push((start.elapsed().as_secs_f64(), f64::from(g + c))),
+            None => l.watts.clear(), // a missing reading would end up in the result as hidden load
         }
-        if l.1.len() > 30 {
-            l.1.remove(0);
+        if l.watts.len() > 30 {
+            l.watts.remove(0);
         }
-        l.0 = Some(Arc::new(s.clone()));
+        l.last = Some((Instant::now(), Arc::new(s.clone())));
     });
 }
 pub fn watts() -> Vec<(f64, f64)> {
     dh_core::sensors::every_second();
-    sensed().1.clone()
+    let l = sensed();
+    l.snap(Instant::now()).map(|_| l.watts.clone()).unwrap_or_default()
 }
 
 // ------------------------------------------------------------ other readings
@@ -1586,12 +1614,36 @@ mod tests {
         assert!(s.shows("c.exe") && !s.shows("b.exe"));
     }
     #[test]
+    fn sensors_that_stopped_are_not_the_ones_of_now() {
+        let now = Instant::now();
+        let s = Sensed { last: Some((now, Arc::new(Snapshot { cpu_temp: Some(70.0), ..Default::default() }))), watts: vec![] };
+        assert_eq!(s.snap(now + Duration::from_secs(5)).unwrap().cpu_temp, Some(70.0), "on battery they come every 5 seconds");
+        assert!(s.snap(now + SILENT).is_none());
+    }
+    /// A program that does not let itself be opened is looked for in the list, and not on every tick.
+    #[test]
+    fn a_protected_game_is_followed_without_its_handle() {
+        let mut a = Alive(None, std::process::id(), None);
+        assert!(!a.closed());
+        a.1 = u32::MAX;
+        assert!(!a.closed(), "the list was read a moment ago");
+        a.2 = Instant::now().checked_sub(Duration::from_secs(3));
+        assert!(a.closed());
+    }
+    #[test]
     fn monitor_choice() {
         let m = |key: &str, id, primary| sys::Screen { key: key.into(), name: String::new(), primary, at: [0; 4], work: [0; 4], hz: 60, scale: 1.0, id };
         let all = [m("a@-1080,-672", 1, false), m("b@0,0", 2, true)];
         let p = |w, g| pick(w, &all, g).unwrap().id;
         assert_eq!([p("primary", Some(1)), p("game", Some(1)), p("game", None), p("unplugged@9,9", Some(1)), p("a@-1080,-672", Some(2))], [2, 1, 2, 1, 1]);
         assert!(pick("game", &[], None).is_none());
+        // moved in the settings of Windows: the same monitor, unless two have that name
+        let named = |name: &str, at: &str, id| sys::Screen { name: name.into(), ..m(&format!("{name}@{at}"), id, false) };
+        let mut all = vec![named("AOC 24", "2560,0", 1), named("DELL", "0,0", 2)];
+        let at = |all: &[sys::Screen]| chosen("AOC 24@-1920,0", all).map(|s| s.id);
+        assert_eq!(at(&all), Some(1));
+        all.push(named("AOC 24", "0,-1080", 3));
+        assert_eq!((at(&all), chosen("AOC 24@0,-1080", &all).map(|s| s.id), chosen("Monitor@5,5", &[named("Monitor", "0,0", 4)]).is_none()), (None, Some(3), true));
     }
     /// The browser covers the game, and the chat on the other monitor is in front: the overlay would be over the browser.
     #[test]

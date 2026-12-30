@@ -3,7 +3,7 @@ use crate::draw::{Gpu, Program};
 use crate::scene::{Pane, What};
 use crate::video::Video;
 use crate::{Home, R, bake, picture, win};
-use desk_model::files::Check;
+use desk_model::files::{Check, Power};
 use desk_model::rules::{self, MARK, Moment};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ pub fn run(home: &Home) -> R<()> {
         if !lit(g.read(&t, size)?) {
             return Err("the drawing came out black".into());
         }
-        let text = format!("strong={}", g.strong);
+        let text = format!("soft={}", g.soft);
         kit = Some((g, p));
         Ok(text)
     })());
@@ -93,6 +93,52 @@ pub fn run(home: &Home) -> R<()> {
     // the progress of the small video went through the same place: the last line is the answer
     println!("{}", serde_json::to_string(&all).map_err(|e| e.to_string())?);
     Ok(())
+}
+
+/// What one picture of the wallpaper takes from the card, on all the monitors: in rows long enough to wake it up, for a third of
+/// a second, on no screen. The best row counts, as the others had something else to do too.
+pub fn power(home: &Home) -> R<Power> {
+    let g = Gpu::new(false)?;
+    if g.soft {
+        return Ok(Power { soft: true, ms: 0.0 });
+    }
+    let theme = home.themed(&home.config()).or_else(|_| home.theme("pokeralho.eclipse"))?;
+    let p = Program::kept(&g, &theme.shader, &home.dir().join(format!("cache/shader-{}.bin", theme.key)))?;
+    let sizes: Vec<[u32; 2]> = win::monitors().iter().map(win::Monitor::size).collect();
+    let mut views: Vec<([u32; 2], ID3D11RenderTargetView)> = vec![];
+    for s in &sizes {
+        if !views.iter().any(|v| v.0 == *s) {
+            views.push((*s, g.view(&g.canvas(*s)?)?));
+        }
+    }
+    let mut end = None;
+    unsafe { g.d.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut end))? };
+    let end = end.ok_or("no clock")?;
+    let moment = Moment { woke: 1.0, ..MARK };
+    let (from, mut row, mut best) = (Instant::now(), 1u32, f64::INFINITY);
+    while from.elapsed() < Duration::from_millis(350) {
+        let t = Instant::now();
+        for _ in 0..row {
+            for s in &sizes {
+                let view = &views.iter().find(|v| v.0 == *s).expect("one for each").1;
+                p.draw_part(&g, view, *s, &rules::uniform(&theme.t, *s, moment), rules::moving(&theme.t, *s));
+            }
+        }
+        unsafe {
+            g.c.End(&end);
+            g.c.Flush();
+            let mut done = windows::core::BOOL(0);
+            while t.elapsed() < Duration::from_secs(2) && !(g.c.GetData(&end, Some((&raw mut done).cast()), 4, 0).is_ok() && done.as_bool()) {
+                std::thread::yield_now();
+            }
+        }
+        let took = t.elapsed().as_secs_f64() * 1000.0;
+        best = best.min(took / f64::from(row));
+        if took < 8.0 && row < 512 {
+            row *= 2;
+        }
+    }
+    Ok(Power { soft: false, ms: best as f32 })
 }
 
 /// `cost [video]`: what each frame takes from the card and from the processor, for ten seconds, on no screen.

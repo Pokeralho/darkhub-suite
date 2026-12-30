@@ -111,7 +111,7 @@
    "id": "tweak:darkModeAndColors",
    "category": "customization",
    "risk": "safe",
-   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "EnableTransparency", "REG_DWORD", "1", "1" ]
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", "REG_DWORD", "0", "1" ]
    ]
   },
   {
@@ -193,7 +193,7 @@
    "category": "privacy",
    "risk": "safe",
    "recommended": true,
-   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SystemPaneSuggestionsEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SoftLandingEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "RotatingLockScreenEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "RotatingLockScreenOverlayEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338388Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338389Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-353694Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-353696Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo", "Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", "REG_DWORD", "0", "1" ]
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SystemPaneSuggestionsEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SoftLandingEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "RotatingLockScreenOverlayEnabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338387Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338388Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-338389Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-353694Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "SubscribedContent-353696Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo", "Enabled", "REG_DWORD", "0", "1" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", "REG_DWORD", "0", "1" ]
    ]
   },
   {
@@ -216,6 +216,7 @@
   },
   {
    "id": "tweak:mmcssGames",
+   "reboot": true,
    "category": "gaming",
    "risk": "safe",
    "admin": true,
@@ -232,6 +233,8 @@
   },
   {
    "id": "tweak:disableStickyKeys",
+   "desc": [ "Tira só o atalho: apertar Shift cinco vezes durante o jogo não abre mais o aviso das Teclas de Aderência. Se você usa o recurso, ele continua ligado e do jeito que estava, e segue disponível em Acessibilidade.", "Takes away only the shortcut: pressing Shift five times during a game no longer opens the Sticky Keys prompt. If you use the feature it stays on just as it was, and it remains available in Accessibility." ],
+   "dynamic": "hotkey",
    "category": "gaming",
    "risk": "safe",
    "live": [ "stickykeys" ],
@@ -301,6 +304,7 @@
   },
   {
    "id": "tweak:disableMpo",
+   "desc": [ "Desliga o MPO do DWM (OverlayTestMode=5, a correção que a NVIDIA publica). Costuma resolver tela piscando, engasgo e travadas em jogos em janela sem borda, principalmente com dois monitores ou taxas de atualização diferentes. No Windows 11 24H2 e mais novos há relatos de que nem sempre faz efeito. Só aplique se tiver esses sintomas: em PCs sem o problema a latência em janela pode subir um pouco. Reinicie para valer.", "Turns off DWM Multiplane Overlay (OverlayTestMode=5, the fix NVIDIA publishes). It usually fixes flicker, stutter and hitches in borderless games, mostly with two monitors or mixed refresh rates. On Windows 11 24H2 and newer there are reports that it does not always work. Only apply it if you have those symptoms: on PCs without the issue latency in windowed games may rise a little. Restart to take effect." ],
    "category": "gaming",
    "risk": "safe",
    "admin": true,
@@ -332,6 +336,7 @@
   },
   {
    "id": "tweak:disableTeredo",
+   "warning": [ "O chat em grupo e o multijogador do aplicativo Xbox e da Game Bar usam o Teredo: com ele desligado podem parar de conectar. Não ligue se você joga pelo Xbox ou Game Pass.", "Party chat and multiplayer of the Xbox app and the Game Bar use Teredo: with it off they may stop connecting. Do not turn it on if you play through Xbox or Game Pass." ],
    "category": "network",
    "risk": "safe",
    "admin": true,
@@ -341,6 +346,8 @@
   },
   {
    "id": "tweak:standbyNetworkOff",
+   "desc": [ "Em PCs com Modern Standby (S0, quase sempre notebooks), desliga Wi-Fi e rede enquanto a tela está apagada e o PC suspenso. Evita bateria drenada e notebook quente na mochila. E-mails e notificações só chegam ao acordar, e downloads param.", "On PCs with Modern Standby (S0, almost always laptops), turns Wi-Fi and network off while the screen is off and the PC is asleep. Avoids drained batteries and hot laptops in a bag. Mail and notifications arrive when it wakes, and downloads stop." ],
+   "dynamic": "standby",
    "category": "power",
    "risk": "safe",
    "admin": true,
@@ -418,7 +425,7 @@
    "id": "tweak:disableStorageSense",
    "category": "storage",
    "risk": "safe",
-   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy", "01", "REG_DWORD", "0", "1" ]
+   "rows": [ [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy", "01", "REG_DWORD", "0", null ]
    ]
   },
   {
@@ -439,6 +446,7 @@
   },
   {
    "id": "tweak:registryBackup",
+   "reboot": true,
    "category": "system",
    "risk": "safe",
    "admin": true,
@@ -515,6 +523,7 @@
   },
   {
    "id": "tweak:hideSettingsHome",
+   "min_build": 22621,
    "category": "customization",
    "risk": "safe",
    "admin": true,
@@ -523,6 +532,7 @@
   },
   {
    "id": "tweak:batteryPercentage",
+   "dynamic": "battery",
    "category": "customization",
    "risk": "safe",
    "min_build": 26100,
@@ -556,6 +566,8 @@
   },
   {
    "id": "tweak:rdpUnsignedNoWarning",
+   "desc": [ "Volta ao comportamento de antes da atualização de abril de 2026, que passou a mostrar um aviso toda vez que se abre um arquivo de Área de Trabalho Remota (.rdp) e a deixar desmarcado o acesso a discos, área de transferência e câmera. Sem ele, um .rdp falso recebido por e-mail volta a pedir esses acessos sem destaque. Conexões digitadas à mão não mudam. A Microsoft avisa que uma atualização futura pode ignorar este ajuste.", "Goes back to how it was before the April 2026 update, which began to show a warning each time a Remote Desktop file (.rdp) is opened and to leave access to drives, clipboard and camera unchecked. Without it, a fake .rdp received by e-mail asks for that access again without it standing out. Connections typed by hand do not change. Microsoft says a future update may ignore this setting." ],
+   "title": [ "Aviso antigo ao abrir arquivos .rdp  [SEGURANÇA]", "Old warning when opening .rdp files  [SECURITY]" ],
    "category": "system",
    "risk": "moderate",
    "admin": true,
@@ -566,6 +578,7 @@
   },
   {
    "id": "tweak:telemetryExtended",
+   "desc": [ "Complementa \"Reduzir Telemetria\": sem pedidos de avaliação do Windows, sem inventário de programas (AppCompat), sem nome do dispositivo nem dados do Edge na telemetria. Também desliga o reconhecimento de fala online, então a digitação por voz (Win+H) para, e o registro dos apps que você abre: a lista \"Mais usados\" do Iniciar e o histórico do Executar (Win+R) ficam vazios.", "Extends \"Reduce telemetry\": no Windows feedback prompts, no program inventory (AppCompat), no device name or Edge data in telemetry. It also turns off online speech recognition, so voice typing (Win+H) stops, and the record of the apps you open: the Start \"Most used\" list and the Run history (Win+R) stay empty." ],
    "category": "privacy",
    "risk": "safe",
    "admin": true,
@@ -620,7 +633,7 @@
    "category": "customization",
    "risk": "safe",
    "relogin": true,
-   "rows": [ [ "HKCU\\Control Panel\\Desktop", "MenuShowDelay", "REG_SZ", "0", "400" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize", "StartupDelayInMSec", "REG_DWORD", "0", null ]
+   "rows": [ [ "HKCU\\Control Panel\\Desktop", "MenuShowDelay", "REG_SZ", "0", "400" ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize", "StartupDelayInMSec", "REG_DWORD", "0", null ], [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize", "WaitForIdleState", "REG_DWORD", "0", null ]
    ]
   },
   {
@@ -696,6 +709,7 @@
   },
   {
    "id": "tweak:disableAccessibilityHotkeys",
+   "dynamic": "hotkey",
    "category": "gaming",
    "risk": "safe",
    "relogin": true,
@@ -713,11 +727,14 @@
   },
   {
    "id": "tweak:usbNoPowerDrainRecovery",
+   "warning": [ "", "" ],
+   "desc": [ "Desliga a opção \"Parar dispositivos quando a tela estiver desligada\" do Windows (Configurações, Bluetooth e dispositivos, USB). Com ela ligada, o Windows pode cortar um dispositivo USB para poupar bateria quando a tela apaga, e alguns fones, placas de som, controles e HDs externos não voltam sozinhos. No notebook a bateria dura um pouco menos com a tela apagada. Vale depois de reiniciar.", "Turns off the Windows option \"Stop devices when my screen is off\" (Settings, Bluetooth & devices, USB). With it on, Windows may cut a USB device to save battery when the screen turns off, and some headsets, sound cards, controllers and external drives do not come back by themselves. On a laptop the battery lasts a little less while the screen is off. Takes effect after a restart." ],
+   "title": [ "USB: não parar dispositivos com a tela apagada", "USB: do not stop devices while the screen is off" ],
    "category": "power",
-   "risk": "moderate",
+   "risk": "safe",
    "admin": true,
    "reboot": true,
-   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\USB\\AutomaticSurpriseRemoval", "AttemptRecoveryFromUsbPowerDrain", "REG_DWORD", "0", null ]
+   "rows": [ [ "HKLM\\SYSTEM\\CurrentControlSet\\Control\\USB\\AutomaticSurpriseRemoval", "AttemptRecoveryFromUsbPowerDrain", "REG_DWORD", "0", "1" ]
    ]
   },
   {
@@ -731,6 +748,7 @@
   },
   {
    "id": "tweak:amdDisablePowerGating",
+   "desc": [ "Pede ao driver da AMD que mantenha os blocos da placa energizados e sem troca dinâmica de estado, para menos picos de atraso quando a carga muda. São valores do driver que a AMD não documenta: placas e drivers novos podem ignorar. Mais consumo e temperatura em repouso. Se não notar diferença, desfaça. Vale depois de reiniciar.", "Asks the AMD driver to keep the blocks of the card powered and without dynamic state switching, for fewer latency spikes when the load changes. These are driver values AMD does not document: new cards and drivers may ignore them. More power and heat at idle. If you notice no difference, undo it. Takes effect after a restart." ],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -740,6 +758,7 @@
   },
   {
    "id": "tweak:amdDisableClockGating",
+   "desc": [ "Deixa o codificador e o decodificador de vídeo antigos da AMD (VCE/UVD) sempre ligados. Pode eliminar engasgos no início de gravações e transmissões. Só faz algo em placas até a RX Vega e a Radeon VII: da RX 5000 em diante o codificador é outro (VCN) e nada muda. Consome um pouco mais em repouso. Vale depois de reiniciar.", "Keeps the old AMD video encoder and decoder (VCE/UVD) always on. Can remove stutter at the start of recordings and streams. It only does something on cards up to RX Vega and Radeon VII: from the RX 5000 on the encoder is another one (VCN) and nothing changes. Draws a little more at idle. Takes effect after a restart." ],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -945,6 +964,7 @@
   },
   {
    "id": "optimizer:optimizeGameRoute",
+   "reboot": true,
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -953,6 +973,7 @@
   },
   {
    "id": "optimizer:disableServices",
+   "warning": [ "Altera serviços do Windows. A pesquisa de arquivos e o Outlook ficam mais lentos sem a indexação. Vincular ao Celular, compartilhamento por proximidade e a localização param, e a Luz noturna pode parar também.", "Changes Windows services. File search and Outlook get slower without indexing. Phone Link, nearby sharing and location stop working, and Night light may stop too." ],
    "category": "services",
    "risk": "advanced",
    "admin": true,
@@ -1052,6 +1073,7 @@
   },
   {
    "id": "optimizer:removeCapabilities",
+   "desc": [ "Remove componentes opcionais: Windows Hello Face (login pelo rosto), Assistência Rápida, WordPad e o OneSync, que sincroniza os aplicativos Email, Calendário e Pessoas do Windows. Também desliga o Recall quando existir. Só remove o que está instalado e informa o que foi feito.", "Removes optional components: Windows Hello Face (face sign-in), Quick Assist, WordPad and OneSync, which syncs the Mail, Calendar and People apps of Windows. Also turns off Recall when present. It only removes what is installed and reports what was done." ],
    "category": "system",
    "risk": "advanced",
    "admin": true,
@@ -1062,6 +1084,7 @@
   },
   {
    "id": "optimizer:kernelExtreme",
+   "warning": [ "Altera o agendador, o gerenciamento de memória e o relógio do Windows. O processador descansa menos: gasta mais parado, e a bateria do notebook dura menos. A Microsoft indica o dynamic tick desligado só para depuração. Reinicie para concluir.", "Changes the scheduler, memory management and clock of Windows. The processor rests less: it draws more at idle, and a laptop battery lasts less. Microsoft recommends dynamic tick off only for debugging. Restart to finish." ],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -1089,11 +1112,12 @@
   },
   {
    "id": "optimizer:advancedNetwork",
+   "desc": [ "TcpAckFrequency=1 e TCPNoDelay=1 na interface de cada adaptador ativo (a confirmação de cada pacote sai na hora) e Energy-Efficient Ethernet desligado na placa de rede. Só muda conexões TCP: a maioria dos jogos de tiro usa UDP e não sente diferença. Não aumenta a velocidade da internet. Vale depois de reiniciar.", "TcpAckFrequency=1 and TCPNoDelay=1 on the interface of each active adapter (each packet is confirmed at once) and Energy-Efficient Ethernet off on the network card. It only changes TCP connections: most shooters use UDP and feel no difference. It does not increase internet speed. Takes effect after a restart." ],
+   "title": [ "Rede: TCP NoDelay/AckFrequency por adaptador, EEE desligado", "Network: TCP NoDelay/AckFrequency per adapter, EEE off" ],
    "category": "network",
    "risk": "moderate",
    "admin": true,
    "reboot": true,
-   "rows": [ [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched", "NonBestEffortLimit", "REG_DWORD", "0", null ] ],
    "dynamic": "nics"
   },
   {
@@ -1199,6 +1223,11 @@
    "warning": [ "Os jogos montam tudo de novo: nos primeiros minutos de cada um, o carregamento demora mais e a imagem engasga. Não vale a pena repetir sempre.", "Games build it all again: in the first minutes of each one, loading takes longer and the picture stutters. It is not worth doing often." ]
   }
  ],
+ "retired": [
+  [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "EnableTransparency" ],
+  [ "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "RotatingLockScreenEnabled" ],
+  [ "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Psched", "NonBestEffortLimit" ]
+ ],
  "profiles": [
   {
    "id": "safe",
@@ -1274,7 +1303,7 @@
   ],
   [
    "Microsoft.GetHelp",
-   "Obter Ajuda (Get Help)"
+   "Obter Ajuda e soluções (Get Help and troubleshooters)"
   ],
   [
    "Microsoft.Getstarted",
@@ -1342,7 +1371,7 @@
   ],
   [
    "Microsoft.ZuneMusic",
-   "Música do Groove (Groove Music)"
+   "Reprodutor Multimídia (Media Player)"
   ],
   [
    "Microsoft.ZuneVideo",
@@ -1412,12 +1441,6 @@
    "Dyn",
    "216.146.35.35",
    "216.146.36.36",
-   true
-  ],
-  [
-   "UncensoredDNS",
-   "91.239.100.100",
-   "89.233.43.71",
    true
   ]
  ],

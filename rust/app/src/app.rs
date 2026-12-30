@@ -211,6 +211,11 @@ pub struct App {
     /// The user asked to check: also say when there is nothing new or it failed.
     asked: bool,
     boost: Option<Boost>,
+    /// The pages before this one and, after going back, the ones to go forward to.
+    past: Vec<&'static str>,
+    ahead: Vec<&'static str>,
+    /// When this frame began, for `shell::DRAWN`.
+    began: std::time::Instant,
 }
 /// What was turned on with the game that the menu of the desktop opened, to be turned off with it.
 struct Boost {
@@ -312,7 +317,7 @@ impl App {
             #[cfg(debug_assertions)]
             film,
             intro,
-            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, boost: None, leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
+            t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, boost: None, past: vec![], ahead: vec![], began: std::time::Instant::now(), leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
     /// The switch of every page that has one, not older than a moment.
@@ -409,6 +414,8 @@ impl App {
     fn open(&mut self, id: &'static str) {
         if id != self.page {
             self.page_hidden();
+            self.past.push(self.page);
+            self.ahead.clear();
             if matches!(self.page, "settings" | "home") {
                 self.notice = None; // it was read there
             }
@@ -434,6 +441,21 @@ impl App {
         if id.starts_with("ext__") && let Some(p) = self.pages.get_mut("presets") {
             p.open_tab(id);
         }
+    }
+
+    /// The page before this one, or the one that going back left.
+    fn step_page(&mut self, back: bool) {
+        let (mut past, mut ahead) = (std::mem::take(&mut self.past), std::mem::take(&mut self.ahead));
+        let (from, to) = if back { (&mut past, &mut ahead) } else { (&mut ahead, &mut past) };
+        // a screen of an extension that was removed meanwhile is skipped
+        while let Some(id) = from.pop() {
+            if known(id).is_some() && id != self.page {
+                to.push(self.page);
+                self.open(id);
+                break;
+            }
+        }
+        (self.past, self.ahead) = (past, ahead);
     }
 
     /// Where the window is now, for the next start.
@@ -497,9 +519,11 @@ impl App {
         ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
         let light = ui.painter().add(egui::Shape::Noop);
         let mut here = None;
+        // in the smallest window all of them fit too: under them come the search, the button of the list and the settings
+        let tall = ((ui.available_height() - 64.0) / (nav::SECTIONS.len() + 1) as f32 - 4.0).clamp(46.0, 54.0).floor();
         for s in nav::SECTIONS {
             let on = self.page != "settings" && self.section.id == s.id;
-            let r = rail_item(ui, s.name(&self.t), s.icon, s.tint(), on, if s.id == "overview" { "" } else { s.about(&self.t) });
+            let r = rail_item(ui, tall, s.name(&self.t), s.icon, s.tint(), on, if s.id == "overview" { "" } else { s.about(&self.t) });
             if on {
                 here = Some(r.rect);
             }
@@ -508,7 +532,7 @@ impl App {
             }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let r = rail_item(ui, nav::name(&self.t, "settings"), "Settings", P.text, self.page == "settings", if self.newer.is_some() { self.t.tx("Há uma versão nova do DarkHub", "There is a new version of DarkHub") } else { nav::about(&self.t, "settings") });
+            let r = rail_item(ui, tall, nav::name(&self.t, "settings"), "Settings", P.text, self.page == "settings", if self.newer.is_some() { self.t.tx("Há uma versão nova do DarkHub", "There is a new version of DarkHub") } else { nav::about(&self.t, "settings") });
             if self.newer.is_some() {
                 ui.painter().circle_filled(r.rect.center_top() + vec2(13.0, 12.0), 3.5, P.corona);
             }
@@ -560,10 +584,12 @@ impl App {
             r.request_focus();
         }
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.query.clear();
             self.peek = false;
         }
         let searching = !self.query.trim().is_empty();
+        // the arrow down leaves the field for what is after the one that Enter opens
+        let down = searching && r.has_focus() && ui.input(|i| i.key_pressed(Key::ArrowDown));
+        let (hint, mut rows) = (!searching || r.has_focus() || r.lost_focus(), vec![]);
         let found = nav::find_tools(&self.t, &self.query);
         // what Enter opens
         let best = found.first().copied().or_else(|| nav::extra(&self.t, &self.query).first().map(|x| x.id)).filter(|_| searching);
@@ -591,7 +617,8 @@ impl App {
                 head(ui, name);
                 for i in items {
                     let on = self.page == i.id;
-                    let r = self.tool(ui, i, s.tint(), on, best == Some(i.id), &mut pin);
+                    let r = self.tool(ui, i, s.tint(), on, hint && best == Some(i.id), &mut pin);
+                    rows.push((r.id, best == Some(i.id)));
                     if on {
                         here = Some(r.rect);
                         if std::mem::take(&mut self.reveal) {
@@ -611,7 +638,8 @@ impl App {
                 head(ui, self.t.t("nav.cat.extensions"));
             }
             for x in extra {
-                let r = menu_item(ui, &Row { name: x.title(&self.t), icon: x.icon, tint: P.corona, on: self.page == x.id, enter: best == Some(x.id), about: "", state: None, pin: None }).0;
+                let r = menu_item(ui, &Row { name: x.title(&self.t), icon: x.icon, tint: P.corona, on: self.page == x.id, enter: hint && best == Some(x.id), about: "", state: None, pin: None }).0;
+                rows.push((r.id, best == Some(x.id)));
                 if self.page == x.id {
                     here = Some(r.rect);
                 }
@@ -645,7 +673,9 @@ impl App {
             if searching && found.contains(&"settings") {
                 any = true;
                 ui.add_space(8.0);
-                if menu_item(ui, &Row { name: nav::name(&self.t, "settings"), icon: "Settings", tint: P.text, on: self.page == "settings", enter: best == Some("settings"), about: nav::about(&self.t, "settings"), state: None, pin: None }).0.clicked() {
+                let r = menu_item(ui, &Row { name: nav::name(&self.t, "settings"), icon: "Settings", tint: P.text, on: self.page == "settings", enter: hint && best == Some("settings"), about: nav::about(&self.t, "settings"), state: None, pin: None }).0;
+                rows.push((r.id, best == Some("settings")));
+                if r.clicked() {
                     go = Some("settings");
                 }
             }
@@ -659,7 +689,8 @@ impl App {
             for (x, p) in parts {
                 let enter = best.is_none() && part.is_none();
                 let icon = nav::find(x.id).map_or("Settings", |i| i.icon);
-                let r = menu_item(ui, &Row { name: p.name.of(&self.t), icon, tint: hue(x.id), on: false, enter, about: &format!("{}: {}", nav::name(&self.t, x.id), p.text.of(&self.t)), state: None, pin: None }).0;
+                let r = menu_item(ui, &Row { name: p.name.of(&self.t), icon, tint: hue(x.id), on: false, enter: hint && enter, about: &format!("{}: {}", nav::name(&self.t, x.id), p.text.of(&self.t)), state: None, pin: None }).0;
+                rows.push((r.id, enter));
                 if enter {
                     part = Some((x.id, p.tab)); // the first one: Enter opens it when no tool fits
                 }
@@ -670,6 +701,12 @@ impl App {
             if !any {
                 ui::help(ui, self.t.t("nav.searchEmpty"));
             }
+            if down && let Some(id) = rows.iter().position(|r| r.1).and_then(|n| rows.get(n + 1)).or(rows.first()) {
+                ui.memory_mut(|m| {
+                    m.request_focus(id.0);
+                    m.move_focus(egui::FocusDirection::None); // egui would go one further with the same key
+                });
+            }
             if let Some(r) = here {
                 let y = origin + motion::to(ui.ctx(), egui::Id::unique(("menu-light", self.section.id)), r.top() - origin, if searching { 0.0 } else { motion::SLOW });
                 ui.painter().set(light, lit(r.with_min_y(y).with_max_y(y + r.height())));
@@ -679,6 +716,10 @@ impl App {
             self.pin(id);
         }
         if let Some(id) = go {
+            if searching {
+                // the list that comes in its place would show the keyboard on another tool
+                ui.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
+            }
             if !tab.is_empty() {
                 nav::set_tab(id, tab);
             }
@@ -800,8 +841,9 @@ fn aside(r: &egui::Response, add: impl FnOnce(&mut Ui)) {
 }
 
 /// A section: its icon over its name.
-fn rail_item(ui: &mut Ui, label: &str, icon: &'static str, tint: Color32, on: bool, about: &str) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
+fn rail_item(ui: &mut Ui, tall: f32, label: &str, icon: &'static str, tint: Color32, on: bool, about: &str) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::click());
+    let less = (54.0 - tall) / 2.0;
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
     let h = motion::on(ui.ctx(), r.id.with("hot"), r.hovered(), motion::FAST);
     if !on {
@@ -809,8 +851,8 @@ fn rail_item(ui: &mut Ui, label: &str, icon: &'static str, tint: Color32, on: bo
     }
     ring(ui, rect, &r);
     let lit = motion::on(ui.ctx(), r.id.with("on"), on || r.hovered(), motion::BASE);
-    ui::icon_lit(ui, icon, rect.center_top() + vec2(0.0, 21.0 - h), 23.0, P.soft.lerp_to_gamma(tint, lit), lit);
-    ui.painter().text(rect.center_bottom() - vec2(0.0, 7.0), egui::Align2::CENTER_BOTTOM, label, theme::medium(10.5), if on { P.strong } else { P.muted.lerp_to_gamma(P.text, h) });
+    ui::icon_lit(ui, icon, rect.center_top() + vec2(0.0, 21.0 - less - h), 23.0, P.soft.lerp_to_gamma(tint, lit), lit);
+    ui.painter().text(rect.center_bottom() - vec2(0.0, 7.0 - less), egui::Align2::CENTER_BOTTOM, label, theme::medium(10.5), if on { P.strong } else { P.muted.lerp_to_gamma(P.text, h) });
     if !about.is_empty() {
         aside(&r, |ui| { ui.label(about); });
     }
@@ -961,8 +1003,9 @@ impl eframe::App for App {
         }
     }
 
-    /// Here and not in `ui`, which a window minimised or in the notification area does not get.
+    /// Here and not in `ui`, which a window minimized or in the notification area does not get.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.began = std::time::Instant::now();
         for id in std::mem::take(&mut *shell::FLIPPED.lock().unwrap_or_else(|e| e.into_inner())) {
             if let Some(p) = self.pages.get_mut(id)
                 && let Some(b) = p.background(&self.t)
@@ -976,7 +1019,7 @@ impl eframe::App for App {
         if self.boost.as_ref().is_some_and(|b| b.over.load(std::sync::atomic::Ordering::Relaxed)) {
             self.unboost(ctx);
         }
-        // minimised, near the clock or behind a game
+        // minimized, near the clock or behind a game
         let unseen = self.shot.is_none() && ctx.input(|i| i.viewport().visible()) == Some(false);
         self.sensors.unseen(unseen);
         #[cfg(feature = "dh_network")]
@@ -1019,7 +1062,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, #[cfg_attr(not(debug_assertions), allow(unused_variables))] frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         let began = std::time::Instant::now();
         let ctx = ui.ctx().clone();
@@ -1030,7 +1073,7 @@ impl eframe::App for App {
         self.away = false;
         if self.unseen && seen {
             self.unseen = false;
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true)); // or winit hides it at the next change: maximised, minimised
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true)); // or winit hides it at the next change: maximised, minimized
         }
         if !self.unseen && std::mem::take(&mut self.maximize) {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
@@ -1045,7 +1088,6 @@ impl eframe::App for App {
             }
         }
         *shell::PAGE.lock().unwrap_or_else(|e| e.into_inner()) = self.page;
-        shell::DRAWN.store((frame.info().cpu_usage.unwrap_or(0.0) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
         if let Some(id) = shell::LINK.swap(false, std::sync::atomic::Ordering::Relaxed).then(shell::take_link).flatten() {
             if shell::is_order(&id) {
                 if let Some(p) = id.strip_prefix("page.").and_then(known) {
@@ -1176,7 +1218,12 @@ impl eframe::App for App {
                 scroll_keys(ui);
             });
         });
+        if let Some(back) = ui::step_keys(&ctx) {
+            self.step_page(back);
+        }
+        ui::toast(&ctx, below.with_min_x(rail.left() + 76.0 + wide));
         eclipse::resize_border(ui);
+        shell::DRAWN.store(self.began.elapsed().as_millis() as u32, std::sync::atomic::Ordering::Relaxed);
         #[cfg(debug_assertions)]
         if let Some(f) = &mut self.film {
             f.trace(self.page, began, frame.info().cpu_usage);

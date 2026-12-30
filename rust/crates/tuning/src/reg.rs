@@ -5,6 +5,10 @@ use std::io::ErrorKind::NotFound;
 use winreg::enums::*;
 use winreg::{HKEY, RegKey, RegValue};
 
+/// Not there, or going away this very moment.
+fn absent(e: &std::io::Error) -> bool {
+    e.kind() == NotFound || e.raw_os_error() == Some(1018) // ERROR_KEY_DELETED
+}
 pub const DWORD: u32 = REG_DWORD as u32;
 pub const BINARY: u32 = REG_BINARY as u32;
 /// Type and bytes, exactly as stored.
@@ -76,7 +80,7 @@ impl Root {
     fn open(&self, path: &str, access: u32) -> Result<Option<RegKey>, String> {
         match RegKey::predef(self.hive).open_subkey_with_flags(self.full(path), access) {
             Ok(k) => Ok(Some(k)),
-            Err(e) if e.kind() == NotFound => Ok(None),
+            Err(e) if absent(&e) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -84,7 +88,7 @@ impl Root {
         let Some(k) = self.open(path, KEY_READ)? else { return Ok(None) };
         match k.get_raw_value(name) {
             Ok(v) => Ok(Some((v.vtype as u32, v.bytes))),
-            Err(e) if e.kind() == NotFound => Ok(None),
+            Err(e) if absent(&e) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -97,7 +101,7 @@ impl Root {
                 RegKey::predef(self.hive).create_subkey(self.full(path)).and_then(|k| k.0.set_raw_value(name, &RegValue { bytes: bytes.clone(), vtype }))
             }
             None => match self.open(path, KEY_SET_VALUE)?.map_or(Ok(()), |k| k.delete_value(name)) {
-                Err(e) if e.kind() == NotFound => Ok(()),
+                Err(e) if absent(&e) => Ok(()),
                 r => r,
             },
         };

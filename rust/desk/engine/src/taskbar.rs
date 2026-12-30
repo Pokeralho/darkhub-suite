@@ -208,12 +208,20 @@ pub fn owes(home: &Home) -> bool {
 }
 /// Until Explorer has its bar.
 pub fn wait(max: Duration) -> bool {
+    until(max, || !theirs().is_empty())
+}
+/// Waits, and still answers who asks a window of this thread if it is alive: the guard ends a shell that does not. What was
+/// posted stays in the line for later.
+fn until(max: Duration, there: impl Fn() -> bool) -> bool {
     let from = Instant::now();
-    while theirs().is_empty() {
+    while !there() {
         if from.elapsed() > max {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(8));
+        unsafe {
+            MsgWaitForMultipleObjectsEx(None, 8, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+            let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
     }
     true
 }
@@ -246,6 +254,38 @@ pub fn give_bar(home: &Home) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// At the start of Windows Explorer may take more than a minute, and three falls in a minute leave the PC without our bar.
+    #[test]
+    fn who_waits_for_explorer_still_answers_the_guard() {
+        static GO: AtomicBool = AtomicBool::new(false);
+        static POSTED: AtomicBool = AtomicBool::new(false);
+        unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if m == WM_APP + 1 {
+                POSTED.store(true, Relaxed);
+            }
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let h = win::window(w!("DarkHubTestWait"), WS_EX_TOOLWINDOW, WS_POPUP, [0; 4], Some(heard)).unwrap();
+            tx.send(h.0 as isize).unwrap();
+            let came = until(Duration::from_secs(20), || GO.load(Relaxed));
+            // what was posted in the meantime was not lost nor heard too early
+            let early = POSTED.load(Relaxed);
+            let mut m = MSG::default();
+            let kept = unsafe { PeekMessageW(&mut m, Some(h), WM_APP + 1, WM_APP + 1, PM_REMOVE) }.as_bool();
+            unsafe { DestroyWindow(h) }.unwrap();
+            (came, early, kept)
+        });
+        let h = HWND(rx.recv().unwrap() as _);
+        std::thread::sleep(Duration::from_millis(60));
+        unsafe { PostMessageW(Some(h), WM_APP + 1, WPARAM(0), LPARAM(0)) }.unwrap();
+        // as the guard asks
+        let said = (0..5).filter(|_| unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None) }.0 != 0).count();
+        GO.store(true, Relaxed);
+        assert_eq!((said, t.join().unwrap()), (5, (true, false, true)));
+        assert!(!until(Duration::from_millis(30), || false));
+    }
     #[test]
     fn what_explorer_wrote_down_follows_what_was_given_back() {
         let base = format!(r"Software\DarkHubNativeTest{}bar", std::process::id());

@@ -850,7 +850,8 @@ impl Files {
                     let enter = e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        done = ui::primary(ui, t.t("ssh.done"), !text.trim().is_empty()).clicked() || enter;
+                        let some = !text.trim().is_empty();
+                        done = ui::primary(ui, t.t("ssh.done"), some).clicked() || enter && some;
                         ui::button(ui, t.t("ssh.cancel"), true).clicked()
                     })
                     .inner

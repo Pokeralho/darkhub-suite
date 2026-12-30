@@ -12,10 +12,29 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static N: AtomicU32 = AtomicU32::new(0);
 
-fn tmp(name: &str) -> PathBuf {
+/// A path in a folder of its own, which goes away with it, also when the test fails.
+struct Tmp(PathBuf);
+impl std::ops::Deref for Tmp {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+impl AsRef<std::path::Path> for Tmp {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = self.0.parent().map(fs::remove_dir_all);
+    }
+}
+
+fn tmp(name: &str) -> Tmp {
     let d = std::env::temp_dir().join(format!("dh_disk_test_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir_all(&d).unwrap();
-    d.join(name)
+    Tmp(d.join(name))
 }
 
 const BASIC: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
@@ -73,9 +92,11 @@ fn build_gpt(path: &PathBuf, ss: usize, total: u64, first: u64, last: u64) -> Ve
     let bl = total - 1 - es;
     img[bl as usize * ss..bl as usize * ss + entries.len()].copy_from_slice(&entries);
     img[(total - 1) as usize * ss..].copy_from_slice(&gpt_header(ss, total - 1, 1, bl, last_usable, crc));
-    let n = last - first + 1;
-    img[first as usize * ss..(first as usize + 1) * ss].copy_from_slice(&ntfs_vbr(ss, first, n));
-    img[(first + n - 1) as usize * ss..(first + n) as usize * ss].copy_from_slice(&ntfs_vbr(ss, first, n));
+    if first <= last && last < total {
+        let n = last - first + 1;
+        img[first as usize * ss..(first as usize + 1) * ss].copy_from_slice(&ntfs_vbr(ss, first, n));
+        img[(first + n - 1) as usize * ss..(first + n) as usize * ss].copy_from_slice(&ntfs_vbr(ss, first, n));
+    }
     fs::write(path, &img).unwrap();
     img
 }
@@ -642,4 +663,125 @@ fn a_new_image_that_does_not_fit_keeps_the_old_one() {
     fs::write(&p, b"old image").unwrap();
     assert!(FileDevice::create(p.to_str().unwrap(), 1 << 60, 512).is_err());
     assert_eq!(fs::read(&p).unwrap(), b"old image");
+}
+
+/// The same through the command: it is told that nothing was written, so nobody throws the older image away.
+#[test]
+fn no_room_for_an_image_is_not_a_copy_cut_in_half() {
+    let (a, b) = (tmp("a.img"), tmp("b.img"));
+    // sparse: 15 TB that take no room, and that no disk here has
+    let src = fs::File::create(&a).unwrap();
+    let mut ret = 0u32;
+    let ok = unsafe {
+        use std::os::windows::io::AsRawHandle;
+        windows_sys::Win32::System::IO::DeviceIoControl(src.as_raw_handle() as _, 0x000900C4, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut())
+    };
+    if ok == 0 || src.set_len(15 << 40).is_err() {
+        return println!("NOT TESTED: this disk has no sparse files of this size");
+    }
+    drop(src);
+    fs::write(&b, b"old image").unwrap();
+    let r = cmd(&["clone", "--source", a.to_str().unwrap(), "--target", b.to_str().unwrap(), "--create", "--overwrite"]);
+    assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("no_room")), "{r}");
+    assert_eq!(fs::read(&b).unwrap(), b"old image");
+}
+
+/// A disk pulled out in the middle of the search is not a disk with nothing on it.
+#[test]
+fn a_disk_that_goes_away_is_not_an_empty_one() {
+    crate::util::reset_cancel();
+    let data = vec![0u8; 16384 * 512];
+    let scan = |bad, gone| repair::scan_vbrs(&mut Faulty { data: data.clone(), bad, gone }, None, &mut Progress::silent());
+    assert_eq!(scan(u64::MAX, 5000).err().map(|f| f.code), Some("device_gone"));
+    assert_eq!(scan(2048, u64::MAX).unwrap().len(), 0, "one sector that cannot be read stops nothing");
+}
+
+#[test]
+fn a_full_destination_has_its_own_code() {
+    let code = |n| crate::util::Fail::from(std::io::Error::from_raw_os_error(n)).code;
+    assert_eq!([112, 39, 223, 23].map(code), ["disk_full", "disk_full", "disk_full", "io_error"]);
+}
+
+/// An image that did not fit leaves nothing behind, and one that stopped halfway keeps only what was read.
+#[test]
+fn an_image_takes_no_more_room_than_what_it_has() {
+    crate::util::reset_cancel();
+    let p = tmp("none.img");
+    assert!(FileDevice::create(p.to_str().unwrap(), 1 << 60, 512).is_err());
+    assert!(!p.exists(), "an empty file with the name of an image");
+
+    let len = 4 << 20;
+    let mut src = Faulty { data: vec![7; len as usize], bad: u64::MAX, gone: 4096 };
+    let mut dst = FileDevice::create(p.to_str().unwrap(), len, 512).unwrap();
+    assert_eq!(copy::copy_region(&mut src, Region { offset: 0, len }, &mut dst, 0, 1 << 20, &mut Progress::silent()).err().unwrap().code, "device_gone");
+    dst.keep_written();
+    drop(dst);
+    assert_eq!(fs::metadata(&p).unwrap().len(), 2 << 20);
+}
+
+/// What a cancelled image left is not a disk: nothing is erased to receive half of it.
+#[test]
+fn half_an_image_is_not_restored() {
+    let (whole, half, to) = (tmp("whole.raw"), tmp("half.raw"), tmp("to.raw"));
+    let img = build_gpt(&whole, 512, 8192, 2048, 6143);
+    fs::write(&half, &img[..2 << 20]).unwrap();
+    fs::write(&to, vec![9u8; 8 << 20]).unwrap();
+    let go = |from: &Tmp| cmd(&["clone", "--source", from.to_str().unwrap(), "--target", to.to_str().unwrap()]);
+    for dry in [true, false] {
+        let mut l = vec!["clone", "--source", half.to_str().unwrap(), "--target", to.to_str().unwrap()];
+        l.extend(dry.then_some("--dry-run"));
+        assert_eq!(cmd(&l)["code"], "image_cut");
+    }
+    assert_eq!(go(&half)["code"], "image_cut");
+    assert!(fs::read(&to).unwrap().iter().all(|b| *b == 9), "nothing was written");
+    // a stick without a table
+    let n = 4096u64;
+    let mut stick = vec![0u8; n as usize * 512];
+    stick[..512].copy_from_slice(&ntfs_vbr(512, 0, n));
+    stick[446..510].fill(0xB4); // the boot code of a real one fills the place of the table
+    fs::write(&half, &stick[..1 << 20]).unwrap();
+    assert_eq!(go(&half)["code"], "image_cut");
+    fs::write(&half, &stick).unwrap();
+    assert_eq!((go(&half)["ok"].as_bool(), go(&whole)["ok"].as_bool()), (Some(true), Some(true)));
+}
+
+/// The file of the image would be erased by its own restore. Refused before anything is asked; nothing here writes to a disk.
+#[cfg(windows)]
+#[test]
+fn an_image_is_not_restored_over_the_disk_it_is_on() {
+    let p = tmp("inside.img");
+    fs::write(&p, vec![0u8; 1 << 20]).unwrap();
+    let d = crate::win::disks_of_path(p.to_str().unwrap()).unwrap()[0];
+    let t = Target::Disk(d);
+    assert_eq!(crate::image_inside(&Target::Image(p.to_str().unwrap().into()), &t).unwrap_err().code, "image_inside");
+    assert!(crate::image_inside(&Target::Image(p.to_str().unwrap().into()), &Target::Disk(9999)).is_ok());
+    assert!(crate::image_inside(&Target::Disk(3), &t).is_ok());
+}
+
+/// A backup file that somebody changed never makes the sums wrap around the end of the disk.
+#[test]
+fn a_forged_backup_is_refused() {
+    let p = tmp("disk.raw");
+    build_gpt(&p, 512, 8192, 2048, 6143);
+    let t = p.to_str().unwrap();
+    let bk = tmp("t.dhbk");
+    assert_eq!(cmd(&["backup-table", t, "--out", bk.to_str().unwrap()])["ok"], true);
+    let mut b = fs::read(&bk).unwrap();
+    b[44..52].copy_from_slice(&(u64::MAX / 512 + 1).to_le_bytes());
+    fs::write(&bk, &b).unwrap();
+    let r = cmd(&["restore-backup", t, "--from", bk.to_str().unwrap(), "--dry-run"]);
+    assert_eq!(r["code"], "layout", "{r}");
+}
+
+/// The checksums of a table say that nobody damaged it, not that its numbers make sense.
+#[test]
+fn a_table_with_absurd_numbers_does_not_bring_the_page_down() {
+    let p = tmp("absurd.raw");
+    for (first, last) in [(0, u64::MAX), (u64::MAX - 1, u64::MAX), (6000, 2048), (1 << 60, u64::MAX)] {
+        build_gpt(&p, 512, 8192, first, last);
+        let t = p.to_str().unwrap();
+        let v = cmd(&["inspect", t]);
+        assert_eq!((v["ok"].as_bool(), v["scheme"].as_str()), (Some(true), Some("gpt")), "{first} {last}: {v}");
+        assert_eq!(cmd(&["hash", t, "--part", "1"])["ok"], false);
+    }
 }

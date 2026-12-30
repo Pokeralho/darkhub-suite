@@ -6,7 +6,7 @@ use desk_model::theme::Theme;
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
 use dh_core::ui;
-use eframe::egui::{self, Align2, Color32, FontId, Label, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use std::sync::LazyLock;
 
 /// The only theme that ships: the drawings here are of it. The desktop itself reads the file.
@@ -38,27 +38,32 @@ fn fill(s: &Surface) -> (&str, f32) {
     s.fill.split_once('/').map_or((&s.fill, 1.0), |(n, a)| (n, a.parse().unwrap_or(1.0)))
 }
 
+/// The corners of a picture inside a card to choose: the card has a cut on one of them, and the picture stays off it.
+pub const INSIDE: CornerRadius = CornerRadius { nw: 8, ne: 18, sw: 8, se: 8 };
 /// The desktop as `c` leaves it, drawn small.
-pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str) {
+pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) {
+    let below = CornerRadius { nw: 0, ne: 0, ..corners };
     let t = worn(c);
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let k = r.width() / 1920.0;
     let ink = |n: &str| t.colour(n).map_or(P.panel, |c| { let [r, g, b] = c.srgb(); Color32::from_rgb(r, g, b) });
     let (iris, corona) = (ink("iris"), ink("corona"));
-    p.rect_filled(r, 8.0, ink("ground"));
+    p.rect_filled(r, corners, ink("ground"));
     let place = &t.wallpaper.place;
     let (at, round) = (r.min + r.size() * egui::Vec2::from(place.landscape), place.radius * r.height());
-    for n in 0..28 {
-        p.circle_filled(at, round * (1.05 + 0.075 * n as f32), iris.gamma_multiply(0.012));
+    if c.video.is_none() {
+        for n in 0..28 {
+            p.circle_filled(at, round * (1.05 + 0.075 * n as f32), iris.gamma_multiply(0.012));
+        }
+        for n in 0..96 {
+            let a = std::f32::consts::TAU * n as f32 / 96.0;
+            let long = 0.08 + 0.5 * ((a * 3.0).sin() * (a * 7.0 + 0.6).cos()).abs() * t.wallpaper.live.lines;
+            let d = vec2(a.cos(), a.sin()) * round;
+            p.line_segment([at + d * 1.12, at + d * (1.12 + long)], Stroke::new(1.0, iris.gamma_multiply(0.75)));
+        }
+        p.circle(at, round * 0.95, Color32::BLACK, Stroke::new((round * 0.08).max(1.5), corona));
+        p.circle_filled(at + vec2(-0.48, -0.82) * round, (round * 0.07).max(1.5), iris);
     }
-    for n in 0..96 {
-        let a = std::f32::consts::TAU * n as f32 / 96.0;
-        let long = 0.08 + 0.5 * ((a * 3.0).sin() * (a * 7.0 + 0.6).cos()).abs() * t.wallpaper.live.lines;
-        let d = vec2(a.cos(), a.sin()) * round;
-        p.line_segment([at + d * 1.12, at + d * (1.12 + long)], Stroke::new(1.0, iris.gamma_multiply(0.75)));
-    }
-    p.circle(at, round * 0.95, Color32::BLACK, Stroke::new((round * 0.08).max(1.5), corona));
-    p.circle_filled(at + vec2(-0.48, -0.82) * round, (round * 0.07).max(1.5), iris);
     if c.widgets && c.custom.clock != Clock::Off && round > 14.0 {
         let hour = if c.custom.half_day { "3:05 PM" } else { "15:05" };
         p.text(at, Align2::CENTER_CENTER, hour, theme::display(round * if c.custom.half_day { 0.36 } else { 0.46 }), ink("strong"));
@@ -89,10 +94,19 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str) {
         let tall = size(s.size);
         let b = if s.edge == Edge::Top { Rect::from_min_size(pos2(r.left(), top), vec2(r.width(), tall)) } else { Rect::from_min_size(pos2(r.left(), bottom - tall), vec2(r.width(), tall)) };
         if s.edge == Edge::Top { top = b.bottom() } else { bottom = b.top() }
-        p.rect_filled(b, 0.0, back);
+        if s.edge == Edge::Top {
+            // thinner than the corner is round: its end follows the curve
+            let e = f32::from(corners.ne);
+            let x = b.right() - e;
+            p.rect_filled(b.with_max_x(x), CornerRadius { nw: corners.nw, ..CornerRadius::ZERO }, back);
+            let curve = (0..=6).map(|n| tall * n as f32 / 6.0).map(|y| pos2(x + (e * e - (e - y).max(0.0).powi(2)).sqrt(), b.top() + y));
+            p.add(egui::Shape::convex_polygon(curve.chain([pos2(x, b.bottom()), pos2(x, b.top())]).collect(), back, Stroke::NONE));
+        } else {
+            p.rect_filled(b, below, back);
+        }
         let y = b.center().y;
         let wide = |l: &[Item]| l.iter().map(|i| if i.what == "pinned" { icon * 6.0 } else { icon * 0.9 }).sum::<f32>();
-        for (l, mut x) in [(&s.start, b.left() + 5.0), (&s.center, b.center().x - wide(&s.center) / 2.0), (&s.end, b.right() - 5.0 - wide(&s.end))] {
+        for (l, mut x) in [(&s.start, b.left() + 5.0), (&s.center, b.center().x - wide(&s.center) / 2.0), (&s.end, b.right() - 9.0 - wide(&s.end))] {
             for i in l {
                 match i.what.as_str() {
                     "pinned" => (0..5).for_each(|n| _ = p.rect_filled(Rect::from_center_size(pos2(x + icon * (0.5 + 1.2 * n as f32), y), egui::Vec2::splat(icon * 0.72)), icon * 0.18, corona)),
@@ -106,7 +120,7 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str) {
     }
     if c.bars == Layout::Windows {
         let b = Rect::from_min_max(pos2(r.left(), bottom - size(48.0)), r.max);
-        p.rect_filled(b, 0.0, Color32::from_gray(32));
+        p.rect_filled(b, below, Color32::from_gray(32));
         for n in 0..6 {
             p.rect_filled(Rect::from_center_size(b.center() + vec2(size(44.0) * (n as f32 - 2.5), 0.0), egui::Vec2::splat(size(24.0))), 1.5, Color32::from_gray(130));
         }
@@ -139,7 +153,7 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str) {
 /// Something to choose by the desktop that it makes.
 pub fn card(ui: &mut Ui, c: &Config, name: &str, line: &str, on: bool) -> bool {
     let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 + 66.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0 + 48.0), Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, format!("{name}. {line}")));
     if !ui.is_rect_visible(r) {
@@ -147,40 +161,50 @@ pub fn card(ui: &mut Ui, c: &Config, name: &str, line: &str, on: bool) -> bool {
     }
     let hot = ui::surface(ui, r, &resp, P.corona, on);
     let at = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(w - 10.0, (w - 10.0) * 9.0 / 16.0));
-    mini(ui, at, c, "");
+    mini(ui, at, c, "", INSIDE);
     let p = ui.painter();
     let a = ui::text_in(ui, name, theme::medium(13.0), P.strong, w - 24.0, 1);
     p.galley(pos2(r.left() + 12.0, at.bottom() + 7.0), a, P.strong);
-    let b = ui::text_in(ui, line, FontId::proportional(12.0), ui::quiet(hot), w - 24.0, 2);
+    let b = ui::text_in(ui, line, FontId::proportional(12.0), ui::quiet(hot), w - 24.0, 1);
     p.galley(pos2(r.left() + 12.0, at.bottom() + 26.0), b, P.muted);
     if on {
         let c = at.right_top() + vec2(-15.0, 22.0);
         p.circle_filled(c, 10.0, P.corona);
         ui::icon_at(ui, "Check", c, 12.0, P.ink);
     }
-    resp.clicked()
+    resp.on_hover_text(line).clicked()
+}
+/// Between two of a card, and not after the last one.
+fn gap(ui: &mut Ui) {
+    if ui.min_rect().height() > 1.0 {
+        ui.add_space(8.0);
+    }
 }
 /// A number by a slider. What it is now, when it was moved.
 fn slide(ui: &mut Ui, icon: &'static str, name: &str, help: &str, now: f32, r: std::ops::RangeInclusive<f32>) -> Option<f32> {
-    let mut v = now;
-    let moved = ui::setting(ui, icon, name, help, |ui| {
+    // a value between two steps, as the 72% of the theme, would be moved to one of them just by being drawn
+    let step = |x: f32| (x * 20.0).round() / 20.0;
+    let from = step(now);
+    let mut v = from;
+    gap(ui);
+    ui::setting(ui, icon, name, help, |ui| {
         // added from the right
-        ui.add_sized(vec2(44.0, 18.0), Label::new(RichText::new(format!("{:.0}%", v * 100.0)).font(theme::mono(12.5)).color(P.text)));
+        ui.add_sized(vec2(44.0, 18.0), Label::new(RichText::new(format!("{:.0}%", now * 100.0)).font(theme::mono(12.5)).color(P.text)));
         ui.spacing_mut().slider_width = 180.0;
         let s = ui.add(egui::Slider::new(&mut v, r).step_by(0.05).show_value(false));
         s.widget_info(|| WidgetInfo::labeled(Role::Slider, true, name));
-        s.changed()
     });
-    ui.add_space(8.0);
-    moved.then_some(v)
+    let v = step(v);
+    (v != from).then_some(v)
 }
 fn flag(ui: &mut Ui, icon: &'static str, name: &str, help: &str, on: &mut bool) {
+    gap(ui);
     ui::setting(ui, icon, name, help, |ui| ui::switch(ui, on, name));
-    ui.add_space(8.0);
 }
 
 /// A whole look at once, the colour, the ring and how much of the PC it uses.
-pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config) {
+/// `before`: what there was until everything went back to the theme, to undo it.
+pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config, before: &mut Option<Custom>) {
     ui::section(ui, t.tx("Estilos prontos", "Ready styles"));
     ui::help(ui, t.tx("Um clique troca a barra e a dock. Cor, anel e widgets ficam como você deixou, e tudo pode ser ajustado depois.", "One click changes the bar and the dock. Colour, ring and widgets stay as you left them, and everything can be adjusted after."));
     ui.add_space(4.0);
@@ -190,10 +214,10 @@ pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config) {
         let (name, line) = match s {
             Set::Eclipse => (t.tx("Eclipse", "Eclipse"), t.tx("O desenho do DarkHub", "The drawing of DarkHub")),
             Set::Mac => (t.tx("Como o macOS", "Like macOS"), t.tx("Barra leve e dock que cresce", "Light bar and a dock that grows")),
-            Set::Gnome => (t.tx("Como o GNOME", "Like GNOME"), t.tx("Barra sólida, dock que se esconde", "Solid bar, dock that hides")),
-            Set::Kde => (t.tx("Como o KDE", "Like KDE"), t.tx("Uma barra embaixo, à esquerda", "One bar at the bottom, on the left")),
-            Set::Eleven => (t.tx("Como o Windows 11", "Like Windows 11"), t.tx("Uma barra com tudo no meio", "One bar with everything in the middle")),
-            Set::Bare => (t.tx("Mínimo", "Minimal"), t.tx("Só uma dock pequena, que se esconde", "Only a small dock, that hides")),
+            Set::Gnome => (t.tx("Como o GNOME", "Like GNOME"), t.tx("Barra sólida, dock que some", "Solid bar, hidden dock")),
+            Set::Kde => (t.tx("Como o KDE", "Like KDE"), t.tx("Uma barra, ícones no canto", "One bar, icons at the side")),
+            Set::Eleven => (t.tx("Como o Windows 11", "Like Windows 11"), t.tx("Uma barra, ícones no meio", "One bar, icons in the middle")),
+            Set::Bare => (t.tx("Mínimo", "Minimal"), t.tx("Só uma dock pequena", "Only a small dock")),
             Set::Theirs => (t.tx("Barra do Windows", "Bar of Windows"), t.tx("Só papel de parede e widgets", "Only wallpaper and widgets")),
         };
         let mut as_it = c.clone();
@@ -210,6 +234,10 @@ pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config) {
 
     ui.add_space(16.0);
     ui::section(ui, t.tx("Anel e relógio", "Ring and clock"));
+    let video = c.video.is_some();
+    if video {
+        ui::help(ui, t.tx("Com um vídeo o anel não aparece, só a hora no lugar dele. Escolha um Eclipse em Papel de parede para ver o anel.", "With a video there is no ring, only the hour in its place. Choose an Eclipse in Wallpaper to see the ring."));
+    }
     ui.add_space(4.0);
     ui::card(ui, |ui| {
         let u = &mut c.custom;
@@ -226,15 +254,16 @@ pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config) {
         if to != place {
             u.place = Some(to);
         }
-        if let Some(v) = slide(ui, "Activity", t.tx("Força das linhas", "Strength of the lines"), t.tx("Quanto elas crescem com o som. Em zero ficam paradas.", "How much they grow with the sound. At zero they stay still."), u.lines, custom::LINES) {
+        if !video && let Some(v) = slide(ui, "Activity", t.tx("Força das linhas", "Strength of the lines"), t.tx("Quanto elas crescem com o som. Em zero ficam paradas.", "How much they grow with the sound. At zero they stay still."), u.lines, custom::LINES) {
             u.lines = v;
         }
-        ui::setting(ui, "Clock", t.tx("Hora dentro do anel", "Hour inside the ring"), t.tx("Em todos os monitores, só no principal, ou sem ela.", "On every monitor, only on the main one, or without it."), |ui| {
+        let line = if c.widgets { t.tx("Em todos os monitores, só no principal, ou sem ela.", "On every monitor, only on the main one, or without it.") } else { t.tx("Só aparece com Mostrar os widgets ligado, em Barra e widgets.", "It is only there with Show the widgets on, in Bar and widgets.") };
+        gap(ui);
+        ui::setting(ui, "Clock", t.tx("Hora dentro do anel", "Hour inside the ring"), line, |ui| {
             for (v, s) in [(Clock::Off, t.tx("Sem hora", "No hour")), (Clock::All, t.tx("Todos", "All")), (Clock::Main, t.tx("Principal", "Main"))] {
                 ui::choice(ui, &mut u.clock, v, s);
             }
         });
-        ui.add_space(8.0);
         flag(ui, "Clock", t.tx("Relógio de 12 horas", "12-hour clock"), t.tx("3:05 PM no lugar de 15:05.", "3:05 PM in place of 15:05."), &mut u.half_day);
     });
 
@@ -252,13 +281,18 @@ pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config) {
                 ui::choice(ui, &mut c.pace, v, s);
             }
         });
-        ui.add_space(8.0);
         flag(ui, "Gamepad2", t.tx("Fechar o desenho nos jogos", "Close the drawing in games"), t.tx("Devolve ao jogo até o pouco que a imagem parada guarda. Na volta ela demora um instante para se mexer.", "Gives the game even the little that the still picture keeps. After it, the drawing takes a moment to move again."), &mut c.free);
     });
     if c.custom != Custom::default() {
+        *before = None;
         ui.add_space(8.0);
-        if ui::act(ui, "RotateCcw", t.tx("Voltar tudo ao padrão do tema", "Everything back to the theme"), true).clicked() {
-            c.custom = Custom::default();
+        if ui::act(ui, "RotateCcw", t.tx("Voltar os ajustes ao padrão do tema", "Adjustments back to the theme"), true).on_hover_text(t.tx("Anel, barra, dock e widgets. A cor e o papel de parede ficam.", "Ring, bar, dock and widgets. The colour and the wallpaper stay.")).clicked() {
+            *before = Some(std::mem::take(&mut c.custom));
+        }
+    } else if let Some(b) = before.clone() {
+        ui.add_space(8.0);
+        if ui::act(ui, "RotateCcw", t.tx("Desfazer: trazer meus ajustes de volta", "Undo: bring my adjustments back"), true).clicked() {
+            (c.custom, *before) = (b, None);
         }
     }
 }
@@ -292,6 +326,9 @@ fn colours(ui: &mut Ui, t: &I18n, c: &mut Config) {
 pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
     let all = c.custom.surfaces(c.bars, &ECLIPSE.surfaces);
     let shown = |k: Kind| all.iter().find(|s| s.kind == k).map(|s| fill(s).1);
+    // only what there is on these bars: a button that changes nothing looks broken
+    let whole = Custom { hide: vec![], ..c.custom.clone() }.surfaces(c.bars, &ECLIPSE.surfaces);
+    let here: Vec<&str> = custom::HIDES.into_iter().filter(|h| whole.iter().any(|s| [&s.start, &s.center, &s.end, &s.items].iter().any(|l| l.iter().any(|i| i.what == *h)))).collect();
     let u = &mut c.custom;
     if let Some(a) = shown(Kind::Bar) {
         ui.add_space(8.0);
@@ -330,7 +367,7 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
         ui::lines(ui, t.tx("O que aparece", "What is shown"), t.tx("Clique para tirar ou pôr de volta. O botão do menu e os programas ficam sempre.", "Click to take away or to put back. The button of the menu and the programs always stay."));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            for id in custom::HIDES {
+            for id in here {
                 let name = match id {
                     "mark" => t.tx("Marca", "Mark"),
                     "active-app" => t.tx("Programa em uso", "Program in use"),
@@ -339,7 +376,7 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
                     "media-mini" => t.tx("Música", "Music"),
                     "network" => t.tx("Rede", "Network"),
                     "volume" => t.tx("Volume", "Volume"),
-                    "clock" => t.tx("Data e hora", "Date and hour"),
+                    "clock" => t.tx("Data e hora", "Date and time"),
                     "notifications" => t.tx("Notificações", "Notifications"),
                     _ => t.tx("Lixeira", "Recycle Bin"),
                 };
@@ -367,9 +404,17 @@ pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String) {
         if profile.is_empty() {
             *profile = "code".into();
         }
+        gap(ui);
         ui::setting(ui, "Layers", t.tx("Widgets de cada conjunto", "Widgets of each set"), t.tx("Escolha o conjunto e onde fica cada widget dele.", "Choose the set and where each of its widgets is."), |ui| {
-            for (id, name) in [("focus", t.tx("Foco", "Focus")), ("play", t.tx("Jogo", "Play")), ("code", t.tx("Código", "Code"))] {
-                ui::choice(ui, profile, id.to_string(), name);
+            // the names are the ones of the theme: with another one nothing would reach the desktop
+            for p in ECLIPSE.profiles.iter().rev() {
+                let name = match p.id.as_str() {
+                    "code" => t.tx("Código", "Code"),
+                    "play" => t.tx("Jogo", "Play"),
+                    "calm" => t.tx("Foco", "Focus"),
+                    _ => Theme::said(&p.name, t.tx("pt-BR", "en-US")),
+                };
+                ui::choice(ui, profile, p.id.clone(), name);
             }
         });
         // the hour is chosen with the ring
@@ -380,7 +425,7 @@ pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String) {
                 "ports" => ("Plug", t.tx("Portas em uso", "Ports in use")),
                 "machine" => ("Cpu", t.tx("Este PC", "This PC")),
                 "clips-text" => ("Clipboard", t.tx("Copiados", "Copied")),
-                "library" => ("Gamepad2", t.tx("Continuar jogando", "Go on playing")),
+                "library" => ("Gamepad2", t.tx("Continuar jogando", "Keep playing")),
                 "last-session" => ("Trophy", t.tx("Última sessão", "Last session")),
                 "gpu" => ("Gpu", t.tx("Placa de vídeo", "Graphics card")),
                 _ => ("Music", t.tx("Música", "Music")),

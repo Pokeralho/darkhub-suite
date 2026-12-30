@@ -640,9 +640,15 @@ impl Engine {
     }
 
     pub fn play(&self, ev: impl Into<Arc<Vec<Ev>>>, r: Rate) {
-        let (count, killed, ev) = (self.count.clone(), self.killed.clone(), ev.into());
+        let ev = ev.into();
+        self.play_made(move || ev, r);
+    }
+    /// The same with a macro that is made on the thread that plays it: a long list of points may be more than a million moves.
+    pub fn play_made(&self, make: impl FnOnce() -> Arc<Vec<Ev>> + Send + 'static, r: Rate) {
+        let (count, killed) = (self.count.clone(), self.killed.clone());
         self.begin(Mode::Play, move |io, stop| {
             let go_on = || !stop.load(Relaxed) && !panic_key(io, &killed);
+            let ev = make();
             let_go(io, &go_on);
             play(io, &ev, r, &go_on, &count);
         });
@@ -677,6 +683,17 @@ impl Drop for Engine {
 
 // ---- Windows ----
 
+/// On a mouse set for the left hand Windows swaps what it is sent, and tells the buttons as they are on the mouse. Here "left"
+/// is always the one that clicks, as in the files of TinyTask. Middle and the others stay.
+fn swapped(button: u32, first: u32, swap: bool) -> u32 {
+    if swap && (first..first + 2).contains(&button) { 2 * first + 1 - button } else { button }
+}
+fn left_handed() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY: no pointers.
+    unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+}
+
 pub struct Win;
 impl Io for Win {
     fn send(&self, a: Act) {
@@ -693,7 +710,7 @@ impl Io for Win {
                 let _ = unsafe { SetCursorPos(x, y) };
                 mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, n(x, l, w), n(y, t, h))
             }
-            Act::Button(b, d) => mouse([[MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN], [MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN], [MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MIDDLEDOWN]][b as usize][usize::from(d)], 0, 0),
+            Act::Button(b, d) => mouse([[MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN], [MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN], [MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MIDDLEDOWN]][swapped(b as u32, 0, left_handed()) as usize][usize::from(d)], 0, 0),
             Act::Key(vk, scan, d) => {
                 let mut f = if d { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
                 if matches!(vk, 0x21..=0x2e | 0x5b..=0x5d | 0xa3 | 0xa5 | 0x6f) {
@@ -706,6 +723,7 @@ impl Io for Win {
         unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
     }
     fn down(&self, vk: u32) -> bool {
+        let vk = if vk < 3 { swapped(vk, 1, left_handed()) } else { vk };
         // SAFETY: no pointers.
         unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) < 0 }
     }
@@ -901,6 +919,30 @@ pub mod tests {
         io.hold(&[0x91]);
         until("the clicker's stop", || e.mode().is_none());
         assert!(e.killed.load(Relaxed));
+    }
+    /// A long list of points is made on the thread of the engine, not on the one of the window, and stopping while it is made plays nothing.
+    #[test]
+    fn a_macro_made_on_the_way() {
+        let io = Arc::new(Fake::default());
+        let e = Engine::new(io.clone());
+        let slow = |ms| move || { std::thread::sleep(Duration::from_millis(ms)); Arc::new(vec![ev(0x201, 1, 1, 0), ev(0x202, 1, 1, 1)]) };
+        let from = Instant::now();
+        e.play_made(slow(300), Rate { speed: 1.0, loops: Some(1) });
+        assert!(from.elapsed() < Duration::from_millis(200) && e.mode().is_some_and(|m| m.0 == Mode::Play));
+        until("the end", || e.mode().is_none());
+        assert_eq!(io.acts().last(), Some(&Act::Button(0, false)));
+        io.sent.lock().unwrap().clear();
+        e.play_made(slow(100), Rate { speed: 1.0, loops: None });
+        e.stop();
+        until("the stop", || e.mode().is_none());
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(io.acts().is_empty());
+    }
+    #[test]
+    fn a_left_handed_mouse_still_clicks_with_the_left() {
+        assert_eq!([0, 1, 2].map(|b| swapped(b, 0, true)), [1, 0, 2]);
+        assert_eq!([1, 2, 4, 5].map(|k| swapped(k, 1, true)), [2, 1, 4, 5]);
+        assert_eq!([0, 1, 2].map(|b| swapped(b, 0, false)), [0, 1, 2]);
     }
     #[test]
     fn waits_for_the_keys_of_the_hotkey_to_go_up() {

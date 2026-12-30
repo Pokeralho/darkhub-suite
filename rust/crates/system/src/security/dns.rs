@@ -46,10 +46,13 @@ impl Card {
     }
 }
 
-/// What to undo to: a card seen for the first time is added, and what is already kept is not replaced.
+/// What to undo to: a card seen for the first time is added, and what is already kept is not replaced while a filter is on. Without
+/// one, the person changed the DNS since then: that is what there is to go back to.
 fn keep(old: &mut Vec<Card>, now: &[Card]) {
     for c in now {
+        let filter = c.fixed.split([',', ' ']).next().is_some_and(|s| DNS.iter().any(|d| d.1.contains(&s)));
         match old.iter_mut().find(|o| o.guid == c.guid) {
+            Some(o) if !filter => *o = c.clone(),
             Some(o) => o.fixed6 = o.fixed6.take().or(c.fixed6.clone()),
             None => old.push(c.clone()),
         }
@@ -145,8 +148,12 @@ mod tests {
         now.servers6 = vec!["2620:FE:0::fe".into()];
         now.fixed6 = Some(q.2.join(","));
         assert!(now.uses(q.1) && !now.uses(DNS[1].1) && now.filter() == Some(0));
-        keep(&mut old, &[now, Card { guid: "{b}".into(), ..Card::default() }]);
+        keep(&mut old, &[now.clone(), Card { guid: "{b}".into(), ..Card::default() }]);
         assert_eq!((old.len(), old[0].fixed6.as_deref()), (2, Some("2001:db8::1")));
+        // the person typed another DNS in Windows, and turned a filter on again later
+        (now.fixed, now.fixed6) = ("8.8.8.8,8.8.4.4".into(), Some(String::new()));
+        keep(&mut old, std::slice::from_ref(&now));
+        assert_eq!((old.len(), old[0].fixed.as_str(), old[0].fixed6.as_deref()), (2, "8.8.8.8,8.8.4.4", Some("")));
     }
     /// Read only: the same cards and servers that PowerShell shows.
     #[test]

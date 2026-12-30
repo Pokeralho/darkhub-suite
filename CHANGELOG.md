@@ -6,6 +6,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-30
+
+### Added
+
+- **Fans** (new page): the fans of the processor and of the case, and the pump, on the motherboards whose chip the sensors know: a
+  curve that you drag on a chart, with the temperature of now walking on it, a fixed speed, or as in the BIOS, and three ready ways
+  for all of them. Closing DarkHub gives them back to the motherboard, and so does a crash, a temperature that goes missing or a fan
+  that stops. At 90 °C all go to 100%. The fans of the graphics card got the same chart.
+- **RGB lighting** (new page): one colour or effect for the whole PC, or each part with its own: ARGB headers, memory, coolers,
+  graphics card, keyboard and mouse. It uses OpenRGB, downloaded with your yes, which only runs while the page is
+  open and leaves with one click.
+- **Overclock of older cards**: clock, power and fans on GeForce from the GTX 600 on, and clock, voltage, power and fans on Radeon
+  from the HD 5000 to the R9 300, which used to say "This card takes no changes".
+
+### Changed
+
+- **Desktop on weak PCs**: DarkHub now measures the graphics card with the wallpaper itself and draws only as many pictures as it
+  takes without effort; on a very weak card the picture stands still. Before, a card with 1 GB was taken for a strong one, and the
+  others played a video over the whole screen, with three times the work and twice the memory of the drawing.
+- **Clips**: the screen is grabbed by Windows.Graphics.Capture and encoded without leaving the graphics card. The mean of the video
+  is now the whole of its rate, with room for the hard scenes: at the same size it is sharper than the usual settings of OBS.
+- **Clips without help of the graphics card**: a button changes to 720p and 30 pictures a second.
+- **File explorer, its own windows**: two files with the same name, how far a copy is (with pause and stop), what could not be done
+  and why, closing in the middle and the question about the administrator are now windows of DarkHub, and not the white ones of
+  Windows. Only the shield of Windows still opens.
+- **File explorer, faster copies**: folders with thousands of small files are copied by DarkHub itself: 4,000 files took 1.4 s
+  instead of 11.4 s on the same disk. A file that is replaced stays whole until the new one is ready.
+- **Dock**: resting on a program with files in the mouse brings its window to the front, to let them go there.
+
+### Fixed
+
+- **File explorer**: files dragged to another program or to a web page did not arrive when that window was in front of the one of
+  DarkHub. A copy that replaced files now says that Undo does not bring them back.
+- **Cleaner**: a cleaning rule could reach the folder of DarkHub with its password vault. That folder and every vault are now out
+  of its reach.
+- **GPU overclock**: a saved tune that brings the PC or the video driver down in a game, and not only in the first minute, is no
+  longer put back at the next start. The curve of the fans comes back when DarkHub is opened again, and the card takes its fans
+  back when the person signs out or DarkHub is ended by force.
+- **Clips**: a clip asked for just before closing DarkHub is made. When the screen changes size, what was before is kept in a video
+  of its own. A frozen capture is noticed at any resolution, the chosen monitor is recorded again when it comes back, and a PC that
+  cannot keep up is told so instead of getting a video out of time with the sound.
+
 ## [1.2.0] - 2026-12-29
 
 ### Added

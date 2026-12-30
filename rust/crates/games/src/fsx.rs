@@ -117,9 +117,142 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
             continue;
         }
         let d = to.join(e.file_name());
-        if m.is_dir() { copy_tree(&e.path(), &d)? } else { std::fs::copy(e.path(), d).map(|_| ())? }
+        if m.is_dir() { copy_tree(&e.path(), &d)? } else { place(&e.path(), &d)? }
     }
     Ok(())
+}
+
+/// What a file is called while it is being written beside the one it takes the place of.
+pub const HALF: &str = ".darkhub-new";
+/// Puts a copy of `from` where `to` is, whole or not at all: it is written beside it and only then takes its name.
+pub fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    let half = to.with_added_extension(&HALF[1..]);
+    writable(&half); // left by a time that was cut
+    #[cfg(test)]
+    if cut::due() {
+        let b = std::fs::read(from)?;
+        std::fs::write(&half, &b[..b.len() / 2])?;
+        cut::now();
+    }
+    let done = (|| {
+        std::fs::copy(from, &half)?;
+        let was = writable(&half);
+        // a power cut after the rename must not leave an empty file
+        std::fs::File::options().write(true).open(&half)?.sync_all()?;
+        locked(&half, was);
+        step();
+        over(&half, to)
+    })();
+    if done.is_err() {
+        writable(&half);
+        let _ = std::fs::remove_file(&half);
+    }
+    done
+}
+/// Copies over a file that stays the same one: it keeps who may open it, which a new one in its place would not.
+/// Whoever calls it has a copy of what was there.
+pub fn pour(from: &Path, to: &Path) -> std::io::Result<()> {
+    let was = writable(to);
+    #[cfg(test)]
+    if cut::due() {
+        let b = std::fs::read(from)?;
+        std::fs::write(to, &b[..b.len() / 2])?;
+        cut::now();
+    }
+    std::fs::copy(from, to).map(|_| ()).inspect_err(|_| locked(to, was))
+}
+/// Renames `from` over `to`, also when `to` is read-only.
+pub fn over(from: &Path, to: &Path) -> std::io::Result<()> {
+    let was = writable(to);
+    std::fs::rename(from, to).inspect_err(|_| locked(to, was))
+}
+fn marks(f: &Path, to: u32) -> bool {
+    use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+    // the path as it is told to the rest of Windows, also a very long one
+    let f = std::path::absolute(f).unwrap_or_else(|_| f.into());
+    let long = f.as_os_str().len() > 240 && f.to_string_lossy().as_bytes().get(1) == Some(&b':');
+    let f = if long { HSTRING::from(format!(r"\\?\{}", f.display())) } else { HSTRING::from(&*f) };
+    unsafe { SetFileAttributesW(&f, FILE_FLAGS_AND_ATTRIBUTES(to)) }.is_ok()
+}
+/// Some games write their files read-only or hidden, and then nothing is copied over them. Takes these marks off, and says
+/// which ones the file had.
+pub fn writable(f: &Path) -> Option<u32> {
+    use std::os::windows::fs::MetadataExt;
+    const MARKS: u32 = 1 | 2 | 4; // read-only, hidden, of the system
+    const NORMAL: u32 = 128; // zero would change nothing
+    let was = std::fs::metadata(f).ok().filter(std::fs::Metadata::is_file)?.file_attributes();
+    let free = was & !MARKS;
+    (free != was && marks(f, if free == 0 { NORMAL } else { free })).then_some(was)
+}
+/// Puts back what `writable` took off.
+fn locked(f: &Path, was: Option<u32>) {
+    if let Some(w) = was {
+        marks(f, w);
+    }
+}
+/// Deletes a file or a folder, read-only files too. What is not there is no error.
+pub fn wipe(p: &Path) -> std::io::Result<()> {
+    fn free(d: &Path) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            match e.metadata() {
+                Ok(m) if is_link(&m) => {}
+                Ok(m) if m.is_dir() => free(&e.path()),
+                _ => _ = writable(&e.path()),
+            }
+        }
+    }
+    let Ok(m) = std::fs::symlink_metadata(p) else { return Ok(()) };
+    let r = if m.is_dir() {
+        std::fs::remove_dir_all(p).or_else(|_| {
+            free(p);
+            std::fs::remove_dir_all(p)
+        })
+    } else {
+        std::fs::remove_file(p).or_else(|e| match writable(p) {
+            None => Err(e),
+            was => std::fs::remove_file(p).inspect_err(|_| locked(p, was)),
+        })
+    };
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+/// Takes out of a folder what a `place` that was cut left there.
+pub fn sweep(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(HALF)) {
+        let _ = wipe(&e.path());
+    }
+}
+/// Where the program could die between two changes. Only the tests make it so.
+pub fn step() {
+    #[cfg(test)]
+    if cut::due() {
+        cut::now();
+    }
+}
+/// The PC goes off in the middle of something: the thread of a test ends there, and nothing of it is tidied up.
+#[cfg(test)]
+pub mod cut {
+    use std::cell::Cell;
+    thread_local!(static LEFT: Cell<Option<usize>> = const { Cell::new(None) });
+    pub fn due() -> bool {
+        LEFT.with(|l| {
+            let n = l.get();
+            l.set(n.and_then(|n| n.checked_sub(1)));
+            n == Some(0)
+        })
+    }
+    pub fn now() -> ! {
+        std::panic::resume_unwind(Box::new("off"))
+    }
+    /// Does `f` until its step `n`. False: it has fewer steps, and went to the end.
+    pub fn at<T>(n: usize, f: impl FnOnce() -> T) -> bool {
+        LEFT.with(|l| l.set(Some(n)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        LEFT.with(|l| l.set(None));
+        r.is_err_and(|e| if e.downcast_ref() == Some(&"off") { true } else { std::panic::resume_unwind(e) })
+    }
 }
 
 /// Shipped helper checked against integrity.json. An installed app refuses a changed file; a source checkout, where the

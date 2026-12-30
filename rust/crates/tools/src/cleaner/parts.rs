@@ -507,7 +507,11 @@ impl Page {
             }
             Some(Ask::Restore(r)) => {
                 let at = self.at.clone();
-                self.reg.start(ctx, move || engine::restore(&at, &r).map(|()| Reg::Restored));
+                let busy = proc::Busy::new("a volta do registro", "putting the registry back");
+                self.reg.start(ctx, move || {
+                    let _busy = busy;
+                    engine::restore(&at, &r).map(|()| Reg::Restored)
+                });
             }
             _ => {}
         }

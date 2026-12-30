@@ -31,10 +31,6 @@ impl App {
         if let Some((ok, s)) = &self.notice {
             ui::notice(ui, if *ok { P.ok } else { P.bad }, s);
             ui.add_space(6.0);
-            if self.brought && ui::act(ui, "RotateCcw", self.t.tx("Reabrir agora", "Reopen now"), true).clicked() {
-                self.reopen = true;
-                ui::quit(ui.ctx());
-            }
         }
         group(ui, self.t.tx("Como o DarkHub abre", "How DarkHub opens"), |ui| self.opening(ui));
         self.background(ui);
@@ -92,9 +88,13 @@ impl App {
             self.notice = Some((ok, said));
         }
         let (dir, t) = (settings::data_dir(), self.t.clone());
-        let help = self.t.tx("Overlay, atalhos, conversor, scripts e aparência. Senhas e servidores têm o próprio backup, na página deles.", "Overlay, shortcuts, converter, scripts and looks. Passwords and servers have their own backup, on their pages.");
+        let help = self.t.tx("Área de trabalho, overlay, atalhos, conversor, scripts e aparência. Senhas e servidores têm o próprio backup, na página deles.", "Desktop, overlay, shortcuts, converter, scripts and looks. Passwords and servers have their own backup, on their pages.");
         ui::setting(ui, "Laptop", self.t.tx("Suas preferências em um arquivo", "Your preferences in one file"), help, |ui| {
             let free = !self.ask_carry.running();
+            if self.brought && ui::go(ui, "RotateCcw", self.t.tx("Reabrir agora", "Reopen now"), free).clicked() {
+                self.reopen = true;
+                ui::quit(ui.ctx());
+            }
             if ui::act(ui, "Upload", self.t.tx("Trazer", "Bring"), free).clicked() {
                 let (dir, t) = (dir.clone(), t.clone());
                 self.ask_carry.open(ui.ctx(), move |d| {
@@ -110,7 +110,7 @@ impl App {
             }
             if ui::act(ui, "Save", self.t.tx("Salvar", "Save"), free).clicked() {
                 self.ask_carry.open(ui.ctx(), move |d| {
-                    let file = d.set_file_name("darkhub-preferencias.json").add_filter("DarkHub", &["json"]).save_file()?;
+                    let file = d.set_file_name(t.tx("darkhub-preferencias.json", "darkhub-preferences.json")).add_filter("DarkHub", &["json"]).save_file()?;
                     settings::flush();
                     Some(match carry::pack(&dir).and_then(|(b, n)| settings::write_atomic(&file, &b).map(|()| n)) {
                         Ok(n) => (false, true, t.tx("Preferências de {n} ferramentas salvas.", "Preferences of {n} tools saved.").replace("{n}", &n.to_string())),
@@ -148,7 +148,7 @@ impl App {
 
     fn opening(&mut self, ui: &mut Ui) {
         if std::mem::take(&mut self.look) {
-            let count = |f: std::path::PathBuf| std::fs::read(f).map_or(0, |b| b.iter().filter(|c| **c == b'[').count());
+            let count = |f: std::path::PathBuf| std::fs::read(f).map_or(0, |b| b.split(|c| *c == b'\n').filter(|l| l.starts_with(b"[2")).count());
             self.count_records.start(ui.ctx(), move || [count(shell::crash_log()), count(shell::slow_log())]);
             self.asking_autostart.start(ui.ctx(), shell::autostart);
         }

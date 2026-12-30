@@ -370,11 +370,59 @@ pub fn facts(ui: &mut Ui, id: &str, rows: &[(String, String)]) {
 }
 
 pub fn notice(ui: &mut Ui, color: Color32, text: &str) {
-    let e = motion::enter(ui.ctx(), ui.scope_id().with(("notice", color)), motion::BASE);
-    motion::arriving(ui, e, -6.0, |ui| egui::Frame::new().fill(color.gamma_multiply(0.10)).stroke(Stroke::new(1.0, color.gamma_multiply(0.35))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+    let id = ui.scope_id().with(("notice", color));
+    let e = motion::enter(ui.ctx(), id, motion::BASE);
+    let r = motion::arriving(ui, e, -6.0, |ui| egui::Frame::new().fill(color.gamma_multiply(0.10)).stroke(Stroke::new(1.0, color.gamma_multiply(0.35))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
-    }));
+    })).response.rect;
+    // the button may be at the end of a long page and its answer at the top, where nobody sees it
+    let (now, pass, open) = (ui.input(|i| i.time), ui.ctx().cumulative_pass_nr(), open_for(ui.ctx()));
+    let above = r.bottom() <= ui.clip_rect().top();
+    ui.data_mut(|d| {
+        // by its words: two of the same colour on a page are not one that changes
+        let was = d.get_temp::<u64>(id.with(text));
+        d.insert_temp(id.with(text), pass);
+        if was.is_some_and(|w| w + 2 >= pass) {
+            return;
+        }
+        // words that change all the time are a progress and not an answer
+        let last = d.get_temp::<f64>(id.with("last"));
+        d.insert_temp(id.with("last"), now);
+        if last.is_none_or(|l| now - l > 1.0) && above && open > 0.5 {
+            d.insert_temp(egui::Id::NULL, Toast { text: text.into(), color, until: now + 4.0 + text.chars().count() as f64 / 18.0 });
+        }
+    });
+}
+#[derive(Clone, Default)]
+struct Toast {
+    text: String,
+    color: Color32,
+    until: f64,
+}
+/// The last `notice` that came up out of sight, for a moment over the end of `over`. The app calls it after the page.
+pub fn toast(ctx: &egui::Context, over: egui::Rect) {
+    let Some(t) = ctx.data(|d| d.get_temp::<Toast>(egui::Id::NULL)) else { return };
+    let left = t.until - ctx.input(|i| i.time);
+    let id = egui::Id::unique("dh-toast");
+    let e = motion::on(ctx, id.with("in"), left > 0.0, motion::BASE);
+    if left <= 0.0 && e <= 0.0 {
+        return ctx.data_mut(|d| _ = d.remove_temp::<Toast>(egui::Id::NULL));
+    }
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    let at = over.center_bottom() - vec2(0.0, 26.0 - 8.0 * (1.0 - e));
+    let r = egui::Area::new(id).order(egui::Order::Foreground).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).show(ctx, |ui| {
+        ui.multiply_opacity(e);
+        egui::Frame::new().fill(P.raised).stroke(Stroke::new(1.0, t.color.gamma_multiply(0.6))).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(16, 11)).show(ui, |ui| {
+            ui.set_max_width((over.width() - 80.0).min(560.0));
+            ui.add(egui::Label::new(RichText::new(&t.text).color(t.color)).wrap().selectable(false));
+        });
+    }).response.interact(Sense::click());
+    if r.clicked() {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, Toast { until: 0.0, ..t }));
+    }
 }
 
 pub fn bar(ui: &mut Ui, frac: f32, color: Color32, width: f32) {
@@ -532,5 +580,42 @@ mod tests {
             }
             assert_eq!(*h.state(), want, "{name}");
         }
+    }
+
+    /// The button at the end of a long page, the answer at its top.
+    #[test]
+    fn an_answer_out_of_sight_shows_for_a_moment() {
+        let mut h = Harness::builder().with_size(vec2(600.0, 300.0)).build_ui_state(
+            |ui, said: &mut Option<String>| {
+                motion::set(ui.ctx(), motion::Level::Full);
+                set_here(ui.ctx(), Here { id: "settings", icon: "Bug", tint: P.text });
+                let r = ui.max_rect();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    notice(ui, P.ok, "always there");
+                    notice(ui, P.ok, "and this one");
+                    if let Some(s) = said {
+                        notice(ui, P.ok, s);
+                    }
+                    ui.add_space(1200.0);
+                    if button(ui, "ask", true).clicked() {
+                        *said = Some("the answer".into());
+                    }
+                });
+                toast(ui.ctx(), r);
+            },
+            None,
+        );
+        crate::theme::install(&h.ctx);
+        h.run_steps(40);
+        h.get_by_label("ask").scroll_to_me();
+        h.run_steps(40);
+        h.run_steps(120);
+        assert_eq!((h.query_all_by_label("always there").count(), h.query_all_by_label("and this one").count()), (1, 1), "what was already there says nothing again");
+        h.get_by_label("ask").click();
+        h.run_steps(5);
+        let seen = |h: &Harness<'_, Option<String>>| h.query_all_by_label("the answer").filter(|n| h.ctx.content_rect().contains_rect(n.rect())).count();
+        assert_eq!(seen(&h), 1, "the answer is in sight");
+        h.run_steps(60 * 8);
+        assert_eq!(seen(&h), 0, "and goes away");
     }
 }

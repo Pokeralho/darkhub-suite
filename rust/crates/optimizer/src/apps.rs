@@ -43,7 +43,7 @@ pub fn programs() -> Vec<Program> {
             }
             let icon = get("DisplayIcon").or_else(|| win::text(&format!(r"HKLM\SOFTWARE\Classes\Installer\Products\{}", packed(&sub)?), "ProductIcon"));
             // or the one of its uninstaller, when that is not the installer of Windows
-            let icon = icon.or_else(|| parse_command(&command).map(|c| c.0).filter(|f| !Path::new(f).starts_with(win::system32(""))));
+            let icon = icon.or_else(|| parse_command(&command).map(|c| c.0).filter(|f| !f.to_lowercase().starts_with(&win::system32("").to_string_lossy().to_lowercase())));
             let p = Program { name, version: get("DisplayVersion").unwrap_or_default(), publisher: get("Publisher").unwrap_or_default(), location: get("InstallLocation").unwrap_or_default().trim_matches('"').into(), icon: icon.unwrap_or_default(), key, command };
             if !out.iter().any(|o| o.name == p.name && o.version == p.version) {
                 out.push(p);

@@ -110,7 +110,7 @@ struct Seen {
     lists: feeds::State,
     rules: feeds::Rules,
     own: Vec<String>,
-    /// Bad files that real time can recognise.
+    /// Bad files that real time can recognize.
     known: usize,
     guard: Guard,
     folders: usize,
@@ -268,7 +268,7 @@ fn attacks(t: &I18n, s: &Seen) -> State {
 fn files(t: &I18n, s: &Seen) -> State {
     match s.guard {
         Guard::Off => State::new(How::Off, t.tx("Desligado", "Off"), t.tx("O DarkHub não confere os arquivos que chegam", "DarkHub does not check the files that arrive")),
-        Guard::Blind => State::new(How::Partial, t.tx("Sem listas", "No lists"), t.tx("Ligado, mas sem nada para comparar: não reconhece vírus", "On, but with nothing to compare with: it recognises no virus")),
+        Guard::Blind => State::new(How::Partial, t.tx("Sem listas", "No lists"), t.tx("Ligado, mas sem nada para comparar: não reconhece vírus", "On, but with nothing to compare with: it recognizes no virus")),
         Guard::Nowhere => State::new(How::Partial, t.tx("Sem pastas", "No folders"), t.tx("Ligado, mas sem nenhuma pasta para vigiar", "On, but with no folder to watch")),
         Guard::On => State::new(How::On, t.tx("Ligado", "On"), if s.folders == 1 { t.tx("Confere o que chega em 1 pasta, com o DarkHub aberto", "Checks what arrives in 1 folder, with DarkHub open").into() } else { t.tx("Confere o que chega em {n} pastas, com o DarkHub aberto", "Checks what arrives in {n} folders, with DarkHub open").replace("{n}", &s.folders.to_string()) }),
     }
@@ -765,7 +765,7 @@ mod tests {
         assert_eq!(attacks(&t, &s).how, How::Partial);
         s.fire = Ok((feeds::Barred { rules: 4, on: 4, addresses: 1500 }, Some(true)));
         assert_eq!(attacks(&t, &s), State::new(How::On, "Ligado", "O Firewall barra 1.500 endereços, na entrada e na saída"));
-        // the guard without lists recognises nothing
+        // the guard without lists recognizes nothing
         for (g, h) in [(Guard::Blind, How::Partial), (Guard::Nowhere, How::Partial), (Guard::On, How::On)] {
             s.guard = g;
             assert_eq!(files(&t, &s).how, h);

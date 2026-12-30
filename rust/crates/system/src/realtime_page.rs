@@ -94,6 +94,7 @@ fn words(t: &I18n, e: &Event) -> (&'static str, Color32, String, String) {
         "clamStale" => return ("AlertTriangle", P.warn, t.tx("As assinaturas do ClamAV não foram atualizadas", "The signatures of ClamAV were not updated").into(), crate::explain(t, v("e"))),
         "quarantined" => ("Lock", P.ok, format!("{} {}", t.tx("Isolado:", "Isolated:"), v("d"))),
         "detected" => ("ShieldAlert", P.bad, format!("{} {}", t.tx("Ameaça ainda na pasta:", "Threat still in its folder:"), v("d"))),
+        "gone" => ("Check", P.muted, format!("{} {}", t.tx("Não está mais na pasta:", "No longer in its folder:"), v("d"))),
         "scanTrusted" => ("Check", P.muted, t.tx("Você marcou como confiável", "You marked it as trusted").into()),
         "scanClean" => ("CheckCircle2", P.ok, t.tx("Nada encontrado pelas listas e pelo ClamAV", "Nothing found by the lists and by ClamAV").into()),
         "scanHashOnly" => ("CheckCircle2", P.teal, t.tx("Fora das listas de ameaças. O ClamAV não conferiu", "Not on the threat lists. ClamAV did not check it").into()),
@@ -110,7 +111,7 @@ fn guard_words(t: &I18n, g: Option<Guard>, p: &Protection, out: Option<&str>) ->
     match g {
         None => (t.tx("Conferindo...", "Checking...").into(), String::new(), P.muted),
         Some(Guard::Off) => (t.tx("Proteção desligada", "Protection off").into(), t.tx("Nenhum arquivo novo é conferido. Ligar baixa listas de vírus conhecidos; nada seu é enviado.", "No new file is checked. Turning it on downloads lists of known viruses; nothing of yours is sent.").into(), P.muted),
-        Some(Guard::Blind) => (t.tx("Ligada, mas sem listas", "On, but without lists").into(), t.tx("Não há com o que comparar os arquivos: assim ela não reconhece vírus.", "There is nothing to compare the files with: like this it recognises no virus.").into(), P.warn),
+        Some(Guard::Blind) => (t.tx("Ligada, mas sem listas", "On, but without lists").into(), t.tx("Não há com o que comparar os arquivos: assim ela não reconhece vírus.", "There is nothing to compare the files with: like this it recognizes no virus.").into(), P.warn),
         Some(Guard::Nowhere) => (t.tx("Ligada, mas sem pastas", "On, but without folders").into(), t.tx("Escolha abaixo ao menos uma pasta para vigiar.", "Choose at least one folder to watch below.").into(), P.warn),
         Some(Guard::On) => {
             let (seen, bad) = (n(&ENGINE.count.scanned), n(&ENGINE.count.detections));
@@ -206,14 +207,14 @@ impl Page {
         let t = cx.t;
         let problem = ENGINE.problem.lock().map(|p| p.clone()).unwrap_or_default().filter(|_| p.enabled);
         match problem {
-            Some(Problem::File(path, why)) => {
+            Some(Problem::File(path, why, detection, hash)) => {
                 let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
                 if look::warn(ui, &format!("{name} {}", t.tx("é uma ameaça e não pôde ser isolado", "is a threat and could not be isolated")), &format!("{path}. {}", crate::explain(t, &why)), Some(("Lock", t.tx("Tentar isolar", "Try to isolate"), !self.file.running()))) {
-                    self.isolate(ui.ctx(), path, "DarkHub".into(), String::new());
+                    self.isolate(ui.ctx(), path, detection, hash);
                 }
             }
             _ if ENGINE.guard() == Some(Guard::Blind) => {
-                if look::warn(ui, t.tx("A proteção está ligada, mas não reconhece nenhum vírus", "The protection is on, but recognises no virus"), t.tx("Baixe as listas públicas de arquivos perigosos. Nada do seu PC é enviado", "Download the public lists of dangerous files. Nothing from your PC is sent"), Some(("Download", t.tx("Ativar as listas de ameaças", "Turn on the threat lists"), !self.turning.running()))) {
+                if look::warn(ui, t.tx("A proteção está ligada, mas não reconhece nenhum vírus", "The protection is on, but recognizes no virus"), t.tx("Baixe as listas públicas de arquivos perigosos. Nada do seu PC é enviado", "Download the public lists of dangerous files. Nothing from your PC is sent"), Some(("Download", t.tx("Ativar as listas de ameaças", "Turn on the threat lists"), !self.turning.running()))) {
                     self.protect(ui.ctx(), true);
                 }
             }
@@ -345,18 +346,10 @@ impl Page {
         });
     }
 
-    /// `hash`: of the file that was recognised, when it is known. Since then another one may have got its name.
+    /// `hash`: of the file that was recognized, when it is known. Since then another one may have got its name.
     fn isolate(&mut self, ctx: &egui::Context, path: String, detection: String, hash: String) {
         self.file.start(ctx, move || {
-            if !hash.is_empty() && dh_core::web::sha256_file(Path::new(&path)).map_err(|e| e.to_string())? != hash {
-                return Err("other-file".into());
-            }
-            quarantine::add(Path::new(&path), "DarkHub", &detection)?;
-            ENGINE.isolated(&path);
-            if let Ok(mut p) = ENGINE.problem.lock() {
-                p.take_if(|p| matches!(p, Problem::File(f, _) if *f == path));
-            }
-            Ok(None)
+            ENGINE.isolate(&path, &detection, &hash).map(|()| None)
         });
     }
 
@@ -516,7 +509,7 @@ impl Page {
             let m = |icon, tint, label, value, detail, level| ui::Metric { icon, tint, label, value, detail, level, alarm: false, link: false };
             _ = match i {
                 0 => ui::metric(ui, m("Cpu", cpu, t.tx("Processador", "Processor"), &pct(s.cpu_load), if l.is_some_and(|l| l.playing) { t.tx("com um programa em tela cheia", "with a program in full screen") } else { t.tx("em uso", "in use") }, s.cpu_load.map(|v| v / 100.0))),
-                1 => ui::metric(ui, ui::Metric { alarm: true, ..m("MemoryStick", ram, t.tx("Memória livre", "Free memory"), &size(free), &format!("{} {}", t.tx("de", "of"), size(l.map(|l| l.ram.1))), used) }),
+                1 => ui::metric(ui, ui::Metric { alarm: true, ..m("MemoryStick", ram, t.tx("Memória livre", "Free memory"), &size(free), &l.map_or(String::new(), |l| format!("{} {}", t.tx("de", "of"), t.bytes(l.ram.1 as f64))), used) }),
                 2 => ui::metric(ui, m("Layers", P.violet, t.tx("Cache do Windows", "Windows' cache"), &size(lists.map(|l| l.cache)), &lists.map_or(String::new(), |l| format!("{} {}", t.bytes(l.free as f64), t.tx("vazios de verdade", "really empty"))), None)),
                 _ => ui::metric(ui, m("TrendingDown", if held > 0 { P.ok } else { P.muted }, t.tx("Segurados agora", "Held back now"), &held.to_string(), if !o.enabled { t.tx("o otimizador está desligado", "the optimizer is off") } else if held == 0 { t.tx("ninguém atrapalha", "nobody disturbs") } else { t.tx("com prioridade baixa", "with a low priority") }, None)),
             };
@@ -524,7 +517,7 @@ impl Page {
         ui.add_space(2.0);
         ui::card(ui, |ui| {
             let (r, over) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 96.0), egui::Sense::hover());
-            chart::live(ui, r, &over, cx, &[(Metric::RamUsed, ram), (Metric::CpuLoad, cpu)], 120.0, Some(100.0), &|v| format!("{v:.0}%"));
+            chart::live(ui, r, &over, cx, &[(Metric::RamUsed, ram), (Metric::CpuLoad, cpu)], 120.0, None, &|v| format!("{v:.0}%"));
             // the last thing it did, under what it changed
             let last = ENGINE.log.lock().ok().and_then(|l| l.iter().find(|e| OPTIMIZER.contains(&e.kind.as_str())).cloned());
             if let Some(e) = last {
@@ -673,7 +666,7 @@ impl Page {
                     (true, _) => t.tx("Você escolhe a pasta a seguir.", "You choose the folder next."),
                     _ => t.tx("Ele volta para a pasta de origem.", "It goes back to its folder."),
                 };
-                let text = format!("{}\n\n{} {}. {} {place}", i.original_path, t.tx("Foi reconhecido como", "It was recognised as"), i.detection, t.tx("Restaure só se tiver certeza de que é seguro: ele não será mais isolado.", "Restore it only if you are sure it is safe: it will not be isolated again."));
+                let text = format!("{}\n\n{} {}. {} {place}", i.original_path, t.tx("Foi reconhecido como", "It was recognized as"), i.detection, t.tx("Restaure só se tiver certeza de que é seguro: ele não será mais isolado.", "Restore it only if you are sure it is safe: it will not be isolated again."));
                 (t.tx("Restaurar este arquivo?", "Restore this file?").into(), text, if *away { t.tx("Escolher pasta...", "Choose folder...") } else { t.t("rt.q.restore") })
             }
         };
@@ -705,6 +698,7 @@ impl Page {
             self.msg = match r {
                 Ok(Ok(Some(p))) => Some((true, format!("{} {}", t.t("rt.q.restored"), p.display()))),
                 Ok(Ok(None)) => Some((true, t.tx("Pronto.", "Done.").into())),
+                Ok(Err(e)) if e == "gone" => Some((true, t.tx("O arquivo não está mais nesse lugar: não há o que isolar.", "The file is no longer in that place: there is nothing to isolate.").into())),
                 Ok(Err(e)) => failed(&e),
                 Err(()) => Some((false, t.t("rt.failed").into())),
             };
@@ -857,7 +851,7 @@ mod tests {
     fn every_event_has_words() {
         for l in [Lang::Pt, Lang::En] {
             let t = I18n::new(l);
-            for k in ["hog", "leak", "commit", "cache", "trim", "lowered", "closed", "quarantined", "detected", "clamFail", "clamStale", "scanNoLists", "scanUnread", "scanTrusted", "scanClean", "scanHashOnly", "scanSkipped"] {
+            for k in ["hog", "leak", "commit", "cache", "trim", "lowered", "closed", "quarantined", "detected", "gone", "clamFail", "clamStale", "scanNoLists", "scanUnread", "scanTrusted", "scanClean", "scanHashOnly", "scanSkipped"] {
                 let e = Event { at: 0, kind: k.into(), vars: ["mb", "n", "pct", "min", "name", "d", "f", "e"].map(|v| (v.to_string(), "7".to_string())).to_vec() };
                 let (icon, _, name, about) = words(&t, &e);
                 assert!(ui::has_icon(icon) && !name.is_empty() && !about.is_empty(), "{k}");

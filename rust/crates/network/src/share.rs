@@ -453,6 +453,20 @@ fn plan(w: u32, h: u32, region: bool, max: bool, anime: bool) -> (&'static str, 
 }
 /// End of the name of a picture that the AI is still making.
 const HALF: &str = "_ultra.tmp.png";
+/// The picture the AI made becomes `end`, in another size when asked. What cannot be used does not stay in the folder.
+fn settle(tmp: &Path, end: &Path, size: Option<(u32, u32)>) -> Result<image::RgbaImage, Say> {
+    let go = || -> Result<image::RgbaImage, Say> {
+        let bad = |e: image::ImageError| Say::from(e.to_string());
+        let mut i = image::open(tmp).map_err(bad)?.to_rgba8();
+        if let Some((w, h)) = size {
+            i = image::imageops::resize(&i, w, h, image::imageops::FilterType::Lanczos3);
+            i.save(tmp).map_err(bad)?;
+        }
+        std::fs::rename(tmp, end)?;
+        Ok(i)
+    };
+    go().inspect_err(|_| _ = std::fs::remove_file(tmp))
+}
 fn percent(line: &str) -> Option<f32> {
     let end = line.find('%')?;
     let start = line[..end].rfind(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').map_or(0, |i| i + 1);
@@ -770,12 +784,7 @@ impl Share {
                 _ = std::fs::remove_file(&tmp);
                 return Err(say!("A IA não terminou a imagem: {}", "The AI did not finish the picture: {}", tail));
             }
-            let mut i = image::open(&tmp).map_err(bad)?.to_rgba8();
-            if out != scale {
-                i = image::imageops::resize(&i, w * out, h * out, image::imageops::FilterType::Lanczos3);
-                i.save(&tmp).map_err(bad)?;
-            }
-            std::fs::rename(&tmp, &end)?;
+            let i = settle(&tmp, &end, (out != scale).then_some((w * out, h * out)))?;
             Ok((end, i))
         };
         let r = go();
@@ -1388,6 +1397,20 @@ mod tests {
         assert_eq!(plan(3000, 300, true, true, true), ("realesrgan-x4plus-anime", 4, 2));
         assert_eq!((percent("98,08%"), percent("12.50%"), percent("abc"), percent("%")), (Some(98.08), Some(12.5), None, None));
         assert!(good_id("aB-9_") && !good_id("../x") && !good_id(""));
+    }
+
+    /// What the AI made is used whole or not at all: nothing half done stays among the pictures.
+    #[test]
+    fn a_picture_of_the_ai_that_cannot_be_used_is_not_left() {
+        let d = std::env::temp_dir().join(format!("dh-share-ai-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (tmp, end) = (d.join(format!("a{HALF}")), d.join("a_ultra.png"));
+        std::fs::write(&tmp, "cut in the middle").unwrap();
+        assert!(settle(&tmp, &end, None).is_err() && !tmp.exists() && !end.exists());
+        image::RgbaImage::new(8, 4).save(&tmp).unwrap();
+        assert_eq!(settle(&tmp, &end, Some((4, 2))).unwrap().dimensions(), (4, 2));
+        assert!(!tmp.exists() && image::image_dimensions(&end).unwrap() == (4, 2));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

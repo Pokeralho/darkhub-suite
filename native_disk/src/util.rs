@@ -33,6 +33,8 @@ impl From<io::Error> for Fail {
             Some(21) => "not_ready",
             _ if is_gone(&e) => "device_gone",
             Some(23) | Some(1117) => "io_error",
+            // also a file over 4 GB on FAT32 (223), which Windows may tell in the same way as a full drive
+            Some(39) | Some(112) | Some(223) => "disk_full",
             _ => match e.kind() {
                 io::ErrorKind::NotFound => "not_found",
                 io::ErrorKind::PermissionDenied => "access_denied",

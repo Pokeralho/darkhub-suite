@@ -13,10 +13,23 @@ pub struct Here {
     pub tint: Color32,
 }
 pub fn set_here(ctx: &egui::Context, here: Here) {
-    ctx.data_mut(|d| d.insert_temp(Id::NULL, here));
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        if d.get_temp::<Here>(Id::NULL).is_none_or(|h| h.id != here.id) {
+            d.insert_temp(Id::NULL, Opened(now));
+        }
+        d.insert_temp(Id::NULL, here);
+    });
+}
+#[derive(Clone)]
+struct Opened(f64);
+/// For how long the page on screen is there, in seconds.
+pub fn open_for(ctx: &egui::Context) -> f64 {
+    let now = ctx.input(|i| i.time);
+    now - ctx.data(|d| d.get_temp::<Opened>(Id::NULL)).map_or(now, |o| o.0)
 }
 pub fn here(ctx: &egui::Context) -> Here {
-    ctx.data(|d| d.get_temp(Id::NULL)).unwrap_or(Here { id: "home", icon: "DarkHubMark", tint: P.corona })
+    ctx.data(|d| d.get_temp(Id::NULL)).unwrap_or(Here { id: "", icon: "DarkHubMark", tint: P.corona })
 }
 
 /// The language of the app, for the few words that a control has of its own.
@@ -241,7 +254,44 @@ pub fn inner(ui: &mut Ui, back: &str, title: &str, sub: &str, actions: impl FnOn
             page(ui, title, sub, actions);
         });
         r
-    }).inner
+    }).inner | back_keys(ui)
+}
+
+/// Escape and the side button of the mouse mean "back" inside a page, when nothing else waits for them. The window, which goes
+/// back to the page before with the same button, leaves this press alone.
+pub fn back_keys(ui: &Ui) -> bool {
+    let ctx = ui.ctx();
+    let typing = ctx.egui_wants_keyboard_input() || ctx.data(|d| d.get_temp::<Typing>(Id::NULL)).is_some_and(|t| t.0);
+    let yes = !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.top_modal_layer().is_none())
+        && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1) || !typing && i.key_pressed(egui::Key::Escape) && !i.modifiers.any());
+    if yes {
+        back_taken(ctx);
+    }
+    yes
+}
+/// A page used the button of the mouse that goes back or forward.
+pub fn back_taken(ctx: &egui::Context) {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::NULL, BackAt(now)));
+}
+#[derive(Clone)]
+struct BackAt(u64);
+/// Something had the keyboard at the end of the last frame: egui takes it away with Escape before any page sees the key.
+#[derive(Clone)]
+struct Typing(bool);
+/// What the person asked of the window: the page before (`Some(true)`) or the one after, unless the page took it for itself.
+/// At the end of every frame.
+pub fn step_keys(ctx: &egui::Context) -> Option<bool> {
+    let typing = ctx.egui_wants_keyboard_input();
+    ctx.data_mut(|d| d.insert_temp(Id::NULL, Typing(typing)));
+    let free = !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.top_modal_layer().is_none());
+    if !free || ctx.data(|d| d.get_temp::<BackAt>(Id::NULL)).is_some_and(|b| b.0 == ctx.cumulative_pass_nr()) {
+        return None;
+    }
+    ctx.input_mut(|i| {
+        let mut hit = |b, k| i.pointer.button_pressed(b) || !typing && i.consume_key(egui::Modifiers::ALT, k);
+        if hit(egui::PointerButton::Extra1, egui::Key::ArrowLeft) { Some(true) } else { hit(egui::PointerButton::Extra2, egui::Key::ArrowRight).then_some(false) }
+    })
 }
 
 /// Reads the page again: the same button in the same place on every page, and F5. While it reads, the spinner is there.
@@ -549,6 +599,13 @@ pub fn grid(ui: &mut Ui, min: f32, count: usize, mut cell: impl FnMut(&mut Ui, u
         ui.allocate_rect(Rect::from_min_size(at, vec2(all, tall)), Sense::hover());
         ui.add_space(GAP - ui.spacing().item_spacing.y);
     }
+}
+
+/// The `min` of a `grid` whose cells are always the same few, so that they fill its lines: 3 and 3, and not 5 and 1.
+pub fn even(wide: f32, min: f32, count: usize) -> f32 {
+    let all = wide + 10.0;
+    let fit = ((all / (min + 10.0)) as usize).max(1);
+    if count > fit { all / count.div_ceil(count.div_ceil(fit)) as f32 - 10.5 } else { min }
 }
 
 /// Cells of different sizes on lines of `cols` columns: how many columns each one takes and how tall it is. Narrow windows get
@@ -914,13 +971,14 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
     r.ctx.accesskit_node_builder(r.id, |n| n.set_label(hint));
     icon_at(ui, "Search", pos2(r.rect.left() + 17.0, r.rect.center().y), 14.0, if r.has_focus() { P.corona } else { P.muted });
     if full {
-        // with the keyboard, Esc clears it
         let x = ui.interact(Rect::from_center_size(pos2(r.rect.right() - 15.0, r.rect.center().y), Vec2::splat(24.0)), r.id.with("clear"), Sense::CLICK);
         // asked before: `widget_info` holds the context while a screen reader listens, and asking inside would wait for ever
         let clear = words(ui.ctx()).tx("Limpar", "Clear");
         x.widget_info(|| WidgetInfo::labeled(Role::Button, true, clear));
         icon_at(ui, "X", x.rect.center(), 12.0, if x.hovered() { P.strong } else { P.muted });
-        if x.clicked() {
+        // only what was typed: the second Esc is of who comes next (the window that is open, the page before)
+        let esc = r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if x.clicked() || esc {
             text.clear();
             r.mark_changed();
             r.request_focus();
@@ -956,6 +1014,88 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
+    #[test]
+    fn esc_clears_the_search_and_only_then_goes_on() {
+        let mut h = Harness::new_ui_state(|ui, s: &mut (String, u32)| {
+            if ui.ctx().cumulative_pass_nr() == 0 {
+                egui_extras::install_image_loaders(ui.ctx());
+                return theme::install(ui.ctx());
+            }
+            search(ui, &mut s.0, "Find", 200.0);
+            s.1 += u32::from(ui.input(|i| i.key_pressed(egui::Key::Escape)));
+        }, ("disk".to_string(), 0));
+        h.run_steps(2);
+        h.get_by_label("Find").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state(), &(String::new(), 0));
+        assert!(h.get_by_label("Find").is_focused(), "another word can be typed");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().1, 1);
+    }
+    #[test]
+    fn back_is_first_of_the_page_and_then_of_the_window() {
+        use eframe::egui::{Event, Key, Modifiers, PointerButton};
+        // (in the inner view, steps the window was asked for, a field)
+        let mut h = Harness::new_ui_state(|ui, s: &mut (bool, Vec<bool>, String)| {
+            if ui.ctx().cumulative_pass_nr() == 0 {
+                egui_extras::install_image_loaders(ui.ctx());
+                return theme::install(ui.ctx());
+            }
+            let name = ui.label("name").id;
+            ui.text_edit_singleline(&mut s.2).labelled_by(name);
+            if s.0 && inner(ui, "back", "title", "about", |_| ()) {
+                s.0 = false;
+            }
+            s.1.extend(step_keys(ui.ctx()));
+        }, (true, vec![], String::new()));
+        h.run_steps(3);
+        let side = |h: &mut Harness<'_, (bool, Vec<bool>, String)>, button| {
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos: pos2(300.0, 300.0), button, pressed, modifiers: Modifiers::NONE });
+                h.run_steps(2);
+            }
+        };
+        side(&mut h, PointerButton::Extra1);
+        assert_eq!((h.state().0, h.state().1.len()), (false, 0), "the page took it");
+        side(&mut h, PointerButton::Extra1);
+        side(&mut h, PointerButton::Extra2);
+        h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
+        h.run_steps(2);
+        assert_eq!(h.state().1, [true, false, true], "the window goes back and forward");
+        // Escape in a field only leaves the field
+        h.state_mut().0 = true;
+        h.get_by_role(Role::TextInput).focus();
+        h.run_steps(3);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().0);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().0);
+    }
+
+    /// The installer has no guide: its title offers no help that would open nothing.
+    #[test]
+    fn a_title_only_offers_the_guide_where_there_is_one() {
+        let mut h = Harness::new_ui_state(|ui, at: &mut &'static str| {
+            if ui.ctx().cumulative_pass_nr() == 0 {
+                egui_extras::install_image_loaders(ui.ctx());
+                return theme::install(ui.ctx());
+            }
+            if !at.is_empty() {
+                set_here(ui.ctx(), Here { id: at, icon: "Bug", tint: P.text });
+            }
+            page(ui, "Title", "", |_| ());
+        }, "");
+        h.run_steps(2);
+        assert_eq!(h.query_all_by_role(Role::Button).count(), 0);
+        *h.state_mut() = "settings";
+        h.run_steps(2);
+        assert_eq!(h.query_all_by_role(Role::Button).count(), 1);
+    }
     #[test]
     fn the_pieces_answer_to_the_mouse_and_have_a_name() {
         #[derive(Default)]

@@ -120,7 +120,8 @@ pub struct Ssh {
     pub(super) asked: u64,
     pub(super) ports: Job<Vec<(String, String)>>,
     pub(super) newkey: Job<Result<(String, String, String), Say>>,
-    pub(super) config: Job<Result<(&'static str, Vec<Host>), Say>>,
+    /// From where, what there is, and whether that file sends to others.
+    pub(super) config: Job<Result<(&'static str, Vec<Host>, bool), Say>>,
     pub(super) picked: ui::Ask<Result<String, Say>>,
     /// Ready to be drawn with, and those that count from the next pass on.
     fonts: Vec<&'static str>,
@@ -230,7 +231,7 @@ impl Ssh {
             let alone = Env { interactive: false, ..env.clone() };
             let tunnels = v.tunnels.iter().filter(|t| auto && t.auto_start).map(|t| (t.id.clone(), start_tunnel(&alone, t.clone()))).collect();
             // what else there is to bring only matters while there is nothing here
-            let (openssh, putty) = if v.hosts.is_empty() { (ssh_config().map_or(0, |l| l.len()), super::vault::putty().len()) } else { (0, 0) };
+            let (openssh, putty) = if v.hosts.is_empty() { (ssh_config().map_or(0, |l| l.0.len()), super::vault::putty().len()) } else { (0, 0) };
             Loaded { said, other, tunnels, font: read_font(&v.settings.terminal.font), fonts: FONTS.iter().filter(|f| font_file(f.1).is_some()).map(|f| f.0).collect(), openssh, putty, env }
         });
     }
@@ -271,6 +272,7 @@ impl Ssh {
     }
     pub(super) fn open_form(&mut self, f: Form) {
         self.form = Some(f);
+        self.picked = ui::Ask::default(); // the file is for the form that asked for it
         self.fresh = true;
         self.saving = false;
         self.msg = None;
@@ -416,8 +418,11 @@ impl Ssh {
         }
         if let Some(r) = self.config.poll() {
             match r.unwrap_or_else(|_| Err(say!("A leitura parou.", "Reading stopped."))) {
-                Ok((from, l)) => {
-                    let a = add_config(&mut Vault::clone(&self.env().vault()), l.clone());
+                Ok((from, l, more)) => {
+                    let mut a = add_config(&mut Vault::clone(&self.env().vault()), l.clone());
+                    if more {
+                        a.warn.insert(0, say!("O arquivo usa Include, e o DarkHub não lê os outros arquivos que ele cita. Os servidores de lá não estão nesta lista.", "The file uses Include, and DarkHub does not read the other files that it names. The servers of those are not in this list."));
+                    }
                     self.open_form(Form::Import(from, l, a));
                 }
                 Err(e) => self.msg = Some(Err(e)),

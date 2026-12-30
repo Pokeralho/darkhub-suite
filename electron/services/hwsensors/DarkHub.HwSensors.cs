@@ -499,6 +499,9 @@ namespace DarkHub.Native
         [DllImport("kernel32.dll")] private static extern bool GetDevicePowerState(IntPtr handle, out bool on);
 
         private static bool lean;
+        // the clock of Windows may be set back in the middle: this one only goes on, also while the PC sleeps
+        private static readonly System.Diagnostics.Stopwatch running = System.Diagnostics.Stopwatch.StartNew();
+        private static DateTime Now { get { return new DateTime(2000, 1, 1) + running.Elapsed; } }
         private static readonly Dictionary<string, DateTime> asked = new Dictionary<string, DateTime>();
 
         private static bool Asleep(string drive)
@@ -518,8 +521,8 @@ namespace DarkHub.Native
                 string id = hw.Identifier.ToString(); // "/nvme/0", "/ssd/1", "/hdd/2": the number is the one of Windows
                 if (Asleep(id.Substring(id.LastIndexOf('/') + 1))) return;
                 DateTime at;
-                if (!slowTick || (!id.StartsWith("/nvme") && asked.TryGetValue(id, out at) && DateTime.UtcNow - at < TimeSpan.FromMinutes(1))) slowTick = false;
-                else asked[id] = DateTime.UtcNow;
+                if (!slowTick || (!id.StartsWith("/nvme") && asked.TryGetValue(id, out at) && Now - at < TimeSpan.FromMinutes(1))) slowTick = false;
+                else asked[id] = Now;
             }
             // Disks (SMART) and memory modules change slowly: refreshed every 5th sample, last values reused between.
             bool slow = hw.HardwareType == HardwareType.Storage || hw.HardwareType == HardwareType.Memory;
@@ -545,6 +548,177 @@ namespace DarkHub.Native
             }
             sb.Append("]}");
             foreach (IHardware sub in hw.SubHardware) Dump(sb, sub, ref first, slowTick);
+        }
+
+        // The fan headers of the motherboard and of fan controllers. "fan <id> <percent>" and "fan <id> auto" come through stdin;
+        // the app says them again with every sample, and a header nobody speaks for goes back to the firmware, as all of them
+        // do when the loop ends.
+        private static readonly Dictionary<string, string> orders = new Dictionary<string, string>();
+        private static readonly Dictionary<string, DateTime> held = new Dictionary<string, DateTime>();
+        // Held by a helper that was ended by force since Windows started: what the library takes for the "default" of these is the
+        // speed we had written, so they never go back to it. Nobody looking: the most.
+        private static readonly HashSet<string> lost = new HashSet<string>();
+        private static readonly TimeSpan Silence = TimeSpan.FromSeconds(12);
+        private static readonly object chip = new object();
+        private static volatile List<ISensor> headers = new List<ISensor>();
+        private static int quiet;
+        private static Mutex isa;
+        // It goes away when Windows restarts, which is when the firmware sets the chip up again.
+        private const string Marks = @"SOFTWARE\DarkHubFans";
+
+        private static void Mark(string id, bool on)
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(Marks, Microsoft.Win32.RegistryKeyPermissionCheck.ReadWriteSubTree, Microsoft.Win32.RegistryOptions.Volatile))
+                {
+                    if (on) k.SetValue(id, 1); else k.DeleteValue(id, false);
+                }
+            }
+            catch { }
+        }
+
+        private static void ReadMarks()
+        {
+            try { using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(Marks)) if (k != null) foreach (string n in k.GetValueNames()) lost.Add(n); }
+            catch { }
+        }
+
+        // The library gives a write up without a word when another monitor has the bus for more than 10 ms, and it never repeats an
+        // equal value. With the bus already ours (the lock counts by thread) its own wait never fails.
+        private static bool TakeBus()
+        {
+            const string name = @"Global\Access_ISABUS.HTP.Method";
+            try
+            {
+                if (isa == null)
+                {
+                    try { isa = new Mutex(false, name); }
+                    catch (UnauthorizedAccessException) { isa = Mutex.OpenExisting(name, System.Security.AccessControl.MutexRights.Synchronize | System.Security.AccessControl.MutexRights.Modify); }
+                }
+                return isa.WaitOne(2000);
+            }
+            catch (AbandonedMutexException) { return true; }
+            catch (Exception ex) { Console.Error.WriteLine("bus: " + ex.GetType().Name); return false; }
+        }
+
+        private static void Write(ISensor s, float v)
+        {
+            s.Control.SetSoftware(Math.Max(s.Control.MinSoftwareValue, Math.Min(s.Control.MaxSoftwareValue, Math.Max(0, Math.Min(100, v)))));
+        }
+
+        // Only with the bus.
+        private static void GiveBack(ISensor s, string id)
+        {
+            if (lost.Contains(id)) { Write(s, 100); held.Remove(id); return; }
+            s.Control.SetDefault();
+            held.Remove(id);
+            Mark(id, false);
+        }
+
+        // Nobody reads the temperatures any more: every fan that is ours goes to its most.
+        private static void Most()
+        {
+            if (!Monitor.TryEnter(chip, 2000)) return;
+            try
+            {
+                if (held.Count == 0 || !TakeBus()) return;
+                try { foreach (ISensor s in headers) if (held.ContainsKey(s.Identifier.ToString())) try { Write(s, 100); } catch { } }
+                finally { isa.ReleaseMutex(); }
+            }
+            finally { Monitor.Exit(chip); }
+        }
+
+        private static void ReturnAll()
+        {
+            lock (chip)
+            {
+                if (held.Count == 0) return;
+                bool bus = false;
+                for (int i = 0; i < 4 && !bus; i++) bus = TakeBus();
+                if (!bus) return; // the mark stays: the next one knows
+                try { foreach (ISensor s in headers) { string id = s.Identifier.ToString(); if (held.ContainsKey(id)) try { GiveBack(s, id); } catch { } } }
+                finally { isa.ReleaseMutex(); }
+            }
+        }
+
+        private static void Controls(IHardware hw, List<ISensor> into)
+        {
+            if (hw.HardwareType != HardwareType.GpuNvidia && hw.HardwareType != HardwareType.GpuAmd && hw.HardwareType != HardwareType.GpuIntel)
+                foreach (ISensor s in hw.Sensors) if (s.SensorType == SensorType.Control && s.Control != null) into.Add(s);
+            foreach (IHardware sub in hw.SubHardware) Controls(sub, into);
+        }
+
+        private static List<ISensor> Controls(Computer computer)
+        {
+            var l = new List<ISensor>();
+            foreach (IHardware hw in computer.Hardware) Controls(hw, l);
+            return l;
+        }
+
+        private static void Obey(List<ISensor> controls)
+        {
+            lock (chip)
+            {
+                var now = Now;
+                var todo = new Dictionary<string, string>();
+                // also after the PC slept: the chip may have forgotten what it was told
+                foreach (var h in held) if (now - h.Value >= Silence) todo[h.Key] = "auto";
+                bool any = todo.Count > 0;
+                lock (orders) any |= orders.Count > 0;
+                if (!any || !TakeBus()) return; // the orders wait for the next time
+                try
+                {
+                    foreach (ISensor s in controls)
+                    {
+                        string id = s.Identifier.ToString();
+                        string was, order;
+                        bool old = todo.TryGetValue(id, out was);
+                        lock (orders) { if (orders.TryGetValue(id, out order)) orders.Remove(id); }
+                        try
+                        {
+                            int v;
+                            if (old) GiveBack(s, id);
+                            if (order == "auto") GiveBack(s, id);
+                            else if (order != null && int.TryParse(order, out v))
+                            {
+                                if (!held.ContainsKey(id)) Mark(id, true);
+                                held[id] = now;
+                                Write(s, v);
+                            }
+                        }
+                        catch (Exception ex) { Console.Error.WriteLine("fan: " + ex.GetType().Name); }
+                    }
+                }
+                finally { isa.ReleaseMutex(); }
+                lock (orders) orders.Clear(); // of headers that are not there
+            }
+        }
+
+        private static void DumpControls(StringBuilder sb, List<ISensor> controls)
+        {
+            bool first = true;
+            foreach (ISensor s in controls)
+            {
+                sb.Append(first ? "{\"id\":" : ",{\"id\":");
+                first = false;
+                Esc(sb, s.Identifier.ToString());
+                sb.Append(",\"hw\":");
+                Esc(sb, s.Hardware.Name);
+                sb.Append(",\"name\":");
+                Esc(sb, s.Name);
+                if (s.Value.HasValue && !float.IsNaN(s.Value.Value)) sb.Append(",\"pct\":").Append(s.Value.Value.ToString("0.#", CultureInfo.InvariantCulture));
+                // the tachometer of a header has the same number as its control
+                foreach (ISensor f in s.Hardware.Sensors)
+                    if (f.SensorType == SensorType.Fan && f.Index == s.Index)
+                    {
+                        sb.Append(",\"fan\":");
+                        Esc(sb, f.Name);
+                        if (f.Value.HasValue && !float.IsNaN(f.Value.Value)) sb.Append(",\"rpm\":").Append(f.Value.Value.ToString("0", CultureInfo.InvariantCulture));
+                        break;
+                    }
+                sb.Append(",\"held\":").Append(held.ContainsKey(s.Identifier.ToString()) ? "true" : "false").Append(lost.Contains(s.Identifier.ToString()) ? ",\"lost\":true}" : "}");
+            }
         }
 
         // PawnIO only answers elevated callers: without admin LHM returns placeholders for CPU and Super I/O.
@@ -659,6 +833,7 @@ namespace DarkHub.Native
             // mutexes and the driver). The hard exit is a last resort if Close() hangs.
             var stdinClosed = new ManualResetEvent(false);
             var paced = new AutoResetEvent(false);
+            var told = new AutoResetEvent(false);
             var stdinWatcher = new Thread(() =>
             {
                 try
@@ -667,6 +842,8 @@ namespace DarkHub.Native
                     while ((line = Console.In.ReadLine()) != null)
                     {
                         int ms;
+                        string[] p = line.Split(' ');
+                        if (p.Length == 3 && p[0] == "fan") { lock (orders) { if (orders.Count < 256) orders[p[1]] = p[2]; } told.Set(); continue; }
                         if (!int.TryParse(line, out ms)) continue;
                         interval = Math.Max(250, Math.Min(10000, ms));
                         paced.Set();
@@ -675,9 +852,19 @@ namespace DarkHub.Native
                 catch { }
                 stdinClosed.Set();
                 Thread.Sleep(15000);
+                Most();
                 Environment.Exit(0);
             }) { IsBackground = true };
             stdinWatcher.Start();
+            var done = new ManualResetEvent(false);
+            if (lean)
+            {
+                // signing out ends the programs without closing their input
+                try { Microsoft.Win32.SystemEvents.SessionEnding += (o, e) => { stdinClosed.Set(); done.WaitOne(4000); }; } catch { }
+                // a disk or a driver that does not answer holds the loop. It counts its own turns: a PC that slept is not a loop that stopped
+                new Thread(() => { while (true) { Thread.Sleep(1000); if (Interlocked.Increment(ref quiet) > 15) { Most(); quiet = 0; } } }) { IsBackground = true }.Start();
+                ReadMarks();
+            }
 
             var computer = new Computer
             {
@@ -717,6 +904,15 @@ namespace DarkHub.Native
                     try { Dump(sb, hw, ref first, slowTick); } catch { }
                 }
                 sb.Append(']');
+                if (lean)
+                {
+                    var controls = Controls(computer);
+                    headers = controls;
+                    quiet = 0;
+                    // before anybody asks
+                    if (tick == 1) foreach (string id in lost) lock (orders) if (!orders.ContainsKey(id)) orders[id] = "auto";
+                    try { Obey(controls); sb.Append(",\"ctl\":["); DumpControls(sb, controls); sb.Append(']'); } catch (Exception ex) { Console.Error.WriteLine("fans: " + ex.GetType().Name); break; }
+                }
                 if (nvml != null && nvml.Ok) { sb.Append(",\"nvml\":"); try { nvml.Dump(sb); } catch { sb.Append("[]"); } }
                 if (rails != null && rails.Present)
                 {
@@ -727,12 +923,25 @@ namespace DarkHub.Native
                 sb.Append('}');
                 try { stdout.WriteLine(sb.ToString()); stdout.Flush(); }
                 catch (IOException) { break; }
-                if (WaitHandle.WaitAny(new WaitHandle[] { stdinClosed, paced }, interval) == 0) break;
+                bool over = false;
+                var until = Now.AddMilliseconds(interval);
+                while (true)
+                {
+                    int left = (int)Math.Max(0, Math.Min(interval, (until - Now).TotalMilliseconds));
+                    int woke = WaitHandle.WaitAny(new WaitHandle[] { stdinClosed, paced, told }, left);
+                    if (woke == 2) { try { Obey(headers); } catch { } continue; }
+                    over = woke == 0;
+                    break;
+                }
+                if (over) break;
             }
             }
             finally
             {
-                try { computer.Close(); } catch { }
+                try { ReturnAll(); } catch { }
+                // closing would put the wrong "default" on the lost ones
+                if (lost.Count == 0) try { computer.Close(); } catch { }
+                done.Set();
             }
             return 0;
         }

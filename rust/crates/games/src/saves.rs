@@ -190,7 +190,8 @@ fn list(force: bool, stage: &dyn Fn(bool)) -> Res<Vec<Entry>> {
 // ------------------------------------------------------------------- matching
 /// Same key for the same game across stores: letters and digits only, accents dropped.
 pub fn name_key(s: &str) -> String {
-    let s = s.to_lowercase();
+    // taken apart they would be the letters TM and SM
+    let s = s.replace(['™', '℠'], "").to_lowercase();
     let s = if s.is_ascii() { s } else {
         use windows::Win32::Globalization::{NormalizationKD, NormalizeString};
         let w: Vec<u16> = s.encode_utf16().collect();
@@ -406,7 +407,17 @@ pub struct Version {
 fn safe_name(s: &str) -> String {
     let n: String = s.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).take(100).collect();
     let n = n.trim_end_matches(['.', ' ']);
-    if n.is_empty() { "game".into() } else { n.into() }
+    let stem = n.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    // Windows keeps these names for devices, with or without an extension
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&&*stem) || ["COM", "LPT"].iter().any(|d| stem.strip_prefix(d).is_some_and(|x| x.len() == 1 && x.bytes().all(|b| b.is_ascii_digit())));
+    if n.is_empty() { "game".into() } else if device { format!("_{n}") } else { n.into() }
+}
+/// The disk of the copies, when it is not connected: nothing found there says nothing.
+pub fn away(s: &Settings) -> Option<PathBuf> {
+    Path::new(&s.backup_root).ancestors().last().filter(|d| !d.is_dir()).map(PathBuf::from)
+}
+fn connected(s: &Settings) -> Res<()> {
+    away(s).map_or(Ok(()), |d| Err(fail("O disco das cópias não está ligado. Ligue-o, ou troque a Pasta das cópias:", "The disk of the copies is not connected. Connect it, or change the Backup folder:").with(d.display())))
 }
 pub fn game_dir(s: &Settings, name: &str) -> PathBuf {
     Path::new(&s.backup_root).join(safe_name(name))
@@ -436,8 +447,17 @@ pub enum Done {
     New { files: usize, bytes: f64 },
 }
 
+/// One at a time. An error of the program in the last one does not close the door for ever.
+fn one_at_a_time() -> Res<std::sync::MutexGuard<'static, ()>> {
+    use std::sync::TryLockError::*;
+    match BUSY.try_lock() {
+        Ok(g) => Ok(g),
+        Err(Poisoned(e)) => Ok(e.into_inner()),
+        Err(WouldBlock) => Err(fail("Outro backup está em andamento.", "Another backup is running.")),
+    }
+}
 pub fn backup(m: &Match, s: &Settings, label: &str) -> Res<Done> {
-    let _one = BUSY.try_lock().map_err(|_| fail("Outro backup está em andamento.", "Another backup is running."))?;
+    let _one = one_at_a_time()?;
     store(m, s, label)
 }
 
@@ -446,21 +466,26 @@ fn store(m: &Match, s: &Settings, label: &str) -> Res<Done> {
     if let Some(e) = short {
         return Err(e);
     }
+    keep(m, s, label, src).map(|x| x.0)
+}
+/// Also the version that has these files now.
+fn keep(m: &Match, s: &Settings, label: &str, src: Vec<Source>) -> Res<(Done, Option<String>)> {
+    connected(s)?;
     if src.is_empty() && m.entry.registry.is_empty() {
-        return Ok(Done::Nothing);
+        return Ok((Done::Nothing, None));
     }
     let dir = game_dir(s, &m.entry.name);
     let stage = dir.join(".new"); // becomes a version only when complete
-    let _ = std::fs::remove_dir_all(&stage);
+    fsx::wipe(&stage)?;
     std::fs::create_dir_all(&stage)?;
     let r = fill(m, s, label, src, &dir, &stage);
-    let _ = std::fs::remove_dir_all(&stage);
-    if !matches!(r, Ok(Done::New { .. })) {
+    let _ = fsx::wipe(&stage);
+    if !matches!(r, Ok((Done::New { .. }, _))) {
         let _ = std::fs::remove_dir(&dir); // only when nothing else is in it
     }
     r
 }
-fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stage: &Path) -> Res<Done> {
+fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stage: &Path) -> Res<(Done, Option<String>)> {
     use std::os::windows::fs::MetadataExt;
     let mut i = Info { game: m.entry.name.clone(), at: fsx::now_ms() as f64, label: label.into(), ..Default::default() };
     for f in &src {
@@ -472,6 +497,7 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
         std::fs::create_dir_all(to.parent().expect("a file has a folder"))?;
         let err = |e: std::io::Error| fail("Não foi possível copiar um save:", "Could not copy a save:").with(format!("{}: {e}", f.file.display()));
         let md = std::fs::metadata(&f.file).map_err(err)?;
+        fsx::step();
         std::fs::copy(&f.file, &to).map_err(err)?;
         // the hash is of the copy: what was written is what a restore will check
         let sha256 = web::sha256_file(&to)?;
@@ -490,7 +516,7 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
         }
     }
     if i.files.is_empty() && i.registry.is_empty() {
-        return Ok(Done::Nothing);
+        return Ok((Done::Nothing, None));
     }
     let hex = |h: sha2::Sha256| h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut lines: Vec<String> = i.files.iter().map(|f| format!("{}\0{}\0{}", f.prefix_template, f.rel, f.sha256)).collect();
@@ -500,10 +526,16 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
     let old = versions(s, &m.entry.name);
     // a copy that is thrown away sooner does not stand for this one: it is made again
     let lasts = |l: &str| match l { "auto" => 0, SAFETY => 2, _ => 1 };
-    if old.first().is_some_and(|v| lasts(&v.info.label) >= lasts(label) && v.info.fingerprint == i.fingerprint && v.info.registry_fingerprint == i.registry_fingerprint) {
-        return Ok(Done::Same);
+    if let Some(v) = old.into_iter().next().filter(|v| lasts(&v.info.label) >= lasts(label) && v.info.fingerprint == i.fingerprint && v.info.registry_fingerprint == i.registry_fingerprint) {
+        let mut was = v.info;
+        for f in &mut was.files {
+            f.mtime = i.files.iter().find(|x| x.prefix_template == f.prefix_template && x.rel == f.rel).map_or(f.mtime, |x| x.mtime);
+        }
+        // without the new dates, only the page says that the game wrote something since
+        let _ = write_info(&dir.join(&v.id), &was);
+        return Ok((Done::Same, Some(v.id)));
     }
-    std::fs::write(stage.join("backup.json"), serde_json::to_vec_pretty(&i).map_err(|e| e.to_string())?)?;
+    write_info(stage, &i)?;
     let at = fsx::stamp();
     let id = std::iter::once(at.clone()).chain((2..).map(|n| format!("{at}-{n}"))).find(|x| !dir.join(x).exists()).expect("endless names");
     std::fs::rename(stage, dir.join(&id))?;
@@ -511,10 +543,13 @@ fn fill(m: &Match, s: &Settings, label: &str, src: Vec<Source>, dir: &Path, stag
         // copies made before a restore are never thrown away on their own, and automatic ones never push out the user's
         for v in versions(s, &m.entry.name).iter().filter(|v| v.info.label != SAFETY && (v.info.label == "auto") == (label == "auto")).skip(s.keep) {
             // the new copy is there: an old one that stays another day is no failure
-            let _ = std::fs::remove_dir_all(dir.join(&v.id));
+            let _ = fsx::wipe(&dir.join(&v.id));
         }
     }
-    Ok(Done::New { files: i.files.len(), bytes: i.bytes })
+    Ok((Done::New { files: i.files.len(), bytes: i.bytes }, Some(id)))
+}
+fn write_info(dir: &Path, i: &Info) -> Res<()> {
+    Ok(settings::write_atomic(&dir.join("backup.json"), &serde_json::to_vec_pretty(i).map_err(|e| e.to_string())?)?)
 }
 /// A key of this user into a file. False: a game that never ran has none, and that is not an error.
 fn export(key: &str, to: &Path) -> Res<bool> {
@@ -588,23 +623,23 @@ fn reg_text(f: &Path) -> std::io::Result<String> {
     Ok(if b.starts_with(&[0xff, 0xfe]) { String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(&b).into_owned() })
 }
 
-/// Some games write their saves read-only, and then nothing goes over them.
-fn writable(f: &Path) {
-    if let Ok(mut p) = std::fs::metadata(f).map(|m| m.permissions()) && p.readonly() {
-        p.set_readonly(false);
-        let _ = std::fs::set_permissions(f, p);
-    }
-}
 /// Nothing of a copy has a place to go to.
 pub fn lost() -> Fail {
     fail("Nada foi restaurado: o DarkHub não sabe onde este jogo guarda os saves neste PC. Se foi você que escolheu a pasta, adicione a mesma de novo. Se não, instale o jogo e tente de novo, ou abra a pasta das cópias e copie os arquivos à mão.", "Nothing was restored: DarkHub does not know where this game keeps its saves on this PC. If you chose the folder yourself, add the same one again. If not, install the game and try again, or open the folder of the copies and copy the files by hand.")
 }
-/// Puts a version back. What is there now is saved first, so it can be undone; if that fails, nothing changes.
+/// Folder of the program of a game that the person added, when it is in the library too.
+fn program(name: &str) -> Option<PathBuf> {
+    let l = library::get().ok()?;
+    l.games.iter().find(|g| same_game(&g.name, name)).and_then(|g| Path::new(&g.exe_path).parent()).filter(|d| !fsx::shelf(d)).map(PathBuf::from)
+}
+/// Puts a version back. What is there now is saved first, so it can be undone; if that fails, nothing changes. One that
+/// fails later, with a file that the game holds or a full disk, undoes what it did.
 /// Saves created since are taken out too, or the game would mix both. Returns (restored, skipped, taken out).
 pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> {
-    let _one = BUSY.try_lock().map_err(|_| fail("Outro backup está em andamento.", "Another backup is running."))?;
-    if !m.custom {
-        fsx::close_game(&m.found.dir)?;
+    let _one = one_at_a_time()?;
+    connected(s)?;
+    if let Some(d) = if m.custom { program(&m.entry.name) } else { Some(m.found.dir.clone()) } {
+        fsx::close_game(&d)?;
     }
     let dir = game_dir(s, &m.entry.name).join(id);
     let info: Info = Some(id).filter(|i| is_id(i)).and_then(|_| serde_json::from_slice(&std::fs::read(dir.join("backup.json")).ok()?).ok()).ok_or_else(|| fail("Esta versão não pode ser lida.", "This version cannot be read."))?;
@@ -626,50 +661,93 @@ pub fn restore(m: &Match, s: &Settings, id: &str) -> Res<(usize, usize, usize)> 
     if regs.is_empty() && list.iter().all(|t| t.1.is_none()) {
         return Err(lost());
     }
-    let (now, short) = collect(m, s);
-    // `store` says what does not open
-    if short.is_some() || !now.is_empty() || !regs.is_empty() {
-        match store(m, s, SAFETY) {
-            Ok(_) => {}
-            Err(e) => return Err(fail("Não foi possível guardar o estado atual, então nada foi restaurado.", "The current state could not be saved, so nothing was restored.").with(e.detail)),
+    let (mut now, short) = collect(m, s);
+    let unsaved = |detail: String| fail("Não foi possível guardar o estado atual, então nada foi restaurado.", "The current state could not be saved, so nothing was restored.").with(detail);
+    if let Some(e) = short {
+        return Err(unsaved(e.detail));
+    }
+    let known: HashSet<String> = now.iter().map(|f| fsx::key(&f.file)).collect();
+    let saves = now.len();
+    // the list of games may have changed since the copy: what is written over is kept too
+    for (f, to) in info.files.iter().zip(&list).filter_map(|(f, t)| Some((f, t.1.as_ref()?))) {
+        if to.is_file() && !known.contains(&fsx::key(to)) {
+            let (template, rel) = if f.rel.is_empty() { f.prefix_template.rsplit_once('\\').unwrap_or_default() } else { (&*f.prefix_template, &*f.rel) };
+            now.push(Source { file: to.clone(), template: template.into(), rel: rel.into() });
         }
     }
-    let mut n = 0;
-    for (src, to) in list.iter().filter_map(|t| Some((&t.0, t.1.as_ref()?))) {
-        std::fs::create_dir_all(to.parent().expect("a file has a folder"))?;
-        writable(to);
-        std::fs::copy(src, to).map_err(|e| fail("A restauração parou no meio. O estado anterior está guardado como \"antes de restaurar\".", "The restore stopped midway. The previous state is saved as \"before restore\".").with(format!("{}: {e}", to.display())))?;
-        n += 1;
-    }
-    let mut out = 0;
+    let there: HashSet<String> = now.iter().map(|f| fsx::key(&f.file)).collect();
     // with a part of the version left out there is no telling what is new
-    if n > 0 && n == list.len() {
-        let back: HashSet<String> = list.iter().filter_map(|t| Some(fsx::key(t.1.as_ref()?))).collect();
-        for f in now.iter().filter(|f| info.groups.contains(&f.template) && !back.contains(&fsx::key(&f.file))) {
-            writable(&f.file);
-            std::fs::remove_file(&f.file).map_err(|e| fail("O backup voltou, mas um save mais novo não pôde ser retirado:", "The backup is back, but a newer save could not be taken out:").with(format!("{}: {e}", f.file.display())))?;
-            out += 1;
+    let back: HashSet<String> = list.iter().filter_map(|t| Some(fsx::key(t.1.as_ref()?))).collect();
+    let whole = !list.is_empty() && list.iter().all(|t| t.1.is_some());
+    let later: Vec<PathBuf> = now[..saves].iter().filter(|f| whole && info.groups.contains(&f.template) && !back.contains(&fsx::key(&f.file))).map(|f| f.file.clone()).collect();
+    let safe = if now.is_empty() && regs.is_empty() { None } else { keep(m, s, SAFETY, now).map_err(|e| unsaved(e.detail))?.1 };
+    let before = safe.and_then(|id| versions(s, &m.entry.name).into_iter().find(|v| v.id == id));
+
+    let (mut n, mut made, mut keys) = (0, vec![], vec![]);
+    let mut go = || -> Result<(), String> {
+        for (src, to) in list.iter().filter_map(|t| Some((&t.0, t.1.as_ref()?))) {
+            let bad = |e: std::io::Error| format!("{}: {e}", to.display());
+            std::fs::create_dir_all(to.parent().expect("a file has a folder")).map_err(bad)?;
+            if !there.contains(&fsx::key(to)) {
+                made.push(to.clone());
+            }
+            // one that did not change is not touched: the game may even hold it
+            if !(to.is_file() && web::sha256_file(src).ok().is_some_and(|h| web::sha256_file(to).is_ok_and(|now| now == h))) {
+                fsx::pour(src, to).map_err(bad)?;
+            }
+            n += 1;
         }
+        for f in &later {
+            fsx::step();
+            fsx::wipe(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+        for (key, f) in &regs {
+            fsx::step();
+            import(key, f)?;
+            keys.push(key.to_string());
+        }
+        Ok(())
+    };
+    if let Err(e) = go() {
+        let undone = undo(m, before.as_ref().map(|v| (&v.info, game_dir(s, &m.entry.name).join(&v.id))), &made, &keys);
+        return Err(if undone { fail("A restauração falhou, e o que estava no jogo voltou a ser como era:", "The restore failed, and what was in the game is back as it was:") } else { fail("A restauração parou no meio. O estado anterior está guardado como “antes de restaurar”:", "The restore stopped midway. The previous state is kept as “before a restore”:") }.with(e));
     }
-    for (key, f) in regs {
-        import(key, &f).map_err(|e| fail("Os arquivos voltaram, mas o registro do jogo não:", "The files are back, but the game's registry is not:").with(e))?;
+    Ok((n, list.len() - n, later.len()))
+}
+/// Takes back a restore that stopped: `before` is the copy made at its start, `made` the files that were not there, `keys`
+/// the parts of the registry that were already changed. False: something did not go back.
+fn undo(m: &Match, before: Option<(&Info, PathBuf)>, made: &[PathBuf], keys: &[String]) -> bool {
+    let mut ok = made.iter().fold(true, |ok, f| fsx::wipe(f).is_ok() && ok);
+    let list = before.as_ref().map(|(i, d)| targets(m, i, d)).unwrap_or_default();
+    for (src, to, sha) in &list {
+        // a file that the game holds did not change, and one that is as it was stays
+        ok &= to.as_ref().is_some_and(|to| web::sha256_file(to).is_ok_and(|h| h == *sha) || to.parent().is_none_or(|d| std::fs::create_dir_all(d).is_ok()) && fsx::pour(src, to).is_ok());
     }
-    Ok((n, list.len() - n, out))
+    for key in keys {
+        let was = before.as_ref().and_then(|(i, d)| Some(d.join(&i.registry.iter().find(|r| r.key.eq_ignore_ascii_case(key))?.file)));
+        ok &= match (was, key.split_once('\\')) {
+            (Some(f), _) => import(key, &f).is_ok(),
+            // it was not there
+            (None, Some((_, k))) => RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(k).is_ok(),
+            _ => false,
+        };
+    }
+    ok
 }
 
 pub fn remove(s: &Settings, name: &str, id: &str) -> Res<()> {
-    let _one = BUSY.try_lock().map_err(|_| fail("Outro backup está em andamento.", "Another backup is running."))?;
+    let _one = one_at_a_time()?;
     let d = game_dir(s, name).join(id);
     if !is_id(id) || !d.join("backup.json").is_file() {
         return Err(fail("Esta versão não existe mais.", "This version no longer exists."));
     }
-    Ok(std::fs::remove_dir_all(d)?)
+    Ok(fsx::wipe(&d)?)
 }
 /// All the copies of a game, to the Recycle Bin. Where there is none (a USB drive), Windows asks before deleting for good.
 pub fn recycle(s: &Settings, name: &str) -> Res<()> {
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::*;
-    let _one = BUSY.try_lock().map_err(|_| fail("Outro backup está em andamento.", "Another backup is running."))?;
+    let _one = one_at_a_time()?;
     let d = game_dir(s, name);
     if versions(s, name).is_empty() {
         return Err(fail("Estas cópias não existem mais.", "These copies no longer exist."));
@@ -711,11 +789,16 @@ pub struct Row {
 pub fn row(m: Match, s: &Settings) -> Row {
     let src = collect(&m, s).0;
     let versions = versions(s, &m.entry.name);
-    let (mut bytes, mut last, mut places) = (0.0, 0.0f64, vec![]);
+    let (mut bytes, mut changed, mut places) = (0.0, false, vec![]);
+    let newest = versions.first().map(|v| &v.info);
+    let kept: HashMap<(&str, &str), &Stored> = newest.iter().flat_map(|i| &i.files).map(|f| ((&*f.prefix_template, &*f.rel), f)).collect();
     for f in &src {
         if let Ok(d) = std::fs::metadata(&f.file) {
             bytes += d.len() as f64;
-            last = last.max(d.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_millis() as f64));
+            let at = d.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_millis() as f64);
+            // written after the copy, and not the very file that is in it: a clock that was wrong dates files in the future
+            let same = kept.get(&(&*f.template, &*f.rel)).is_some_and(|k| k.size == d.len() as f64 && (k.mtime - at).abs() < 2000.0);
+            changed |= !same && newest.is_some_and(|i| at > i.at + 2000.0);
         }
         // the folder without the part that is under it
         let top = f.file.ancestors().nth(Path::new(&f.rel).components().count()).map(PathBuf::from);
@@ -725,7 +808,7 @@ pub fn row(m: Match, s: &Settings) -> Row {
     let registry = m.entry.registry.iter().filter_map(|k| k.split_once(['/', '\\'])).any(|k| RegKey::predef(HKEY_CURRENT_USER).open_subkey(k.1.replace('/', "\\")).is_ok());
     let same = |g: &&Game| fsx::inside(Path::new(&g.exe_path), &m.found.dir) || same_game(&g.name, &m.entry.name);
     let game = library::get().ok().and_then(|l| l.games.iter().find(same).cloned()).unwrap_or_else(|| Game { name: m.entry.name.clone(), steam_app_id: m.entry.steam.map(|s| s.to_string()).unwrap_or_default(), store: m.found.store.into(), ..Default::default() });
-    Row { files: src.len(), bytes, registry, places, changed: versions.first().is_some_and(|v| last > v.info.at + 2000.0), versions, game, m }
+    Row { files: src.len(), bytes, registry, places, changed, versions, game, m }
 }
 /// Would share the same folder of backups, or is plainly the same game.
 pub fn same_game(a: &str, b: &str) -> bool {
@@ -830,7 +913,10 @@ mod tests {
     }
     #[test]
     fn names() {
-        assert_eq!(name_key("Pokémon™: Édition ﬁn"), "pokemontmeditionfin");
+        assert_eq!(name_key("Pokémon™: Édition ﬁn"), "pokemoneditionfin");
+        assert!(same_game("Hollow Knight™", "Hollow Knight") && same_game("Halo® ℠", "Halo"));
+        // Windows keeps these for devices, whatever comes after the dot
+        assert_eq!(["CON", "nul.exe", "Com1", "COM", "Console", "Lpt9 "].map(safe_name), ["_CON", "_nul.exe", "_Com1", "COM", "Console", "_Lpt9"]);
         assert!(is_id("20260131-235959") && is_id("20260131-235959-12") && !is_id("20260131-235959-") && !is_id(r"20260131-235959-2\..\x") && !is_id("..") && !is_id("20260131-235959x"));
         assert_eq!(safe_name("A: B?. "), "A_ B_");
     }
@@ -939,6 +1025,177 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// Files, with what is in them, under a folder.
+    fn all(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut v: Vec<_> = expand(&d.display().to_string()).0.into_iter().map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+        v.sort();
+        v
+    }
+    /// A game with two slots, a copy of them, and what they are now.
+    fn played(name: &str) -> (PathBuf, PathBuf, Match, Settings, String) {
+        let d = temp(name);
+        let save = d.join("save");
+        std::fs::create_dir_all(save.join("slot")).unwrap();
+        for (f, b) in [("a.sav", "a1"), ("m.sav", "m1"), (r"slot\z.sav", "z1")] {
+            std::fs::write(save.join(f), b).unwrap();
+        }
+        let m = Match { entry: Entry { name: "Played".into(), files: vec![save.display().to_string()], ..Default::default() }, custom: true, ..Default::default() };
+        let s = Settings { backup_root: d.join("out").display().to_string(), ..Default::default() };
+        backup(&m, &s, "").unwrap();
+        let id = versions(&s, "Played")[0].id.clone();
+        for (f, b) in [("a.sav", "a two"), ("m.sav", "m two"), (r"slot\z.sav", "z two"), ("later.sav", "later")] {
+            std::fs::write(save.join(f), b).unwrap();
+        }
+        (d, save, m, s, id)
+    }
+    /// The game still holds one of its files: what was already put back goes away again.
+    #[test]
+    fn a_restore_that_fails_leaves_the_game_as_it_was() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let (d, save, m, s, id) = played("saves-held");
+        std::fs::remove_file(save.join("a.sav")).unwrap(); // it would be made again
+        let now = all(&save);
+        for f in ["m.sav", r"slot\z.sav", "later.sav"] {
+            let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(save.join(f)).unwrap();
+            let e = restore(&m, &s, &id).unwrap_err();
+            assert!(all(&save) == now, "{f}: {:?}", all(&save));
+            assert!(e.detail.contains(f) && e.en.contains("back as it was"), "{e:?}");
+            drop(hold);
+        }
+        assert_eq!(restore(&m, &s, &id).unwrap(), (3, 0, 1));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// The PC goes off at every step of a restore: the copy made before it gives back the exact files.
+    #[test]
+    fn cut_at_any_moment_a_restore_can_be_undone() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        for n in 0.. {
+            let (d, save, m, s, id) = played("saves-cut");
+            let now = all(&save);
+            let cut = fsx::cut::at(n, || restore(&m, &s, &id).unwrap());
+            let v = versions(&s, "Played");
+            // nothing was changed before that copy was whole
+            if v[0].info.label == SAFETY {
+                restore(&m, &s, &v[0].id).unwrap();
+            }
+            assert!(all(&save) == now, "{n}: {:?}", all(&save));
+            // and the first one is still good
+            restore(&m, &s, &id).unwrap();
+            assert_eq!(std::fs::read(save.join(r"slot\z.sav")).unwrap(), b"z1");
+            std::fs::remove_dir_all(d).unwrap();
+            if !cut {
+                assert!(n > 4);
+                break;
+            }
+        }
+    }
+    /// The list of games changed: a file that a restore writes over is not among the saves of now, and is kept all the same.
+    #[test]
+    fn what_a_restore_writes_over_is_kept_before() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let (d, save, mut m, s, id) = played("saves-hidden");
+        m.entry.files = vec![format!(r"{}\*.dat", save.display()), format!(r"{}\a.sav", save.display())];
+        let now = all(&save);
+        restore(&m, &s, &id).unwrap();
+        assert_eq!(std::fs::read(save.join("m.sav")).unwrap(), b"m1");
+        let v = versions(&s, "Played");
+        assert_eq!(v[0].info.label, SAFETY);
+        restore(&m, &s, &v[0].id).unwrap();
+        assert!(all(&save) == now, "{:?}", all(&save));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// A game that writes the same save again did not change it, and one from the future is not always new.
+    #[test]
+    fn the_same_save_written_again_is_up_to_date() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let (d, save, m, s, _) = played("saves-again");
+        let date = |hours: u64| std::fs::File::options().write(true).open(save.join("a.sav")).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(hours * 3600)).unwrap();
+        backup(&m, &s, "").unwrap();
+        assert!(!row(m.clone(), &s).changed);
+        date(2);
+        assert!(row(m.clone(), &s).changed);
+        assert!(matches!(backup(&m, &s, "").unwrap(), Done::Same));
+        assert!(!row(m.clone(), &s).changed, "looked at, and the same");
+        std::fs::write(save.join("a.sav"), b"three").unwrap();
+        date(5);
+        assert!(matches!(backup(&m, &s, "").unwrap(), Done::New { .. }) && !row(m.clone(), &s).changed);
+        std::fs::write(save.join("a.sav"), b"four!").unwrap();
+        date(6);
+        assert!(row(m, &s).changed);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// Hidden files are saves too: Windows does not let a copy go over them as they are.
+    #[test]
+    fn hidden_saves_come_back_and_stay_hidden() {
+        use std::os::windows::fs::MetadataExt;
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let (d, save, m, s, id) = played("saves-hid ção 🎮");
+        let f = save.join("m.sav");
+        assert!(proc::hidden(system("attrib.exe")).args(["+h", "+s"]).arg(&f).status().unwrap().success());
+        assert_eq!(restore(&m, &s, &id).unwrap(), (3, 0, 1));
+        assert_eq!(std::fs::read(&f).unwrap(), b"m1");
+        // back to the one that was hidden
+        restore(&m, &s, &versions(&s, "Played")[0].id).unwrap();
+        assert!(std::fs::read(&f).unwrap() == b"m two" && std::fs::metadata(&f).unwrap().file_attributes() & 6 == 6);
+        fsx::wipe(&d).unwrap();
+    }
+    /// The program died while it made a copy: the next one does not find the door closed.
+    #[test]
+    fn an_error_in_a_copy_does_not_stop_the_next() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = std::thread::spawn(|| {
+            let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            std::panic::resume_unwind(Box::new(()))
+        }).join();
+        assert!(BUSY.is_poisoned());
+        let _g = one_at_a_time().unwrap();
+        assert!(one_at_a_time().is_err());
+    }
+    /// A game added by hand that the library knows, and that is open: nothing is put back under it.
+    #[test]
+    fn a_game_added_by_hand_that_is_open_is_told() {
+        let _game = crate::testing::ONE_GAME.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let (d, save, mut m, s, id) = played("saves-open");
+        let name = "Aberto à mão 7731";
+        m.entry.name = name.into();
+        std::fs::rename(game_dir(&s, "Played"), game_dir(&s, name)).unwrap();
+        let exe = d.join(r"prog\opened.exe");
+        std::fs::create_dir_all(d.join("prog")).unwrap();
+        std::fs::copy(system("ping.exe"), &exe).unwrap();
+        library::change(|l| l.upsert(Game::from_exe(name, &exe))).unwrap();
+        let mut c = proc::hidden(&exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let now = all(&save);
+        let r = restore(&m, &s, &id);
+        let same = all(&save) == now;
+        c.kill().unwrap();
+        c.wait().unwrap();
+        let after = restore(&m, &s, &id);
+        library::change(|l| { l.games.retain(|g| g.name != name); Ok(()) }).unwrap();
+        assert!(r.is_err_and(|e| e.detail.contains("opened.exe")) && same && after.is_ok(), "{after:?}");
+        let _ = (0..50).any(|_| fsx::wipe(&d).is_ok() || { std::thread::sleep(Duration::from_millis(50)); false });
+    }
+    /// Copies of read-only saves leave the disk when they have to.
+    #[test]
+    fn copies_of_read_only_saves_can_be_deleted() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let (d, save, m, s, _) = played("saves-ro");
+        let mut p = std::fs::metadata(save.join("a.sav")).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(save.join("a.sav"), p).unwrap();
+        let s = Settings { keep: 1, ..s };
+        for i in 0..3 {
+            std::fs::write(save.join("m.sav"), format!("{i}")).unwrap();
+            backup(&m, &s, "").unwrap();
+        }
+        let v = versions(&s, "Played");
+        assert_eq!(v.len(), 1);
+        remove(&s, "Played", &v[0].id).unwrap();
+        assert!(versions(&s, "Played").is_empty());
+        fsx::wipe(&d).unwrap();
+    }
+
     #[test]
     fn a_folder_that_does_not_open_stops_the_copy() {
         let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
@@ -988,6 +1245,30 @@ mod tests {
         hkcu.delete_subkey_all(&top).unwrap();
         assert!(!none.unwrap() && kept.unwrap() && no_place.is_err() && bad.is_err() && good.is_ok());
         assert_eq!((same, now), ((Some(2), Some(1)), (Some(1), None, 1)));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// A restore that stops after it touched the registry: the key that was there has its values again, the other one goes.
+    #[test]
+    fn what_a_restore_did_to_the_registry_is_taken_back() {
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        let d = temp("saves-reg-back");
+        let top = format!(r"Software\DarkHubNativeTest{}back", std::process::id());
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let keys: Vec<String> = ["Was", "New"].iter().map(|n| format!(r"HKEY_CURRENT_USER\{top}\{n}")).collect();
+        let was = hkcu.create_subkey(format!(r"{top}\Was")).unwrap().0;
+        was.set_value("level", &1u32).unwrap();
+        let m = Match { entry: Entry { name: "Reg".into(), registry: keys.clone(), ..Default::default() }, custom: true, ..Default::default() };
+        let s = Settings { backup_root: d.join("out").display().to_string(), ..Default::default() };
+        let id = keep(&m, &s, SAFETY, vec![]).map(|x| x.1.unwrap());
+        // what the restore did before it stopped
+        was.set_value("level", &2u32).unwrap();
+        hkcu.create_subkey(format!(r"{top}\New")).unwrap().0.set_value("level", &2u32).unwrap();
+        let v = versions(&s, "Reg");
+        let ok = undo(&m, v.first().map(|v| (&v.info, game_dir(&s, "Reg").join(&v.id))), &[], &keys);
+        let now = (hkcu.open_subkey(format!(r"{top}\Was")).and_then(|k| k.get_value::<u32, _>("level")).ok(), hkcu.open_subkey(format!(r"{top}\New")).is_ok());
+        hkcu.delete_subkey_all(&top).unwrap();
+        assert!(id.is_ok_and(|id| id == v[0].id) && ok);
+        assert_eq!(now, (Some(1), false));
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]

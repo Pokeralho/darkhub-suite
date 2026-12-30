@@ -2,6 +2,7 @@
 use crate::R;
 use desk_model::rules::{self, Behind, Cover, Rect, Seen, Shape};
 use std::collections::HashMap;
+use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
@@ -208,7 +209,7 @@ pub fn buried(h: HWND, skip: &[HWND]) -> bool {
 pub fn over_it(h: HWND) -> Option<HWND> {
     unsafe { GetWindow(h, GW_HWNDPREV) }.ok().filter(|p| !p.is_invalid() && unsafe { GetWindowLongPtrW(*p, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0)
 }
-/// Is it the desktop itself, with its icons? With Win+D it comes in front of the windows, and those that cannot be minimised
+/// Is it the desktop itself, with its icons? With Win+D it comes in front of the windows, and those that cannot be minimized
 /// (many games) stay as they were behind it.
 pub fn is_desktop(h: HWND) -> bool {
     match class_of(h).as_str() {
@@ -302,7 +303,7 @@ pub fn program_of(pid: u32) -> Option<String> {
 
 /// Finds out whether a game is on a monitor. It only looks at windows: no game is opened, read or touched.
 #[derive(Default)]
-pub struct Games(HashMap<String, bool>);
+pub struct Games(HashMap<String, (bool, Instant)>);
 impl Games {
     pub fn playing(&mut self, monitors: &[Monitor]) -> bool {
         // a game that owns the whole screen says so to Windows itself, and only while it is in front
@@ -313,7 +314,13 @@ impl Games {
             if self.0.len() > 500 {
                 self.0.clear();
             }
-            *self.0.entry(exe).or_insert_with_key(|e| !rules::never_a_game(e) && (rules::in_game_folder(e) || known_to_windows(e)))
+            // Windows writes a new game down some time after it opened: a no is asked again
+            if let Some((is, at)) = self.0.get(&exe) && (*is || at.elapsed().as_secs() < 30) {
+                return *is;
+            }
+            let is = !rules::never_a_game(&exe) && (rules::in_game_folder(&exe) || known_to_windows(&exe));
+            self.0.insert(exe, (is, Instant::now()));
+            is
         })
     }
 }

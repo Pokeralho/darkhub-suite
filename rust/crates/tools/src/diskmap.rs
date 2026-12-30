@@ -177,6 +177,8 @@ fn sum(n: &Node) -> Sum {
 
 fn csv(n: &Node, dir: &Path, t: &I18n, w: &mut impl Write) -> std::io::Result<()> {
     let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    // a file called "=..." would run as a formula in the spreadsheet; the path beside it has the name as it is
+    let name = |s: &str| if s.starts_with(['=', '+', '-', '@']) { q(&format!("'{s}")) } else { q(s) };
     let sep = t.tx(";", ","); // what Excel expects in each language
     write!(w, "\u{feff}{}\r\n", t.tx("Caminho;Nome;Tamanho (bytes);Modificado", "Path,Name,Size (bytes),Modified"))?;
     let mut r = Ok(());
@@ -184,7 +186,7 @@ fn csv(n: &Node, dir: &Path, t: &I18n, w: &mut impl Write) -> std::io::Result<()
         if r.is_ok() {
             // the hour of this PC, in a form that spreadsheets take for a date
             let when = chrono::DateTime::from_timestamp(f.times[0].into(), 0).filter(|_| f.times[0] > 0).map_or(String::new(), |d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string());
-            r = write!(w, "{}{sep}{}{sep}{}{sep}{when}\r\n", q(&d.join(&*f.name).to_string_lossy()), q(&f.name), f.size());
+            r = write!(w, "{}{sep}{}{sep}{}{sep}{when}\r\n", q(&d.join(&*f.name).to_string_lossy()), name(&f.name), f.size());
         }
     });
     r
@@ -207,6 +209,21 @@ fn report(n: &Node, dir: &Path, filter: &str, whole: bool, t: &I18n, w: &mut imp
     }
     write!(w, "\r\n{}\r\n", t.tx("100 maiores arquivos", "100 largest files"))?;
     sum(n).top[0].iter().try_for_each(|b| write!(w, "{:>10}  {}\r\n", t.bytes(b.size as f64), b.names.iter().fold(dir.to_path_buf(), |p, n| p.join(n)).display()))
+}
+
+/// A report takes its place only when it is whole: a full disk leaves no half of one, nor costs the older one with this name.
+fn save(to: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>) -> std::io::Result<()> {
+    let part = to.with_added_extension(format!("{}.part", std::process::id()));
+    let done = (|| {
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        write(&mut w)?;
+        w.into_inner()?.sync_all()?;
+        std::fs::rename(&part, to)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
 }
 
 // ---- one map ----
@@ -506,10 +523,13 @@ impl Map {
             self.bin.start(ctx, move || if diskbin::empty(&root) { all } else { 0 });
         }
         if let Some(r) = self.work.poll() {
-            self.leaving = None;
+            // read again while it was moving: this reading may have passed there before it left, and has what is in the bin already
+            let late = self.leaving.take().is_none();
             self.said = Some(match r {
                 Ok((names, Ok(bytes))) => {
-                    self.binned += bytes;
+                    if !late {
+                        self.binned += bytes;
+                    }
                     self.turn += 1;
                     if self.chosen.as_ref().is_some_and(|c| c.starts_with(&names)) {
                         self.panel = false;
@@ -520,6 +540,9 @@ impl Map {
                 Ok((_, Err(e))) => Said::Bad(e),
                 Err(()) => Said::Bad(t.t("diskmap.fail").into()),
             });
+            if late {
+                self.act(ctx, t, Act::Again);
+            }
         }
         if let Some(r) = self.export.poll() {
             self.said = Some(match r {
@@ -586,7 +609,7 @@ impl Map {
                 self.scan.pause();
                 self.hold = Some((Instant::now() + Duration::from_secs(1), self.scan.root.size() / 5 * 3));
                 free(std::mem::replace(&mut self.scan, scan(ctx, &self.root)));
-                (self.held, self.binned, self.emptied, self.bin) = (false, 0, 0, Job::default());
+                (self.held, self.binned, self.emptied, self.bin, self.leaving) = (false, 0, 0, Job::default(), None);
                 self.edition += 1;
             }
             Act::Lit(kind) => self.lit = kind,
@@ -620,14 +643,9 @@ impl Map {
                     let to = d.add_filter(kind, &[kind]).set_file_name(format!("disco.{kind}")).save_file()?;
                     let _cut = proc::Busy::new("a gravação do relatório de disco", "the saving of the disk report");
                     let whole = all.at(&path).is_some_and(Node::done);
-                    let write = || -> std::io::Result<bool> {
-                        let mut w = std::io::BufWriter::new(std::fs::File::create(&to)?);
-                        let Some(f) = root.at(&path) else { return Ok(false) };
-                        let dir = real(&root, &path);
-                        if kind == "csv" { csv(f, &dir, &t, &mut w)? } else { report(f, &dir, &filter, whole, &t, &mut w)? }
-                        w.flush().map(|()| whole)
-                    };
-                    Some(write().map_err(|e| e.to_string()))
+                    let Some(f) = root.at(&path) else { return Some(Err(t.tx("Esta pasta não está mais no mapa: nada foi salvo.", "This folder is no longer in the map: nothing was saved.").into())) };
+                    let dir = real(&root, &path);
+                    Some(save(&to, |w| if kind == "csv" { csv(f, &dir, &t, w) } else { report(f, &dir, &filter, whole, &t, w) }).map(|()| whole).map_err(|e| e.to_string()))
                 });
             }
             Act::Open(_) | Act::Places | Act::Ask | Act::Browse | Act::Clean | Act::By(_) | Act::Detail(_) | Act::Free(_) => {} // the page did it
@@ -1468,6 +1486,7 @@ impl Map {
         }
         for (b, k, forward) in [(PointerButton::Extra1, Key::ArrowLeft, false), (PointerButton::Extra2, Key::ArrowRight, true)] {
             if hit(Modifiers::ALT, k) || ui.input(|i| i.pointer.button_pressed(b)) {
+                ui::back_taken(ctx);
                 acts.push(Act::Step(forward));
             }
         }
@@ -2045,6 +2064,10 @@ mod tests {
         let mut out = vec![];
         csv(&n, Path::new("E:\\"), &I18n::new(Lang::Pt), &mut out).unwrap();
         assert!(String::from_utf8(out).unwrap().contains("\"E:\\say, hi.txt\";\"say, hi.txt\";20000;"), "Excel in Portuguese splits at ;");
+        // the name of a file is not a formula, and its path stays as it is
+        let mut out = vec![];
+        csv(&folder("E:\\", vec![file("=1+1.txt", 5)]), Path::new("E:\\"), &t, &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("\"E:\\=1+1.txt\",\"'=1+1.txt\",5,"));
         let mut out = vec![];
         report(&n, Path::new("E:\\"), "", true, &t, &mut out).unwrap();
         let r = String::from_utf8(out).unwrap();
@@ -2324,6 +2347,7 @@ mod tests {
             let m = &mut lock(&h.state().maps)[0];
             let bytes = m.scan.root.forget(&["b.bin"]).unwrap();
             let ctx = h.ctx.clone();
+            m.leaving = Some(key_of(&["b.bin".into()]));
             m.work.start(&ctx, move || (vec!["b.bin".into()], Ok(bytes)));
         }
         wait(&mut h, "the bin", |m| m.binned >= 200_000 && !m.plans.job.running());
@@ -2339,6 +2363,50 @@ mod tests {
         wait(&mut h, "the empty bin", |m| m.binned == 0 && m.emptied >= 200_000 && !m.plans.job.running());
         settle(&mut h);
         assert!(map(&h, |m| m.plan.as_ref().unwrap().cells.iter().map(|c| c.what).collect::<Vec<_>>()) == [What::File]);
+    }
+
+    /// Read again while an item was still on its way to the bin: it is not counted twice, and does not stay on a map that read it
+    /// just before it left.
+    #[test]
+    fn reading_again_while_something_moves_ends_right() {
+        let d = Dir::new("maplate");
+        std::fs::write(d.0.join("a.bin"), vec![7; 300_000]).unwrap();
+        std::fs::write(d.0.join("b.bin"), vec![7; 200_000]).unwrap();
+        let mut h = open(&d.0);
+        settle(&mut h);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        {
+            let m = &mut lock(&h.state().maps)[0];
+            let (ctx, b) = (h.ctx.clone(), d.0.join("b.bin"));
+            m.leaving = Some(key_of(&["b.bin".into()]));
+            m.work.start(&ctx, move || {
+                rx.recv().unwrap();
+                std::fs::remove_file(b).unwrap(); // in the place of the bin
+                (vec!["b.bin".into()], Ok(200_000))
+            });
+        }
+        h.key_press(Key::F5);
+        h.run_steps(2);
+        wait(&mut h, "the second reading", |m| m.scan.root.done() && m.leaving.is_none());
+        assert_eq!(map(&h, |m| m.scan.root.files()), 2);
+        tx.send(()).unwrap();
+        wait(&mut h, "the third reading", |m| !m.work.running() && m.scan.root.done() && m.scan.root.files() == 1);
+        assert_eq!(map(&h, |m| m.binned), 0);
+    }
+    /// A report that cannot be written whole leaves the one that was there, and no half of another.
+    #[test]
+    fn a_report_that_fails_costs_nothing() {
+        let d = Dir::new("mapsave");
+        let to = d.0.join("relatório.csv");
+        save(&to, |w| w.write_all(b"one")).unwrap();
+        assert!(save(&to, |w| { w.write_all(b"half")?; Err(std::io::ErrorKind::StorageFull.into()) }).is_err());
+        assert_eq!((std::fs::read(&to).unwrap(), std::fs::read_dir(&d.0).unwrap().count()), (b"one".to_vec(), 1));
+        // open in a spreadsheet, which does not let go of it
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&to).unwrap();
+        assert!(save(&to, |w| w.write_all(b"two")).is_err());
+        drop(held);
+        assert_eq!((std::fs::read(&to).unwrap(), std::fs::read_dir(&d.0).unwrap().count()), (b"one".to_vec(), 1));
+        assert!(save(&d.0.join("no/x.csv"), |w| w.write_all(b"x")).is_err());
     }
 
     /// Time of the page in each frame, while a real place is read with everything moving, and at rest after it. `DARKHUB_DISK`: which.

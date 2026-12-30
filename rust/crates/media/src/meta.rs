@@ -203,10 +203,36 @@ fn by_key<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
 }
 fn gps_tags(tags: &Tags) -> Vec<&str> {
     static GPS: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?i)^GPS|^Location(Information)?$|ISO6709|GPSCoordinates"));
-    tags.iter().map(|t| t.0.as_str()).filter(|k| !outside(split(k).0) && split(k).1 != "GPSVersionID" && (split(k).0 == "GPS" || GPS.is_match(split(k).1))).collect()
+    // action cameras write where they are in a track of its own, one place per second
+    tags.iter().filter(|(k, v)| (!outside(split(k).0) && split(k).1 != "GPSVersionID" && (split(k).0 == "GPS" || GPS.is_match(split(k).1))) || (split(k).1 == "MetaFormat" && PLACES.contains(&v.as_str()))).map(|t| t.0.as_str()).collect()
 }
 fn cover_tag(tags: &Tags) -> Option<&str> {
     tags.iter().map(|t| t.0.as_str()).find(|k| ["Picture", "CoverArt"].contains(&split(k).1))
+}
+
+/// Data tracks of a video that say where it was made: GoPro, the ones of Android and of the iPhone.
+const PLACES: [&str; 3] = ["gpmd", "camm", "mebx"];
+struct Track {
+    /// As ffmpeg says it: "Video", "Audio", "Subtitle", "Data", "Attachment".
+    kind: String,
+    codec: String,
+    tag: String,
+    language: String,
+    /// Name and type of a file kept inside, such as a letter for the subtitles.
+    file: Vec<(&'static str, String)>,
+}
+fn tracks(src: &Path, no: &AtomicBool) -> R<Vec<Track>> {
+    static S: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?m)^\s+Stream #0:\d+(?:\[[^\]]*\])?(?:\((\w+)\))?: (\w+)(?:: (\w+)(?: \([^/()]*\))*(?: \((\w+) / )?)?"));
+    let mut c = tool::gentle(&tool::ffmpeg().ok_or("ffmpeg?")?);
+    c.args(["-hide_banner", "-nostdin", "-i"]).arg(src);
+    let said = tool::run(c, vec![], Duration::from_secs(120), no)?.stderr;
+    let l: Vec<_> = S.captures_iter(&said).collect();
+    Ok(l.iter().enumerate().map(|(n, c)| {
+        let get = |i: usize| c.get(i).map_or("", |m| m.as_str()).to_string();
+        let below = &said[c.get(0).map_or(0, |m| m.end())..l.get(n + 1).and_then(|c| c.get(0)).map_or(said.len(), |m| m.start())];
+        let file = ["filename", "mimetype"].into_iter().filter_map(|k| Some((k, below.lines().find_map(|l| l.trim().strip_prefix(k)?.trim_start().strip_prefix(": "))?.to_string()))).collect();
+        Track { kind: get(2), codec: get(3), tag: get(4), language: get(1), file }
+    }).collect())
 }
 
 /// A date typed or stored in any of the usual spellings. Without a zone it is local time.
@@ -369,6 +395,8 @@ pub struct Saved {
     pub checks: Vec<Check>,
     /// Asked for, but this format has no place for it.
     pub skipped: Vec<String>,
+    /// It was in the original and the program that writes this format did not carry it.
+    pub lost: Vec<String>,
     /// The file was written, but its dates could not be put back.
     pub dates: Option<String>,
 }
@@ -379,6 +407,10 @@ pub enum Fail {
     Dates(String),
     /// This format is read-only here.
     ReadOnly,
+    /// It is a folder.
+    Folder,
+    /// Written, without these parts of the original.
+    Lost(Vec<String>),
     Date(String),
     Track(String),
     CoverType,
@@ -397,6 +429,9 @@ impl<T: ToString> From<T> for Fail {
 
 /// `no`: stops before the original is touched.
 pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
+    if src.is_dir() {
+        return Err(Fail::Folder);
+    }
     let k = kind::probe(src)?;
     let p = plan(&k);
     let id = k.ty.id;
@@ -434,16 +469,14 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
     let no_gps = e.strip || (e.no_gps && p.gps);
     let cover = if p.cover { e.cover.clone() } else { Cover::Keep };
     if set.is_empty() && tags.is_empty() && !no_gps && cover == Cover::Keep {
-        return Ok(Saved { path: src.into(), backup: None, checks: vec![], skipped, dates: None });
+        return Ok(Saved { path: src.into(), backup: None, checks: vec![], skipped, lost: vec![], dates: None });
     }
 
+    let before = if (p.writer == Writer::Ffmpeg && !e.strip) || !tags.is_empty() { read_tags(src)? } else { vec![] };
+    let mut lost: Vec<String> = vec![];
     let target = e.out.as_deref().unwrap_or(src);
     let dir = target.parent().ok_or("path")?;
-    let mut r = [0; 6];
-    getrandom::fill(&mut r)?;
-    let hex: String = r.iter().map(|b| format!("{b:02x}")).collect();
-    // beside the target: taking its place is then a rename
-    let new = Gone(dir.join(format!(".dhmeta-{hex}.{}", if k.ext.is_empty() { id } else { &k.ext })), src.into());
+    let new = tool::Fresh::beside(dir, if k.ext.is_empty() { id } else { &k.ext }, src)?;
     match p.writer {
         Writer::Exiftool => {
             let mut a: Vec<String> = vec![];
@@ -480,12 +513,12 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
                 }
             }
             a.extend(tags.iter().map(|(k, v)| format!("-{k}={v}")));
-            a.extend(["-o".into(), new.0.display().to_string(), src.display().to_string()]);
+            a.extend(["-o".into(), new.at.display().to_string(), src.display().to_string()]);
             let a: Vec<&str> = a.iter().map(String::as_str).collect();
             let o = exiftool(&tool::exiftool().ok_or("ExifTool?")?, &a, no)?;
-            if !new.0.exists() {
+            if !new.at.exists() {
                 if String::from_utf8_lossy(&o.stdout).contains("unchanged") && !o.stderr.contains("Error") {
-                    std::fs::copy(src, &new.0)?;
+                    std::fs::copy(src, &new.at)?;
                 } else {
                     return Err(Fail::Other(o.why()));
                 }
@@ -495,6 +528,7 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
             let mut c = tool::gentle(&tool::ffmpeg().ok_or("ffmpeg?")?);
             c.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i"]).arg(src);
             let audio = k.ty.family == Family::Audio;
+            let mut inside = if audio { vec![] } else { tracks(src, no)? };
             if let Cover::New(f) = &cover {
                 if !["jpeg", "png"].contains(&kind::probe(f)?.ty.id) {
                     return Err(Fail::CoverType);
@@ -506,9 +540,30 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
             } else {
                 c.args(["-map", if audio && (cover == Cover::Remove || e.strip || !p.cover) { "0:a" } else { "0" }]);
             }
+            // a data track is not seen nor heard: it goes when it tells the place, and when ffmpeg would only write it broken
+            for n in (0..inside.len()).rev().filter(|n| inside[*n].kind == "Data").collect::<Vec<_>>() {
+                let x = &inside[n];
+                let broken = x.codec == "none" && x.tag != "tmcd";
+                if e.strip || broken || (no_gps && PLACES.contains(&x.tag.as_str())) {
+                    c.args(["-map", &format!("-0:{n}")]);
+                    if broken && !e.strip && !no_gps {
+                        lost.push(x.tag.clone());
+                    }
+                    inside.remove(n);
+                }
+            }
             c.args(["-c", "copy", "-copy_unknown"]);
             if e.strip {
-                c.args(["-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact"]);
+                c.args(["-map_metadata", "-1", "-fflags", "+bitexact"]);
+                // the language of a track and the letters of the subtitles are part of the film, and say nothing about anybody
+                for (n, x) in inside.iter().enumerate() {
+                    if !x.language.is_empty() {
+                        c.args([&format!("-metadata:s:{n}"), &format!("language={}", x.language)]);
+                    }
+                    for (k, v) in &x.file {
+                        c.args([&format!("-metadata:s:{n}"), &format!("{k}={v}")]);
+                    }
+                }
             } else {
                 c.args(["-map_metadata", "0"]);
                 if no_gps {
@@ -528,21 +583,24 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
                 }
             }
             if id == "mp3" {
-                let v1 = !e.strip && read_tags(src)?.iter().any(|t| split(&t.0).0 == "ID3v1");
+                let v1 = !e.strip && before.iter().any(|t| split(&t.0).0 == "ID3v1");
                 c.args(["-id3v2_version", "3", "-write_id3v1", if v1 { "1" } else { "0" }]);
             }
-            c.arg(&new.0);
+            if id == "mov" {
+                c.args(["-f", "mov"]); // as it was, also with the name of an MP4
+            }
+            c.arg(&new.at);
             let o = tool::run(c, vec![], Duration::from_secs(3600), no)?;
             if !o.ok() {
                 return Err(Fail::Other(o.why()));
             }
         }
-        _ => office_write(src, &new.0, &set, e.strip)?,
+        _ => office_write(src, &new.at, &set, e.strip)?,
     }
 
     // read back
-    let found = read_tags(&new.0)?;
-    let parts = if p.writer == Writer::Office { office_parts(&new.0)? } else { Parts::default() };
+    let found = read_tags(&new.at)?;
+    let parts = if p.writer == Writer::Office { office_parts(&new.at)? } else { Parts::default() };
     let mut checks = vec![];
     for (f, v) in &set {
         let every: Vec<String> = if v.is_empty() || p.writer != Writer::Exiftool { value(f, &found, &parts).into_iter().collect() } else { f.write.iter().map(|t| by_key(&found, t).unwrap_or("").to_string()).collect() };
@@ -553,7 +611,25 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
     for (key, v) in tags {
         // ExifTool prints "Rotate 90 CW" for 6: present is enough
         let got = by_key(&found, key).unwrap_or("").to_string();
-        checks.push(Check { field: key.into(), want: v.into(), ok: got.is_empty() == v.is_empty(), got });
+        // and the old value still there is a value that ExifTool did not take
+        let kept = got != v && by_key(&before, key) == Some(&got);
+        checks.push(Check { field: key.into(), want: v.into(), ok: got.is_empty() == v.is_empty() && !kept, got });
+    }
+    if p.writer == Writer::Ffmpeg && !e.strip {
+        static OWN: LazyLock<regex::Regex> = LazyLock::new(|| re(r"^(ID3v2|APE|Vorbis|ItemList|Keys|UserData|iTunes$)"));
+        let edited = |n: &str| set.iter().any(|(f, _)| f.read.contains(&n));
+        for (key, _) in before.iter().filter(|(k, v)| OWN.is_match(split(k).0) && !empty(v)) {
+            let n = split(key).1;
+            let gone = !found.iter().any(|(k, _)| split(k).1.eq_ignore_ascii_case(n)) && !edited(n) && !n.starts_with("Encod") && !["Picture", "CoverArt", "Vendor"].iter().any(|x| n.starts_with(x));
+            if gone && !(no_gps && gps_tags(&before).contains(&key.as_str())) && !lost.iter().any(|x| x == n) {
+                lost.push(n.into());
+            }
+        }
+        if id == "wav" {
+            // marks, loops and the notes of a recorder: ffmpeg writes only the sound and the names
+            let now = chunks(&new.at)?;
+            lost.extend(chunks(src)?.into_iter().filter(|c| !now.contains(c) && !["LIST", "id3", "ID3", "JUNK", "PAD", "FLLR", "fact"].contains(&c.as_str())));
+        }
     }
     if e.strip {
         for f in p.fields.iter().filter(|f| !e.fields.contains_key(f.key)) {
@@ -570,7 +646,7 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
         let want = matches!(cover, Cover::New(_));
         checks.push(Check { field: "cover".into(), want: if want { "ok".into() } else { String::new() }, ok: want != has.is_empty(), got: has });
     }
-    let now = kind::probe(&new.0)?.ty;
+    let now = kind::probe(&new.at)?.ty;
     if now.id != id && !(["mp4", "m4a"].contains(&id) && ["mp4", "m4a"].contains(&now.id)) {
         return Err(Fail::Other(format!("{} -> {}", k.ty.label, now.label)));
     }
@@ -585,40 +661,52 @@ pub fn write(src: &Path, e: &Edit, no: &AtomicBool) -> Result<Saved, Fail> {
     let old = disk(src)?;
     let mut backup = None;
     if e.out.is_some() && !std::path::absolute(target)?.as_os_str().eq_ignore_ascii_case(std::path::absolute(src)?) {
-        std::fs::rename(&new.0, target)?;
+        std::fs::rename(&new.at, target)?;
     } else {
         backup = e.backup.then(|| {
             let n = tool::name(src);
             let plain = dir.join(format!("{n}.bak"));
             if plain.exists() { tool::free_name(dir, &format!("{n}.{}", Local::now().format("%Y%m%d-%H%M%S")), "bak", &mut vec![]) } else { plain }
         });
-        swap(src, &new.0, backup.as_deref(), &old)?;
+        swap(src, &new.at, backup.as_deref(), &old)?;
     }
     // the file is already in place: from here on nothing is "not saved"
     let dates = if e.keep_dates { set_disk(target, Some(old.created), Some(old.modified), None, None, None).err() } else { None };
-    Ok(Saved { path: target.into(), backup, checks, skipped, dates })
+    Ok(Saved { path: target.into(), backup, checks, skipped, lost, dates })
 }
 
-/// Removes the unfinished file, whatever happens.
-/// The new content on its way to the file of the second field. It goes away at the end, but never when it is the only copy left.
-struct Gone(PathBuf, PathBuf);
-impl Drop for Gone {
-    fn drop(&mut self) {
-        if self.1.exists() {
-            let _ = std::fs::remove_file(&self.0);
+/// The names of the parts of a WAV, each one once.
+fn chunks(file: &Path) -> std::io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(file)?;
+    let (end, mut at, mut v) = (f.metadata()?.len(), 12, vec![]);
+    let mut h = [0; 8];
+    while at + 8 <= end && v.len() < 64 {
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut h)?;
+        // letters only: after a size that is not true (a recording that was cut) comes sound, not a name
+        if !h[..4].iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+            break;
         }
+        let n = String::from_utf8_lossy(&h[..4]).trim().to_string();
+        if !v.contains(&n) {
+            v.push(n);
+        }
+        let size = u64::from(u32::from_le_bytes([h[4], h[5], h[6], h[7]]));
+        at += 8 + size + size % 2;
     }
+    Ok(v)
 }
 
 /// Windows' own replace keeps permissions, creation date and alternate streams of the original.
 fn swap(file: &Path, new: &Path, backup: Option<&Path>, old: &Disk) -> R<()> {
     use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
-    use windows::core::{HSTRING, PCWSTR};
+    use windows::core::PCWSTR;
     if old.read_only {
         attributes(file, Some(false), None)?;
     }
-    let b = backup.map(HSTRING::from);
-    let mut r = unsafe { ReplaceFileW(&HSTRING::from(file), &HSTRING::from(new), b.as_ref().map_or(PCWSTR::null(), |b| PCWSTR(b.as_ptr())), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.map_err(|e| e.message());
+    let b = backup.map(tool::long);
+    let mut r = unsafe { ReplaceFileW(&tool::long(file), &tool::long(new), b.as_ref().map_or(PCWSTR::null(), |b| PCWSTR(b.as_ptr())), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }.map_err(tool::said);
     if r.is_err() && !file.exists() {
         // the step between the two renames failed: put the original back, or the new content where there is no other
         if let Some(b) = backup.filter(|b| b.exists()) {
@@ -643,9 +731,9 @@ pub fn replace(file: &Path, b: &[u8]) -> R<()> {
     if old.read_only {
         return Err(std::io::Error::from_raw_os_error(5).to_string());
     }
-    let new = Gone(file.with_added_extension("dh-new"), file.into());
-    std::fs::File::create(&new.0).and_then(|mut f| f.write_all(b).and_then(|()| f.sync_all())).map_err(s)?;
-    swap(file, &new.0, None, &old)
+    let new = tool::Fresh::beside(file.parent().ok_or("path")?, "", file)?;
+    std::fs::File::create(&new.at).and_then(|mut f| f.write_all(b).and_then(|()| f.sync_all())).map_err(s)?;
+    swap(file, &new.at, None, &old)
 }
 
 // ---- Office
@@ -797,7 +885,7 @@ fn streams(file: &Path) -> Option<Vec<(String, u64)>> {
     let mut d = WIN32_FIND_STREAM_DATA::default();
     let mut v = vec![];
     unsafe {
-        let h = FindFirstStreamW(&windows::core::HSTRING::from(file), FindStreamInfoStandard, (&raw mut d).cast(), None).ok()?;
+        let h = FindFirstStreamW(&tool::long(file), FindStreamInfoStandard, (&raw mut d).cast(), None).ok()?;
         loop {
             let n = String::from_utf16_lossy(&d.cStreamName);
             let n = n.split('\0').next().unwrap_or("").trim_start_matches(':').trim_end_matches("$DATA").trim_end_matches(':');
@@ -829,7 +917,7 @@ fn attributes(file: &Path, read_only: Option<bool>, hidden: Option<bool>) -> R<(
     if new == old {
         return Ok(());
     }
-    unsafe { SetFileAttributesW(&windows::core::HSTRING::from(file), FILE_FLAGS_AND_ATTRIBUTES(new)) }.map_err(|e| e.message())
+    unsafe { SetFileAttributesW(&tool::long(file), FILE_FLAGS_AND_ATTRIBUTES(new)) }.map_err(tool::said)
 }
 pub fn set_disk(file: &Path, created: Option<DateTime<Utc>>, modified: Option<DateTime<Utc>>, accessed: Option<DateTime<Utc>>, read_only: Option<bool>, hidden: Option<bool>) -> R<()> {
     use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
@@ -855,17 +943,6 @@ pub fn disk_date(s: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_only_copy_left_is_not_removed() {
-        let t = tool::Temp::new().unwrap();
-        let (file, new) = (t.0.join("a.txt"), t.0.join("a.txt.dh-new"));
-        std::fs::write(&new, "1").unwrap();
-        drop(Gone(new.clone(), file.clone()));
-        assert!(new.exists());
-        std::fs::write(&file, "0").unwrap();
-        drop(Gone(new.clone(), file));
-        assert!(!new.exists());
-    }
     use super::*;
     fn write(f: &Path, e: &Edit) -> Result<Saved, Fail> {
         super::write(f, e, &AtomicBool::new(false))
@@ -978,6 +1055,156 @@ mod tests {
             assert_eq!((field(&i, "title").as_str(), i.gps), ("Canção title", 0));
             assert!(!date || field(&i, "creationDate") == "2024-05-01 10:00:00", "{ext} {}", field(&i, "creationDate"));
         }
+    }
+
+    /// What is not a field of the page is carried over, or its loss is told; and what tells the place goes.
+    #[test]
+    fn nothing_is_lost_without_a_word() {
+        let t = Temp::new().unwrap();
+        let no = AtomicBool::new(false);
+        let make = |args: &[&str]| {
+            let mut c = dh_core::proc::hidden(tool::ffmpeg().unwrap());
+            c.args(["-loglevel", "error"]).args(args).current_dir(&t.0);
+            let o = tool::run(c, vec![], Duration::from_secs(60), &no).unwrap();
+            assert!(o.ok(), "{}", o.why());
+        };
+        // a film with two languages, letters of its own for the subtitles, and chapters
+        std::fs::write(t.0.join("s.srt"), "1\n00:00:00,000 --> 00:00:01,000\noi\n").unwrap();
+        std::fs::write(t.0.join("f.ttf"), "x").unwrap();
+        std::fs::write(t.0.join("c.txt"), ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\n").unwrap();
+        make(&["-f", "lavfi", "-i", "testsrc=s=64x48:d=1", "-f", "lavfi", "-i", "sine=d=1", "-i", "s.srt", "-i", "c.txt", "-map", "0", "-map", "1", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac", "-c:s", "srt", "-map_chapters", "3", "-metadata", "title=Meu", "-metadata:s:1", "language=por", "-metadata:s:2", "language=eng", "-metadata:s:3", "language=por", "-attach", "f.ttf", "-metadata:s:t", "mimetype=application/x-truetype-font", "film.mkv"]);
+        make(&["-i", "film.mkv", "-map", "0:v", "-map", "0:a", "-c", "copy", "film.mp4"]);
+        for (f, all) in [("film.mkv", &["", "por", "eng", "por", ""][..]), ("film.mp4", &["und", "por", "eng"])] {
+            let s = write(&t.0.join(f), &Edit { strip: true, ..Default::default() }).unwrap_or_else(|e| panic!("{f}: {e:?}"));
+            let l = tracks(&s.path, &no).unwrap();
+            let l: Vec<_> = l.iter().map(|x| x.language.as_str()).collect();
+            assert_eq!(l[..3], all[..3], "{f}: {l:?}");
+            assert_eq!(l.len(), all.len(), "{f}: every track");
+        }
+        // the camera that writes the place in a track
+        make(&["-f", "lavfi", "-i", "testsrc=s=64x48:d=1", "-timecode", "01:00:00:00", "tc.mov"]);
+        let b = std::fs::read(t.0.join("tc.mov")).unwrap();
+        let find = |b: &[u8], w: &[u8], from: usize| from + b[from..].windows(w.len()).position(|x| x == w).unwrap();
+        let camera = |to: &Path, tag: &[u8]| {
+            let mut c = b.clone();
+            let h = find(&c, b"mhlrtmcd", 0);
+            c[h + 4..h + 8].copy_from_slice(b"meta");
+            let s = find(&c, b"stsd", find(&c, b"gmhd", 0));
+            let s = find(&c, b"tmcd", s);
+            c[s..s + 4].copy_from_slice(tag);
+            std::fs::write(to, c).unwrap();
+        };
+        let f = t.0.join("gopro.mp4");
+        for e in [Edit { strip: true, ..Default::default() }, Edit { no_gps: true, ..Default::default() }] {
+            camera(&f, b"gpmd");
+            assert_eq!(read(&f).unwrap().gps, 1);
+            write(&f, &e).unwrap();
+            assert_eq!((read(&f).unwrap().gps, tracks(&f, &no).unwrap().len()), (0, 1));
+        }
+        // a track that ffmpeg cannot write is told, and one that it can stays
+        camera(&f, b"mett");
+        assert_eq!(write(&f, &edit(&[("title", "x")])).unwrap().lost, ["mett"]);
+        camera(&f, b"gpmd");
+        assert_eq!(write(&f, &edit(&[("title", "x")])).unwrap().lost, [""; 0]);
+        assert_eq!(read(&f).unwrap().gps, 1);
+        // the stars of a song and its page have no place in what ffmpeg writes
+        make(&["-f", "lavfi", "-i", "sine=d=0.3", "-id3v2_version", "0", "-write_id3v1", "0", "a.mp3"]);
+        let mut tag = vec![];
+        for (id, b) in [("TIT2", &b"\0Old"[..]), ("TPOS", b"\x001/2"), ("POPM", b"a@b\0\xff\0\0\0\x05"), ("WOAR", b"http://x.y")] {
+            tag.extend(id.as_bytes());
+            tag.extend((b.len() as u32).to_be_bytes());
+            tag.extend([0, 0]);
+            tag.extend(b);
+        }
+        let song = [b"ID3\x03\0\0\0\0\0", &[tag.len() as u8][..], &tag, &std::fs::read(t.0.join("a.mp3")).unwrap()].concat();
+        let f = t.0.join("b.mp3");
+        std::fs::write(&f, song).unwrap();
+        let mut l = write(&f, &edit(&[("title", "Novo")])).unwrap().lost;
+        l.sort();
+        assert_eq!(l, ["ArtistURL", "Popularimeter"]);
+        assert_eq!(write(&f, &edit(&[("title", "Outro")])).unwrap().lost, [""; 0]);
+    }
+    /// Deeper than the 260 letters of the old Windows, and with a name of the longest that there is.
+    #[test]
+    fn a_very_long_place() {
+        let t = Temp::new().unwrap();
+        let mut deep = t.0.clone();
+        while deep.as_os_str().len() < 330 {
+            deep.push("uma pasta de nome comprido");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let f = deep.join(format!("{}.jpg", "n".repeat(240)));
+        let small = deep.join("foto 😀.jpg");
+        for f in [&f, &small] {
+            std::fs::write(f, "0").unwrap();
+            replace(f, b"1").unwrap();
+            assert_eq!(std::fs::read(f).unwrap(), b"1");
+            let mut b = std::io::Cursor::new(vec![]);
+            image::RgbImage::new(48, 32).write_to(&mut b, image::ImageFormat::Jpeg).unwrap();
+            std::fs::write(f, b.into_inner()).unwrap();
+            write(f, &Edit { backup: false, ..edit(&[("title", "Olá")]) }).unwrap();
+            assert_eq!(field(&read(f).unwrap(), "title"), "Olá");
+        }
+        let mut c = dh_core::proc::hidden(tool::ffmpeg().unwrap());
+        c.args(["-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.3", "s.mp3"]).current_dir(&t.0);
+        assert!(tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap().ok());
+        let f = deep.join("som.mp3");
+        std::fs::copy(t.0.join("s.mp3"), &f).unwrap();
+        write(&f, &edit(&[("title", "Olá")])).unwrap();
+        assert_eq!(field(&read(&f).unwrap(), "title"), "Olá");
+        assert_eq!(std::fs::read_dir(&deep).unwrap().count(), 4, "the three and one backup");
+    }
+    /// A song that is playing, a sheet that is open in another program: nothing changes, nothing is left, and what is wrong is said.
+    #[test]
+    fn a_file_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = Temp::new().unwrap();
+        let f = t.0.join("canção.png");
+        image::RgbImage::new(48, 32).save(&f).unwrap();
+        let before = std::fs::read(&f).unwrap();
+        for share in [1, 3] {
+            let held = std::fs::File::options().read(true).share_mode(share).open(&f).unwrap();
+            let e = write(&f, &edit(&[("title", "x")])).unwrap_err();
+            assert!(matches!(&e, Fail::Other(e) if tool::busy(e)), "{share}: {e:?}");
+            let e = replace(&f, b"1").unwrap_err();
+            assert!(tool::busy(&e), "{share}: {e}");
+            drop(held);
+            assert_eq!(std::fs::read(&f).unwrap(), before);
+            assert_eq!(std::fs::read_dir(&t.0).unwrap().count(), 1, "{share}");
+        }
+        write(&f, &edit(&[("title", "x")])).unwrap();
+    }
+    /// The marks and the loops of a recording are not names of anything, but a musician needs them.
+    #[test]
+    fn the_marks_of_a_recording() {
+        let t = Temp::new().unwrap();
+        let mut c = dh_core::proc::hidden(tool::ffmpeg().unwrap());
+        c.args(["-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", "a.wav"]).current_dir(&t.0);
+        assert!(tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap().ok());
+        let f = t.0.join("a.wav");
+        let mut b = std::fs::read(&f).unwrap();
+        let cue = [&b"cue "[..], &28u32.to_le_bytes(), &1u32.to_le_bytes(), &[1, 0, 0, 0], &100u32.to_le_bytes(), b"data", &[0; 8], &100u32.to_le_bytes()].concat();
+        b.extend(cue);
+        let n = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&n.to_le_bytes());
+        std::fs::write(&f, b).unwrap();
+        assert_eq!(write(&f, &edit(&[("title", "x")])).unwrap().lost, ["cue"]);
+        assert_eq!(write(&f, &edit(&[("title", "y")])).unwrap().lost, [""; 0]);
+    }
+    /// ExifTool leaves out a value that it does not understand and writes the rest: that is not "saved".
+    #[test]
+    fn a_value_that_was_not_taken() {
+        let t = Temp::new().unwrap();
+        let f = t.0.join("a.jpg");
+        picture(&f);
+        let raw = |k: &str, v: &str| Edit { raw: [(k.to_string(), v.to_string())].into(), ..edit(&[("title", "x")]) };
+        write(&f, &raw("IFD0:Orientation", "Rotate 90 CW")).unwrap();
+        let mut e = raw("IFD0:Orientation", "banana");
+        e.fields.insert("title".into(), "y".into());
+        assert!(matches!(write(&f, &e), Err(Fail::Differs(c)) if c.iter().filter(|c| !c.ok).count() == 1));
+        assert_eq!(field(&read(&f).unwrap(), "title"), "x");
+        write(&f, &raw("IFD0:Orientation", "Rotate 180")).unwrap();
+        assert_eq!(write(&t.0, &edit(&[("title", "x")])).unwrap_err(), Fail::Folder);
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub struct Piece {
     pub bytes: u64,
     /// Pieces of another part do not go in the same file: the size of the screen changed, or it was away for too long.
     pub part: u32,
+    pub hevc: bool,
 }
 
 /// Longer than this without a picture is another file: nobody wants to see a still one for an hour.
@@ -42,11 +43,13 @@ impl Ring {
         }
         out
     }
-    /// The pieces with the `seconds` before `until`. The first one begins a little earlier: a video can only begin at the start of a piece.
-    pub fn cover(&self, until: f64, seconds: f64) -> Vec<Piece> {
+    /// The pieces with the `seconds` before `until`, a video for each part, the oldest first. The first piece begins a little earlier: a
+    /// video can only begin at the start of a piece. What is shorter than a second is only the screen on its way to another size.
+    pub fn cover(&self, until: f64, seconds: f64) -> Vec<Vec<Piece>> {
         let Some(last) = self.pieces.iter().rfind(|p| p.start < until) else { return vec![] };
         let from = last.end.min(until) - seconds;
-        self.pieces.iter().filter(|p| p.part == last.part && p.end > from + 0.02 && p.start < until).cloned().collect()
+        let all: Vec<Piece> = self.pieces.iter().filter(|p| p.end > from + 0.02 && p.start < until).cloned().collect();
+        all.chunk_by(|a, b| a.part == b.part).filter(|l| l[0].part == last.part || l[l.len() - 1].end - l[0].start > 0.9).map(<[Piece]>::to_vec).collect()
     }
     /// How much there is to keep now.
     pub fn seconds(&self) -> f64 {
@@ -84,33 +87,19 @@ pub fn first_picture(ts: &[u8], near: f64) -> Option<f64> {
     None
 }
 
-/// Is it the same picture from beginning to end? One that repeats the last takes almost no room. In doubt it says no.
-pub fn still(ts: &[u8]) -> bool {
-    let mut sizes = vec![];
-    for p in ts.chunks_exact(188).filter(|p| p[0] == 0x47 && u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) == 0x100) {
-        if p[1] & 0x40 != 0 {
-            sizes.push(0);
-        }
-        if let Some(n) = sizes.last_mut() {
-            *n += 1;
-        }
-    }
-    // the first is always whole, and the next ones may still be making it sharper
-    sizes.len() > 10 && sizes[1..].iter().filter(|n| **n <= 3).count() * 3 >= (sizes.len() - 1) * 2
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn ring(n: u32) -> Ring {
         let mut r = Ring::default();
         for i in 0..n {
-            r.push(Piece { file: format!("p{i}.ts").into(), start: f64::from(i), end: f64::from(i) + 1.0, bytes: 10, part: 0 });
+            r.push(Piece { file: format!("p{i}.ts").into(), start: f64::from(i), end: f64::from(i) + 1.0, bytes: 10, part: 0, hevc: false });
         }
         r
     }
-    fn names(l: &[Piece]) -> Vec<&str> {
-        l.iter().map(|p| p.file.to_str().unwrap()).collect()
+    fn names(l: &[Vec<Piece>]) -> Vec<&str> {
+        assert!(l.len() < 2);
+        l.iter().flatten().map(|p| p.file.to_str().unwrap()).collect()
     }
     #[test]
     fn the_last_seconds() {
@@ -118,12 +107,15 @@ mod tests {
         assert_eq!(names(&r.cover(10.0, 3.0)), ["p7.ts", "p8.ts", "p9.ts"]);
         assert_eq!(names(&r.cover(9.5, 3.0)), ["p6.ts", "p7.ts", "p8.ts", "p9.ts"], "never less than was asked");
         assert_eq!(names(&r.cover(12.0, 2.0)), ["p8.ts", "p9.ts"], "asked a little after the last one");
-        assert_eq!(r.cover(10.0, 300.0).len(), 10, "all there is");
+        assert_eq!(r.cover(10.0, 300.0)[0].len(), 10, "all there is");
         assert!(Ring::default().cover(5.0, 30.0).is_empty() && r.cover(0.0, 5.0).is_empty());
         // the screen changed its size: what was before cannot be joined
-        r.push(Piece { file: "q.ts".into(), start: 10.2, end: 11.0, bytes: 10, part: 1 });
-        assert_eq!(names(&r.cover(11.0, 5.0)), ["q.ts"]);
+        r.push(Piece { file: "q.ts".into(), start: 10.2, end: 11.0, bytes: 10, part: 1, hevc: false });
+        let l = r.cover(11.0, 5.0);
+        assert_eq!(l.iter().map(|l| l.iter().map(|p| p.file.to_str().unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>(), [vec!["p6.ts", "p7.ts", "p8.ts", "p9.ts"], vec!["q.ts"]], "so it is another video");
         assert!((r.seconds() - 0.8).abs() < 1e-9);
+        r.push(Piece { file: "z.ts".into(), start: 11.2, end: 12.2, bytes: 10, part: 2, hevc: false });
+        assert_eq!(names(&r.cover(12.2, 1.6)), ["z.ts"], "less than a second is not one");
     }
     #[test]
     fn it_never_grows() {
@@ -136,7 +128,7 @@ mod tests {
         // five minutes at the full rate fit, also when they were half a minute when the capture began
         let mut r = ring(0);
         for i in 0..400 {
-            r.push(Piece { file: "p".into(), start: f64::from(i), end: f64::from(i) + 1.0, bytes: 1_000_000, part: 0 });
+            r.push(Piece { file: "p".into(), start: f64::from(i), end: f64::from(i) + 1.0, bytes: 1_000_000, part: 0, hevc: false });
             r.prune(302.0, room(8_000_000, if i < 40 { 30 } else { 300 }));
         }
         assert_eq!(r.seconds(), 302.0);

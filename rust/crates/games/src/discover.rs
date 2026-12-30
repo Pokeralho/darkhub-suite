@@ -175,8 +175,23 @@ fn xbox_in(folder: &Path) -> Option<Found> {
     let exe = exe.map(|e| dir.join(e.replace('/', "\\"))).filter(|e| fsx::inside(e, &dir) && e.is_file());
     Some(Found { name: name.unwrap_or_else(|| id.clone()), store: "Xbox", id, exe, stamp: stamp(&file), dir, ..Default::default() })
 }
+/// The folders of a disk where the person told Xbox to install: `.GamingRoot`, a mark, how many, and each one from the root.
+fn xbox_roots(b: &[u8]) -> Vec<String> {
+    let Some(names) = b.strip_prefix(b"RGBX").and_then(|b| b.get(4..)) else { return vec![] };
+    let w: Vec<u16> = names.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    w.split(|c| *c == 0).map(|n| String::from_utf16_lossy(n).replace('/', "\\")).map(|n| n.trim_matches('\\').to_string()).filter(|n| !n.is_empty() && !n.contains(':') && n.split('\\').all(|p| !p.is_empty() && p != ".." && p != ".")).collect()
+}
 fn xbox() -> Vec<Found> {
-    drives().into_iter().filter_map(|c| std::fs::read_dir(format!(r"{c}:\XboxGames")).ok()).flat_map(|d| d.flatten()).filter_map(|e| xbox_in(&e.path())).collect()
+    let folders = drives().into_iter().flat_map(|c| {
+        let mut l = vec!["XboxGames".to_string()];
+        for n in xbox_roots(&std::fs::read(format!(r"{c}:\.GamingRoot")).unwrap_or_default()) {
+            if !l.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+                l.push(n);
+            }
+        }
+        l.into_iter().map(move |n| format!(r"{c}:\{n}"))
+    });
+    folders.filter_map(|d| std::fs::read_dir(d).ok()).flat_map(|d| d.flatten()).filter_map(|e| xbox_in(&e.path())).collect()
 }
 
 /// `<product>.<line>.product_settings.yaml`, which Riot's installer keeps for each game.
@@ -362,7 +377,8 @@ pub fn known() -> Vec<Found> {
     known_before(&mut v, &saved());
     for g in crate::library::all().games {
         // its program may be deep inside: the places of its saves count from the top
-        let dir = crate::optiscaler::root_of(&g.dir());
+        // from the program, and not from the folder it is told to work in, which may be any other
+        let dir = crate::optiscaler::root_of(Path::new(&g.exe_path).parent().unwrap_or(Path::new("")));
         if !v.iter().any(|f| fsx::key(&f.dir) == fsx::key(&dir) || fsx::inside(Path::new(&g.exe_path), &f.dir)) {
             v.push(Found { name: g.name.clone(), app_id: g.steam_app_id.clone(), dir, exe: Some(g.exe_path.into()), ..Default::default() });
         }
@@ -455,6 +471,13 @@ mod tests {
         std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
     }
     #[test]
+    fn the_folders_where_xbox_installs() {
+        let root = |names: &[&str]| [b"RGBX".to_vec(), (names.len() as u32).to_le_bytes().to_vec(), names.iter().flat_map(|n| n.encode_utf16().chain([0])).flat_map(u16::to_le_bytes).collect()].concat();
+        assert_eq!(xbox_roots(&root(&["XboxGames"])), ["XboxGames"]);
+        assert_eq!(xbox_roots(&root(&[r"\Jogos\Coleção", "B"])), [r"Jogos\Coleção", "B"]);
+        assert!(xbox_roots(&root(&[r"..\x", r"C:\x", ""])).is_empty() && xbox_roots(b"RGBX").is_empty() && xbox_roots(b"nothing at all").is_empty());
+    }
+    #[test]
     fn riot_products() {
         let text = "auto_patching_enabled_by_player: false\ndependencies:\n  Direct X 9:\n    hash: \"x\"\nlocale_data:\n  available_locales:\n  - \"pt_BR\"\n  default_locale: \"en_US\"\npatching_policy: \"manual\"\nproduct_install_full_path: \"C:/Riot Games/VALORANT/live\"\nproduct_install_root: \"C:/Riot Games\"\nsettings:\n  create_shortcut: false\n  locale: \"pt_BR\"\nshortcut_name: \"VALORANT.lnk\"\nshould_repair: false\n";
         let f = riot_settings("valorant.live", text).unwrap();
@@ -488,6 +511,27 @@ mod tests {
         std::fs::write(d.join("a.bin"), vec![0; 100]).unwrap();
         assert_eq!(folder_size(&d), 100);
         std::fs::remove_dir_all(d).unwrap();
+    }
+    /// The folder of a game added by hand is the one of its program, whatever folder it is told to work in.
+    #[test]
+    fn a_game_of_the_library_is_where_its_program_is() {
+        let _one = crate::testing::ONE_GAME.lock().unwrap_or_else(|e| e.into_inner());
+        let top = temp("known ação 🎮");
+        let bin = top.join(r"Jogo\Binaries\Win64");
+        std::fs::create_dir_all(top.join("Engine")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("Jogo-Win64-Shipping.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let g = crate::library::Game { working_dir: r"C:\Windows".into(), ..crate::library::Game::from_exe("Jogo 7731", &exe) };
+        let id = crate::library::change(|l| l.upsert(g)).unwrap();
+        let found = known().into_iter().find(|f| f.name == "Jogo 7731");
+        crate::library::change(|l| {
+            l.remove(&id);
+            Ok(())
+        }).unwrap();
+        std::fs::remove_dir_all(&top).unwrap();
+        let f = found.unwrap();
+        assert_eq!((f.dir, f.exe), (top, Some(exe)));
     }
     #[test]
     fn the_game_is_told_from_its_helpers() {

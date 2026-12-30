@@ -265,6 +265,11 @@ fn size(ui: &mut Ui, s: (u32, u32), top: (u32, u32), mark: Option<&str>, on: boo
     }
     resp
 }
+/// The lowest rates are for films: with many they give way, except for the one in use.
+fn worth(rates: &[u32], now: u32) -> Vec<u32> {
+    let cut = rates.len().saturating_sub(10);
+    rates.iter().enumerate().filter(|(i, hz)| *i >= cut || **hz == now).map(|x| *x.1).collect()
+}
 /// The ones worth a tile: the same proportion as the panel, the largest first. The others are in the list.
 fn common(m: &Monitor) -> Vec<(u32, u32)> {
     let all = m.sizes();
@@ -311,8 +316,7 @@ impl Page {
             });
             let rates = m.rates(m.now.size());
             let top = m.modes.iter().map(|x| x.hz).max().unwrap_or(m.now.hz);
-            // the lowest ones are for films: with many, they give way
-            let shown: Vec<u32> = if rates.len() > 10 { rates[rates.len() - 10..].to_vec() } else { rates.clone() };
+            let shown = worth(&rates, m.now.hz);
             let mut ask = None;
             if rates.is_empty() {
                 ui::help(ui, t.tx("O driver de vídeo não informa os modos desta tela.", "The graphics driver does not list the modes of this screen."));
@@ -348,7 +352,7 @@ impl Page {
             });
             let (few, native) = (common(m), m.native());
             let top = native.or(few.first().copied()).unwrap_or(m.now.size());
-            ui::grid(ui, 158.0, few.len(), |ui, i| {
+            ui::grid(ui, ui::even(ui.available_width(), 158.0, few.len()), few.len(), |ui, i| {
                 let s = few[i];
                 let best = m.rates(s).last().map(|h| format!("{} {h} Hz", t.tx("até", "up to")));
                 let mark = if native == Some(s) { Some(t.tx("a do painel", "the panel's own").to_string()) } else { best };
@@ -379,7 +383,7 @@ impl Page {
             ("Plug", t.tx("Conexão", "Connection"), plug.into(), ""),
             ("Type", t.tx("Escala do Windows", "Windows scale"), format!("{:.0}%", m.scale * 100.0), ""),
         ];
-        ui::grid(ui, 240.0, items.len() + 1, |ui, i| {
+        ui::grid(ui, ui::even(ui.available_width(), 240.0, items.len() + 1), items.len() + 1, |ui, i| {
             let Some(i) = i.checked_sub(1) else {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
                 let mut on = hdr == Some(true);
@@ -579,7 +583,7 @@ impl dh_core::Page for Page {
                 ui::badge(ui, &title(t, m), P.soft);
             }
         });
-        ui::grid(ui, 168.0, proof::ALL.len(), |ui, i| {
+        ui::grid(ui, ui::even(ui.available_width(), 168.0, proof::ALL.len()), proof::ALL.len(), |ui, i| {
             if proof::tile(ui, proof::ALL[i], t).clicked() {
                 self.proof.open(proof::ALL[i], m.index, m.now.hz);
             }
@@ -607,6 +611,13 @@ mod tests {
         let l = [(2560, 1440, 60), (1920, 1080, 60), (1920, 1200, 60), (1280, 720, 60), (1024, 768, 60), (640, 480, 60)];
         let m = monitor(Mode { w: 1024, h: 768, hz: 60 }, &l);
         assert_eq!(common(&m), [(2560, 1440), (1920, 1080), (1280, 720), (1024, 768)], "and the one in use, whatever it is");
+    }
+    #[test]
+    fn the_rate_in_use_is_always_there() {
+        let l = [24, 25, 30, 50, 60, 75, 85, 100, 120, 144, 165, 180, 200, 240];
+        assert_eq!(worth(&l, 240), l[4..]);
+        assert_eq!(worth(&l, 24), [&l[..1], &l[4..]].concat());
+        assert_eq!(worth(&l[..3], 30), l[..3]);
     }
     #[test]
     fn the_warning_does_not_cover_itself() {

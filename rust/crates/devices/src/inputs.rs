@@ -212,7 +212,7 @@ fn stick(ui: &mut Ui, t: &I18n, s: &Stick, now: Vec2, title: &str, press: bool) 
             (Some(v), Some((word, color))) => {
                 let g = |v: f32| t.num(f64::from(v * 100.0), 1) + "%";
                 ui.label(RichText::new(g(v)).font(theme::display(30.0)).color(P.strong)).on_hover_text(t.tx("Quanto ele ficou longe do meio, solto, na pior vez.", "How far from the middle it stayed, released, the worst time."));
-                ui.label(RichText::new(t.tx("fora do centro", "off centre")).size(12.0).color(P.muted));
+                ui.label(RichText::new(t.tx("fora do centro", "off center")).size(12.0).color(P.muted));
                 ui::badge(ui, word, color);
                 ui.add_space(2.0);
                 ui.label(RichText::new(format!("{} {}%", t.tx("Zona morta:", "Dead zone:"), s.zone().unwrap_or(0))).size(12.5).color(P.text)).on_hover_text(t.tx("O menor valor que, nas opções do jogo, esconde esse desvio.", "The lowest value that, in the options of the game, hides this drift."));
@@ -372,7 +372,7 @@ impl Page {
         let all = board::keys(layout);
         let seen = all.iter().filter(|c| k.all.get(&c.code).is_some_and(|p| p.count > 0)).count();
         let faulty = worst(t, &k, &all);
-        ui::grid(ui, 190.0, 4, |ui, i| match i {
+        ui::grid(ui, ui::even(ui.available_width(), 190.0, 4), 4, |ui, i| match i {
             0 => _ = ui::metric(ui, ui::Metric { icon: "Keyboard", tint, label: t.tx("Teclas que responderam", "Keys that answered"), value: &format!("{seen} / {}", all.len()), detail: t.tx("Aperte todas, uma por uma", "Press them all, one by one"), level: Some(seen as f32 / all.len() as f32), alarm: false, link: false }),
             1 => number(ui, "Layers", tint, t.tx("Juntas agora", "Together now"), &k.held().to_string(), t.tx("Segure várias ao mesmo tempo", "Hold several at once")),
             2 => number(ui, "Trophy", tint, t.tx("Máximo de uma vez", "Most at once"), &k.most.to_string(), if k.most >= 6 { t.tx("Bom para jogos", "Good for games") } else { t.tx("Tente 6 ou mais", "Try 6 or more") }),
@@ -420,7 +420,7 @@ impl Page {
             right(ui);
         }
         let names = [t.tx("Esquerdo", "Left"), t.tx("Direito", "Right"), t.tx("Do meio", "Middle"), t.tx("Voltar", "Back"), t.tx("Avançar", "Forward")];
-        ui::grid(ui, 158.0, 6, |ui, i| {
+        ui::grid(ui, ui::even(ui.available_width(), 158.0, 6), 6, |ui, i| {
             if let Some(b) = m.buttons.get(i) {
                 let ms = b.least.map_or(String::new(), |g| format!("{} {} ms", t.tx("em", "in"), t.num(g * 1000.0, 0)));
                 let (icon, tint, detail) = match (b.count, b.faults) {

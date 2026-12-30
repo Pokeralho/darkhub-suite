@@ -143,6 +143,8 @@ pub enum Failure {
     Working,
     /// The files are in use. The version that was there stays.
     Files,
+    /// The setup inside ended with this and no reason.
+    Code(String),
     Other(String),
 }
 
@@ -215,7 +217,7 @@ fn run(engine: &Path, unpacked: u64, p: &Progress) -> Result<(), Failure> {
         Some(0) => Ok(()),
         _ if working() => Err(Failure::Working),
         Some(2) => Err(Failure::Files),
-        c => Err(Failure::Other(c.map_or("--".into(), |c| c.to_string()))),
+        c => Err(Failure::Code(c.map_or("--".into(), |c| c.to_string()))),
     }
 }
 
@@ -308,7 +310,13 @@ pub fn forget() {
 /// With no window: the arguments go on to the setup (`/S`, `--updated`, `--force-run`), and its answer comes back.
 pub fn pass_on(args: &[String]) -> i32 {
     let p = Progress::default();
-    let Ok((engine, _)) = unpack(&p) else { return 2 };
+    let Ok((engine, _)) = unpack(&p) else {
+        // as with a full disk: DarkHub closed itself to be updated, and comes back as it was
+        if args.iter().any(|a| a == "--force-run") {
+            let _ = Command::new(folder().join("DarkHub.exe")).spawn();
+        }
+        return 2;
+    };
     let code = Command::new(&engine).args(args).status().ok().and_then(|s| s.code()).unwrap_or(2);
     clean(&engine);
     code

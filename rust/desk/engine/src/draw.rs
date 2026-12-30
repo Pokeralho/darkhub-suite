@@ -13,8 +13,6 @@ use windows::core::*;
 pub struct Gpu {
     pub d: ID3D11Device,
     pub c: ID3D11DeviceContext,
-    /// With memory of its own, and not the processor drawing.
-    pub strong: bool,
     /// There is no card in use: the processor draws.
     pub soft: bool,
     /// Can decode video.
@@ -42,18 +40,15 @@ impl Gpu {
             let dxgi: IDXGIDevice = d.cast()?;
             let _ = dxgi.SetGPUThreadPriority(-7); // whatever else wants the card goes first
             let a = dxgi.GetAdapter()?.GetDesc()?;
-            let mut o = D3D11_FEATURE_DATA_D3D11_OPTIONS2::default();
-            let shared = d.CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, (&raw mut o).cast(), size_of_val(&o) as u32).is_err() || o.UnifiedMemoryArchitecture.as_bool();
             // the basic driver of Windows says it is hardware
             let soft = !hardware || a.VendorId == 0x1414;
-            let strong = !soft && !shared && a.DedicatedVideoMemory >= 1 << 30;
             if video {
                 // the decoder works on its own threads
                 let _ = d.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
             }
             let mut sides = None;
             d.CreateRasterizerState(&D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, ScissorEnable: true.into(), DepthClipEnable: true.into(), ..Default::default() }, Some(&mut sides))?;
-            Ok(Self { d, c, strong, soft, video, sides: sides.ok_or("no state")? })
+            Ok(Self { d, c, soft, video, sides: sides.ok_or("no state")? })
         }
     }
     pub fn view(&self, t: &ID3D11Texture2D) -> R<ID3D11RenderTargetView> {
@@ -237,6 +232,29 @@ mod tests {
             }
         }
         std::fs::remove_file(f).unwrap();
+    }
+    /// `cargo test memory_of -- --ignored --nocapture`, with DESK_FLAG=1 for one thread of the driver.
+    #[test]
+    #[ignore = "measures"]
+    fn memory_of_the_parts() {
+        let say = |w: &str| println!("{w}: {:.0} MB", crate::win::used().1);
+        say("nothing");
+        let g = Gpu::new(false).unwrap();
+        say("card");
+        let t = desk_model::theme::Theme::read(include_str!("../../themes/pokeralho.eclipse/darkhub-theme.json")).unwrap();
+        let size = [1920, 1080];
+        let to = g.canvas(size).unwrap();
+        let p = Program::wgsl(&g, ECLIPSE).unwrap();
+        for _ in 0..50 {
+            p.draw(&g, &g.view(&to).unwrap(), size, &desk_model::rules::uniform(&t, size, desk_model::rules::MARK));
+            unsafe { g.c.Flush() };
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        say("drawing");
+        drop((p, to, g));
+        let k = crate::shell::kit::Kit::new(&t).unwrap();
+        say("letters");
+        drop(k);
     }
     #[test]
     fn eclipse_is_drawn() {

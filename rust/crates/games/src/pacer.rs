@@ -60,11 +60,15 @@ impl Config {
     }
 }
 
-/// Milliseconds a frame is held to right now, as bits; 0: no game is limited.
+/// Milliseconds a frame is held to right now, as bits; 0: no game is limited. And when the limiter said so.
 static HELD: AtomicU32 = AtomicU32::new(0);
+static HEARD: AtomicU64 = AtomicU64::new(0);
+/// The limiter writes twelve lines a second. One that stopped answering says nothing about now.
+const SILENT: Duration = Duration::from_secs(10);
 /// The target line of the overlay's graph.
 pub fn holding() -> Option<f32> {
-    Some(f32::from_bits(HELD.load(Relaxed))).filter(|v| *v > 0.0)
+    let old = frames::real() - HEARD.load(Relaxed) as f64 > SILENT.as_secs_f64() * 1000.0;
+    Some(f32::from_bits(HELD.load(Relaxed))).filter(|v| *v > 0.0 && !old)
 }
 
 /// One line of the limiter.
@@ -114,6 +118,8 @@ struct State {
     turn: u64,
     config: Config,
     metrics: Metrics,
+    /// When the limiter wrote them.
+    heard: Option<Instant>,
     library: Vec<Game>,
     /// Inside the game, and no frame came since.
     silent: Option<Instant>,
@@ -126,7 +132,11 @@ struct State {
 struct Engine(Mutex<State>, AtomicU64);
 impl Engine {
     fn get(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if s.heard.is_some_and(|h| h.elapsed() > SILENT) {
+            (s.metrics, s.heard, s.silent) = Default::default();
+        }
+        s
     }
     fn start(self: &Arc<Self>, ctx: &egui::Context) {
         let turn = {
@@ -187,9 +197,10 @@ impl Engine {
                 }
                 s.silent = (m.game().is_some() && !m.has_live_telemetry && m.inject_status.starts_with("ok:")).then(|| s.silent.unwrap_or_else(Instant::now));
                 HELD.store(s.config.target().filter(|_| m.has_live_telemetry && m.refused().is_none()).unwrap_or(0.0).to_bits(), Relaxed);
+                HEARD.store(frames::real() as u64, Relaxed);
                 let what = |m: &Metrics| (m.active_game.clone(), m.inject_status.clone(), m.has_live_telemetry);
                 let new = what(&s.metrics) != what(&m);
-                s.metrics = m;
+                (s.metrics, s.heard) = (m, Some(Instant::now()));
                 drop(s);
                 // the numbers are only on its own page: over another one, or beside a game, they would paint for nobody
                 let seen = frames::real() - (self.1.load(Relaxed) as f64) < 1000.0;
@@ -286,6 +297,11 @@ fn stop(input: Option<Sender<String>>, child: Arc<Mutex<Child>>) {
 pub struct Page {
     engine: Arc<Engine>,
     config: Option<Config>,
+    /// What the limiter was told last, and a limit that is only for the game that is open: that one is never written.
+    sent: Option<Config>,
+    hold: Option<u32>,
+    /// Only one game is chosen, and it may be another: while the limit of that game is there, all of them count.
+    all: bool,
     games: Vec<Game>,
     list: Job<Vec<Game>>,
     /// The game whose page sent the user here, until the library is read.
@@ -315,12 +331,13 @@ impl dh_core::Page for Page {
         // a limit for the open game only: it is not written, and what the person chose comes back
         if let Some(f) = id.strip_prefix("hold:") {
             self.load();
+            let own = saved();
             let c = match f.parse() {
-                Ok(fps) => Config { fps, ..saved() }.checked(),
-                Err(_) => saved(),
+                Ok(fps) => Config { fps, game: String::new(), ..own.clone() }.checked(),
+                Err(_) => own.clone(),
             };
-            self.config = Some(c.clone());
-            return self.engine.set(c);
+            (self.hold, self.all) = ((c.fps != own.fps).then_some(c.fps), c.game != own.game);
+            return self.tell(c);
         }
         self.want = id.strip_prefix("game:").filter(|g| !g.is_empty()).map(String::from);
     }
@@ -366,6 +383,11 @@ impl dh_core::Page for Page {
         if silent && on {
             ui::notice(ui, P.warn, t.tx("O jogo está aberto, mas nenhum quadro chegou em 10 segundos, então o FPS não está limitado. Se ele não está minimizado, provavelmente usa Vulkan ou DirectX 9, que o DarkPacer não limita: use o limite do próprio jogo ou do driver.", "The game is open, but no frame arrived in 10 seconds, so FPS is not limited. If it is not minimized, it probably uses Vulkan or DirectX 9, which DarkPacer does not limit: use the cap in the game or the driver."));
         }
+        if self.hold.is_some() {
+            let own = saved().fps;
+            let own = if own == 0 { t.tx("sem limite", "no limit").to_string() } else { format!("{own} FPS") };
+            ui::notice(ui, P.soft, &fill(t.tx("Este limite é só do jogo aberto pela área de trabalho. Quando ele fechar, volta o seu: {n}.", "This limit is only for the game opened from the desktop. When it closes, yours comes back: {n}."), &[("n", &own)]));
+        }
         let mut c = self.config.clone().unwrap_or_default();
         limit(ui, t, &mut c);
         modes(ui, t, &mut c, &m);
@@ -387,11 +409,15 @@ impl dh_core::Page for Page {
             self.config = Some(c);
         }
         // sent and written when the slider is let go, not on every step: the game would follow all of them
-        if self.config.as_ref() != Some(&saved()) && !ui.input(|i| i.pointer.any_down()) {
+        if self.config != self.sent && !ui.input(|i| i.pointer.any_down()) {
             let c = self.config.take().expect("set above").checked();
-            self.config = Some(c.clone());
-            self.engine.set(c.clone());
-            keep(&c);
+            self.hold = self.hold.filter(|f| *f == c.fps);
+            self.all &= c.game.is_empty();
+            let own = own(&c, self.hold, self.all, &saved());
+            if own != saved() {
+                keep(&own);
+            }
+            self.tell(c);
         }
         self.vulkan(ui, cx);
         self.say.show(ui);
@@ -410,6 +436,10 @@ fn state(t: &I18n, s: &State) -> String {
     }
 }
 
+/// What of this configuration is the person's own: the rest changed while a limit of one game was in its place.
+fn own(c: &Config, hold: Option<u32>, all: bool, before: &Config) -> Config {
+    Config { fps: if hold.is_some() { before.fps } else { c.fps }, game: if all { &before.game } else { &c.game }.clone(), ..c.clone() }
+}
 /// Last configuration written, so a frame never touches the disk to compare.
 static SAVED: Mutex<Option<Config>> = Mutex::new(None);
 fn saved() -> Config {
@@ -428,8 +458,12 @@ impl Page {
         if self.config.is_none() {
             let c = saved();
             self.engine.get().config = c.clone();
-            self.config = Some(c);
+            (self.config, self.sent) = (Some(c.clone()), Some(c));
         }
+    }
+    fn tell(&mut self, c: Config) {
+        (self.config, self.sent) = (Some(c.clone()), Some(c.clone()));
+        self.engine.set(c);
     }
     fn which(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config) {
         // read again each time the page is opened: a game may have been added meanwhile
@@ -733,8 +767,13 @@ mod tests {
     fn the_page_draws() {
         use dh_core::Page as _;
         let (t, sensors) = (I18n::new(dh_core::i18n::Lang::Pt), dh_core::sensors::Sensors::start(|| {}));
+        crate::raster::shots::rooms("pacer-room", "darkpacer", |_| {
+            let mut p = Page { config: Some(Config::default()), sent: Some(Config::default()), ..Default::default() };
+            p.open_tab("hold:60");
+            p
+        }, |p, ui, t| p.show(ui, &mut Cx { t, sensors: &sensors, go: &mut None }));
         for name in ["off", "on", "refused"] {
-            let mut p = Page { config: Some(Config::default()), ..Default::default() };
+            let mut p = Page { config: Some(Config::default()), sent: Some(Config::default()), ..Default::default() };
             if name != "off" {
                 let line = r#"{"isRunning":true,"hasLiveTelemetry":true,"currentFps":143.9,"avgFps":143,"low1Percent":130,"currentFrametimeMs":6.95,"frametimeJitterMs":0.1,"stutterCount":2,"activeGame":"hl2.exe","injectStatus":"ok:x64"}"#;
                 let mut s = p.engine.get();
@@ -755,6 +794,46 @@ mod tests {
             assert_eq!(p.config, Some(Config::default()));
             crate::raster::shots::save(&format!("pacer-{name}"), size, &px);
         }
+    }
+    /// The limit of one game, opened from the desktop, does not take the place of the one that the person chose.
+    #[test]
+    fn a_limit_for_one_game_is_not_kept() {
+        use dh_core::Page as _;
+        let (t, sensors) = (I18n::new(dh_core::i18n::Lang::En), dh_core::sensors::Sensors::still(Default::default(), Default::default()));
+        let (mine, mut p) = (saved(), Page::default());
+        let see = |p: &mut Page| _ = crate::raster::shots::frame([1060, 900], 1.0, |ui| p.show(ui, &mut Cx { t: &t, sensors: &sensors, go: &mut None }));
+        p.open_tab("hold:61");
+        assert_eq!((p.engine.get().config.fps, p.hold), (61, Some(61)));
+        see(&mut p);
+        assert_eq!((saved(), p.engine.get().config.fps), (mine.clone(), 61), "looking at the page is not choosing");
+        p.open_tab("hold:");
+        see(&mut p);
+        assert_eq!((saved(), p.engine.get().config.clone(), p.hold), (mine.clone(), mine.clone(), None));
+        // the mode was changed meanwhile: that is kept, the limit is not. Another limit is a choice
+        let c = Config { fps: 61, mode: "reflex".into(), ..mine.clone() };
+        assert_eq!(own(&c, Some(61), false, &mine), Config { mode: "reflex".into(), ..mine.clone() });
+        assert_eq!(own(&c, None, false, &mine), c);
+        // the person holds only one game, and opens another from the desktop: the limiter would not even look at it
+        let only = Config { game: r"C:\Games\a.exe".into(), ..mine.clone() };
+        *SAVED.lock().unwrap() = Some(only.clone());
+        p.open_tab("hold:62");
+        see(&mut p);
+        assert_eq!((p.engine.get().config.game.clone(), saved()), (String::new(), only.clone()));
+        p.config.as_mut().unwrap().fps = 90; // another limit is a choice; the game was not chosen again
+        see(&mut p);
+        assert_eq!(saved(), Config { fps: 90, ..only.clone() });
+        p.open_tab("hold:");
+        assert_eq!(p.engine.get().config.clone(), Config { fps: 90, ..only });
+        keep(&mine);
+    }
+    #[test]
+    fn a_limiter_that_went_silent_holds_nothing() {
+        let e = Engine::default();
+        let full = || Metrics { active_game: "a.exe".into(), has_live_telemetry: true, current_fps: 60.0, ..Default::default() };
+        (e.get().metrics, e.get().heard) = (full(), Some(Instant::now()));
+        assert!(e.get().metrics.game().is_some());
+        e.get().heard = Instant::now().checked_sub(SILENT + Duration::from_secs(1));
+        assert!(e.get().metrics.game().is_none() && !e.get().metrics.has_live_telemetry);
     }
     /// The same life cycle with a harmless program in the limiter's place.
     #[test]

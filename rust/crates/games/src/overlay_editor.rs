@@ -112,7 +112,9 @@ impl Editor {
     }
     /// The layout on a screen: a click on a block chooses it, and the whole thing goes where it is dragged.
     fn preview(&mut self, ui: &mut Ui, t: &I18n, live: Option<Arc<Now>>) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 330.0), Sense::hover());
+        // in the smallest window the settings under it must still be seen
+        let high = (ui.ctx().content_rect().height() * 0.42).clamp(230.0, 330.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
         let screen = monitor(ui, r, self.sky);
         let l = &mut self.draft;
         let s = stage(ui, "editor", t, screen, l, live.as_deref().unwrap_or(&SAMPLE), (1.0, 1.0), true);
@@ -132,7 +134,7 @@ impl Editor {
                 (self.sel, self.tab) = (i, Tab::Block);
             }
         }
-        skies(ui, t, screen, &mut self.sky, live.is_some());
+        skies(ui, t, screen, &mut self.sky, live.is_some(), &self.draft.anchor);
     }
     /// The blocks, in the order they are drawn.
     fn list(&mut self, ui: &mut Ui, t: &I18n) {
@@ -334,7 +336,9 @@ fn colour(ui: &mut Ui, t: &I18n, label: &str, v: &mut String, default: &str, cle
 fn colour_opt(ui: &mut Ui, t: &I18n, label: &str, v: &mut Option<String>, default: &str) {
     let mut s = v.clone().unwrap_or_default();
     colour(ui, t, label, &mut s, default, true);
-    *v = Some(s).filter(|s| !s.is_empty());
+    if s != v.as_deref().unwrap_or("") {
+        *v = Some(s).filter(|s| !s.is_empty());
+    }
 }
 fn number(ui: &mut Ui, t: &I18n, key: &str, v: &mut Option<f32>, default: f32, r: std::ops::RangeInclusive<f32>) {
     let mut x = v.unwrap_or(default);
@@ -361,9 +365,20 @@ fn metric_box(ui: &mut Ui, t: &I18n, id: impl egui::AsIdSalt, v: &mut String) {
 fn value(ui: &mut Ui, t: &I18n, i: &mut Item, th: &Theme, size: Option<f32>) {
     let m = layout::metric(&i.metric);
     let text = |ui: &mut Ui, label: &str, hint: &str, v: &mut Option<String>, or: &str, max: usize| {
-        let mut s = v.clone().unwrap_or_default();
-        field(ui, label, |ui| ui.add(TextEdit::singleline(&mut s).hint_text(or).desired_width(110.0).char_limit(max)).on_hover_text(hint));
-        *v = Some(s).filter(|s| !s.is_empty());
+        // an empty one is hidden, and a space says it: the box shows the space, or it would look like the usual unit
+        let mut s = match v {
+            Some(s) if s.is_empty() => " ".into(),
+            _ => v.clone().unwrap_or_default(),
+        };
+        let mut typed = false;
+        field(ui, label, |ui| {
+            let r = ui.add(TextEdit::singleline(&mut s).hint_text(or).desired_width(110.0).char_limit(max)).on_hover_text(hint);
+            typed = r.changed();
+            r
+        });
+        if typed {
+            *v = Some(s).filter(|s| !s.is_empty());
+        }
     };
     text(ui, t.t("ovle.unit"), t.t("ovle.unitHint"), &mut i.unit, m.map_or("", |m| m.unit), 12);
     text(ui, t.t("ovle.prefix"), "", &mut i.prefix, m.map_or("", |m| m.prefix), 16);
@@ -497,7 +512,7 @@ fn block(ui: &mut Ui, t: &I18n, w: &mut Widget, th: &Theme) {
                     w.series.push(Line { source: "gpu.load".into(), color: "#4ade80".into() });
                 }
             });
-            number(ui, t, "ovle.height", &mut w.height, 40.0, 16.0..=200.0);
+            number(ui, t, "ovle.height", &mut w.height, 40.0, 1.0..=200.0);
             number(ui, t, "ovle.width", &mut w.width, 0.0, 0.0..=1200.0);
             number(ui, t, "ovle.lineWidth", &mut w.line_width, 1.5, 0.5..=6.0);
             ui.horizontal_wrapped(|ui| {
@@ -520,7 +535,7 @@ fn block(ui: &mut Ui, t: &I18n, w: &mut Widget, th: &Theme) {
         }),
         "bars" => {
             line(ui, t.t("ovle.gtitle"), &mut w.title, 30);
-            number(ui, t, "ovle.height", &mut w.height, 26.0, 10.0..=200.0);
+            number(ui, t, "ovle.height", &mut w.height, 26.0, 1.0..=200.0);
             colour_opt(ui, t, t.t("ovle.barColor"), &mut w.color, "#60a5fa");
             colour_opt(ui, t, t.t("ovle.barWarn"), &mut w.warn_color, "#fbbf24");
             colour_opt(ui, t, t.t("ovle.barBad"), &mut w.bad_color, "#f87171");
@@ -536,7 +551,7 @@ fn block(ui: &mut Ui, t: &I18n, w: &mut Widget, th: &Theme) {
         "text" => {
             line(ui, t.t("ovle.text"), &mut w.text, 120);
         }
-        "spacer" => number(ui, t, "ovle.height", &mut w.height, 6.0, 1.0..=120.0),
+        "spacer" => number(ui, t, "ovle.height", &mut w.height, 6.0, 1.0..=200.0),
         _ => {
             ui::help(ui, t.tx("Uma linha entre dois blocos.", "A line between two blocks."));
         }
@@ -579,7 +594,8 @@ fn look(ui: &mut Ui, t: &I18n, th: &mut Theme) {
     ui.add_space(4.0);
     let d = Theme::default();
     let boxed = th.shape.is_empty();
-    ui.spacing_mut().item_spacing.x = 34.0;
+    // a colour with its button asks for 236: with more between the columns they do not fit in the smallest window
+    ui.spacing_mut().item_spacing.x = 26.0;
     ui.columns(2, |cols| {
         cols.iter_mut().for_each(|c| c.spacing_mut().item_spacing.x = 8.0);
         let ui = &mut cols[0];
@@ -610,6 +626,13 @@ mod tests {
         if std::env::var_os("DH_RASTER").is_none() {
             return;
         }
+        for (name, from, sel, tab) in [("block", "dh-compact", 3, Tab::Block), ("value", "dh-stream", 0, Tab::Block), ("graph", "dh-smooth", 1, Tab::Block), ("theme", "dh-full", 0, Tab::Theme), ("place", "dh-bar", 0, Tab::Position), ("css", "neon", 0, Tab::Css)] {
+            shots::rooms(&format!("ed-{name}"), "overlay", |t| {
+                let mut c = Config::default();
+                c.settings.layout = from.into();
+                (Editor { sel, tab, ..Editor::open(t, &mut c) }, c)
+            }, |(e, c), ui, t| _ = e.show(ui, t, c, None));
+        }
         for (name, from, sel, tab, lang) in [("line", "dh-compact", 3, Tab::Block, dh_core::i18n::Lang::Pt), ("graph", "dh-smooth", 1, Tab::Block, dh_core::i18n::Lang::Pt), ("theme-en", "dh-full", 0, Tab::Theme, dh_core::i18n::Lang::En), ("place", "dh-bar", 0, Tab::Position, dh_core::i18n::Lang::Pt), ("css", "neon", 0, Tab::Css, dh_core::i18n::Lang::Pt)] {
             let (t, mut c) = (I18n::new(lang), Config::default());
             c.settings.layout = from.into();
@@ -622,6 +645,39 @@ mod tests {
             });
             shots::save(&format!("editor-{name}"), size, &px);
         }
+    }
+    /// Going through every tab and every block to look at them is not an edit, whatever the layout has.
+    #[test]
+    fn looking_changes_nothing() {
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        let mut all: Vec<Layout> = layout::PRESETS.into_iter().chain(layout::READY.map(|r| r.0)).map(layout::ready).collect();
+        // the ends of what a shared code may bring
+        for v in [-1e9f32, 1e9] {
+            let mut l = layout::ready("dh-full");
+            l.widgets = layout::KINDS.map(|k| Widget { height: Some(v), width: Some(v), line_width: Some(v), columns: Some(v), size: Some(v), decimals: Some(v), unit: Some(String::new()), prefix: Some(String::new()), color: Some(String::new()), ..Widget::new(k) }).to_vec();
+            (l.theme.font_size, l.theme.padding, l.theme.gap, l.theme.radius, l.scale, l.opacity, l.offset_x) = (v, v, v, v, v, v, v);
+            all.push(l.checked());
+        }
+        let mut bad = vec![];
+        for l in all {
+            let mut c = Config::default();
+            (c.layouts, c.active) = (vec![l.clone()], l.id.clone());
+            c.settings.layout = "custom".into();
+            let mut e = Editor::open(&t, &mut c);
+            let was = e.draft.clone();
+            for (tab, sel) in [(Tab::Theme, 0), (Tab::Position, 0), (Tab::Css, 0)].into_iter().chain((0..was.widgets.len()).map(|n| (Tab::Block, n))) {
+                (e.tab, e.sel) = (tab, sel);
+                shots::frame([1100, 1300], 1.0, |ui| _ = e.show(ui, &t, &mut c, None));
+                if e.draft != was {
+                    let (a, b) = (serde_json::to_string(&was).unwrap(), serde_json::to_string(&e.draft).unwrap());
+                    let n = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+                    let cut = |s: &str| s.chars().skip(n.saturating_sub(40)).take(90).collect::<String>();
+                    bad.push(format!("{} {} {:?}: {} -> {}", l.id, tab as u8, was.widgets.get(sel).map(|w| &w.id), cut(&a), cut(&b)));
+                    e.draft = was.clone();
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
     /// Add a block, save and use it: only then the settings change.
     #[test]

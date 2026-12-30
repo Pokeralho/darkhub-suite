@@ -93,7 +93,9 @@ impl Frame {
             let mut s = lock(&self.said);
             (s.toast.take(), s.go.take())
         };
-        if let Some(m) = toast {
+        if let Some(m) = toast
+            && super::ext::may_tell(self.pkg["id"].as_str().unwrap_or_default(), std::time::Instant::now())
+        {
             crate::notify(&super::model::text(&self.pkg["name"], cx.t.lang), &m);
         }
         if let Some(p) = go {

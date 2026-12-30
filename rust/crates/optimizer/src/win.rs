@@ -4,7 +4,7 @@
 //! Pieces: `power`, `cpu:<plan>:<setting>`, `service:<name>` ("start|delayed|run"), `task:<path>`, `bcd:<element>`, `lastaccess`, `hibernate`,
 //! `deny:<file>` and `denydir:<folder>`, `reservedstorage`, `capability:<name>`, `feature:<name>`, `eee:<adapter>`,
 //! `dns:<adapter>` ("auto" or the servers, and after a ";" the IPv6 ones when they are fixed too), `tcp:<setting>`, `qos:<policy>` (path of the program, "" when there is no policy).
-use crate::catalog::{DISPLAY_CLASS, Facts};
+use crate::catalog::{DISPLAY_CLASS, Facts, SERVICES};
 use crate::engine::{Read, Setting, Sys, Val};
 use dh_core::{proc, sys};
 use std::collections::HashMap;
@@ -258,6 +258,34 @@ fn write_service(name: &str, to: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+/// The value of the registry that says how a service starts, and what to put there.
+fn start_of<'a>(on: &'a Setting, to: Option<&Val>) -> Option<(&'a str, u32)> {
+    let (Setting::Reg { key, name }, Some(Val::Reg { kind: 4, data })) = (on, to) else { return None };
+    let service = key.strip_prefix(SERVICES)?.strip_prefix('\\').filter(|s| !s.contains('\\'))?;
+    let start = <[u8; 4]>::try_from(&data[..]).map(u32::from_le_bytes).ok()?;
+    // 0 and 1 are of drivers
+    (name == "Start" && (2..=4).contains(&start)).then_some((service, start))
+}
+/// Windows only reads that value when it starts: a service given back by it alone stays off until then. `Err`: Windows refused, or
+/// it is no service that it knows.
+fn tell_start(name: &str, start: u32) -> Result<(), String> {
+    let (key, late) = (format!(r"{SERVICES}\{name}"), "DelayedAutostart");
+    let was = dword(&key, late);
+    let h = service(name, SERVICE_CHANGE_CONFIG)?.ok_or("the service does not exist")?;
+    unsafe {
+        ChangeServiceConfigW(h.0, ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), SERVICE_START_TYPE(start), SERVICE_ERROR(SERVICE_NO_CHANGE), None, None, None, None, None, None, None).map_err(|e| e.to_string())?;
+        if start == 2 && was == Some(1) {
+            let d = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: true.into() };
+            let _ = ChangeServiceConfig2W(h.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, Some((&raw const d).cast()));
+        }
+    }
+    // whether it starts late is another value, that nobody asked to change
+    match was {
+        now if now == dword(&key, late) => Ok(()),
+        Some(v) => set_dword(&key, late, v),
+        None => reg::delete_value(&path(&key)?, late),
+    }
 }
 
 // ---- scheduled tasks
@@ -627,6 +655,9 @@ impl Sys for Win {
         }).collect()
     }
     fn write(&self, on: &Setting, to: Option<&Val>) -> Result<(), String> {
+        if let Some((s, start)) = start_of(on, to) && tell_start(s, start).is_ok() {
+            return Ok(());
+        }
         match (on, to) {
             (Setting::Reg { key, name }, None) => reg::delete_value(&path(key)?, name),
             (Setting::Reg { key, name }, Some(Val::Reg { kind, data })) => reg::set_raw(&path(key)?, name, *kind, data),
@@ -645,6 +676,10 @@ impl Sys for Win {
     }
     fn elevated(&self) -> bool {
         sys::elevated()
+    }
+    fn plan_gone(&self, plan: &str) -> bool {
+        // the copies DarkHub makes are made again
+        parse_guid(plan).is_some_and(|g| ![HIGH_COPY, ULTIMATE_COPY].contains(&g) && plan_exists(&BALANCED) && !plan_exists(&g))
     }
     fn live(&self, what: &str) -> Result<(), String> {
         let num = |key: &str, name: &str, usual: i32| text(key, name).and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(usual);
@@ -692,7 +727,13 @@ impl Sys for Win {
             .map(|k| format!(r"{k}\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"))
             .collect();
         let cpu = text(r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default();
-        Facts { build: windows_build(), ram_kb, gpus, nics: nics(), plan: active_plan().map_or(String::new(), |g| guid_text(&g)), msi, cpu, meltdown: meltdown() }
+        let mut p = SYSTEM_POWER_CAPABILITIES::default();
+        // a PC that does not say may have both
+        let told = unsafe { CallNtPowerInformation(SystemPowerCapabilities, None, 0, Some((&raw mut p).cast()), size_of_val(&p) as u32) }.is_ok();
+        let battery = !told || p.SystemBatteriesPresent;
+        // with "Classic sleep (S3)" on, Windows no longer says it
+        let standby = !told || p.AoAc || dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Power", "PlatformAoAcOverride").is_some();
+        Facts { build: windows_build(), ram_kb, gpus, nics: nics(), plan: active_plan().map_or(String::new(), |g| guid_text(&g)), msi, cpu, meltdown: meltdown(), battery, standby }
     }
 }
 
@@ -825,6 +866,19 @@ mod tests {
         assert_eq!(plan_for(&guid_text(&BALANCED)), Ok((BALANCED, None)));
         assert!(write_piece("power", "x").is_err() && write_piece("service:Fax", "0|0").is_err() && write_piece("bcd:x", "a b").is_err() && write_piece("dns:x", "1.1.1.1;calc").is_err() && write_piece("dns:x", "::1;::1").is_err() && write_piece("tcp:rss", "on off").is_err(), "refused before anything runs");
     }
+    #[test]
+    fn how_a_service_starts_is_told_to_windows() {
+        let at = |key: &str, name: &str, kind, data: Vec<u8>| start_of(&Setting::Reg { key: format!(r"HKLM\SYSTEM\CurrentControlSet\{key}"), name: name.into() }, Some(&Val::Reg { kind, data })).map(|(s, n)| (s.to_string(), n));
+        assert_eq!(at(r"Services\Fax", "Start", 4, vec![3, 0, 0, 0]), Some(("Fax".into(), 3)));
+        for (key, name, kind, data) in [(r"Services\Fax", "Type", 4, vec![3, 0, 0, 0]), (r"Services\Fax\Parameters", "Start", 4, vec![3, 0, 0, 0]), (r"Services\disk", "Start", 4, vec![0; 4]), (r"Services\Fax", "Start", 1, vec![3, 0, 0, 0]), (r"Control\x", "Start", 4, vec![3, 0, 0, 0])] {
+            assert_eq!(at(key, name, kind, data), None, "{key} {name}");
+        }
+        assert!(start_of(&Setting::Reg { key: format!(r"{SERVICES}\Fax"), name: "Start".into() }, None).is_none());
+        // every service of the catalogue takes this way
+        let item = catalog().get("tweak:servicesManual").unwrap();
+        assert!(!item.services.is_empty() && item.services.iter().all(|(n, v)| at(&format!(r"Services\{n}"), "Start", 4, v.to_le_bytes().to_vec()) == Some((n.clone(), *v))));
+        assert!(tell_start("dh-no-such-service", 3).is_err(), "and then the registry says why");
+    }
 
     #[test]
     fn timer_follows_the_request() {
@@ -861,6 +915,8 @@ mod tests {
             println!("{id}: {:?}", st.state);
         }
         assert!(!dir.exists(), "reading writes nothing");
+        let deleted = "44415248-5542-4c41-4e00-0000000000ff";
+        assert!(read_piece(&format!("cpu:{deleted}:CPMINCORES")) == Ok(None) && Win.plan_gone(deleted) && !Win.plan_gone(&guid_text(&active_plan().unwrap())));
         let plan = tool("powercfg.exe", &["/getactivescheme"]).unwrap();
         assert!(plan.to_lowercase().contains(&guid_text(&active_plan().unwrap())));
         for svc in ["WSearch", "lfsvc"] {

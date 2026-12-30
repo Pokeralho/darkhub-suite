@@ -21,9 +21,10 @@ winreg.workspace = true
 windows = { workspace = true, features = [
     "Foundation_Collections", "Media_Control", "Storage_Streams", "Web_Http", "Wdk_Graphics_Direct3D", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite", "Win32_Storage_EnhancedStorage", "Win32_System_DataExchange", "Win32_System_Shutdown", "Win32_UI_Controls", "Win32_UI_Shell_PropertiesSystem",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_MediaFoundation",
-    "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Shell_Common", "Win32_UI_HiDpi",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Shell_Common", "Win32_UI_HiDpi",
 ] }
 
+windows-core = "0.62"
 windows-numerics = "0.3"
 
 [build-dependencies]

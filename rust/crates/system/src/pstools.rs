@@ -112,6 +112,9 @@ pub fn cleaning_refused(dir: &Path) -> Option<&'static str> {
     let home = var("USERPROFILE").unwrap_or_default();
     let mut whole: Vec<PathBuf> = ["USERPROFILE", "PUBLIC", "ProgramData", "APPDATA", "LOCALAPPDATA"].iter().filter_map(|k| var(k)).collect();
     whole.extend([home.join("documents"), home.join("desktop")]);
+    // the ones that were moved to another drive too; in Downloads old files are what the person wants out
+    let loads = crate::realtime::downloads().map(|p| low(Path::new(&p)));
+    whole.extend(crate::realtime::personal().iter().map(|p| low(p)).filter_map(|p| if Some(&p) == loads.as_ref() { p.parent().map(Into::into) } else { Some(p) }));
     let temp = var("SystemRoot").map(|r| r.join("temp"));
     if d.components().count() <= 2 && d.parent().is_none_or(|p| p.as_os_str().is_empty()) || trees.iter().filter_map(|k| var(k)).any(|t| (d.starts_with(&t) && Some(&d) != temp.as_ref()) || t.starts_with(&d)) || whole.iter().any(|w| w.starts_with(&d)) {
         return Some("system");

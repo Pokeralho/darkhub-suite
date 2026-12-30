@@ -124,7 +124,7 @@ pub fn notify(title: &str, body: &str, warn: bool) {
 }
 
 /// DarkHub out of the way while the user picks something on the screen; it comes back when this value goes, on any
-/// thread. The page cannot do it: egui does not draw a minimised window, so nothing there would run to restore it.
+/// thread. The page cannot do it: egui does not draw a minimized window, so nothing there would run to restore it.
 pub struct Aside(Vec<isize>);
 impl Aside {
     pub fn new() -> Self {

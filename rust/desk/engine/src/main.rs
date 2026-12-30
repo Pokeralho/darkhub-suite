@@ -23,6 +23,8 @@ mod win;
 
 use desk_model::files;
 use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 
 /// Why something was not done, for the page and for who reads the state file.
 pub struct Fail(pub String);
@@ -46,7 +48,13 @@ pub struct Home {
 }
 impl Home {
     pub fn config(&self) -> files::Config {
-        files::load(&self.data.join(files::CONFIG)).unwrap_or_default()
+        self.read().unwrap_or_default()
+    }
+    /// None: the file is there and cannot be read. It is not the same as a person who chose nothing: who has the last one
+    /// goes on with it, and nobody writes over the file with what is new.
+    pub fn read(&self) -> Option<files::Config> {
+        let f = self.data.join(files::CONFIG);
+        if f.exists() { files::load(&f) } else { Some(Default::default()) }
     }
     /// What the engine writes.
     pub fn dir(&self) -> PathBuf {
@@ -103,6 +111,10 @@ pub fn bundled(rel: &str) -> Option<PathBuf> {
 }
 
 fn main() {
+    // what this one opens does not keep the ways out that belong to it
+    for h in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let _ = unsafe { GetStdHandle(h).and_then(|h| SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0))) };
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let data = args.iter().position(|a| a == "--data").filter(|n| n + 1 < args.len()).map(|n| args.drain(n..n + 2).nth(1).expect("two"));
     let home = Home { data: data.map_or_else(|| std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("DarkHub Native"), PathBuf::from) };
@@ -110,13 +122,16 @@ fn main() {
     let n = |i: usize| a.get(i).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let done: R<()> = match a.first().copied().unwrap_or_default() {
         "" | "--start" => guard::run(home, a.first().is_some()),
-        "scene" => scene::run(&home, a.get(1).map(Path::new)),
+        "scene" => match a.get(1).copied() {
+            Some("live") | None => scene::run(&home, Ok((n(2), n(3)))),
+            Some(list) => scene::run(&home, Err(Path::new(list))),
+        },
         "make" => match a.get(1).copied() {
             Some("stills") => picture::make(&home),
             Some("video") => bake::theme(&home, [n(2), n(3)]),
             _ => bake::own(&home),
         },
-        "card" => draw::Gpu::new(false).map(|g| println!("{}", if g.soft { "none" } else if g.strong { "strong" } else { "weak" })),
+        "card" => test::power(&home).and_then(|p| Ok(println!("{}", serde_json::to_string(&p).map_err(|e| e.to_string())?))),
         "shell" => shell::run(home, n(1)),
         "picture" => shell::picture(&home, Path::new(a.get(1).copied().unwrap_or("desk.png")), [n(2).max(640), n(3).max(400)], a.get(4).copied().unwrap_or("code"), a.get(5).copied().unwrap_or("theme"), n(6).max(100) as f32 / 100.0, a.get(7).copied().unwrap_or_default()),
         "programs" => shell::programs(),
@@ -129,5 +144,27 @@ fn main() {
     if let Err(e) = done {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A file that cannot be read is not a person who chose nothing.
+    #[test]
+    fn a_broken_file_is_not_an_empty_one() {
+        let home = Home { data: std::env::temp_dir().join(format!("dh-desk-home-{}", std::process::id())) };
+        std::fs::create_dir_all(&home.data).unwrap();
+        let new = files::Config::default();
+        assert!(home.read() == Some(new.clone()) && home.config() == new);
+        let f = home.data.join(files::CONFIG);
+        for half in ["", "{", r#"{"on":true,"the"#, "\0\0\0\0"] {
+            std::fs::write(&f, half).unwrap();
+            assert!(home.read().is_none() && home.config() == new, "{half:?}");
+        }
+        std::fs::write(&f, r#"{"on":true,"theme":"../../x","mode":7}"#).unwrap();
+        let c = home.read().unwrap();
+        assert!(c.on && home.themed(&c).is_err());
+        std::fs::remove_dir_all(&home.data).unwrap();
     }
 }

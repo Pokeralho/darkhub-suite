@@ -28,7 +28,11 @@ struct Panel {
     /// Last time the sample was asked to stay.
     kept: f64,
     tall: f32,
+    /// The layouts of the user that it shows, by id: the same ones while it is open.
+    own: Vec<String>,
 }
+/// How many of the user's layouts have room here.
+const OWN: usize = 3;
 /// Opens it over the middle of `area`, on the monitor `screen`: both in pixels of the desktop.
 pub fn open(e: Arc<Engine>, area: [i32; 4], screen: [i32; 4], dpi: f32, t: I18n) -> Glass {
     let mut st = Panel::default();
@@ -144,7 +148,15 @@ impl Panel {
                 });
             });
             ui.add_space(12.0);
-            let mine: Vec<_> = c.layouts.iter().take(3).cloned().collect();
+            if self.own.is_empty() {
+                // the one in use is always there, whatever its place in the list
+                self.own = c.layouts.iter().take(OWN).map(|l| l.id.clone()).collect();
+                if let Some(id) = c.own().map(|l| l.id.clone()).filter(|id| !self.own.contains(id)) {
+                    self.own.truncate(OWN - 1);
+                    self.own.push(id);
+                }
+            }
+            let mine: Vec<_> = c.layouts.iter().filter(|l| self.own.contains(&l.id)).cloned().collect();
             let mut chosen = None;
             ui::grid(ui, 130.0, READY.len() + mine.len(), |ui, i| {
                 let (l, name, on, pick) = match READY.get(i) {
@@ -203,6 +215,21 @@ mod tests {
             let (at, k) = fit((screen, screen), dpi, TALL);
             assert!(k <= dpi && at[0] >= screen[0] && at[1] >= screen[1] && at[0] + (WIDE * k) as i32 <= screen[2] && at[1] + (TALL * k) as i32 <= screen[3], "{screen:?} {dpi}: {at:?} {k}");
         }
+    }
+    #[test]
+    fn the_layout_in_use_is_there() {
+        let (t, e, mut p) = (I18n::new(dh_core::i18n::Lang::En), Engine::default(), Panel::default());
+        let mut c = Config::default();
+        c.layouts = ["a", "b", "c", "d", "e"].map(|i| layout::Layout { id: i.into(), name: i.into(), ..layout::preset("minimal") }).to_vec();
+        (c.settings.layout, c.active) = ("custom".into(), "e".into());
+        e.set(c.clone());
+        shots::frame([900, 900], 1.0, |ui| _ = p.content(ui, &e, &t, 0.0));
+        assert_eq!(p.own, ["a", "b", "e"]);
+        // another one is chosen: they stay where they are
+        c.active = "a".into();
+        e.set(c);
+        shots::frame([900, 900], 1.0, |ui| _ = p.content(ui, &e, &t, 0.0));
+        assert_eq!(p.own, ["a", "b", "e"]);
     }
     /// It is as tall as what is in it, in both languages, and drawing it changes nothing. With a folder in `DH_RASTER`, a
     /// picture of it over a game to look at.

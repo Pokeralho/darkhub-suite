@@ -373,15 +373,23 @@ if ($feature -eq $false) { Disable-WindowsOptionalFeature -Online -FeatureName S
 $r = @(Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue)
 Write-Output ('DHFW|' + $r.Count + '|' + @($r | Where-Object { [string]$_.Enabled -eq 'True' }).Count)
 #@ firewallApply
-Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+# the old rules go once all the new ones are there: a failure in the middle takes no protection away
+$old = @(Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue)
+$new = @()
+$run = [guid]::NewGuid().ToString('N').Substring(0, 8)
 $i = 0
-for ($at = 0; $at -lt $list.Count; $at += 1000) {
+try { for ($at = 0; $at -lt $list.Count; $at += 1000) {
   $i++
   $part = [string[]]$list[$at..([math]::Min($at + 999, $list.Count - 1))]
   foreach ($dir in 'Outbound', 'Inbound') {
-    New-NetFirewallRule -Name ('DarkHub-Blocklist-' + $dir + '-' + $i) -DisplayName ('DarkHub blocklist ' + $dir + ' ' + $i) -Group $group -Direction $dir -Action Block -Profile Any -Enabled True -RemoteAddress $part -Description 'Managed by DarkHub: community IP blocklists' -ErrorAction Stop | Out-Null
+    $new += 'DarkHub-Blocklist-' + $dir + '-' + $i + '-' + $run
+    New-NetFirewallRule -Name $new[-1] -DisplayName ('DarkHub blocklist ' + $dir + ' ' + $i) -Group $group -Direction $dir -Action Block -Profile Any -Enabled True -RemoteAddress $part -Description 'Managed by DarkHub: community IP blocklists' -ErrorAction Stop | Out-Null
   }
+} } catch {
+  foreach ($n in $new) { Remove-NetFirewallRule -Name $n -ErrorAction SilentlyContinue }
+  throw
 }
+if ($old.Count) { $old | Remove-NetFirewallRule -ErrorAction Stop }
 #@ dnsCurrent
 $rows = Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { [pscustomobject]@{ index = $_.ifIndex; guid = "$($_.InterfaceGuid)"; name = $_.Name; servers = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses); fixed = [string](Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $_.InterfaceGuid) -ErrorAction SilentlyContinue).NameServer
   v6 = [bool]($_ | Get-NetAdapterBinding -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue).Enabled; servers6 = @((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue).ServerAddresses); fixed6 = [string](Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\' + $_.InterfaceGuid) -ErrorAction SilentlyContinue).NameServer } }

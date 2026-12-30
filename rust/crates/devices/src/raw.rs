@@ -82,6 +82,8 @@ pub struct Mouse {
     /// Notches up and down, and the ones that went the other way in the middle of a turn.
     pub wheel: [u32; 2],
     pub jumps: u32,
+    /// What is still short of a notch: fine wheels and touchpads send one in many pieces.
+    part: i32,
     /// Way and time of the last notches.
     turn: Option<(bool, f64, u32)>,
     pub last_turn: Option<(bool, f64)>,
@@ -105,7 +107,16 @@ impl Mouse {
     }
     pub fn wheel(&mut self, by: i16, at: f64) {
         let up = by > 0;
-        self.wheel[usize::from(!up)] += 1;
+        if (self.part > 0) != up {
+            self.part = 0;
+        }
+        self.part += i32::from(by);
+        let whole = self.part.unsigned_abs() / 120;
+        self.part %= 120;
+        if whole == 0 {
+            return;
+        }
+        self.wheel[usize::from(!up)] += whole;
         self.last_turn = Some((up, at));
         self.turn = Some(match self.turn {
             Some((way, t, n)) if at - t < 0.25 => {
@@ -270,6 +281,17 @@ fn take(s: &mut Seen, r: &RAWINPUT, at: f64) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_fine_wheel_counts_whole_notches() {
+        let mut m = Mouse::default();
+        (0..24).for_each(|n| m.wheel(15, f64::from(n) * 0.01));
+        assert_eq!((m.wheel, m.jumps), ([3, 0], 0));
+        m.wheel(-240, 2.0);
+        m.wheel(-60, 2.1);
+        m.wheel(60, 2.2);
+        m.wheel(0, 2.3);
+        assert_eq!(m.wheel, [3, 2], "half a notch and back is nothing");
+    }
     #[test]
     fn a_worn_contact_is_told_from_a_fast_hand() {
         let mut k = Keys::default();

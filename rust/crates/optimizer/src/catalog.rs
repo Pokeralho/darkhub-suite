@@ -76,6 +76,9 @@ pub struct Catalog {
     pub items: Vec<Item>,
     #[serde(default)]
     pub profiles: Vec<Profile>,
+    /// Key and name of what earlier versions set and this one leaves alone: their records can still be undone.
+    #[serde(default)]
+    retired: Vec<(String, String)>,
     #[serde(default)]
     pub bloatware: Vec<(String, String)>,
     #[serde(default)]
@@ -112,6 +115,9 @@ pub struct Facts {
     pub cpu: String,
     /// Windows says that the processor has the Meltdown flaw.
     pub meltdown: bool,
+    pub battery: bool,
+    /// Sleeps connected to the network (Modern Standby), or did before a tweak changed that.
+    pub standby: bool,
 }
 
 /// Ryzen of two dies where AMD has Windows rest one of them during a game: with 3D V-Cache, and all of the 9000 series.
@@ -143,7 +149,7 @@ pub const GAME_BAR: &str = r"HKCU\Software\Microsoft\GameBar";
 pub const GAME_MODE: &str = "AutoGameModeEnabled";
 pub const GPU_PREFERENCES: &str = r"HKCU\Software\Microsoft\DirectX\UserGpuPreferences";
 pub const PASSWORDLESS: &str = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device";
-const SERVICES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services";
+pub const SERVICES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services";
 pub const INTERFACES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| Catalog::parse(include_str!("catalog.json")).expect("the bundled catalogue is valid"));
@@ -201,7 +207,7 @@ impl Catalog {
         if facts.build > 0 && (facts.build < item.min_build || item.max_build > 0 && facts.build > item.max_build) {
             return vec![];
         }
-        if item.dynamic == "meltdown" && !facts.meltdown {
+        if matches!((item.dynamic.as_str(), facts.meltdown, facts.battery, facts.standby), ("meltdown", false, ..) | ("battery", _, false, _) | ("standby", .., false)) {
             return vec![];
         }
         let mut out: Vec<Want> = item.uses.iter().filter_map(|u| self.get(u)).flat_map(|u| self.wants(u, facts, sys)).collect();
@@ -210,6 +216,18 @@ impl Catalog {
         if item.dynamic == "existing" {
             // a key that cannot be opened counts as there: only the administrator can tell
             out.retain(|w| matches!(&w.on, Setting::Reg { key, .. } if sys.key_exists(key).unwrap_or(true)));
+        }
+        if item.dynamic == "hotkey" {
+            // only the shortcut goes: somebody who uses the feature keeps it on, with its other options
+            const SHORTCUT: u32 = 4;
+            for w in &mut out {
+                if let Ok(Some(Val::Reg { kind: 1 | 2, data: d })) = sys.read(std::slice::from_ref(&w.on)).remove(0)
+                    && let Ok(now) = String::from_utf16_lossy(&crate::engine::wide(&d)).parse::<u32>()
+                {
+                    w.to = data("REG_SZ", &(now & !SHORTCUT).to_string().into());
+                    w.usual = Some(Some(data("REG_SZ", &(now | SHORTCUT).to_string().into())));
+                }
+            }
         }
         if let Some(g) = &item.gpu {
             for (key, _) in facts.gpus.iter().filter(|(_, v)| *v == g.vendor) {
@@ -281,7 +299,8 @@ impl Catalog {
                     i.rows.iter().any(|r| same(&r.0, key) && same(&r.1, name))
                         || i.gpu.as_ref().is_some_and(|g| same(parent, DISPLAY_CLASS) && leaf.len() == 4 && leaf.bytes().all(|b| b.is_ascii_digit()) && g.values.iter().any(|v| same(&v.0, name)))
                         || same(name, "Start") && same(parent, SERVICES) && i.services.iter().any(|s| same(&s.0, leaf))
-                }) || same(parent, INTERFACES) && guid(leaf) && matches!(name.as_str(), "TcpAckFrequency" | "TCPNoDelay" | "TcpDelAckTicks")
+                }) || self.retired.iter().any(|r| same(&r.0, key) && same(&r.1, name))
+                    || same(parent, INTERFACES) && guid(leaf) && matches!(name.as_str(), "TcpAckFrequency" | "TCPNoDelay" | "TcpDelAckTicks")
                     || (same(key, LAYERS) || same(key, GPU_PREFERENCES)) && name.to_lowercase().ends_with(".exe")
                     || same(key, GPU_PREFERENCES) && name == GAMES_IN_WINDOWS
                     || same(key, GAME_BAR) && name == GAME_MODE

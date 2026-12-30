@@ -242,6 +242,7 @@ impl Page {
                 said
             }
             Ok(None) => Some((P.bad, format!("{}: {}", name(f), t.t("textx.notText")))),
+            Err(e) if e == "folder" => Some((P.bad, format!("{}: {}", name(f), t.tx("é uma pasta. Solte os arquivos que estão dentro dela.", "it is a folder. Drop the files that are in it.")))),
             Err(e) => Some((P.bad, format!("{}: {e}", name(f)))),
         };
     }
@@ -310,6 +311,7 @@ impl Page {
                 None
             }
             Wrote::Lost => Some((P.bad, t.tx("O texto tem caracteres que não existem em Windows-1252. Troque a codificação para UTF-8 no rodapé e salve de novo.", "The text has characters that Windows-1252 lacks. Change the encoding to UTF-8 below and save again.").into())),
+            Wrote::Failed(e) if denied(&e) => Some((P.bad, format!("{}: {}", name(&s.path), t.tx("o Windows não deixou gravar. O arquivo é só leitura, está em uso ou a pasta é protegida. Use Salvar como e escolha outro lugar.", "Windows did not allow writing. The file is read-only, in use, or the folder is protected. Use Save as and choose another place.")))),
             Wrote::Failed(e) => Some((P.bad, format!("{}: {e}", name(&s.path)))),
         };
     }
@@ -452,7 +454,7 @@ impl Page {
         }
         if self.loaded && !self.to_open.is_empty() && !self.opening.running() {
             let list = std::mem::take(&mut self.to_open);
-            self.opening.start(ctx, move || list.into_iter().map(|path| Opened { modified: modified(&path), got: textfile::read(&path, MAX), path }).collect());
+            self.opening.start(ctx, move || list.into_iter().map(|path| Opened { modified: modified(&path), got: if path.is_dir() { Err("folder".into()) } else { textfile::read(&path, MAX) }, path }).collect());
         }
         // while another file is being written the answer waits: `write` would drop it
         if !self.saving.running() && let Some(p) = self.place.1.poll() {
@@ -963,6 +965,10 @@ fn tab(ui: &mut Ui, title: &str, path: Option<&Path>, on: bool, dirty: bool, t: 
     (resp, shut)
 }
 
+/// Not allowed (5), or in use by another program (32, 33).
+fn denied(e: &str) -> bool {
+    crate::tool::denied(e) || crate::tool::busy(e)
+}
 /// The new content is complete on the disk before it takes the place of the old one.
 fn write(f: &Path, b: &[u8]) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();

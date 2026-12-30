@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, TryLockError};
 
 /// What `minApp` of a package is compared with. Packages count the releases of DarkHub, and this edition does what 0.10 does.
 pub const VERSION: &str = "0.10.0";
@@ -120,6 +120,8 @@ pub struct Ask {
     pub title: Say,
     pub preview: Option<Preview>,
     pub answer: std::sync::mpsc::Sender<bool>,
+    /// When it came on screen, by the clock of the window.
+    pub since: std::cell::Cell<Option<f64>>,
     /// Nobody waits for the answer any more.
     pub over: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -130,6 +132,8 @@ pub struct Hub {
     /// write: removing a package writes to the registry whatever its record says.
     safe: PathBuf,
     data: Mutex<Data>,
+    /// One writer of `data` at a time. The window asks for `data` on its way, and does not wait for the disk.
+    disk: Mutex<()>,
     turn: Mutex<()>,
     sys: Box<dyn Sys>,
     engine: fn() -> &'static Engine,
@@ -256,15 +260,17 @@ impl Hub {
         }
         let moved = old && safe != dir && !unread && f.exists();
         let dev = Mutex::new(dev.into_iter().map(|f| (f, None)).collect::<BTreeMap<_, _>>());
-        let me = Self { dir, safe, data: Mutex::new(data), turn: Mutex::new(()), sys, engine, asks: Default::default(), logs: Default::default(), sensors: Default::default(), store: Mutex::new(()), ctx: OnceLock::new(), change: Default::default(), broken, unread, dev, waiting: Default::default() };
-        if moved && me.write(&lock(&me.data)).is_ok() && me.dev_save(&lock(&me.dev)).is_ok() {
+        let me = Self { dir, safe, data: Mutex::new(data), disk: Mutex::new(()), turn: Mutex::new(()), sys, engine, asks: Default::default(), logs: Default::default(), sensors: Default::default(), store: Mutex::new(()), ctx: OnceLock::new(), change: Default::default(), broken, unread, dev, waiting: Default::default() };
+        if moved && me.write().is_ok() && me.dev_save(&lock(&me.dev)).is_ok() {
             _ = std::fs::rename(&f, me.dir.join("installed.old.json"));
         }
         me
     }
-    fn write(&self, d: &Data) -> Result<(), Say> {
+    /// What there is now, whoever changed it.
+    fn write(&self) -> Result<(), Say> {
         self.readable()?;
-        let b = serde_json::to_vec(d).expect("plain data");
+        let _one = lock(&self.disk);
+        let b = serde_json::to_vec(&*lock(&self.data)).expect("plain data");
         let r = settings::write_atomic(&self.safe.join("installed.json"), &b);
         self.change.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // last: the window reads the list as soon as it sees this
         r.map_err(|e| say!("Não foi possível guardar a lista de pacotes: {}", "Could not save the package list: {}", e))
@@ -277,14 +283,12 @@ impl Hub {
         Ok(())
     }
     fn keep(&self, r: &Record) -> Result<(), Say> {
-        let mut d = lock(&self.data);
-        d.packages.insert(r.pkg["id"].as_str().unwrap_or_default().into(), r.clone());
-        self.write(&d)
+        lock(&self.data).packages.insert(r.pkg["id"].as_str().unwrap_or_default().into(), r.clone());
+        self.write()
     }
     fn forget(&self, id: &str) -> Result<(), Say> {
-        let mut d = lock(&self.data);
-        d.packages.remove(id);
-        self.write(&d)
+        lock(&self.data).packages.remove(id);
+        self.write()
     }
     pub fn list(&self) -> Vec<Record> {
         lock(&self.data).packages.values().cloned().collect()
@@ -303,7 +307,7 @@ impl Hub {
             if q.len() >= 5 {
                 return false; // nobody reads a pile of questions
             }
-            q.push(Ask { who: who.into(), title, preview, answer: tx, over: over.clone() });
+            q.push(Ask { who: who.into(), title, preview, answer: tx, since: Default::default(), over: over.clone() });
         }
         page::to_front();
         c.request_repaint();
@@ -473,13 +477,17 @@ impl Hub {
 
     // ---- changing
 
+    /// One change at a time. An installation that died does not count as one that is running.
+    fn turn(&self) -> Result<MutexGuard<'_, ()>, Say> {
+        match self.turn.try_lock() {
+            Err(TryLockError::WouldBlock) => Err(Say::new(BUSY.0, BUSY.1)),
+            Err(TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+            Ok(g) => Ok(g),
+        }
+    }
     /// `replace`: an extension takes the place of its installed version, keeping its data.
     pub fn install(&self, pkg: &Value, official: bool, source: Value, replace: bool) -> Result<Say, Say> {
-        let _turn = match self.turn.try_lock() {
-            Err(TryLockError::WouldBlock) => return Err(Say::new(BUSY.0, BUSY.1)),
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Ok(g) => g,
-        };
+        let _turn = self.turn()?;
         self.put(pkg, official, source, replace)
     }
     fn put(&self, pkg: &Value, official: bool, source: Value, replace: bool) -> Result<Say, Say> {
@@ -718,11 +726,7 @@ impl Hub {
     }
 
     pub fn uninstall(&self, id: &str) -> Result<Say, Say> {
-        let _turn = match self.turn.try_lock() {
-            Err(TryLockError::WouldBlock) => return Err(Say::new(BUSY.0, BUSY.1)),
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Ok(g) => g,
-        };
+        let _turn = self.turn()?;
         self.take_out(id)
     }
     fn take_out(&self, id: &str) -> Result<Say, Say> {
@@ -749,7 +753,7 @@ impl Hub {
     }
     /// Another version: the old one is taken out first, and comes back when the new one fails.
     pub fn update(&self, pkg: &Value, official: bool, source: Value) -> Result<Say, Say> {
-        let _turn = self.turn.try_lock().map_err(|_| Say::new(BUSY.0, BUSY.1))?;
+        let _turn = self.turn()?;
         let id = pkg["id"].as_str().unwrap_or_default();
         let old = self.record(id).ok_or_else(|| say!("O pacote não está instalado.", "The package is not installed."))?;
         let p = self.inspect(pkg, official, Lang::Pt).map_err(|e| model::all(&e))?;
@@ -971,6 +975,20 @@ mod tests {
         (Arc::new(Hub::open(dir.clone(), dir, Box::new(Own(key.clone())), || panic!("the Optimizer is not for tests"))), key)
     }
 
+    /// The window reads the list on its way: a disk that takes its time does not hold it.
+    #[test]
+    fn the_list_is_free_while_it_is_written() {
+        let (h, _) = test_hub("slowdisk");
+        let slow = lock(&h.disk);
+        let me = h.clone();
+        let w = std::thread::spawn(move || me.keep(&Record { pkg: json!({ "id": "a" }), risk: Default::default(), at: String::new(), source: json!({}), undo: vec![], problem: None, lost: vec![] }).is_ok());
+        assert!((0..400).any(|_| h.data.try_lock().is_ok_and(|d| d.packages.contains_key("a")) || { std::thread::sleep(std::time::Duration::from_millis(5)); false }));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(h.data.try_lock().is_ok() && !w.is_finished());
+        drop(slow);
+        assert!(w.join().unwrap() && h.safe.join("installed.json").is_file());
+        std::fs::remove_dir_all(&h.dir).unwrap();
+    }
     #[test]
     fn install_and_remove_put_everything_back() {
         let (h, key) = test_hub("undo");
@@ -1030,6 +1048,22 @@ mod tests {
         assert!(h.list().is_empty());
         _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(format!(r"Software\DarkHubNativeTest{}", std::process::id()));
         std::fs::remove_dir_all(&h.dir).unwrap();
+    }
+
+    /// Only a change that is running keeps the others waiting, and not one that died in the middle.
+    #[test]
+    fn a_change_that_died_does_not_block_the_next() {
+        let (h, _) = test_hub("turn");
+        let none = || h.update(&super::model::test_pkg(serde_json::json!([])), false, Value::Null).unwrap_err().en;
+        let going = h.turn().unwrap();
+        assert!(none().contains("Another installation"));
+        drop(going);
+        std::thread::scope(|s| _ = s.spawn(|| {
+            let _turn = h.turn.lock();
+            panic!("in the middle of a change");
+        }).join());
+        assert!(h.turn.is_poisoned() && none().contains("not installed"));
+        _ = std::fs::remove_dir_all(&h.dir);
     }
 
     #[test]

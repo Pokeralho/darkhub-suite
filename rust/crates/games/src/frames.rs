@@ -143,9 +143,10 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Window {
     ms: Vec<f64>,
-    gpu: Vec<f64>,
-    latency: Vec<f64>,
-    render: Vec<f64>,
+    /// One for each frame, also when it said nothing: else the average of "now" would take in values of minutes ago.
+    gpu: Vec<Option<f64>>,
+    latency: Vec<Option<f64>>,
+    render: Vec<Option<f64>>,
     mode: String,
     last: Option<Instant>,
     pace: Pace,
@@ -154,6 +155,8 @@ pub struct Window {
     came: Vec<(f64, f64, f64)>,
 }
 const KEEP: usize = 3000;
+/// Only the frames that answer to a click or a key have a latency: its average covers more than the last second.
+const CLICKS: f64 = 5000.0;
 /// A graph shows 4 seconds; a page may stop it for a moment to look at it.
 const TRACE: f64 = 8000.0;
 impl Window {
@@ -171,15 +174,15 @@ impl Window {
         self.trace.gap = self.came.iter().skip(1).map(late).fold(100.0, f64::max).min(800.0);
     }
     fn push(&mut self, f: &Frame) {
-        let add = |v: &mut Vec<f64>, x: Option<f64>| {
-            v.extend(x);
+        fn add<T>(v: &mut Vec<T>, x: T) {
+            v.push(x);
             // in blocks, so a frame does not move the whole list
             if v.len() > KEEP + 500 {
                 v.drain(..v.len() - KEEP);
             }
-        };
+        }
         self.last = Some(Instant::now());
-        add(&mut self.ms, Some(f.ms));
+        add(&mut self.ms, f.ms);
         add(&mut self.gpu, f.gpu);
         add(&mut self.latency, f.latency);
         add(&mut self.render, f.render);
@@ -199,30 +202,35 @@ impl Window {
     pub fn trace(&self) -> Trace {
         if self.fresh() { self.trace.clone() } else { Trace::default() }
     }
-    pub fn stats(&self) -> Option<Stats> {
+    /// The newest frames that fill `span` ms: their time and how many they are.
+    fn newest(&self, span: f64) -> (f64, usize) {
         let (mut sum, mut n) = (0.0, 0);
         for x in self.ms.iter().rev() {
-            if sum >= 1000.0 {
+            if sum >= span {
                 break;
             }
             sum += x;
             n += 1;
         }
+        (sum, n)
+    }
+    pub fn stats(&self) -> Option<Stats> {
+        let (sum, n) = self.newest(1000.0);
         if n == 0 || !self.fresh() {
             return None;
         }
         let mut s = self.ms.clone();
         s.sort_by(f64::total_cmp);
-        let last = |v: &[f64]| mean(&v[v.len().saturating_sub(n)..]);
+        let last = |v: &[Option<f64>], n: usize| mean(&v[v.len().saturating_sub(n)..].iter().flatten().copied().collect::<Vec<_>>());
         Some(Stats {
             fps: n as f64 * 1000.0 / sum,
             ms: sum / n as f64,
             low1: low(&s, 1.0),
             low01: low(&s, 0.1),
             max: s[s.len() - 1],
-            gpu: last(&self.gpu),
-            latency: last(&self.latency),
-            render: last(&self.render),
+            gpu: last(&self.gpu, n),
+            latency: last(&self.latency, self.newest(CLICKS).1),
+            render: last(&self.render, n),
             mode: self.mode.replace('_', " "),
         })
     }
@@ -371,6 +379,22 @@ mod tests {
             s.push(&f(100.0));
         }
         assert!((LINE..LINE * 2).contains(&s.line.len()) && s.line.iter().skip(1).all(|v| (*v - 10.0).abs() < 0.2), "{:?}", s.line);
+    }
+    /// A click of a minute ago is not the latency of now, and a card that stopped answering has no number.
+    #[test]
+    fn a_value_of_before_is_not_the_one_of_now() {
+        let mut w = Window::default();
+        let click = Frame { ms: 10.0, gpu: Some(9.0), render: Some(20.0), latency: Some(80.0), ..Default::default() };
+        w.add(0.0, &[click.clone(), Frame { latency: Some(40.0), ..click.clone() }]);
+        let t = w.stats().unwrap();
+        assert_eq!((t.gpu, t.render, t.latency), (Some(9.0), Some(20.0), Some(60.0)));
+        w.add(1.0, &vec![f(10.0); 200]);
+        let t = w.stats().unwrap();
+        assert_eq!((t.gpu, t.render, t.latency), (None, None, Some(60.0)), "two seconds later the click still counts");
+        w.add(2.0, &vec![f(10.0); 500]);
+        assert_eq!(w.stats().unwrap().latency, None);
+        w.add(3.0, &[Frame { latency: Some(30.0), ..click }]);
+        assert_eq!(w.stats().unwrap().latency, Some(30.0), "nor does it mix with the next one");
     }
     /// Frames come in uneven groups; the graph glides at the pace of the clock and never runs out of them.
     #[test]

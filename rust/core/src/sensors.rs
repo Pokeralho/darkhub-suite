@@ -1,4 +1,5 @@
 //! One background thread reads everything once a second, or less often while nobody looks (`pace`). What the hardware does not report is `None`, never 0.
+pub mod fans;
 pub mod lhm;
 pub use crate::drive::{Drive, State};
 use crate::drive;
@@ -45,6 +46,14 @@ pub struct Gpu {
     pub decoder: Option<f32>,
     /// What holds its clock back now, by the names of `pwr.throttle.*`.
     pub held: Option<Vec<&'static str>>,
+}
+impl Gpu {
+    /// What the box of the card says about its memory ("28 Gbps"). NVIDIA counts the clock as half of it (14,001 MHz), which looks
+    /// like a mistake alone; the others count each kind of memory in its own way.
+    pub fn mem_rate(&self) -> Option<f32> {
+        let nvidia = ["NVIDIA", "GeForce", "Quadro"].iter().any(|n| self.name.contains(n));
+        self.mem_clock.filter(|c| nvidia && *c > 0.0).map(|c| (c / 50.0).round() / 10.0)
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -266,7 +275,7 @@ impl Snapshot {
 pub struct Sensors {
     pub shared: Arc<Mutex<(Snapshot, History)>>,
     /// Listing processes costs more than everything else together: only while its tab is on screen. Each sample
-    /// clears it and the page asks again when it is drawn, so a minimised window stops the listing. See `list_procs`.
+    /// clears it and the page asks again when it is drawn, so a minimized window stops the listing. See `list_procs`.
     pub want_procs: Arc<AtomicBool>,
     pub advanced: lhm::Client,
     /// The zero of the times in the history.
@@ -839,6 +848,12 @@ mod tests {
         assert!(Snapshot::default().heats().is_empty());
     }
     /// Reads the real machine: values must be present and in range where Windows always has them.
+    #[test]
+    fn the_memory_of_nvidia_as_on_the_box() {
+        let of = |name: &str, c| Gpu { name: name.into(), mem_clock: Some(c), ..Default::default() }.mem_rate();
+        assert_eq!([of("NVIDIA GeForce RTX 5060", 14001.0), of("GeForce RTX 3090", 9751.0), of("GeForce GTX 670", 3004.0)], [Some(28.0), Some(19.5), Some(6.0)]);
+        assert_eq!([of("AMD Radeon RX 7800 XT", 2425.0), of("NVIDIA", 0.0)], [None; 2]);
+    }
     #[test]
     fn reads_this_pc() {
         let mut r = Reader::new();

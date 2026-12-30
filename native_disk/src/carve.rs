@@ -462,7 +462,11 @@ pub fn carve(target: &Target, out_dir: &str, opts: &CarveOpts, prog: &mut Progre
                 if take == 0 {
                     break;
                 }
-                f.write_all(&b[skip..skip + take])?;
+                if let Err(e) = f.write_all(&b[skip..skip + take]) {
+                    drop(f);
+                    let _ = fs::remove_file(&path); // no room for the rest of it
+                    return Err(e.into());
+                }
                 done += take as u64;
             }
             drop(f);

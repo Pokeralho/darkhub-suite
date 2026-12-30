@@ -67,17 +67,29 @@ const WINGET: &str = r#"$w=@(Get-AppxPackage Microsoft.DesktopAppInstaller|Where
 
 /// Id, script, limit in seconds. A `DH|` line carries the result, and `<winget>` stands for the above.
 const ACTIONS: [(&str, &str, u64); 6] = [
-    ("resetWindowsUpdate", r#"foreach($s in 'wuauserv','bits','cryptsvc','msiserver','usosvc'){Stop-Service $s -Force -ErrorAction SilentlyContinue}
+    // whatever fails, the services it stopped start again. Windows only hears that one is not off any more from `sc`: written
+    // in the registry it is known after a restart, and then the answer says so (dosvc does not take it from `sc`). One that lets
+    // nobody change it does not keep the others stopped. The signatures (catroot2) are in use now and then, and matter less
+    ("resetWindowsUpdate", r#"try{foreach($s in 'wuauserv','bits','cryptsvc','msiserver','usosvc'){Stop-Service $s -Force -ErrorAction SilentlyContinue}
+$olds=@()
 foreach($d in "$env:SystemRoot\SoftwareDistribution","$env:SystemRoot\System32\catroot2"){
-  if(Test-Path -LiteralPath "$d.dh-old"){Remove-Item -LiteralPath "$d.dh-old" -Recurse -Force -ErrorAction SilentlyContinue}
-  if(Test-Path -LiteralPath $d){Rename-Item -LiteralPath $d -NewName ((Split-Path $d -Leaf)+'.dh-old')}}
+  $o="$d.dh-old"
+  Remove-Item -Path "$o*" -Recurse -Force -ErrorAction SilentlyContinue
+  if(Test-Path -LiteralPath $o){$o+=$PID}
+  if(Test-Path -LiteralPath $d){for($n=0;;$n++){
+    try{Rename-Item -LiteralPath $d -NewName (Split-Path $o -Leaf);$olds+=$o;break}catch{
+      if($n -ge 19){if($d -like '*catroot2'){break};throw};Start-Sleep -Milliseconds 500}}}}
+}finally{
 $usual=@{wuauserv=3;bits=3;cryptsvc=2;dosvc=2;usosvc=2;trustedinstaller=3}
 foreach($n in $usual.Keys){$k="HKLM:\SYSTEM\CurrentControlSet\Services\$n"
-  if((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).Start -eq 4){Set-ItemProperty -LiteralPath $k -Name Start -Value $usual[$n] -Type DWord -Force}}
-foreach($s in 'cryptsvc','bits','wuauserv'){Start-Service $s -ErrorAction SilentlyContinue}
+  if((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).Start -eq 4){
+    $null=& "$env:SystemRoot\System32\sc.exe" config $n start= $(if($usual[$n] -eq 2){'auto'}else{'demand'})
+    if($LASTEXITCODE -ne 0){try{Set-ItemProperty -LiteralPath $k -Name Start -Value $usual[$n] -Type DWord -Force;'DH|restart'}catch{}}}}
+foreach($s in 'cryptsvc','bits','wuauserv','usosvc'){Start-Service $s -ErrorAction SilentlyContinue}}
 Start-Sleep 2
 if((Get-Service wuauserv).Status -ne 'Running'){Start-Service wuauserv}
-if((Get-Service wuauserv).Status -ne 'Running'){throw 'wuauserv did not start'}"#, 300),
+if((Get-Service wuauserv).Status -ne 'Running'){throw 'wuauserv did not start'}
+foreach($o in $olds){Remove-Item -LiteralPath $o -Recurse -Force -ErrorAction SilentlyContinue}"#, 300),
     ("repairWinget", r"Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe
 <winget>
 if(-not $w){throw 'winget.exe is still missing'}
@@ -104,6 +116,10 @@ if($v.VolumeStatus -ne 'FullyDecrypted'){Disable-BitLocker -MountPoint $env:Syst
 if($v.VolumeStatus -notmatch 'Decrypt'){throw ('BitLocker: '+$v.VolumeStatus)};'DH|'+$v.VolumeStatus", 180),
 ];
 
+/// For a reset that ended without its own end: over the time limit PowerShell is closed, and what it had stopped stays stopped.
+/// `sc` only asks, and does not wait for a service that is stuck.
+const UPDATE_AGAIN: &str = r#"foreach($s in 'cryptsvc','bits','wuauserv','usosvc'){$null=& "$env:SystemRoot\System32\sc.exe" start $s}"#;
+
 /// Everyday repairs first, then what is harder to go back from.
 pub const REPAIRS: [&str; 3] = ["resetWindowsUpdate", "repairWinget", "cleanupComponentStore"];
 pub const ADVANCED: [&str; 4] = ["autologon", "removeEdge", "installEdge", "decryptSystemDrive"];
@@ -121,10 +137,10 @@ pub fn run(e: &Engine, id: &str) -> Result<String, String> {
     }
     let (_, script, limit) = ACTIONS.iter().find(|a| a.0 == id).ok_or("unknown action")?;
     let script = script.replace("<winget>", WINGET);
-    let out = proc::ps(&format!("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n{script}"), Duration::from_secs(*limit)).inspect_err(|_| {
-        if id == "repairWinget" {
-            dh_core::sys::open_address("ms-windows-store://pdp/?productid=9NBLGGH4NNS1");
-        }
+    let out = proc::ps(&format!("$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n{script}"), Duration::from_secs(*limit)).inspect_err(|_| match id {
+        "repairWinget" => _ = dh_core::sys::open_address("ms-windows-store://pdp/?productid=9NBLGGH4NNS1"),
+        "resetWindowsUpdate" => _ = proc::ps(UPDATE_AGAIN, Duration::from_secs(60)),
+        _ => {}
     })?;
     Ok(out.lines().filter_map(|l| l.trim().strip_prefix("DH|")).next_back().unwrap_or_default().into())
 }
@@ -272,6 +288,64 @@ mod tests {
         }
         assert!(ACTIONS.iter().all(|a| !a.1.contains("winget.exe'") && !a.1.contains("Get-Command")), "winget only by its real place");
         assert!(catalog().panels.iter().all(|p| t.t(&format!("wintools.panel.{}", p.0)) != format!("wintools.panel.{}", p.0) && win::system32(&p.1).is_file()));
+    }
+
+    /// A folder in use must not leave the PC without Windows Update. Every command that would touch Windows is a fake one.
+    #[test]
+    fn a_failed_reset_starts_the_services_again() {
+        let script = ACTIONS[0].1;
+        let fake = r"$ErrorActionPreference='Stop';$env:SystemRoot='X:\none'
+function Stop-Service{'stop '+$args[0]};function Start-Service{'start '+$args[0]};function Test-Path{$args[-1] -notlike '*.dh-old'}
+function Remove-Item{};function Set-ItemProperty{};function Get-ItemProperty{@{Start=3}};function Start-Sleep{};function Get-Service{@{Status='Running'}}
+function Rename-Item{throw 'in use'}
+";
+        for word in script.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|w| w.contains('-') && w.starts_with(|c: char| c.is_ascii_uppercase())) {
+            assert!(word == "Split-Path" || fake.contains(&format!("function {word}{{")), "{word} would be real");
+        }
+        let out = proc::ps(&format!("{fake}try{{{script}}}catch{{'failed '+$_.Exception.Message}}"), Duration::from_secs(60)).unwrap();
+        let l: Vec<&str> = out.lines().map(str::trim).collect();
+        for s in ["wuauserv", "bits", "cryptsvc", "usosvc"] {
+            let at = |what: &str| l.iter().position(|x| *x == format!("{what} {s}"));
+            assert!(at("stop").is_some() && at("start") > at("stop"), "{s}: {out}");
+        }
+        assert_eq!(l.last(), Some(&"failed in use"), "and it says what happened");
+    }
+
+    /// Services that somebody turned off, of which one lets nobody change it: Windows hears of the others at once, and all start.
+    #[test]
+    fn a_reset_turns_the_services_on_for_windows_and_not_only_in_the_registry() {
+        let sc = r#"& "$env:SystemRoot\System32\sc.exe""#;
+        assert!(ACTIONS[0].1.contains(sc));
+        let fake = r"$ErrorActionPreference='Stop';$env:SystemRoot='X:\none'
+function Stop-Service{};function Start-Service{'start '+$args[0]};function Test-Path{$true};function Rename-Item{}
+function Remove-Item{'remove '+$args[1]};function Get-ItemProperty{@{Start=4}};function Start-Sleep{};function Get-Service{@{Status='Running'}}
+function Set-ItemProperty{Write-Host ('registry '+$args[1]);if($args[1] -like '*trustedinstaller'){throw 'denied'}}
+function FakeSc{Write-Host ('sc '+($args -join ' '));$global:LASTEXITCODE=if($args[1] -in 'trustedinstaller','dosvc'){5}else{0}}
+";
+        let out = proc::ps(&format!("{fake}try{{{}}}catch{{'failed '+$_.Exception.Message}}", ACTIONS[0].1.replace(sc, "FakeSc")), Duration::from_secs(60)).unwrap();
+        let l: Vec<&str> = out.lines().map(str::trim).collect();
+        for (s, how) in [("wuauserv", "demand"), ("bits", "demand"), ("cryptsvc", "auto"), ("dosvc", "auto"), ("usosvc", "auto"), ("trustedinstaller", "demand")] {
+            assert!(l.contains(&&*format!("sc config {s} start= {how}")), "{out}");
+        }
+        let mut written: Vec<_> = l.iter().filter_map(|x| x.strip_prefix(r"registry HKLM:\SYSTEM\CurrentControlSet\Services\")).collect();
+        written.sort_unstable();
+        assert_eq!(written, ["dosvc", "trustedinstaller"], "only the ones that Windows refused: {out}");
+        assert_eq!(l.iter().filter(|x| **x == "DH|restart").count(), 1, "dosvc is on after a restart, and the person is told: {out}");
+        for s in ["wuauserv", "bits", "cryptsvc", "usosvc"] {
+            assert!(l.contains(&&*format!("start {s}")), "{out}");
+        }
+        assert!(!l.iter().any(|x| x.starts_with("failed")), "{out}");
+        assert!(l.contains(&r"remove X:\none\SoftwareDistribution.dh-old*"), "also the ones of a reset that found the first name taken: {out}");
+    }
+    #[test]
+    fn a_reset_over_its_time_leaves_the_end_to_somebody_else() {
+        let f = std::env::temp_dir().join(format!("dh-reset-{}", std::process::id()));
+        let script = format!("try{{Start-Sleep 60}}finally{{[IO.File]::WriteAllText({},'x')}}", proc::ps_quote(&f.display().to_string()));
+        assert!(proc::ps(&script, Duration::from_secs(4)).is_err() && !f.exists(), "PowerShell is closed before its finally");
+        let sc = r#"& "$env:SystemRoot\System32\sc.exe""#;
+        assert!(UPDATE_AGAIN.contains(sc));
+        let out = proc::ps(&format!("function FakeSc{{Write-Host ('sc '+($args -join ' '))}};{}", UPDATE_AGAIN.replace(sc, "FakeSc")), Duration::from_secs(60)).unwrap();
+        assert_eq!(out.lines().map(str::trim).collect::<Vec<_>>(), ["sc start cryptsvc", "sc start bits", "sc start wuauserv", "sc start usosvc"]);
     }
 
     /// Reads this PC (nothing is changed).

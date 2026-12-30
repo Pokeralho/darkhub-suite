@@ -81,7 +81,8 @@ struct File {
     size: u64,
     done: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    job: ui::Job<std::io::Result<Vec<(&'static str, String)>>>,
+    /// Why it failed, and whether it is a folder.
+    job: ui::Job<Result<Vec<(&'static str, String)>, (String, bool)>>,
     out: Option<Result<Vec<(&'static str, String)>, String>>,
 }
 impl Drop for File {
@@ -176,7 +177,7 @@ impl Page {
         }
         let mut f = File { size: 0, done: Arc::default(), stop: Arc::default(), job: ui::Job::default(), out: None, path };
         let (p, done, stop) = (f.path.clone(), f.done.clone(), f.stop.clone());
-        f.job.start(ctx, move || ciphers::file_hashes(&p, &done, &stop));
+        f.job.start(ctx, move || ciphers::file_hashes(&p, &done, &stop).map_err(|e| (e.to_string(), p.is_dir())));
         self.file = Some(f);
     }
 
@@ -492,7 +493,7 @@ impl Page {
         let mut close = false;
         if let Some(f) = &mut self.file {
             if let Some(r) = f.job.poll() {
-                f.out = Some(r.unwrap_or_else(|()| Err(std::io::ErrorKind::Other.into())).map_err(|e| e.to_string()));
+                f.out = Some(r.unwrap_or_else(|()| Err((t.tx("A leitura parou no meio.", "The reading stopped halfway.").into(), false))).map_err(|(e, dir)| if dir { t.tx("Isto é uma pasta. Escolha um arquivo.", "This is a folder. Choose a file.").into() } else { e }));
                 f.size = f.done.load(Relaxed);
             }
             let name = f.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -536,6 +537,7 @@ impl Page {
         if !self.other.trim().is_empty() {
             match (&wanted, same) {
                 (_, Some(n)) => _ = ui::badge(ui, &format!("{} {n}", t.tx("Igual ao", "The same as")), P.ok),
+                (Some(w), None) if !rows.iter().any(|r| r.1.len() == w.len()) => _ = ui::help(ui, t.tx("Este hash é de um tipo que não foi calculado aqui: não dá para comparar.", "This hash is of a kind that was not worked out here: it cannot be compared.")),
                 (Some(_), None) => _ = ui::badge(ui, t.tx("Diferente de todos", "Different from all"), P.bad),
                 (None, None) => _ = ui::help(ui, t.tx("Isto ainda não é um hash inteiro.", "This is not a whole hash yet.")),
             }
@@ -713,6 +715,24 @@ mod tests {
         wait(&mut h, &|p| matches!(&p.out, Some(Out::Hashes(_))));
         h.run_steps(8); // long enough for Ctrl+Z to remember it
         h.get_by_label("The same as MD5");
+        // of a file there are four hashes: one of another kind is not "different"
+        let d = crate::vault::tests::Dir::new("decfile");
+        std::fs::write(d.0.join("a.bin"), "password").unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().hash_file(&ctx, d.0.join("a.bin"));
+        h.state_mut().other = "ab".repeat(48);
+        wait(&mut h, &|p| p.file.as_ref().is_some_and(|f| f.out.is_some()));
+        h.run_steps(2);
+        h.get_by_label("This hash is of a kind that was not worked out here: it cannot be compared.");
+        h.state_mut().other = "ab".repeat(32);
+        h.run_steps(2);
+        h.get_by_label("Different from all");
+        h.state_mut().hash_file(&ctx, d.0.clone());
+        wait(&mut h, &|p| p.file.as_ref().is_some_and(|f| f.out.is_some()));
+        h.run_steps(2);
+        h.get_by_label("This is a folder. Choose a file.");
+        h.state_mut().file = None;
+        h.run_steps(2);
         let sensors = Sensors::start(|| {});
         dh_core::Page::hidden(h.state_mut(), &mut Cx { t: &I18n::new(dh_core::i18n::Lang::En), sensors: &sensors, go: &mut None });
         assert!(h.state().input.is_empty() && h.state().other.is_empty() && h.state().out.is_none() && h.state().part == Part::Hash);

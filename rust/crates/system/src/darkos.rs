@@ -187,6 +187,12 @@ pub fn translate(rows: &mut [Row], english: bool) {
     }
 }
 
+/// Without administrator the module cannot open the registry of new users nor list the apps of the image, and answers "not in
+/// effect" for what it could not see. That is no answer.
+pub fn doubt(rows: &mut [Row]) {
+    rows.iter_mut().filter(|r| r.live == Some(false)).for_each(|r| r.live = None);
+}
+
 /// (to apply, to undo) when switching to a profile.
 pub fn diff<'a>(rows: &'a [Row], profile: &str) -> (Vec<&'a Row>, Vec<&'a Row>) {
     let has = |r: &&Row| r.profiles.iter().any(|p| p == profile);

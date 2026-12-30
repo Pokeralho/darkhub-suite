@@ -114,6 +114,9 @@ fn says(t: &I18n, f: &Fail) -> String {
     if f.code == "folder" {
         return t.tx("Não foi possível gravar nesta pasta. Escolha outra e tente de novo.", "It was not possible to write in this folder. Choose another and try again.").into();
     }
+    if f.code == "refused" {
+        return t.tx("O site recusou o download (erro 403). Tente de novo; se continuar, em Login e conexão atualize o motor ou troque como ele se apresenta ao YouTube.", "The site refused the download (error 403). Try again; if it goes on, in Login and connection update the engine or change how it introduces itself to YouTube.").into();
+    }
     if f.code == "search" {
         return t.tx("Não foi possível abrir este link.", "This link could not be opened.").into();
     }
@@ -853,6 +856,10 @@ mod tests {
         assert_eq!(names(&o), "MP3");
         let t = I18n::new(Lang::Pt);
         assert!(says(&t, &ytdlp::classify("ERROR: unable to create directory [WinError 3] Q:")).contains("pasta"));
+        // every failure has its words
+        for code in ["cookies-browser", "age", "bot", "rate-limit", "private", "geo", "live", "unavailable", "drm", "unsupported", "format", "folder", "disk", "refused", "network", "unknown", "timeout", "bad-url", "bad-trim", "bad-items", "bad-rate", "cookies-missing", "search"] {
+            assert!(!says(&t, &Fail { code, detail: String::new() }).contains("youtube."), "{code}");
+        }
         assert!(says(&t, &Fail { code: "bot", detail: String::new() }).contains("Login e conexão") && !says(&t, &Fail { code: "geo", detail: String::new() }).contains("errHint"));
     }
     /// The part of the video is typed on the page, and a wrong time is told there, before anything is downloaded.

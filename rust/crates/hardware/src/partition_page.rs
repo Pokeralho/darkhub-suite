@@ -160,7 +160,9 @@ impl Partitions {
             // the map is there at once; what Windows still has to say comes after
             None => (None, vec![]),
         };
-        let l = d.as_ref().map_or_else(|| disk_map::pieces(&on.parts, on.size.unwrap_or(0)), pieces);
+        // without its table, a disk that is full would be shown as free
+        let read = d.is_some() || !on.table.is_empty();
+        let l = d.as_ref().map_or_else(|| if read { disk_map::pieces(&on.parts, on.size.unwrap_or(0)) } else { vec![] }, pieces);
         let empty = d.as_ref().is_some_and(|d| d.style == "RAW" && d.parts.is_empty());
         ui::card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -168,7 +170,9 @@ impl Partitions {
                 ui::section(ui, t.tx("Mapa do disco", "Map of the disk"));
                 ui::at_right(ui, |ui| disk_map::legend(ui, t, &l));
             });
-            if l.is_empty() {
+            if !read {
+                ui::skeleton(ui, vec2(ui.available_width(), disk_map::MAP));
+            } else if l.is_empty() {
                 ui::help(ui, t.t("rescue.part.empty"));
             }
             if let Some(at) = disk_map::map(ui, t, &l, self.pick, d.is_some() && !empty) {
@@ -296,7 +300,8 @@ impl Partitions {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui::section(ui, &title);
             let op = if let Some(g) = gap {
-                let max = g.size / MIB;
+                // Windows does not format a larger one as FAT32
+                let max = (g.size / MIB).min(self.fs.and_then(Fs::max_size).map_or(u64::MAX, |m| m / MIB));
                 self.size_field(ui, t, MIN_PARTITION / MIB, max);
                 self.fs_field(ui, t);
                 ui.horizontal(|ui| {
@@ -421,44 +426,48 @@ impl Partitions {
                 let still = r.done.as_ref().is_none_or(|d| d.untouched) && !busy;
                 ui::lines(ui, &r.title, &format!("{}{}", r.before.name, if still { format!("  ·  {}", t.t("rescue.part.modal.sub")) } else { String::new() }));
             });
-            // what was refused will not look like anything
-            let refused = r.verdict.as_ref().is_some_and(|v| !v.blockers.is_empty());
-            for (k, d) in [("rescue.part.modal.before", &r.before), ("rescue.part.modal.after", &r.after)].into_iter().filter(|_| !refused) {
-                ui.label(RichText::new(t.t(k)).font(theme::medium(12.5)).color(P.soft));
-                ui.push_id(k, |ui| disk_map::map(ui, t, &pieces(d), r.at, false));
-            }
-            match (&r.verdict, &r.error) {
-                (_, Some((code, d))) => ui::notice(ui, P.bad, &error_words(t, code, d)),
-                (None, _) => {
-                    ui.horizontal(|ui| {
-                        ui::spinner(ui);
-                        ui::help(ui, t.tx("Conferindo o disco antes de liberar...", "Checking the disk before allowing it..."));
-                    });
+            // in the smallest window the text scrolls, and the buttons stay
+            let room = ctx.content_rect().height() - if r.done.is_some() { 330.0 } else { 230.0 };
+            egui::ScrollArea::vertical().max_height(room.max(160.0)).show(ui, |ui| {
+                // what was refused will not look like anything
+                let refused = r.verdict.as_ref().is_some_and(|v| !v.blockers.is_empty());
+                for (k, d) in [("rescue.part.modal.before", &r.before), ("rescue.part.modal.after", &r.after)].into_iter().filter(|_| !refused) {
+                    ui.label(RichText::new(t.t(k)).font(theme::medium(12.5)).color(P.soft));
+                    ui.push_id(k, |ui| disk_map::map(ui, t, &pieces(d), r.at, false));
                 }
-                (Some(v), _) if !v.blockers.is_empty() => {
-                    ui.label(RichText::new(t.t("rescue.part.modal.blocked")).font(theme::semibold(13.5)).color(P.strong));
-                    for b in &v.blockers {
+                match (&r.verdict, &r.error) {
+                    (_, Some((code, d))) => ui::notice(ui, P.bad, &error_words(t, code, d)),
+                    (None, _) => {
                         ui.horizontal(|ui| {
-                            ui::icon(ui, "Lock", 14.0, P.bad);
-                            ui.add(egui::Label::new(coded(t, "block", b)).wrap());
+                            ui::spinner(ui);
+                            ui::help(ui, t.tx("Conferindo o disco antes de liberar...", "Checking the disk before allowing it..."));
                         });
                     }
-                }
-                (Some(v), _) if r.done.is_none() => {
-                    for w in &v.warnings {
-                        ui.horizontal(|ui| {
-                            ui::icon(ui, "AlertTriangle", 14.0, P.warn);
-                            ui.add(egui::Label::new(coded(t, "warn", w)).wrap());
-                        });
+                    (Some(v), _) if !v.blockers.is_empty() => {
+                        ui.label(RichText::new(t.t("rescue.part.modal.blocked")).font(theme::semibold(13.5)).color(P.strong));
+                        for b in &v.blockers {
+                            ui.horizontal(|ui| {
+                                ui::icon(ui, "Lock", 14.0, P.bad);
+                                ui.add(egui::Label::new(coded(t, "block", b)).wrap());
+                            });
+                        }
                     }
-                    if v.data_loss {
-                        ui.add_enabled(!busy, ui::Check::new(&mut r.ack, t.t("rescue.part.modal.ack")));
+                    (Some(v), _) if r.done.is_none() => {
+                        for w in &v.warnings {
+                            ui.horizontal(|ui| {
+                                ui::icon(ui, "AlertTriangle", 14.0, P.warn);
+                                ui.add(egui::Label::new(coded(t, "warn", w)).wrap());
+                            });
+                        }
+                        if v.data_loss {
+                            ui.add_enabled(!busy, ui::Check::new(&mut r.ack, t.t("rescue.part.modal.ack")));
+                        }
+                        let l = ui.label(format!("{} {}", t.t("rescue.part.modal.type"), r.before.name));
+                        ui.add_enabled(!busy, egui::TextEdit::singleline(&mut r.typed).desired_width(f32::INFINITY)).labelled_by(l.id);
                     }
-                    let l = ui.label(format!("{} {}", t.t("rescue.part.modal.type"), r.before.name));
-                    ui.add_enabled(!busy, egui::TextEdit::singleline(&mut r.typed).desired_width(f32::INFINITY)).labelled_by(l.id);
+                    _ => {}
                 }
-                _ => {}
-            }
+            });
             if busy {
                 ui.horizontal(|ui| {
                     ui::spinner(ui);
@@ -526,10 +535,13 @@ mod tests {
         Disk { number: 7, name: "WDC WD20EZRZ".into(), serial: String::new(), unique_id: String::new(), guid: String::new(), bus: "SATA".into(), style: "GPT".into(), size: 1000 * G, sector: 512, is_boot: false, is_system: false, offline: false, read_only: false, clustered: false, unread: false, free: free_gaps(&parts, 1000 * G, "GPT"), parts }
     }
     fn screen(d: Disk) -> Harness<'static, Partitions> {
+        screen_of(d, [1026.0, 900.0])
+    }
+    fn screen_of(d: Disk, size: [f32; 2]) -> Harness<'static, Partitions> {
         let (t, mut first) = (I18n::new(Lang::Pt), true);
         let on = Drive { number: 7, table: "GPT", size: Some(d.size), ..Default::default() };
         let page = Partitions { listing: Some(Ok(Listing { elevated: true, used_letters: vec!['C', 'E'], disks: vec![d] })), shown: Some(7), ..Default::default() };
-        let mut h = Harness::builder().with_size([1026.0, 900.0]).build_ui_state(
+        let mut h = Harness::builder().with_size(size).build_ui_state(
             move |ui, p: &mut Partitions| {
                 if std::mem::take(&mut first) {
                     egui_extras::install_image_loaders(ui.ctx());
@@ -541,6 +553,31 @@ mod tests {
         );
         h.run_steps(3);
         h
+    }
+    /// While Windows is asked, a disk that nobody could read is not drawn as free space.
+    #[test]
+    fn a_disk_that_was_not_read_is_not_free() {
+        for (table, free) in [("", false), ("GPT", true)] {
+            let (t, on) = (I18n::new(Lang::Pt), Drive { number: 7, table, size: Some(900 * G), ..Default::default() });
+            let mut page = Partitions { shown: Some(7), ..Default::default() };
+            page.job.start(&egui::Context::default(), || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                Err(String::new())
+            });
+            let mut first = true;
+            let mut h = Harness::builder().with_size([960.0, 600.0]).build_ui_state(
+                move |ui, p: &mut Partitions| {
+                    if std::mem::take(&mut first) {
+                        theme::install(ui.ctx());
+                    }
+                    p.show(ui, &t, Some(&on));
+                },
+                page,
+            );
+            h.run_steps(3);
+            assert!(h.query_by_label_contains("Conferindo letras").is_some());
+            assert_eq!(h.query_by_label_contains("Não alocado, 900 GB").is_some(), free, "{table}");
+        }
     }
     #[test]
     fn choosing_shows_what_can_be_done() {
@@ -571,6 +608,30 @@ mod tests {
                 assert!(h.query_by_label_contains(what).is_none(), "{name}: {what}");
             }
         }
+    }
+    /// The smallest window of DarkHub, everything there is to warn about, and still the buttons can be clicked.
+    #[test]
+    fn the_review_fits_in_the_smallest_window() {
+        let d = disk(vec![part(1, MIB, 600 * G, Role::Basic)]);
+        let mut h = screen_of(d.clone(), [960.0, 600.0]);
+        let verdict = Verdict { blockers: vec![], warnings: vec!["format_erases", "power_loss", "letter_paths", "linux_partition", "bitlocker_delete", "logical_no_backup"], data_loss: true };
+        h.state_mut().review = Some(Review { title: "Formatar E:".into(), at: Some(MIB), before: d.clone(), after: d, planning: Job::default(), plan: None, verdict: Some(verdict), error: None, typed: String::new(), ack: false, job: Job::default(), done: None });
+        h.run_steps(5);
+        for what in ["Executar no disco", "Fechar"] {
+            let r = h.get_by_label(what).rect();
+            assert!(r.top() >= 0.0 && r.bottom() <= 600.0, "{what} at {r:?}");
+        }
+    }
+    /// A size that Windows does not format as FAT32 cannot even be chosen.
+    #[test]
+    fn fat32_stops_at_32_gb() {
+        let mut h = screen(disk(vec![part(1, MIB, 600 * G, Role::Basic)]));
+        h.get_by_label_contains("Não alocado, 400 GB").click();
+        h.run_steps(3);
+        assert!(h.state().mb > 32 << 10);
+        h.get_by_label("FAT32").click();
+        h.run_steps(3);
+        assert_eq!(h.state().mb, 32 << 10);
     }
     #[test]
     fn the_map_is_in_the_order_of_the_disk() {

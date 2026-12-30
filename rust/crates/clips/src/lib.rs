@@ -1,12 +1,14 @@
-//! Records the screen and keeps its last seconds. One ffmpeg grabs and encodes into pieces of a second (`capture`), another one joins
-//! them with the sound (`joiner`); `engine` decides which pieces go where.
+//! Records the screen and keeps its last seconds. The card draws and encodes the pictures (`grab`, `coder`), one ffmpeg makes pieces of a second
+//! of them (`capture`), another one joins them with the sound (`joiner`); `engine` decides which pieces go where.
 use dh_core::i18n::{I18n, Lang};
 
 mod capture;
+mod coder;
 mod cut;
 mod engine;
 mod ff;
 mod files;
+mod grab;
 mod joiner;
 mod keys;
 mod page;

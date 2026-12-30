@@ -334,10 +334,12 @@ impl Round {
         let core = s.cores.iter().copied().fold(0.0, f32::max);
         self.secs += n;
         *(if load >= 94.0 { &mut self.card } else if core >= 85.0 || s.cpu_load.is_some_and(|c| c >= 90.0) { &mut self.core } else { &mut self.free }) += n;
+        // 95 °C is where several Ryzen are made to work: only over its own limit a processor slows down
+        let hot = crate::stress::stop_at(s.advanced.as_ref().and_then(|a| a.cpu_limit), &s.cpu_name).0;
         let held = |n: &[&str]| g.held.as_ref().is_some_and(|h| h.iter().any(|x| n.contains(x)));
         self.vram += n * u32::from(g.vram_used.zip(g.vram_total).is_some_and(|(u, all)| u as f64 > 0.95 * all as f64));
         self.ram += n * u32::from(s.ram_pct().is_some_and(|p| p >= 92.0));
-        self.heat += n * u32::from(held(&["swThermal", "hwThermal", "hwSlowdown"]) || s.cpu_temp.is_some_and(|t| t >= 95.0));
+        self.heat += n * u32::from(held(&["swThermal", "hwThermal", "hwSlowdown"]) || s.cpu_temp.is_some_and(|t| t >= hot));
         self.power += n * u32::from(held(&["swPowerCap", "hwPowerBrake"]) && load >= 94.0);
         self.hottest = [self.hottest, g.temp].into_iter().flatten().reduce(f32::max);
     }
@@ -394,7 +396,9 @@ fn game_in_front() -> Option<String> {
 }
 /// Browsers and players use the full screen too, and the desktop is not a game.
 fn plays(name: &str) -> bool {
-    !["chrome", "msedge", "firefox", "opera", "brave", "vlc", "mpc-hc64", "mpv", "video.ui", "explorer", "applicationframehost", "powerpnt", "obs64", "darkhub", "darkhub.gpubench", "netflix", "lockapp"].contains(&name.to_lowercase().as_str())
+    let name = name.to_lowercase();
+    // DarkHub has several programs, and its desktop fills the screen
+    !name.starts_with("darkhub") && !["chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "librewolf", "zen", "vlc", "mpc-hc64", "mpc-be64", "potplayermini64", "mpv", "video.ui", "stremio", "kodi", "plex", "spotify", "discord", "ms-teams", "zoom", "explorer", "applicationframehost", "powerpnt", "obs64", "netflix", "lockapp"].contains(&name.as_str())
 }
 /// Whole seconds since the last reading that counted, at most the slowest pace of the sensors: over that the PC was asleep.
 fn seconds(last: &mut Instant, now: Instant) -> u32 {
@@ -506,6 +510,17 @@ mod tests {
         let mut slow = Round::default();
         (0..10).for_each(|_| slow.add(&s(98.0, 40.0, &["swThermal"]), 3));
         assert_eq!(slow, round(&[(s(98.0, 40.0, &["swThermal"]), 30)]));
+    }
+    #[test]
+    fn a_processor_at_work_is_not_a_hot_one() {
+        let at = |temp, limit| {
+            let mut r = Round::default();
+            let a = dh_core::sensors::lhm::Advanced { cpu_limit: Some(limit), ..Default::default() };
+            r.add(&Snapshot { cpu_temp: Some(temp), advanced: Some(std::sync::Arc::new(a)), gpus: vec![Gpu { load: Some(99.0), ..Default::default() }], ..Default::default() }, 100);
+            r.verdict()
+        };
+        assert_eq!((at(96.0, 100.0), at(100.0, 100.0)), (Limit::Card, Limit::Heat));
+        assert!(["DarkHubDesk", "DarkHubFiles", "darkhub", "Spotify", "explorer"].iter().all(|n| !plays(n)) && plays("cs2"));
     }
     #[test]
     fn seconds_between_readings_add_up() {

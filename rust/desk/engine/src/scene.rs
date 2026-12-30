@@ -118,8 +118,10 @@ fn settle(g: &Gpu, place: &win::Place, all: &mut Vec<Slot>, now: &[Monitor], lat
     Ok(true)
 }
 
-/// `list`: a file with one video for each monitor, a line each; without it the theme is drawn live.
-pub fn run(home: &Home, list: Option<&Path>) -> R<()> {
+/// The theme drawn live, so many pictures a second with sound and in silence (0: as the theme says), or a file with one video for
+/// each monitor, a line each.
+pub fn run(home: &Home, of: std::result::Result<(u32, u32), &Path>) -> R<()> {
+    let list = of.err();
     let config = home.config();
     let g = Gpu::new(list.is_some())?;
     let place = win::place().unwrap_or_else(|_| std::process::exit(DESK_GONE));
@@ -127,7 +129,7 @@ pub fn run(home: &Home, list: Option<&Path>) -> R<()> {
     let theme = home.themed(&config)?;
     let live = theme.t.wallpaper.live.clone();
     // in silence what moves is slow, and fewer pictures look the same
-    let (mut fps, mut rest) = config.pace.of(live.fps, if live.rest > 0 { live.rest } else { live.fps });
+    let (mut fps, mut rest) = of.ok().filter(|p| p.1 > 0).unwrap_or_else(|| config.pace.of(live.fps, if live.rest > 0 { live.rest } else { live.fps }));
     let music = config.music && list.is_none() && theme.t.wallpaper.wake.iter().any(|w| w == "media.playing");
     let mut files = vec![0; monitors.len()];
     let mut what = match list {

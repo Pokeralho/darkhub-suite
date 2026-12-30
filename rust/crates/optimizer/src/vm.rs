@@ -9,9 +9,9 @@ use crate::{defender, maint, wintools};
 use dh_core::{proc, sys};
 use std::time::Duration;
 
-const PLACE: &str = r"C:\dh\vm-journal";
+pub const PLACE: &str = r"C:\dh\vm-journal";
 
-fn engine() -> Engine {
+pub fn engine() -> Engine {
     std::fs::create_dir_all(PLACE).unwrap();
     let e = Engine::new(catalog(), Box::new(Win), std::path::Path::new(PLACE).join("j.json"));
     assert!(e.sys.elevated() && !e.broken);
@@ -30,7 +30,7 @@ fn lines(s: &str, keep: impl Fn(&str) -> bool) -> String {
 }
 
 /// The setting as another program sees it. Registry values come with the deepest key that exists above them.
-fn outside(on: &Setting) -> String {
+pub fn outside(on: &Setting) -> String {
     let ps = |s: &str| proc::ps(s, Duration::from_secs(120)).unwrap_or_else(|e| e).split_whitespace().collect::<Vec<_>>().join(" ");
     match on {
         Setting::Reg { key, name } => {
@@ -109,6 +109,8 @@ fn vm_every_item() {
         let before = look();
         let out = match e.apply(id) {
             Err(why) if why == "not on this PC" => { absent.push(id.as_str()); continue }
+            // UCPD, a driver of Windows, guards the widgets from every program: nothing may be left half done
+            Err(why) if why.contains("(win32 5)") && e.records(id).is_empty() && look() == before => { println!("GUARDED {id}: {why}"); continue }
             Err(why) => { bad += 1; println!("REFUSED {id}: {why}; same as before: {}", look() == before); continue }
             Ok(o) => o,
         };
@@ -217,6 +219,49 @@ fn vm_action() {
         _ => panic!("unknown {step}"),
     };
     println!("RESULT {step}: {r:?}");
+}
+
+/// What the service manager says right after the item and right after undoing it, without a restart, is what the registry says.
+#[test]
+#[ignore = "changes Windows: only in the test VM"]
+fn vm_services_are_told_at_once() {
+    sys::only_in_vm();
+    let (e, id) = (engine(), "tweak:servicesManual");
+    let names: Vec<&String> = catalog().get(id).unwrap().services.iter().map(|s| &s.0).collect();
+    let start = |n: &str| crate::win::dword(&format!(r"{}\{n}", crate::catalog::SERVICES), "Start");
+    let late = |n: &str| crate::win::dword(&format!(r"{}\{n}", crate::catalog::SERVICES), "DelayedAutostart");
+    let look = || names.iter().filter(|n| start(n).is_some()).map(|n| (n.to_string(), start(n), late(n))).collect::<Vec<_>>();
+    let other = || look().into_iter().filter(|(n, s, _)| {
+        let t = lines(&say("sc.exe", &["qc", n]), |l| l.contains("START") || l.contains("DISABLED"));
+        !t.is_empty() && !t.contains(&format!(": {}", s.unwrap()))
+    }).map(|x| x.0).collect::<Vec<_>>();
+    let before = look();
+    println!("services {}, already apart: {:?}", before.len(), other());
+    let o = e.apply(id).unwrap();
+    println!("changed {}, failed {:?}, only after a restart: {:?}", o.changed, o.failed, other());
+    e.undo(id).unwrap();
+    println!("after undoing, only after a restart: {:?}", other());
+    assert_eq!(look(), before, "with the late start of each one");
+}
+
+/// The plan of before is deleted while the one of DarkHub is on: undoing gives Balanced and leaves nothing pending.
+#[test]
+#[ignore = "changes Windows: only in the test VM"]
+fn vm_deleted_plan() {
+    sys::only_in_vm();
+    const MINE: &str = "11111111-2222-4333-8444-555555555555";
+    let (e, id) = (engine(), "optimizer:powerPlanHighPerformance");
+    let was = say("powercfg.exe", &["/getactivescheme"]);
+    say("powercfg.exe", &["/duplicatescheme", "381b4222-f694-41f0-9685-ff5bb260df2e", MINE]);
+    say("powercfg.exe", &["/setactive", MINE]);
+    assert!(say("powercfg.exe", &["/getactivescheme"]).contains(MINE));
+    e.apply(id).unwrap();
+    say("powercfg.exe", &["/delete", MINE]);
+    assert!(!say("powercfg.exe", &["/list"]).contains(MINE));
+    let o = e.undo(id).unwrap();
+    assert!(o.failed.is_empty() && !e.holds(id), "{o:?}");
+    assert!(say("powercfg.exe", &["/getactivescheme"]).contains("381b4222-f694-41f0-9685-ff5bb260df2e"));
+    println!("before the test: {was}");
 }
 
 /// What the first versions left in the global TCP/IP key: removed, put back, removed; a number that is not ours stays.

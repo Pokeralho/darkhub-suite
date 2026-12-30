@@ -6,6 +6,9 @@ mod disk;
 mod one;
 mod pack;
 mod shell;
+mod swift;
+mod task;
+mod tell;
 mod view;
 
 use dh_core::window::SOFTWARE;
@@ -13,7 +16,7 @@ use eframe::egui;
 use std::path::PathBuf;
 
 /// `DarkHubFiles --shot <folder or ""> <file.png> [seconds] [words]`: one picture, out of sight, and it ends (layout checks).
-/// Words: `grid`, `huge`, `large`, `small`, `tiles`, `parts`, `kinds`, `lock`, `first` (the first file is chosen), `find:<text>`, `menu`.
+/// Words: `grid`, `huge`, `large`, `small`, `tiles`, `parts`, `kinds`, `lock`, `copying`, `leave`, `first` (the first file is chosen), `find:<text>`, `menu`.
 pub struct Shot {
     file: PathBuf,
     after: f64,
@@ -23,6 +26,8 @@ pub struct Shot {
 
 fn main() -> eframe::Result {
     dh_core::sys::keep_com();
+    // a reader without a card is no reason for Windows to open a window about it
+    unsafe { windows::Win32::System::Diagnostics::Debug::SetErrorMode(windows::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let shot = (args.first().map(String::as_str) == Some("--shot") && args.len() >= 3).then(|| Shot { file: args[2].clone().into(), after: args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2.0), words: args.iter().skip(4).cloned().collect(), asked: false });
     let open: Vec<String> = if shot.is_some() { args.get(1).filter(|s| !s.is_empty()).cloned().into_iter().collect() } else {
@@ -84,7 +89,22 @@ fn take_shot(app: &mut app::App, ctx: &egui::Context) {
                     let n = (0..app.here().shown.len()).find(|n| app.here().at(*n).is_some_and(|e| !e.dir));
                     app.tab().choose(n.unwrap_or(0));
                 }
+                "copying" => for n in 0..2u64 {
+                    let t = std::sync::Arc::new(task::Talk::new(|| {}));
+                    t.begin([task::What::Copy, task::What::Move][n as usize], Some("D:\\Jogos".into()));
+                    t.item(format!("arquivo grande {n}.pak"));
+                    std::mem::forget(t.clone());
+                    t.hold.store(n == 1, std::sync::atomic::Ordering::Relaxed);
+                    let k = t.clone();
+                    std::thread::spawn(move || (3..30).for_each(|s| {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        k.progress(s as f32 / 40.0, (s << 27, 40 << 27), (s, 40));
+                    }));
+                    app.tasks.push(t);
+                },
+                "leave" => (app.leave, app.busy) = (true, 1),
                 "rename" => app.act(app::Act::Rename, ctx),
+                "hide" => app.act(app::Act::Hidden, ctx),
                 "tabs" => {
                     let d = app.here().dir.clone();
                     app.act(app::Act::Tab(None), ctx);

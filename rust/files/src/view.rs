@@ -114,6 +114,14 @@ pub struct Show {
     page: usize,
     /// The folder that came in, and when.
     came: (Option<PathBuf>, u64),
+    /// The first tab in sight.
+    first: usize,
+    /// The name being written was on the screen.
+    named: bool,
+    /// How far the wheel went with Ctrl held.
+    zoom: f32,
+    /// The next one to get a name.
+    pub then: Option<Rename>,
 }
 
 fn child(ui: &mut Ui, id: &str, r: Rect, l: Layout) -> Ui {
@@ -146,15 +154,18 @@ impl App {
     /// The keyboard, when nobody is writing.
     pub fn keys(&mut self, ctx: &Context, paste: bool) -> Vec<Act> {
         let mut a = vec![];
-        if self.doomed.is_some() || self.word.is_some() || Popup::is_any_open(ctx) {
+        if self.doomed.is_some() || self.risky.is_some() || self.word.is_some() || self.telling() || Popup::is_any_open(ctx) {
             return a;
         }
+        // held a little longer, Ctrl+Z would take back all that was done today, and Ctrl+W close the window
+        let writing = ctx.memory(|m| m.focused()).is_some();
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key: k, repeat: true, modifiers, .. } if modifiers.command && matches!(k, Key::N | Key::T | Key::W | Key::H | Key::P) || !writing && matches!(k, Key::Z | Key::D | Key::Delete | Key::Enter | Key::F2 | Key::Backspace))));
         let key = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let (c, cs, alt, no) = (Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT, Modifiers::ALT, Modifiers::NONE);
         for (m, k, act) in [
             (cs, Key::Tab, Act::Pick((self.now + self.tabs.len() - 1) % self.tabs.len())), (c, Key::Tab, Act::Pick((self.now + 1) % self.tabs.len())),
-            (cs, Key::N, Act::Folder), (c, Key::T, Act::Tab(None)), (c, Key::W, Act::Close(self.now)), (c, Key::L, Act::Address), (c, Key::F, Act::Find),
-            (alt, Key::ArrowLeft, Act::Back), (alt, Key::ArrowRight, Act::Next), (alt, Key::ArrowUp, Act::Up), (alt, Key::Enter, Act::Props), (no, Key::F5, Act::Reload), (c, Key::R, Act::Reload),
+            (cs, Key::N, Act::Folder), (cs, Key::T, Act::Reopen), (c, Key::T, Act::Tab(None)), (c, Key::W, Act::Close(self.now)), (c, Key::L, Act::Address), (alt, Key::D, Act::Address), (no, Key::F4, Act::Address), (c, Key::F, Act::Find), (c, Key::E, Act::Find), (no, Key::F3, Act::Find),
+            (alt, Key::ArrowLeft, Act::Back), (alt, Key::ArrowRight, Act::Next), (alt, Key::ArrowUp, Act::Up), (alt, Key::Enter, Act::Props(None)), (no, Key::F5, Act::Reload), (c, Key::R, Act::Reload),
             (c, Key::H, Act::Hidden), (c, Key::Num1, Act::View(View::Details)), (c, Key::Num2, Act::View(View::Medium)), (c, Key::P, Act::Preview),
         ] {
             if key(m, k) {
@@ -174,7 +185,7 @@ impl App {
         let shift = ctx.input(|i| i.modifiers.shift);
         a.extend([(cut && shift, Act::Delete), (cut && !shift, Act::Cut), (copy, Act::Copy), (paste, Act::Paste)].into_iter().filter(|x| x.0).map(|x| x.1));
         for (m, k, act) in [
-            (c, Key::A, Act::All), (c, Key::Z, Act::Undo), (no, Key::Enter, Act::Open), (Modifiers::SHIFT, Key::Delete, Act::Delete), (no, Key::Delete, Act::Bin), (no, Key::F2, Act::Rename), (no, Key::Backspace, Act::Back),
+            (cs, Key::C, Act::Path), (c, Key::D, Act::Bin), (c, Key::A, Act::All), (c, Key::Z, Act::Undo), (no, Key::Enter, Act::Open), (Modifiers::SHIFT, Key::Delete, Act::Delete), (no, Key::Delete, Act::Bin), (no, Key::F2, Act::Rename), (no, Key::Backspace, Act::Back),
         ] {
             if key(m, k) {
                 a.push(act);
@@ -189,6 +200,19 @@ impl App {
         // the arrows: alone they choose, with Shift they extend
         let (cols, page) = (self.show.lay.cols.max(1) as isize, self.show.page.max(1) as isize);
         let lay = self.show.lay.clone();
+        // with Ctrl the cursor walks alone, and the space bar takes or leaves the one it is on
+        for (k, by) in [(Key::ArrowDown, cols), (Key::ArrowUp, -cols), (Key::ArrowRight, 1), (Key::ArrowLeft, -1)] {
+            if (cols > 1 || !matches!(k, Key::ArrowLeft | Key::ArrowRight)) && !shift && key(c, k) {
+                let t = self.tab();
+                if let Some(last) = t.shown.len().checked_sub(1) {
+                    t.cursor = Some(t.cursor.map_or(0, |c| (c as isize + by).clamp(0, last as isize) as usize));
+                    t.follow = true;
+                }
+            }
+        }
+        if key(c, Key::Space) && let Some(n) = self.here().cursor {
+            self.tab().toggle(n);
+        }
         let steps = [(Key::ArrowDown, cols), (Key::ArrowUp, -cols), (Key::ArrowRight, 1), (Key::ArrowLeft, -1), (Key::PageDown, page * cols), (Key::PageUp, -page * cols), (Key::Home, isize::MIN / 4), (Key::End, isize::MAX / 4)];
         for (k, by) in steps {
             for (m, far) in [(Modifiers::SHIFT, true), (no, false)] {
@@ -197,7 +221,9 @@ impl App {
                     let last = t.shown.len() as isize - 1;
                     if last >= 0 {
                         let line = matches!(k, Key::ArrowDown | Key::ArrowUp) && lay.count == t.shown.len();
-                        let n = t.cursor.map_or(if by > 0 || k == Key::Home { 0 } else { last as usize }, |c| if line && c < lay.count { lay.beside(c, by > 0) } else { (c as isize + by).clamp(0, last) as usize });
+                        // where the last one was deleted, or left with Ctrl: the arrow begins on it
+                        let begin = t.cursor.filter(|c| !far && matches!(k, Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft | Key::ArrowRight) && *c <= last as usize && t.chosen().next().is_none());
+                        let n = begin.unwrap_or_else(|| t.cursor.map_or(if by > 0 || k == Key::Home { 0 } else { last as usize }, |c| if line && c < lay.count { lay.beside(c, by > 0) } else { (c as isize + by).clamp(0, last) as usize }));
                         if far { t.range(n) } else { t.choose(n) }
                         t.follow = true;
                     }
@@ -247,7 +273,13 @@ impl App {
         ui.painter().rect(sheet, 12.0, P.panel, Stroke::new(1.0, P.line), StrokeKind::Inside);
         let mut c = child(ui, "main", sheet.shrink(1.0), Layout::top_down(Align::Min));
         c.shrink_clip_rect(sheet.shrink(1.0));
+        self.show.named = false;
         if self.here().dir.is_none() { self.home(&mut c, acts) } else { self.folder_view(&mut c, acts) }
+        self.left_name();
+        if let Some(x) = self.show.then.take() {
+            self.rename = Some(x);
+            ctx.request_repaint();
+        }
         if wide {
             let r = Rect::from_min_max(look.min, pos2(look.right() - 10.0, look.bottom()));
             ui.painter().rect(r, 12.0, P.panel, Stroke::new(1.0, P.line), StrokeKind::Inside);
@@ -258,15 +290,41 @@ impl App {
         if let Some(l) = &self.doomed {
             let what = if l.len() == 1 { named(&l[0]) } else { format!("{} {}", l.len(), self.t.tx("itens", "items")) };
             let q = format!("{} {what}?", self.t.tx("Apagar de vez", "Delete for good"));
-            if let Some(yes) = ui::confirm(&ctx, &self.t, "doomed", &q, self.t.tx("Não passa pela Lixeira e não dá para desfazer.", "It does not go to the Recycle Bin and cannot be undone."), self.t.tx("Apagar", "Delete")) {
+            if let Some(yes) = ui::confirm(&ctx, &self.t, "doomed", &q, if shell::binless(&l[0]) { self.t.tx("Este disco não tem Lixeira: não dá para desfazer.", "This disk has no Recycle Bin: it cannot be undone.") } else { self.t.tx("Não passa pela Lixeira e não dá para desfazer.", "It does not go to the Recycle Bin and cannot be undone.") }, self.t.tx("Apagar", "Delete")) {
                 let l = self.doomed.take().unwrap_or_default();
                 if yes {
                     self.work(shell::Do::Delete(l), crate::app::Did::Quiet);
+                    self.tab().none();
+                }
+            }
+        }
+        if let Some(l) = &self.risky {
+            let q = self.t.tx("Abrir um programa disfarçado?", "Open a disguised program?");
+            let bad = l.iter().find(|p| disk::trick(&named(p))).map(|p| named(p)).unwrap_or_default();
+            let text = format!("{bad}\n\n{}", self.t.tx("O nome parece de outro tipo de arquivo, mas ele roda no seu PC como programa. É assim que muitos vírus chegam. Abra só se você sabe de onde veio.", "The name looks like another kind of file, but it runs on your PC as a program. Many viruses come this way. Open it only if you know where it came from."));
+            if let Some(yes) = ui::confirm(&ctx, &self.t, "risky", q, &text, self.t.tx("Abrir mesmo assim", "Open anyway")) {
+                let l = self.risky.take().unwrap_or_default();
+                if yes {
+                    self.open(l, true);
                 }
             }
         }
         self.word_view(&ctx);
+        if self.doomed.is_none() && self.risky.is_none() && self.word.is_none() {
+            self.tell(&ctx, main);
+        }
         eclipse::resize_border(ui);
+    }
+    /// A name being written that went out of sight with the wheel is taken as it is, and one whose file is gone is forgotten:
+    /// the keyboard waits for nobody.
+    fn left_name(&mut self) {
+        let Some(x) = self.rename.as_ref().filter(|_| !self.show.named) else { return };
+        // it may be in the tab that was here a moment ago
+        let there = self.tabs.iter().any(|t| t.list().iter().any(|e| e.path == x.path));
+        if x.first && (there || self.here().loading) {
+            return;
+        }
+        if there { self.end_name() } else { self.rename = None }
     }
     fn word_view(&mut self, ctx: &Context) {
         let Some(w) = &mut self.word else { return };
@@ -321,8 +379,14 @@ impl App {
         ui::icon(ui, "DarkHubMark", 17.0, P.corona);
         ui.add_space(8.0);
         let room = bar.right() - 46.0 * 3.0 - 44.0 - ui.cursor().left();
-        let wide = ((room / self.tabs.len() as f32) - 4.0).clamp(46.0, 190.0);
-        for n in 0..self.tabs.len() {
+        // more than there is room for: the ones near this one, and how many there are
+        let all = self.tabs.len();
+        let fit = if all as f32 * 50.0 > room { (((room - 34.0) / 50.0) as usize).clamp(1, all) } else { all };
+        let first = self.show.first.clamp((self.now + 1).saturating_sub(fit), self.now).min(all - fit);
+        self.show.first = first;
+        let wide = ((room / fit as f32) - 4.0).clamp(46.0, 190.0).min(if fit < all { 46.0 } else { 190.0 });
+        let (from, mut swap) = (ui.cursor().left(), None);
+        for n in first..first + fit {
             let (r, _) = ui.allocate_exact_size(vec2(wide, 30.0), Sense::hover());
             let (id, on, name) = (Id::unique(("tab", self.tabs[n].id)), n == self.now, self.tabs[n].name(&self.t));
             let resp = ui.interact(r, id, HOLD);
@@ -352,10 +416,39 @@ impl App {
             if resp.middle_clicked() {
                 acts.push(Act::Close(n));
             }
+            // taken by the mouse, it goes to where the mouse is
+            if resp.dragged_by(PointerButton::Primary) && let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                let to = (((p.x - from) / (wide + 4.0)).max(0.0) as usize).min(fit - 1) + first;
+                if to != n {
+                    swap = Some((n, to));
+                }
+            }
+            resp.context_menu(|ui| {
+                ui.set_width(MENU);
+                let t = &self.t;
+                line(ui, "Plus", t.tx("Duplicar a aba", "Duplicate the tab"), "", acts, Act::Tab(self.tabs[n].dir.clone()));
+                if !self.closed_none() {
+                    line(ui, "RotateCcw", t.tx("Reabrir a última fechada", "Reopen the last closed one"), "Ctrl+Shift+T", acts, Act::Reopen);
+                }
+                ui.separator();
+                line(ui, "X", t.tx("Fechar aba", "Close tab"), "Ctrl+W", acts, Act::Close(n));
+                if self.tabs.len() > 1 {
+                    line(ui, "XSquare", t.tx("Fechar as outras", "Close the others"), "", acts, Act::Others(n));
+                }
+            });
             if let Some(d) = self.tabs[n].dir.clone() {
                 self.drops.push((r, d.clone()));
                 resp.on_hover_text(d.display().to_string());
             }
+        }
+        if let Some((n, to)) = swap {
+            let now = self.here_id();
+            let t = self.tabs.remove(n);
+            self.tabs.insert(to, t);
+            self.now = self.tabs.iter().position(|t| Some(t.id) == now).unwrap_or(to);
+        }
+        if fit < all {
+            ui.add_sized([30.0, 20.0], Label::new(RichText::new(all.to_string()).size(11.5).color(P.muted))).on_hover_text(self.t.tx("Abas abertas: Ctrl+Tab passa por todas", "Open tabs: Ctrl+Tab goes through all of them"));
         }
         let new = self.t.tx("Nova aba (Ctrl+T)", "New tab (Ctrl+T)");
         if ui::icon_button(ui, "Plus", new).clicked() {
@@ -455,16 +548,7 @@ impl App {
             } else if o.response.lost_focus() {
                 c.data_mut(|d| d.remove::<bool>(id));
                 if c.input(|i| i.key_pressed(Key::Enter)) {
-                    match crate::disk::place(&s, self.here().dir.as_deref()) {
-                        Some(p) if p.is_file() => {
-                            if let Some(d) = p.parent() {
-                                acts.push(Act::Go(d.into()));
-                            }
-                            shell::open(vec![p]);
-                        }
-                        Some(p) => acts.push(Act::Go(p)),
-                        None => {}
-                    }
+                    self.visit(s);
                 }
             } else {
                 self.address = Some(s);
@@ -550,14 +634,19 @@ impl App {
             label(ui, self.t.tx("Discos", "Drives"));
             for d in self.drives.clone() {
                 let on = here.as_ref().is_some_and(|h| h.starts_with(&d.root)) && !places.iter().skip(1).any(|p| Some(&p.1) == here.as_ref()) && !self.prefs.pins.iter().any(|p| Some(p) == here.as_ref());
-                let used = 1.0 - d.free as f32 / d.all.max(1) as f32;
-                let r = self.place(ui, d.icon, &drive_name(&self.t, &d), Some(&d.root), on, Some(used));
+                let r = self.place(ui, d.icon, &drive_name(&self.t, &d), Some(&d.root), on, used(&d));
                 self.place_does(&r, &d.root, false, acts);
             }
             ui.add_space(8.0);
-            if self.place(ui, "Trash2", self.t.tx("Lixeira", "Recycle Bin").to_string().as_str(), None, false, None).clicked() {
+            let r = self.place(ui, "Trash2", self.t.tx("Lixeira", "Recycle Bin").to_string().as_str(), None, false, None);
+            if r.clicked() {
                 acts.push(Act::Trash);
             }
+            r.context_menu(|ui| {
+                ui.set_width(MENU);
+                line(ui, "FolderOpen", self.t.tx("Abrir", "Open"), "", acts, Act::Trash);
+                line(ui, "Eraser", self.t.tx("Esvaziar a Lixeira…", "Empty the Recycle Bin…"), "", acts, Act::EmptyTrash);
+            });
             ui.add_space(10.0);
         });
     }
@@ -580,7 +669,7 @@ impl App {
             ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(b.width() * u, 3.0)), 2.0, if u > 0.92 { P.bad } else { P.soft });
         }
         if let Some(d) = to {
-            self.drops.push((r, d.into()));
+            self.drops.push((r.intersect(ui.clip_rect()), d.into())); // not under the bar, where the wheel took it
         }
         resp
     }
@@ -597,6 +686,10 @@ impl App {
             if pinned {
                 line(ui, "X", self.t.tx("Desafixar", "Unpin"), "", acts, Act::Unpin(p.into()));
             }
+            ui.separator();
+            line(ui, "Info", self.t.tx("Propriedades", "Properties"), "", acts, Act::Props(Some(p.into())));
+            // of a stick, also to take it out safely
+            line(ui, "MoreHorizontal", self.t.tx("Mais opções do Windows", "More options of Windows"), "", acts, Act::More(Some(p.into())));
         });
     }
 
@@ -619,7 +712,7 @@ impl App {
                             ui.painter().rect_stroke(r.rect, 14.0, Stroke::new(1.5, P.corona), StrokeKind::Inside);
                         }
                         me.place_does(&r, to, false, acts);
-                        me.drops.push((r.rect, to.clone()));
+                        me.drops.push((r.rect.intersect(ui.clip_rect()), to.clone()));
                     });
                 };
                 ui::section(ui, &t.0);
@@ -631,7 +724,7 @@ impl App {
                 ui.add_space(16.0);
                 ui::section(ui, &t.1);
                 ui.add_space(4.0);
-                let l: Vec<_> = self.drives.iter().map(|d| (d.icon, P.teal, drive_name(&self.t, d), format!("{} {} {}\n", self.t.bytes(d.free as f64), t.3, self.t.bytes(d.all as f64)), d.root.clone(), Some(1.0 - d.free as f32 / d.all.max(1) as f32))).collect();
+                let l: Vec<_> = self.drives.iter().map(|d| (d.icon, P.teal, drive_name(&self.t, d), if !d.shut { format!("{} {} {}\n", self.t.bytes(d.free as f64), t.3, self.t.bytes(d.all as f64)) } else if d.icon == "Network" { self.t.tx("O outro computador não respondeu", "The other computer did not answer").into() } else { self.t.tx("Trancado pelo BitLocker", "Locked by BitLocker").into() }, d.root.clone(), used(d))).collect();
                 show(ui, self, l, acts, 260.0);
                 let l: Vec<PathBuf> = self.prefs.recent.iter().filter(|p| !self.places.iter().any(|x| x.1 == **p) && p.parent().is_some()).take(8).cloned().collect();
                 if !l.is_empty() {
@@ -646,7 +739,7 @@ impl App {
                             ui.add(Label::new(RichText::new(short(p)).size(12.0).color(P.muted)).truncate());
                         });
                         self.place_does(&r, p, false, acts);
-                        self.drops.push((r.rect, p.clone()));
+                        self.drops.push((r.rect.intersect(ui.clip_rect()), p.clone()));
                     }
                 }
             });
@@ -656,7 +749,10 @@ impl App {
     fn folder_view(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let all = ui.max_rect();
         let dir = self.here().dir.clone().unwrap_or_default();
-        self.drops.push((all, dir.clone()));
+        // what a search found is not all in this folder: let go beside the others, one would leave its own
+        if self.here().hits.is_none() {
+            self.drops.push((all, dir.clone()));
+        }
         // the whole sheet, under everything: what is clicked beside the files
         let back = ui.interact(all, Id::unique("sheet"), HOLD);
         back.context_menu(|ui| self.menu_here(ui, &dir, acts));
@@ -719,9 +815,12 @@ impl App {
     }
     fn found_line(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let t = self.here();
-        let n = t.shown.len();
+        let (n, more) = (t.shown.len(), t.more && t.hits.is_some());
         let word = if n == 1 { self.t.tx("resultado", "result") } else { self.t.tx("resultados", "results") };
-        ui.label(RichText::new(format!("{n} {word}")).font(theme::medium(12.5)).color(P.text));
+        ui.label(RichText::new(format!("{} {word}", self.t.num(n as f64, 0))).font(theme::medium(12.5)).color(P.text));
+        if more {
+            ui.label(RichText::new(self.t.tx("e há mais: escreva mais uma palavra", "and there are more: write one more word")).size(12.0).color(P.warn));
+        }
         if t.looking.is_some() {
             ui::spinner(ui);
         }
@@ -805,6 +904,22 @@ impl App {
             self.banding(ui, back, zero, &lay);
         });
         self.tab().scroll = out.state.clamped_offset().y;
+        // Ctrl and the wheel, as in the explorer of Windows: larger or smaller
+        let turn: f32 = ui.input(|i| if i.pointer.latest_pos().is_some_and(|p| area.contains(p)) { i.events.iter().filter_map(|e| match e {
+            Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.command => Some(if *unit == MouseWheelUnit::Point { delta.y / 50.0 } else { delta.y }),
+            _ => None,
+        }).sum() } else { 0.0 });
+        if turn != 0.0 {
+            const WAYS: [View; 6] = [View::Details, View::List, View::Tiles, View::Medium, View::Large, View::Huge];
+            self.show.zoom = if self.show.zoom * turn < 0.0 { turn } else { self.show.zoom + turn };
+            if self.show.zoom.abs() >= 0.99 {
+                let n = WAYS.iter().position(|v| *v == view).unwrap_or(0).saturating_add_signed(if self.show.zoom > 0.0 { 1 } else { -1 }).min(WAYS.len() - 1);
+                self.show.zoom = 0.0;
+                if WAYS[n] != view {
+                    acts.push(Act::View(WAYS[n]));
+                }
+            }
+        }
         if back.clicked() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
             self.tab().none();
             self.tab().cursor = None;
@@ -926,7 +1041,7 @@ impl App {
     }
 
     /// A picture of the file when there is one, the icon of its kind when not.
-    fn face(&mut self, ui: &Ui, e: &Entry, r: Rect, side: i32, hot: f32, glyph: f32) {
+    pub fn face(&mut self, ui: &Ui, e: &Entry, r: Rect, side: i32, hot: f32, glyph: f32) {
         let pic = (e.kind.pictured() && !e.away).then(|| self.pic(&e.path, side, e.kind == Kind::App)).flatten();
         if let Some(t) = pic {
             let s = t.resolution_vec2();
@@ -958,7 +1073,7 @@ impl App {
         }
         let small = FontId::proportional(12.0);
         if edges[1] - edges[0] > 30.0 {
-            say(ui, &e.when(), small.clone(), P.muted, pos2(edges[0], y), edges[1] - edges[0] - 6.0);
+            say(ui, &e.when(&self.t), small.clone(), P.muted, pos2(edges[0], y), edges[1] - edges[0] - 6.0);
         }
         if edges[2] - edges[1] > 30.0 {
             say(ui, &self.kind(e), small.clone(), P.muted, pos2(edges[1], y), edges[2] - edges[1] - 6.0);
@@ -1037,6 +1152,7 @@ impl App {
     }
     fn naming(&mut self, ui: &mut Ui, r: Rect, middle: bool) {
         let Some(mut x) = self.rename.take() else { return };
+        self.show.named = true;
         let id = Id::unique("naming");
         let mut c = child(ui, "naming", r.shrink2(vec2(5.0, 0.0)), Layout::left_to_right(Align::Center));
         c.painter().rect(r, 6.0, P.bg, Stroke::new(1.0, P.corona), StrokeKind::Inside);
@@ -1049,8 +1165,15 @@ impl App {
             o.state.store(c.ctx(), id);
             c.ctx().request_repaint();
         } else if o.response.lost_focus() {
-            if !c.input(|i| i.key_pressed(Key::Escape)) {
-                self.renamed(x);
+            let (no, enter, tab, back) = c.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Enter), i.key_pressed(Key::Tab), i.modifiers.shift));
+            if no {
+                return;
+            }
+            let ok = self.renamed(&x);
+            if tab && ok && x.many.is_empty() {
+                self.next_name(&x.path, back);
+            } else if enter && !ok {
+                self.rename = Some(Rename { first: true, ..x }); // it is written again, and not lost
             }
             return;
         }
@@ -1058,6 +1181,7 @@ impl App {
     }
     fn kind(&self, e: &Entry) -> String {
         let s = match e.kind {
+            Kind::Folder if e.link => self.t.tx("Link de pasta", "Folder link"),
             Kind::Folder => self.t.tx("Pasta", "Folder"),
             Kind::Image => self.t.tx("Imagem", "Picture"),
             Kind::Video => self.t.tx("Vídeo", "Video"),
@@ -1082,6 +1206,9 @@ impl App {
             line(ui, "Terminal", t.tx("Abrir no Terminal", "Open in Terminal"), "", acts, Act::Terminal);
             if self.prefs.pins.contains(&e.path) { line(ui, "X", t.tx("Desafixar", "Unpin"), "", acts, Act::Unpin(e.path.clone())) } else { line(ui, "Pin", t.tx("Fixar ao lado", "Pin at the side"), "", acts, Act::Pin(e.path.clone())) }
         } else if one {
+            if ["exe", "msi", "bat", "cmd"].iter().any(|x| e.ext().eq_ignore_ascii_case(x)) {
+                line(ui, "Shield", t.tx("Abrir como administrador", "Open as administrator"), "", acts, Act::Admin);
+            }
             line(ui, "AppWindow", t.tx("Abrir com…", "Open with…"), "", acts, Act::With);
         }
         if one && self.code.is_some() && (e.dir || matches!(e.kind, Kind::Code | Kind::Text | Kind::Other)) {
@@ -1106,15 +1233,13 @@ impl App {
         if e.dir && one && shell::has_files() {
             line(ui, "Clipboard", t.tx("Colar aqui dentro", "Paste inside"), "", acts, Act::PasteIn(e.path.clone()));
         }
-        line(ui, "Link", t.tx("Copiar o caminho", "Copy the path"), "", acts, Act::Path);
+        line(ui, "Link", t.tx("Copiar o caminho", "Copy the path"), "Ctrl+Shift+C", acts, Act::Path);
         ui.separator();
-        if one {
-            line(ui, "Edit3", t.tx("Renomear", "Rename"), "F2", acts, Act::Rename);
-        }
+        line(ui, "Edit3", if one { t.tx("Renomear", "Rename") } else { t.tx("Renomear todos", "Rename all") }, "F2", acts, Act::Rename);
         line(ui, "Trash2", t.tx("Mover para a Lixeira", "Move to the Recycle Bin"), "Del", acts, Act::Bin);
         ui.separator();
-        line(ui, "Info", t.tx("Propriedades", "Properties"), "Alt+Enter", acts, Act::Props);
-        line(ui, "MoreHorizontal", t.tx("Mais opções do Windows", "More options of Windows"), "", acts, Act::More);
+        line(ui, "Info", t.tx("Propriedades", "Properties"), "Alt+Enter", acts, Act::Props(None));
+        line(ui, "MoreHorizontal", t.tx("Mais opções do Windows", "More options of Windows"), "", acts, Act::More(None));
     }
     fn menu_here(&self, ui: &mut Ui, dir: &Path, acts: &mut Vec<Act>) {
         let t = &self.t;
@@ -1135,11 +1260,11 @@ impl App {
         if !self.prefs.pins.iter().any(|p| p == dir) {
             line(ui, "Pin", t.tx("Fixar ao lado", "Pin at the side"), "", acts, Act::Pin(dir.into()));
         }
-        line(ui, "Link", t.tx("Copiar o caminho", "Copy the path"), "", acts, Act::Path);
+        line(ui, "Link", t.tx("Copiar o caminho", "Copy the path"), "Ctrl+Shift+C", acts, Act::Path);
         ui.separator();
         self.arrange(ui, acts);
         ui.separator();
-        line(ui, "Info", t.tx("Propriedades", "Properties"), "", acts, Act::Props);
+        line(ui, "Info", t.tx("Propriedades", "Properties"), "Alt+Enter", acts, Act::Props(None));
         line(ui, "AppWindow", t.tx("Abrir no explorador do Windows", "Open in the explorer of Windows"), "", acts, Act::Windows);
     }
 
@@ -1227,7 +1352,10 @@ impl App {
         } else {
             rows.push((self.t.tx("Tamanho", "Size"), self.t.bytes(e.size as f64)));
         }
-        rows.push((self.t.tx("Modificado", "Changed"), e.when()));
+        rows.push((self.t.tx("Modificado", "Changed"), e.when(&self.t)));
+        if !e.inside.is_empty() {
+            rows.push((self.t.tx("Pasta", "Folder"), e.inside.clone())); // of a search: beside a long name it does not fit
+        }
         for (k, v) in rows {
             let (r, _) = ui.allocate_exact_size(vec2(wide, 21.0), Sense::hover());
             say(ui, k, FontId::proportional(12.0), P.muted, r.left_center(), 86.0);
@@ -1275,8 +1403,17 @@ impl App {
                 ui.label(small(self.t.tx("Trabalhando…", "Working…").into(), P.text));
             }
         }
+        // never without saying so: what cannot be seen is where bad things hide
+        if self.prefs.hide && t.dir.is_some() {
+            ui::icon(ui, "EyeOff", 13.0, P.warn);
+            ui.label(small(self.t.tx("Arquivos ocultos fora da vista", "Hidden files out of sight").into(), P.warn));
+            if ui::small(ui, self.t.tx("Mostrar", "Show them")).clicked() {
+                acts.push(Act::Hidden);
+            }
+        }
+        let t = self.here();
         let drive = t.dir.as_ref().and_then(|d| self.drives.iter().find(|x| d.starts_with(&x.root)));
-        if let Some(d) = drive {
+        if let Some(d) = drive.filter(|_| ui.available_width() > 130.0) {
             let s = format!("{} {} {}", self.t.bytes(d.free as f64), self.t.tx("livres em", "free on"), d.root.display().to_string().trim_end_matches('\\'));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(small(s, P.muted)));
         }
@@ -1297,8 +1434,10 @@ impl App {
             ui.multiply_opacity(k);
             Frame::new().fill(P.raised).stroke(Stroke::new(1.0, P.line_strong)).corner_radius(12).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.set_max_width(sheet.width() - 80.0);
-                    ui.label(RichText::new(text.trim()).font(theme::medium(12.5)).color(P.strong));
+                    let g = text_in(ui, text.trim(), theme::medium(12.5), P.strong, sheet.width() - if undo { 170.0 } else { 80.0 }, 6);
+                    let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text.trim()));
+                    ui.painter().galley(r.min, g, P.strong);
                     if undo && ui::small(ui, self.t.tx("Desfazer", "Undo")).clicked() {
                         acts.push(Act::Undo);
                     }
@@ -1322,7 +1461,8 @@ impl App {
         }
         let Some(l) = self.drag.clone() else { return };
         let (at, down, ctrl, shift) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.modifiers.ctrl, i.modifiers.shift));
-        let Some(p) = at.filter(|p| ctx.content_rect().contains(*p)) else {
+        // another window may be in front of this one, right there or after Alt+Tab: the file is for that one
+        let Some(p) = at.filter(|p| ctx.content_rect().contains(*p) && shell::under(self.window)) else {
             // Windows stops this window while it carries: one more picture first, without the name beside the mouse
             if !down {
                 self.drag = None;
@@ -1414,6 +1554,10 @@ fn part_name(t: &dh_core::i18n::I18n, by: By, part: u8) -> &str {
         By::Size => &[("Pastas", "Folders"), ("Vazios", "Empty"), ("Até 16 KB", "Up to 16 KB"), ("16 KB a 1 MB", "16 KB to 1 MB"), ("1 a 128 MB", "1 to 128 MB"), ("128 MB a 1 GB", "128 MB to 1 GB"), ("1 a 4 GB", "1 to 4 GB"), ("Mais de 4 GB", "Over 4 GB")],
     };
     l.get(part as usize).map_or("", |(pt, en)| t.tx(pt, en))
+}
+/// How full it is, when that is known.
+fn used(d: &crate::disk::Drive) -> Option<f32> {
+    (!d.shut).then(|| 1.0 - d.free as f32 / d.all.max(1) as f32)
 }
 fn drive_name(t: &dh_core::i18n::I18n, d: &crate::disk::Drive) -> String {
     let l = d.root.display().to_string();

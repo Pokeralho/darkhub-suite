@@ -41,7 +41,7 @@ impl Fs {
             Fs::Fat32 => 11,
         }
     }
-    fn max_size(self) -> Option<u64> {
+    pub fn max_size(self) -> Option<u64> {
         (self == Fs::Fat32).then_some(32 * GIB)
     }
 }

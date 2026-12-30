@@ -35,7 +35,7 @@ impl Page {
             return todo;
         }
         let tint = ui::here(ui.ctx()).tint;
-        let l = areas::areas(&self.s.devices, &self.s.items);
+        let l = areas::areas(&self.s.devices, &self.asked());
         ui::grid(ui, 280.0, l.len(), |ui, n| {
             let a = &l[n];
             let (line, mark) = self.words(t, a);
@@ -49,7 +49,7 @@ impl Page {
     /// How many devices and how they are. Green only where the maker itself was asked.
     fn words(&self, t: &I18n, a: &Area) -> (String, Option<(String, Color32)>) {
         let n = count(a.devices.len(), t.tx("1 dispositivo", "1 device"), t.tx("dispositivos", "devices"));
-        let compared = a.kind == Kind::Video && self.compared();
+        let compared = a.kind == Kind::Video && self.compared() && !self.s.items.iter().any(|i| i.source == Source::Maker(Vendor::Nvidia));
         // of a card and its screens, the card is what matters
         let l: Vec<&Device> = a.devices.iter().map(|n| &self.s.devices[*n]).filter(|d| d.display || a.kind != Kind::Video).collect();
         let (line, mark) = match a.state {
@@ -189,6 +189,9 @@ impl Page {
             return Shape { text, color: P.corona, go: Some((i.clone(), "Download", t.tx("Atualizar", "Update").into())) };
         }
         let quiet = |s: &str| Shape { text: s.into(), color: P.muted, go: None };
+        if let Some(i) = s.items.iter().find(|i| i.on.contains(&d.id) && !i.firmware && !i.version.is_empty()) {
+            return quiet(&t.tx("Você pediu para ignorar a versão {v}.", "You asked to ignore version {v}.").replace("{v}", &i.version));
+        }
         if d.gpu == Some(Vendor::Nvidia) {
             return match s.package(d) {
                 Some(_) => Shape { text: t.tx("Em dia: a NVIDIA não tem versão mais nova.", "Up to date: NVIDIA has no newer version.").into(), color: P.ok, go: None },
@@ -250,7 +253,7 @@ impl Page {
 
     fn part(&mut self, ui: &mut Ui, t: &I18n, k: Kind) -> Option<Act> {
         let tint = ui::here(ui.ctx()).tint;
-        let l = areas::areas(&self.s.devices, &self.s.items);
+        let l = areas::areas(&self.s.devices, &self.asked());
         let Some(a) = l.into_iter().find(|a| a.kind == k) else {
             if self.s.devices.is_empty() {
                 ui::waiting(ui, t, None, 5, 52.0);
@@ -320,7 +323,11 @@ impl Page {
         l
     }
     fn offer(&self, d: &Device) -> Option<&Item> {
-        self.s.items.iter().filter(|i| i.on.contains(&d.id)).min_by_key(|i| i.alternative)
+        self.s.items.iter().filter(|i| i.on.contains(&d.id) && !self.choices.ignores(i)).min_by_key(|i| i.alternative)
+    }
+    /// Without what the person does not want to hear about again.
+    fn asked(&self) -> Vec<Item> {
+        self.s.items.iter().filter(|i| !self.choices.ignores(i)).cloned().collect()
     }
 
     fn device_row(&self, ui: &mut Ui, t: &I18n, k: Kind, d: &Device, flip: &mut Option<String>, todo: &mut Option<Act>) {

@@ -353,6 +353,9 @@ pub struct Page {
     /// The one whose numbers are open in the list.
     open: String,
     delete: Option<String>,
+    written: Job<Res<()>>,
+    /// The list changed while it was being written.
+    unwritten: bool,
     say: Say,
 }
 
@@ -374,11 +377,16 @@ impl dh_core::Page for Page {
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         self.stop.store(true, Relaxed); // the thread takes its file away when it is given the time
         // one that ended while another page was on the screen is not on the disk yet
-        let Some(Ok(Ok((r, _)))) = self.work.poll() else { return None };
-        let mut l = self.runs.take()?;
-        l.insert(0, r);
-        l.truncate(100);
-        Some(Box::new(move || drop(settings::save("benchmarks", &l))))
+        // nor is what was being written: the thread may not have had its time
+        let mut again = self.written.running() || self.unwritten;
+        let l = self.runs.as_mut()?;
+        if let Some(Ok(Ok((r, _)))) = self.work.poll() {
+            l.insert(0, r);
+            l.truncate(100);
+            again = true;
+        }
+        let l = std::mem::take(l);
+        again.then(|| Box::new(move || drop(settings::save("benchmarks", &l))) as Box<dyn FnOnce() + Send>)
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
@@ -402,8 +410,16 @@ impl dh_core::Page for Page {
             self.runs = Some(r.unwrap_or_default());
             self.pick();
         }
+        if let Some(Err(e)) = self.written.poll().map(settle) {
+            self.say.bad(t, &e);
+        }
+        if self.unwritten && !self.written.running() {
+            self.save(ui.ctx());
+        }
         if let Some(r) = self.work.poll() {
             match settle(r) {
+                // also when it ended while the button was being pressed
+                _ if self.stop.load(Relaxed) => {}
                 Ok((r, bad)) => {
                     if let Some(e) = bad {
                         self.say.warn(format!("{} {}", t.tx("O disco não foi medido; o resto foi guardado.", "The disk was not measured; the rest was kept."), e.text(t)));
@@ -413,9 +429,8 @@ impl dh_core::Page for Page {
                     l.insert(0, r);
                     l.truncate(100);
                     self.label.clear();
-                    self.save(t);
+                    self.save(ui.ctx());
                 }
-                Err(_) if self.stop.load(Relaxed) => {}
                 Err(e) => self.say.bad(t, &e),
             }
         }
@@ -439,7 +454,7 @@ impl dh_core::Page for Page {
                 if yes {
                     self.runs.iter_mut().for_each(|l| l.retain(|r| r.id != id));
                     self.slots.iter_mut().filter(|s| **s == id).for_each(String::clear);
-                    self.save(t);
+                    self.save(ui.ctx());
                 }
             }
         }
@@ -470,10 +485,15 @@ impl Page {
             [] => Default::default(),
         };
     }
-    fn save(&mut self, t: &I18n) {
-        if let Err(e) = settings::save("benchmarks", &self.runs) {
-            self.say.bad(t, &e.into());
+    /// On a thread: a slow disk must not hold the window. One at a time, so that the last list is the one that stays.
+    fn save(&mut self, ctx: &egui::Context) {
+        self.unwritten = self.runs.is_some();
+        if self.written.running() || !self.unwritten {
+            return;
         }
+        self.unwritten = false;
+        let l = self.runs.clone();
+        self.written.start(ctx, move || Ok(settings::save("benchmarks", &l)?));
     }
     fn start(&mut self, ctx: &egui::Context, cpu: String, slot: usize) {
         self.say.clear();
@@ -763,6 +783,26 @@ mod tests {
         assert_eq!(compare(&a, &m(&[102.0, 102.0, 102.0]), true).unwrap().2, Verdict::Same); // under 3 %
         assert_eq!(compare(&a, &m(&[100.5, 110.0, 111.0]), true).unwrap().2, Verdict::Same); // overlaps
         assert!(compare(&Metric::default(), &a, true).is_none());
+    }
+    #[test]
+    fn a_cancelled_measurement_is_not_kept() {
+        for stop in [true, false] {
+            let mut h = crate::testing::harness(Page { runs: Some(vec![]), label: "antes".into(), ..Default::default() });
+            h.step();
+            let ctx = h.ctx.clone();
+            let p = h.state_mut();
+            p.stop.store(stop, Relaxed); // pressed when nothing looked at it any more
+            p.work.start(&ctx, || Ok((Run { id: "b1".into(), ..Default::default() }, None)));
+            for _ in 0..200 {
+                h.step();
+                if !h.state().work.running() && !h.state().written.running() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let p = h.state();
+            assert_eq!((p.runs.as_ref().unwrap().len(), p.label.as_str()), if stop { (0, "antes") } else { (1, "") });
+        }
     }
     #[test]
     fn the_guide_goes_step_by_step() {

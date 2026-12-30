@@ -172,7 +172,7 @@ impl dh_core::Page for Page {
             Some(p) if l.get(&p.id).is_some() => {
                 // Escape first leaves the field, the menu or the question that is open
                 let free = !p.typing && self.remove.is_none() && !egui::Popup::is_any_open(ui.ctx());
-                let back = ui.input(|i| free && i.key_pressed(Key::Escape) || i.pointer.button_clicked(egui::PointerButton::Extra1));
+                let back = free && ui::back_keys(ui);
                 p.show(ui, cx, &l, open.as_ref(), &self.say).or(back.then_some(Do::Back))
             }
             _ => {

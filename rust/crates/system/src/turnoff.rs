@@ -233,7 +233,7 @@ impl Card {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(format!("{} {} {}", s.what.will(t), t.tx("em", "in"), left(s.at - now))).font(theme::display(17.0)).color(P.strong));
                 let clock = Local.timestamp_millis_opt(s.at).single().map_or(String::new(), |d| d.format("%H:%M").to_string());
-                let note = if s.what == What::Sleep { t.tx("Deixe o DarkHub aberto, mesmo minimizado.", "Leave DarkHub open, even minimised.") } else { t.tx("Vale mesmo com o DarkHub fechado. Salve tudo antes: os programas fecham sem perguntar.", "It happens even with DarkHub closed. Save everything first: programs close without asking.") };
+                let note = if s.what == What::Sleep { t.tx("Deixe o DarkHub aberto, mesmo minimizado.", "Leave DarkHub open, even minimized.") } else { t.tx("Vale mesmo com o DarkHub fechado. Salve tudo antes: os programas fecham sem perguntar.", "It happens even with DarkHub closed. Save everything first: programs close without asking.") };
                 ui.add(egui::Label::new(RichText::new(format!("{} {clock}. {note}", t.tx("Às", "At"))).size(12.0).color(P.muted)).wrap());
             });
         });
@@ -246,7 +246,13 @@ impl Card {
         let at = self.at(now);
         let clock = Local.timestamp_millis_opt(at).single();
         let tomorrow = clock.zip(Local.timestamp_millis_opt(now).single()).is_some_and(|(a, n)| a.date_naive() != n.date_naive());
-        let said = format!("{} {}{}", self.what.will(t), if tomorrow { t.tx("amanhã às ", "tomorrow at ") } else { t.tx("hoje às ", "today at ") }, clock.map_or(String::new(), |d| format!("{:02}:{:02}", d.hour(), d.minute())));
+        // nothing is set yet
+        let will = match self.what {
+            What::Off => t.tx("Se marcar, o PC desliga", "If you set it, the PC turns off"),
+            What::Restart => t.tx("Se marcar, o PC reinicia", "If you set it, the PC restarts"),
+            What::Sleep => t.tx("Se marcar, o PC suspende", "If you set it, the PC sleeps"),
+        };
+        let said = format!("{will} {}{}", if tomorrow { t.tx("amanhã às ", "tomorrow at ") } else { t.tx("hoje às ", "today at ") }, clock.map_or(String::new(), |d| format!("{:02}:{:02}", d.hour(), d.minute())));
         let title = t.tx("Desligar o PC na hora marcada", "Turn the PC off at a set time");
         let mut go = false;
         ui::setting(ui, "Timer", title, &said, |ui| {

@@ -165,10 +165,12 @@ struct Carver {
     result: Option<Value>,
     /// Disk being read or already read: the one on screen may be another.
     on: String,
+    /// Where the files of that search went; another folder may be chosen since.
+    went: Option<PathBuf>,
 }
 impl Default for Carver {
     fn default() -> Self {
-        Self { types: ["jpg", "png", "heic", "pdf", "docx", "xlsx", "mp4", "mov"].into(), out: None, ask: Default::default(), found: Default::default(), job: Default::default(), result: None, on: String::new() }
+        Self { types: ["jpg", "png", "heic", "pdf", "docx", "xlsx", "mp4", "mov"].into(), out: None, ask: Default::default(), found: Default::default(), job: Default::default(), result: None, on: String::new(), went: None }
     }
 }
 
@@ -197,6 +199,8 @@ pub struct Page {
     view: View,
     /// `list-drives` of the engine: which disks may be written to, and the identity that each one is checked by.
     drives: Option<Value>,
+    /// The last list that was read well.
+    last_list: Option<Value>,
     drives_job: Job<Value>,
     /// The drives that Windows had when that was asked.
     seen: Vec<(u32, String, Option<u64>)>,
@@ -260,6 +264,10 @@ pub fn error_text(t: &I18n, v: &Value) -> String {
         "busy" => format!("{}.", t.t("rescue.job.running")),
         "confirm_required" => format!("{}.", t.t("rescue.guard.type")),
         "backup_failed" => t.t("rescue.part.err.backup_failed").into(),
+        "image_inside" => t.tx("A imagem está guardada no próprio disco de destino, e restaurar apagaria a imagem no meio. Copie o arquivo para outro disco e tente de novo. Nada foi gravado.", "The image is stored on the target disk itself, and restoring would erase the image halfway. Copy the file to another disk and try again. Nothing was written.").into(),
+        "image_cut" => t.tx("Esta imagem está incompleta: o arquivo acaba antes do fim das partições. Restaurar daria um disco com arquivos cortados. Nada foi gravado. Use \"Só uma partição\" para o que estiver inteiro, ou abra a imagem e recupere os arquivos dela.", "This image is incomplete: the file ends before its partitions do. Restoring it would give a disk with files cut in half. Nothing was written. Use \"Only a partition\" for what is whole, or open the image and recover its files.").into(),
+        "no_room" => t.tx("Não há espaço para a imagem inteira nesse lugar, ou ele usa FAT32, que não aceita arquivos de mais de 4 GB. Nada foi gravado: escolha outro lugar.", "There is no room for the whole image there, or that place uses FAT32, which does not take files over 4 GB. Nothing was written: choose another place.").into(),
+        "disk_full" => t.tx("Acabou o espaço no lugar onde os arquivos são salvos, ou ele usa FAT32, que não aceita arquivos de mais de 4 GB. Escolha outro lugar.", "There is no room left where the files are saved, or that place uses FAT32, which does not take files over 4 GB. Choose another place.").into(),
         "not_found" => t.tx("O disco, a pasta ou o arquivo não foi encontrado. Ele pode ter sido desconectado ou movido.", "The disk, folder or file was not found. It may have been disconnected or moved.").into(),
         "bad_target" => t.tx("Escolha um disco da lista ou um arquivo de imagem.", "Pick a disk from the list or an image file.").into(),
         "disk_changed" => t.tx("Este número agora é de outro disco, ou o disco foi trocado. Nada foi gravado. Atualize a lista (F5) e escolha de novo.", "This number now belongs to another disk, or the disk was swapped. Nothing was written. Refresh the list (F5) and choose again.").into(),
@@ -376,7 +384,7 @@ impl dh_core::Page for Page {
         let typing = ctx.memory(|m| m.focused().is_some()) || egui::Popup::is_any_open(&ctx) || self.review.is_some() || self.parts.asking();
         self.collect(&ctx, t, cx);
         let cards = self.cards(cx);
-        if self.view != View::Home && !typing && ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.button_pressed(egui::PointerButton::Extra1)) {
+        if self.view != View::Home && !typing && ui::back_keys(ui) {
             self.view = View::Home;
         }
         ui.multiply_opacity(motion::changed(&ctx, egui::Id::unique("disk view"), self.view as usize));
@@ -536,14 +544,16 @@ impl Page {
         if let Some(r) = self.carver.job.poll() {
             let v = r.unwrap_or_default();
             let text = carve_text(t, &v);
-            self.end(View::Carve, self.carver.on.clone(), &v, self.carver.out.clone(), text);
+            self.end(View::Carve, self.carver.on.clone(), &v, self.carver.went.clone(), text);
             self.carver.result = Some(v);
         }
         self.collect_copy(ctx, t);
     }
     /// The answer to `list-drives`. A number that went to another disk is another disk: nothing on screen is about it.
     fn listed(&mut self, ctx: &egui::Context, v: Value) {
-        let old = self.drives.replace(v.clone());
+        self.drives = Some(v.clone());
+        // a list that failed says nothing: the comparison is with the last one that did not
+        let old = if yes(&v["ok"]) { self.last_list.replace(v.clone()) } else { None };
         self.parts.forget(); // a drive or a partition came or went since it was read
         if arr(&v["drives"]).iter().any(|d| plain(d).model == self.lost) {
             self.lost.clear(); // it is back
@@ -933,7 +943,8 @@ impl Page {
                 l.push(left(t, n(&j.event["eta_s"])));
             }
             if j.kind == "carve" {
-                let found = self.carver.found.lock().unwrap_or_else(|e| e.into_inner()).len() as u64;
+                // the list on the screen stops at some thousands, and the engine goes on counting
+                let found = n(&j.event["files"]).max(self.carver.found.lock().unwrap_or_else(|e| e.into_inner()).len() as u64);
                 l.push(count(t, found, t.tx("1 arquivo encontrado", "1 file found"), t.tx("{n} arquivos encontrados", "{n} files found")));
             }
             let on = self.name_of(cards, &j.on);
@@ -1133,7 +1144,8 @@ impl Page {
             }
             match &p {
                 Some(p) => { ui::pick(ui, true, disk_map::title(t, p)); }
-                None => { ui::help(ui, t.tx("ou clique em uma partição do mapa", "or click a partition of the map")); }
+                None if self.pieces(d).is_some_and(|l| !l.is_empty()) => { ui::help(ui, t.tx("ou clique em uma partição do mapa", "or click a partition of the map")); }
+                None => {}
             }
         });
         p
@@ -1579,6 +1591,7 @@ impl Page {
                 }
                 let on = self.target.clone();
                 self.carver.on = on.clone();
+                self.carver.went = self.carver.out.clone();
                 self.carver.result = None;
                 self.carver.found = Default::default();
                 let list = self.carver.found.clone();
@@ -1604,7 +1617,7 @@ impl Page {
                 let ok = yes(&v["ok"]) && !yes(&v["cancelled"]);
                 ui.horizontal(|ui| {
                     ui::at_right(ui, |ui| {
-                        if let Some(d) = self.carver.out.as_ref().filter(|_| !list.is_empty()) && ui::act(ui, "FolderOpen", t.tx("Abrir a pasta", "Open the folder"), true).clicked() {
+                        if let Some(d) = self.carver.went.as_ref().filter(|_| !list.is_empty()) && ui::act(ui, "FolderOpen", t.tx("Abrir a pasta", "Open the folder"), true).clicked() {
                             sys::open_path(d);
                         }
                     });
@@ -1761,8 +1774,8 @@ impl Page {
                                 let name = if value.is_empty() { if source { t.tx("Escolher o arquivo", "Choose the file").to_string() } else { t.tx("Escolher onde salvar", "Choose where to save it").to_string() } } else { file_name(value) };
                                 let line = if value.is_empty() { t.tx("img, raw, dd, bin ou iso", "img, raw, dd, bin or iso").to_string() } else { value.clone() };
                                 if slab(ui, vec2(wide, 64.0), &name, &line, egui::Role::Button, |ui, r, hot| ui::glyph_at(ui, "Disc", P.teal, r, hot)).clicked() {
-                                    let kind = t.t("rescue.clone.srcImage").to_string();
-                                    c.ask.open(&ctx, move |d| if source { image_filter(d, &kind).pick_file() } else { d.set_file_name("disco.img").add_filter("img", &["img"]).save_file() });
+                                    let (kind, new) = (t.t("rescue.clone.srcImage").to_string(), t.tx("disco.img", "disk.img").to_string());
+                                    c.ask.open(&ctx, move |d| if source { image_filter(d, &kind).pick_file() } else { d.set_file_name(new).add_filter("img", &["img"]).save_file() });
                                 }
                                 return;
                             }
@@ -1828,6 +1841,9 @@ impl Page {
                 ui::notice(ui, state.color(), &text);
                 for x in arr(&v["gpt_resized"]) {
                     ui::help(ui, &engine_text(t, s(x)));
+                }
+                if c.view == View::Clone && !c.part && yes(&v["ok"]) && !yes(&v["cancelled"]) {
+                    ui::help(ui, t.tx("Com os dois discos ligados, o Windows pode deixar a cópia offline, porque os dois têm a mesma identidade. Ela aparece quando o original for desconectado.", "With both disks connected, Windows may keep the copy offline, because both have the same identity. It shows up when the original is disconnected."));
                 }
                 if !s(&v["source_sha256"]).is_empty() {
                     ui.label(RichText::new(format!("SHA-256 {}", s(&v["source_sha256"]))).font(theme::mono(11.0)).color(P.muted));
@@ -1939,7 +1955,7 @@ fn carve_text(t: &I18n, v: &Value) -> String {
 fn copy_text(t: &I18n, view: View, v: &Value) -> (String, State) {
     if !yes(&v["ok"]) {
         let mut text = error_text(t, v);
-        if matches!(s(&v["code"]), "device_gone" | "io_error") {
+        if matches!(s(&v["code"]), "device_gone" | "io_error" | "disk_full") {
             text += &format!("\n{}", t.tx("O destino pode ter ficado incompleto: não use essa cópia.", "The target may be incomplete: do not use this copy."));
         }
         return (text, State::Failing);
@@ -2431,6 +2447,64 @@ mod tests {
         assert!(current(&Copy { target_part: Some(2), ..whole.clone() }, ok()).is_none());
         assert!(current(&Copy { source: "disk:2".into(), ..whole.clone() }, ok()).is_none());
         assert_eq!(current(&whole, Err(())), Some((whole.clone(), Value::Null)), "it is said, not tried for ever");
+    }
+    /// A list that failed in between does not hide that the number went to another disk.
+    #[test]
+    fn a_swapped_disk_is_seen_after_a_failed_list() {
+        let _turn = alone();
+        let list = |id: &str| json!({ "ok": true, "drives": [{ "index": 2, "identity": id, "is_system": false }] });
+        let mut p = Page { target: "disk:2".into(), view: View::Clone, ..Default::default() };
+        p.cloner.form.target = "disk:2".into();
+        let ctx = egui::Context::default();
+        p.listed(&ctx, list("A"));
+        p.listed(&ctx, json!({ "ok": false }));
+        assert_eq!(p.cloner.form.target, "disk:2");
+        p.listed(&ctx, list("B"));
+        assert_eq!(p.cloner.form.target, "", "what was chosen was the other disk");
+    }
+    /// The smallest window of DarkHub, a plan with many sectors, and still everything can be read and clicked.
+    #[test]
+    fn the_review_fits_in_the_smallest_window() {
+        let _turn = alone();
+        for lang in [Lang::Pt, Lang::En] {
+            let t = I18n::new(lang);
+            let write = |lba: u64| json!({ "lba": lba, "what": "GPT protetivo", "sectors": 1, "changed_bytes": 512, "before_hex": "00".repeat(512), "after_hex": "01".repeat(512) });
+            let plan = json!({ "notes": ["GPT primário reconstruído a partir do secundário (LBA 1).", "LBA 0 estava sem assinatura: um MBR protetivo também será gravado."], "writes": [write(0), write(1), write(2)] });
+            let s = pc();
+            let l: Vec<Value> = (0..4).map(|i| json!({ "index": i, "identity": format!("id{i}"), "is_system": i < 2 })).collect();
+            let mut page = Page { view: View::Repair, seen: marks(&s.drives), drives: Some(json!({ "ok": true, "drives": l })), target: "disk:2".into(), ..Default::default() };
+            page.review = Some(Review { title: t.t("rescue.guard.apply").into(), repair: Repair::new("disk:2", "id2", "gpt", &["restore-gpt"]), plan, ack: false, typed: String::new(), job: Job::default(), done: None });
+            let mut h = screen_with(page, lang, still(s));
+            h.set_size(vec2(960.0, 600.0));
+            h.run_steps(5);
+            for what in ["rescue.guard.ack", "rescue.guard.apply", "rescue.close"] {
+                let r = h.get_all_by_label(t.t(what)).last().unwrap().rect();
+                assert!(r.top() >= 0.0 && r.bottom() <= 600.0, "{what} at {r:?}");
+            }
+        }
+    }
+    /// What went wrong with a copy or a search, said with what to do about it.
+    #[test]
+    fn a_full_or_wrong_place_in_words() {
+        for lang in [Lang::Pt, Lang::En] {
+            let t = I18n::new(lang);
+            for code in ["disk_full", "no_room", "image_cut", "image_inside"] {
+                assert_ne!(error_text(&t, &json!({ "ok": false, "code": code, "error": "raw" })), "raw");
+            }
+            assert!(copy_text(&t, View::Image, &json!({ "ok": false, "code": "disk_full" })).0.contains('\n'));
+            assert!(!copy_text(&t, View::Image, &json!({ "ok": false, "code": "no_room" })).0.contains('\n'), "an image of before is still good");
+        }
+    }
+    /// The folder of the button is the one of the search, not the one picked for the next.
+    #[test]
+    fn the_files_are_where_they_went() {
+        let _turn = alone();
+        let mut h = at(2, View::Home, 2, pc());
+        let c = &mut h.state_mut().carver;
+        (c.went, c.out) = (Some("C:\\a".into()), Some("C:\\b".into()));
+        c.job.start(&egui::Context::default(), || json!({ "ok": true, "total_files": 1 }));
+        crate::testkit::wait(&mut h, "1 arquivo recuperado");
+        assert_eq!(h.state().ended.as_ref().unwrap().folder, Some("C:\\a".into()));
     }
     /// A long job is seen, and stopped, from the first view and from its tool; the other disks go on.
     #[test]

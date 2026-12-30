@@ -91,6 +91,7 @@ struct Item {
     /// Bytes on disk when there are no pieces (size unknown, or finished).
     got: u64,
     etag: String,
+    /// Only in lists of before: stopped by the hours, and not by the person.
     by_schedule: bool,
     /// A web page came where a file was expected: a login, or a page with the real button.
     page: bool,
@@ -100,6 +101,10 @@ struct Item {
 impl Item {
     fn done(&self) -> u64 {
         if self.pieces.is_empty() { self.got } else { self.pieces.iter().map(|p| p.done).sum() }
+    }
+    /// It has begun and is not over: a bar shows how far it is.
+    fn live(&self) -> bool {
+        matches!(self.status, St::Queued | St::Downloading | St::Paused | St::Error) && (self.done() > 0 || self.status == St::Downloading)
     }
     fn part(&self) -> Option<PathBuf> {
         self.file.as_ref().map(|f| f.with_added_extension("dhpart"))
@@ -206,6 +211,17 @@ enum Stop {
     /// The server asks to come back in a moment: a few more tries.
     Busy(Say),
     Failed(Say),
+    /// This PC, and not the network: the disk is full, or went away. Trying again changes nothing.
+    Here(Say),
+}
+/// What Windows answered when the file could not be written.
+fn disk(e: std::io::Error) -> Stop {
+    // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL
+    Stop::Here(if matches!(e.raw_os_error(), Some(39 | 112)) {
+        say!("O disco encheu. Libere espaço e tente de novo.", "The disk is full. Free some space and try again.")
+    } else {
+        say!("Não foi possível gravar o arquivo: {}", "The file could not be written: {}", words(&e))
+    })
 }
 impl<T: Into<Say>> From<T> for Stop {
     fn from(e: T) -> Self {
@@ -247,9 +263,22 @@ pub(crate) fn net(e: ureq::Error) -> Say {
     }
 }
 /// In the words of Windows, without the number that Rust adds to them.
+fn words(e: &std::io::Error) -> String {
+    e.to_string().split(" (os error").next().unwrap_or_default().into()
+}
 fn broke(e: &std::io::Error) -> Say {
-    let s = e.to_string();
-    say!("A conexão falhou: {}", "The connection failed: {}", s.split(" (os error").next().unwrap_or_default())
+    say!("A conexão falhou: {}", "The connection failed: {}", words(e))
+}
+/// What says that it is still the same file: its tag, or else its date. A date of a moment ago says when the server
+/// answered, and not when the file was made: it is another one in each answer.
+fn tag(h: &ureq::http::HeaderMap) -> String {
+    let get = |n: &str| h.get(n).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let time = |s: &str| chrono::DateTime::parse_from_rfc2822(s.trim()).ok();
+    get("etag").or_else(|| {
+        let made = get("last-modified")?;
+        let now = get("date").and_then(|d| time(&d)).map_or_else(chrono::Utc::now, |d| d.to_utc());
+        (now - time(&made)?.to_utc() > chrono::TimeDelta::seconds(60)).then_some(made)
+    }).unwrap_or_default()
 }
 fn lost(e: ureq::Error) -> Stop {
     use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
@@ -271,6 +300,8 @@ struct Probe {
     name: Option<String>,
     url: String,
     html: bool,
+    /// The kind that the server says it is.
+    kind: String,
 }
 
 fn get(url: &str, referer: &str, range: Option<(u64, u64)>, etag: &str) -> Result<ureq::http::Response<ureq::Body>, Stop> {
@@ -306,8 +337,8 @@ fn probe(url: &str, referer: &str) -> Result<Probe, Stop> {
         c @ (429 | 500 | 502..=504) => return Err(Stop::Busy(http(c))),
         c => return Err(http(c).into()),
     };
-    let html = h("content-type").is_some_and(|c| c.trim().to_lowercase().starts_with("text/html"));
-    Ok(Probe { size, resumable, etag: h("etag").unwrap_or_default(), name: h("content-disposition").and_then(|d| disposition(&d)), url: r.get_uri().to_string(), html })
+    let kind = h("content-type").and_then(|c| Some(c.split(';').next()?.trim().to_lowercase())).unwrap_or_default();
+    Ok(Probe { size, resumable, etag: tag(r.headers()), html: kind == "text/html", kind, name: h("content-disposition").and_then(|d| disposition(&d)), url: r.get_uri().to_string() })
 }
 
 impl Engine {
@@ -352,9 +383,7 @@ impl Engine {
             for i in &mut d.items {
                 if !inside && let Some(t) = tasks.remove(&i.id) {
                     t.stop.store(true, Relaxed);
-                    (i.status, i.by_schedule) = (St::Paused, true);
-                } else if inside && std::mem::take(&mut i.by_schedule) && i.status == St::Paused {
-                    i.status = St::Queued;
+                    i.status = St::Queued; // it waits for the hours, and may be paused like any other
                 }
             }
             s.dirty = true;
@@ -382,7 +411,7 @@ impl Engine {
                             i.status = St::Completed;
                             news.push((i.name.clone(), i.page.then(|| say!("veio uma página da web, e não o arquivo.", "a web page came, and not the file."))));
                         }
-                        Err(Stop::Failed(e) | Stop::Offline(e) | Stop::Busy(e)) => {
+                        Err(Stop::Failed(e) | Stop::Offline(e) | Stop::Busy(e) | Stop::Here(e)) => {
                             news.push((i.name.clone(), Some(e.clone())));
                             (i.status, i.error) = (St::Error, Some(e));
                         }
@@ -497,7 +526,7 @@ impl Engine {
     }
     fn resume(&self, id: Option<u64>) {
         // "all" does not bring back what was cancelled on purpose
-        self.edit(|s| s.d.items.iter_mut().filter(|i| if let Some(x) = id { x == i.id && i.status != St::Completed && i.status != St::Downloading } else { matches!(i.status, St::Paused | St::Error) }).for_each(|i| (i.status, i.by_schedule) = (St::Queued, false)));
+        self.edit(|s| s.d.items.iter_mut().filter(|i| if let Some(x) = id { x == i.id && i.status != St::Completed && i.status != St::Downloading } else { matches!(i.status, St::Paused | St::Error) }).for_each(|i| i.status = St::Queued));
     }
     /// Goes on with another address of the same file. `run` compares the size and the tag, and starts again if it is another one.
     fn relink(&self, id: u64, url: &str) -> Result<(), Say> {
@@ -507,7 +536,7 @@ impl Engine {
                 i.name = name_in(&url);
             }
             i.url = url.into();
-            (i.status, i.by_schedule) = (St::Queued, false);
+            i.status = St::Queued;
         });
         Ok(())
     }
@@ -561,7 +590,7 @@ impl Engine {
                 *n = (0, 0);
             }
             let (count, max, e) = match e {
-                Stop::Asked => return Err(Stop::Asked),
+                Stop::Asked | Stop::Here(_) => return Err(e),
                 Stop::Failed(e) | Stop::Busy(e) => (&mut n.0, tries, e),
                 Stop::Offline(e) => (&mut n.1, if began && tries > 1 { 1000 } else { tries }, e),
             };
@@ -588,17 +617,30 @@ impl Engine {
             self.with(id, stop, |_| ())?;
         };
         let part_there = it.part().is_some_and(|p| p.is_file());
+        if let Some(root) = it.file.as_ref().and_then(|f| f.ancestors().last()).filter(|r| !part_there && it.resumable && it.done() > 0 && !r.exists()) {
+            return Err(say!("O disco {} não está ligado, e o que já veio está nele. Conecte o disco e tente de novo.", "The disk {} is not connected, and what already came is on it. Connect it and try again.", root.display()).into());
+        }
+        // a link that expired ends in a login page or in a message of the site, and a server in trouble may refuse parts
+        // for a while: none is a reason to delete what already came
+        if part_there && it.resumable && it.done() > 0 {
+            if p.html && !it.page && !web_page(&it.name) {
+                return Err(say!("O link agora abre uma página da web, e não o arquivo. O que já veio continua guardado: troque o link para continuar.", "The link now opens a web page, and not the file. What already came is kept: change the link to go on.").into());
+            }
+            if !p.resumable {
+                return Err(say!("O servidor não aceita mais continuar de onde parou. O que já veio continua guardado: tente mais tarde, ou tire da lista e baixe do zero.", "The server no longer accepts going on from where it stopped. What already came is kept: try later, or remove it from the list and download it again.").into());
+            }
+        }
         // a file that changed there, or lost its half here, starts again
         let fresh = !p.resumable || !part_there || it.pieces.is_empty() || it.size != p.size || (!it.etag.is_empty() && it.etag != p.etag);
         let file = match it.file.clone().filter(|_| !fresh) {
             Some(f) => f,
             None => {
                 if let Some(old) = it.part().filter(|_| part_there) {
-                    std::fs::remove_file(old)?;
+                    std::fs::remove_file(old).map_err(disk)?;
                 }
-                let name = p.name.as_deref().filter(|_| !it.locked).map(clean_name).unwrap_or(it.name.clone());
+                let name = if it.locked { it.name.clone() } else { p.name.as_deref().map_or_else(|| name_at_the_end(&it.name, &p), clean_name) };
                 let dir = if set.organize_by_category { set.download_dir.join(category(&name)) } else { set.download_dir.clone() };
-                std::fs::create_dir_all(&dir).map_err(|e| say!("Não foi possível criar {}: {}", "Could not create {}: {}", dir.display(), e))?;
+                std::fs::create_dir_all(&dir).map_err(|e| say!("Não foi possível criar {}: {}", "Could not create {}: {}", dir.display(), words(&e)))?;
                 self.reserve(id, stop, &dir, &name)?
             }
         };
@@ -609,14 +651,14 @@ impl Engine {
         {
             return Err(say!("Espaço em disco insuficiente.", "Not enough disk space.").into());
         }
-        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&part)?;
+        let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&part).map_err(disk)?;
         let pieces = self.with(id, stop, |i| {
             if fresh {
                 let n = if it.connections > 0 { it.connections } else { auto(p.size) }.min(set.max_connections);
                 (i.pieces, i.got) = (if p.resumable { plan(p.size, n) } else { vec![] }, 0);
             }
             (i.size, i.resumable, i.etag) = (p.size, p.resumable, p.etag.clone());
-            i.page = p.html && !i.name.rsplit_once('.').is_some_and(|x| ["html", "htm", "xhtml", "mht", "mhtml"].contains(&x.1.to_lowercase().as_str()));
+            i.page = p.html && !web_page(&i.name);
             i.error = None;
             i.pieces.clone()
         })?;
@@ -633,7 +675,7 @@ impl Engine {
             }
         };
         if p.resumable {
-            f.set_len(p.size)?;
+            f.set_len(p.size).map_err(disk)?;
             let next = AtomicU64::new(0);
             let todo: Vec<usize> = (0..pieces.len()).filter(|i| pieces[*i].done < pieces[*i].end - pieces[*i].start).collect();
             let n = (if it.connections > 0 { it.connections } else { auto(p.size) }).min(set.max_connections).min(todo.len());
@@ -650,11 +692,13 @@ impl Engine {
                                     }
                                     let Piece { start, end, done } = self.with(id, stop, |i| i.pieces[k].clone())?;
                                     let mut at = start + done;
-                                    let r = self.piece(&p, &it.referer, (at, end), &mut |b| {
+                                    // the address where the link ends may last less than the download: after a refusal, the link itself
+                                    let from = if attempt.0 > 0 { &it.url } else { &p.url };
+                                    let r = self.piece(from, &p, &it.referer, (at, end), &mut |b| {
                                         if halt.load(Relaxed) {
                                             return Err(Stop::Asked);
                                         }
-                                        f.seek_write(b, at)?;
+                                        write_at(&f, b, at).map_err(disk)?;
                                         at += b.len() as u64;
                                         self.with(id, stop, |i| (i.pieces[k].done, i.error) = (at - start, None))?;
                                         wait(b.len());
@@ -680,7 +724,7 @@ impl Engine {
                 let mut out = Ok(());
                 for r in all {
                     match r.join().unwrap_or_else(|_| Err(say!("Uma parte parou sem resposta.", "A part stopped without an answer.").into())) {
-                        Err(e @ Stop::Failed(_)) => out = Err(e),
+                        Err(e @ (Stop::Failed(_) | Stop::Here(_))) => out = Err(e),
                         Err(e) if out.is_ok() => out = Err(e),
                         _ => {}
                     }
@@ -690,7 +734,7 @@ impl Engine {
         } else {
             let mut attempt = (0, 0);
             loop {
-                f.set_len(0)?; // the server always starts from the beginning
+                f.set_len(0).map_err(disk)?; // the server always starts from the beginning
                 self.with(id, stop, |i| i.got = 0)?;
                 let mut at = 0u64;
                 let r = (|| -> Result<(), Stop> {
@@ -699,7 +743,7 @@ impl Engine {
                         return Err(http(r.status().as_u16()).into());
                     }
                     self.read(r.body_mut().as_reader(), &mut |b| {
-                        f.seek_write(b, at)?;
+                        write_at(&f, b, at).map_err(disk)?;
                         at += b.len() as u64;
                         self.with(id, stop, |i| (i.got, i.error) = (at, None))?;
                         wait(b.len());
@@ -710,15 +754,20 @@ impl Engine {
                     }
                     Ok(())
                 })();
-                match r {
+                let e = match r {
                     Ok(()) => break,
                     // progress is lost each time, so it does not give tries back, nor is it worth hours of new starts
-                    Err(Stop::Offline(e)) if at > 0 => again(&mut attempt, true, 0, 0, Stop::Failed(e))?,
-                    Err(e) => again(&mut attempt, true, 0, 0, e)?,
-                }
+                    Err(Stop::Offline(e)) if at > 0 => Stop::Failed(e),
+                    Err(e) => e,
+                };
+                again(&mut attempt, true, 0, 0, e).inspect_err(|e| if !matches!(e, Stop::Asked) {
+                    // it starts over anyway: what came is of no use, and may be what filled the disk
+                    _ = f.set_len(0);
+                    _ = self.with(id, stop, |i| i.got = 0);
+                })?;
             }
         }
-        f.sync_all()?;
+        f.sync_all().map_err(disk)?;
         let size = f.metadata()?.len();
         drop(f);
         if !it.sha256.is_empty() && web::sha256_file(&part)? != it.sha256 {
@@ -731,13 +780,17 @@ impl Engine {
         }
         // from the internet: Windows checks it before opening, as with a browser
         let _ = std::fs::write(PathBuf::from(format!("{}:Zone.Identifier", part.display())), "[ZoneTransfer]\r\nZoneId=3\r\n"); // drives without NTFS have nowhere to keep it
+        // paused during the check of the file: it goes on from here, with nothing to download again
+        self.with(id, stop, |_| ())?;
         let mut end = file.clone();
         if end.exists() {
             end = self.reserve(id, stop, file.parent().expect("has a folder"), &file.file_name().expect("has a name").to_string_lossy())?;
         }
-        // paused during the check of the file: it goes on from here, with nothing to download again
-        self.with(id, stop, |_| ())?;
-        std::fs::rename(&part, &end)?;
+        std::fs::rename(&part, &end).map_err(|e| {
+            // what came is still under the first name, and the next try looks for it there
+            _ = self.with(id, stop, |i| i.file = Some(file.clone()));
+            disk(e)
+        })?;
         // from now on the file is there, whatever was pressed in this instant
         let mut s = lock(&self.s);
         if s.tasks.get(&id).is_none_or(|t| std::ptr::eq(&*t.stop, stop))
@@ -773,11 +826,15 @@ impl Engine {
         }
     }
 
-    fn piece(&self, p: &Probe, referer: &str, (from, to): (u64, u64), sink: &mut dyn FnMut(&[u8]) -> Result<(), Stop>) -> Result<(), Stop> {
-        let mut r = get(&p.url, referer, Some((from, to)), &p.etag)?;
-        let range = r.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    fn piece(&self, url: &str, p: &Probe, referer: &str, (from, to): (u64, u64), sink: &mut dyn FnMut(&[u8]) -> Result<(), Stop>) -> Result<(), Stop> {
+        let mut r = get(url, referer, Some((from, to)), &p.etag)?;
+        let h = |n: &str| r.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or_default().trim();
+        let range = h("content-range");
+        // the size and the tag say that it is another file, also to who does not look at `If-Range`
+        let other = range.rsplit('/').next().and_then(|n| n.trim().parse::<u64>().ok()).is_some_and(|n| n != p.size)
+            || !h("etag").is_empty() && p.etag.ends_with('"') && h("etag") != p.etag;
         // some servers answer another range than the one asked
-        if r.status() != 206 || !range.trim().starts_with(&format!("bytes {from}-")) {
+        if r.status() != 206 || other || !range.starts_with(&format!("bytes {from}-")) {
             let c = r.status().as_u16();
             return Err(if c >= 400 { http(c) } else { say!("O servidor parou de aceitar downloads parciais, ou o arquivo mudou. Tente de novo.", "The server stopped accepting partial downloads, or the file changed. Try again.") }.into());
         }
@@ -799,6 +856,22 @@ impl Engine {
             }
         }
     }
+}
+
+/// All of it: Windows may take only a part.
+fn write_at(f: &std::fs::File, mut b: &[u8], mut at: u64) -> std::io::Result<()> {
+    while !b.is_empty() {
+        match f.seek_write(b, at)? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            n => (b, at) = (&b[n..], at + n as u64),
+        }
+    }
+    Ok(())
+}
+
+/// A file that is a page on purpose.
+fn web_page(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|x| ["html", "htm", "xhtml", "mht", "mhtml"].contains(&x.1.to_lowercase().as_str()))
 }
 
 fn early() -> Say {
@@ -854,7 +927,8 @@ fn clean_name(s: &str) -> String {
     let s = s.rsplit(['/', '\\']).next().unwrap_or_default().replace(['<', '>', ':', '"', '|', '?', '*'], "_");
     let mut s = s.trim_end_matches(['.', ' ']).trim_start_matches(['.', ' ']).to_string();
     let stem = s.split('.').next().unwrap_or_default().trim_end().to_lowercase();
-    let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul") || stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.ends_with(|c: char| c.is_ascii_digit());
+    let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt")).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')));
+    let device = port || matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$");
     if s.is_empty() {
         return "download".into();
     }
@@ -865,8 +939,35 @@ fn clean_name(s: &str) -> String {
     if n > 180 {
         let ext: String = s.rfind('.').map(|i| s[i..].chars().take(20).collect()).unwrap_or_default();
         s = s.chars().take(180 - ext.chars().count()).collect::<String>() + &ext;
+        s.truncate(s.trim_end_matches(['.', ' ']).len());
     }
     s
+}
+/// `x.zip`, and not the version of `app-1.2`.
+fn has_extension(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(n, x)| !n.is_empty() && (1..=8).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphanumeric()) && x.bytes().any(|b| b.is_ascii_alphabetic()))
+}
+/// The server gave no name and the link has none that Windows would open: the address where it ended, or the kind of the file.
+fn name_at_the_end(link: &str, p: &Probe) -> String {
+    if has_extension(link) || p.html {
+        return link.into();
+    }
+    let end = url::Url::parse(&p.url).map(|u| name_in(&u)).unwrap_or_default();
+    if has_extension(&end) {
+        return end;
+    }
+    let x = match p.kind.as_str() {
+        "application/zip" | "application/x-zip-compressed" => Some(".zip".to_string()),
+        "application/pdf" => Some(".pdf".into()),
+        "application/x-7z-compressed" => Some(".7z".into()),
+        "application/vnd.rar" | "application/x-rar-compressed" => Some(".rar".into()),
+        "application/x-msdownload" | "application/vnd.microsoft.portable-executable" => Some(".exe".into()),
+        "" | "application/octet-stream" | "text/plain" => None,
+        // the others, as Windows knows them
+        k if k.bytes().all(|b| b.is_ascii_alphanumeric() || b"/.+-_".contains(&b)) => winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT).open_subkey(format!(r"MIME\Database\Content Type\{k}")).and_then(|r| r.get_value("Extension")).ok(),
+        _ => None,
+    };
+    clean_name(&format!("{link}{}", x.filter(|x| x.starts_with('.')).unwrap_or_default()))
 }
 
 fn disposition(h: &str) -> Option<String> {
@@ -1001,6 +1102,9 @@ pub struct Downloads {
     link: Option<(u64, String, Option<Say>)>,
 }
 
+/// From here on a list is a long one.
+const LONG: usize = 60;
+
 /// What was clicked on a line.
 enum Do {
     Pause,
@@ -1061,7 +1165,7 @@ impl Downloads {
         self.urls = all.join("\n");
     }
 
-    /// The field of links, what was recognised in it, and the one main button.
+    /// The field of links, what was recognized in it, and the one main button.
     fn field(&mut self, ui: &mut Ui, t: &I18n, e: &Engine, items: &[Item]) {
         let empty = self.urls.trim().is_empty();
         let mut go = false;
@@ -1202,12 +1306,14 @@ impl Downloads {
     }
 
     fn settings(&mut self, ui: &mut Ui, t: &I18n, e: &Engine) {
+        if let Some(d) = self.dir.poll() {
+            // the settings may have been closed with the choice still open
+            self.set.iter_mut().for_each(|s| s.download_dir = d.clone());
+            e.edit(|s| s.d.settings.download_dir = d);
+        }
         let Some(mut set) = self.set.clone() else { return };
         let before = set.clone();
         let mut close = false;
-        if let Some(d) = self.dir.poll() {
-            set.download_dir = d;
-        }
         ui::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui::at_right(ui, |ui| close = ui::icon_button(ui, "X", t.tx("Fechar os ajustes", "Close the settings")).clicked());
@@ -1294,12 +1400,25 @@ impl Downloads {
         }));
     }
 
+    /// One line of the list. In a long one, what is far from sight only takes its room: thousands of finished files would make
+    /// the window slow.
+    fn row(&self, ui: &mut Ui, t: &I18n, i: &Item, outside: bool, long: bool) -> Option<Do> {
+        // what changes the height of a line
+        let kind = egui::Id::unique(("download line", i.page && i.status == St::Completed, i.live()));
+        let at = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ui.data(|d| d.get_temp(kind)).unwrap_or(0.0)));
+        if long && at.height() > 0.0 && !ui.is_rect_visible(at.expand(300.0)) {
+            ui.allocate_space(at.size());
+            return None;
+        }
+        let r = ui.push_id(i.id, |ui| self.item(ui, t, i, outside));
+        ui.data_mut(|d| d.insert_temp(kind, r.response.rect.height()));
+        r.inner
+    }
     /// One download, and what was clicked on it.
     fn item(&self, ui: &mut Ui, t: &I18n, i: &Item, outside: bool) -> Option<Do> {
         let mut what = None;
         let done = i.done();
         let part = (i.size > 0).then(|| (done as f64 / i.size as f64).clamp(0.0, 1.0));
-        let live = matches!(i.status, St::Queued | St::Downloading | St::Paused | St::Error) && (done > 0 || i.status == St::Downloading);
         let (icon, tint) = kind(&i.name);
         ui::card(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1338,7 +1457,6 @@ impl Downloads {
                     let state = match i.status {
                         St::Queued if outside => Some((t.tx("espera o horário", "waits for the hours"), P.soft)),
                         St::Queued => Some((t.tx("na fila", "in the queue"), P.soft)),
-                        St::Paused if i.by_schedule => Some((t.tx("espera o horário", "waits for the hours"), P.soft)),
                         St::Paused => Some((t.tx("pausado", "paused"), P.warn)),
                         St::Error => Some((t.tx("não baixou", "failed"), P.bad)),
                         St::Canceled => Some((t.tx("cancelado", "cancelled"), P.soft)),
@@ -1354,7 +1472,7 @@ impl Downloads {
                 ui.add_space(4.0);
                 ui::lines(ui, &i.name, &self.line(t, i, done));
             });
-            if live {
+            if i.live() {
                 ui.add_space(3.0);
                 bar(ui, i, done, tint);
             }
@@ -1524,14 +1642,14 @@ impl dh_core::Page for Downloads {
         if items.is_empty() {
             return if self.set.is_none() { self.first(ui, t, &set) };
         }
-        if outside && items.iter().any(|i| i.status == St::Queued || i.by_schedule) {
+        if outside && items.iter().any(|i| i.status == St::Queued) {
             ui::notice(ui, P.warn, &t.tx("Fora do horário escolhido: os downloads começam às {n}.", "Outside the chosen hours: downloads start at {n}.").replace("{n}", &set.schedule.start));
         }
         self.total(ui, t, &e, &items, &rates);
-        let mut what = None;
+        let (mut what, long) = (None, items.len() > LONG);
         let (over, open): (Vec<_>, Vec<_>) = items.iter().rev().partition(|i| matches!(i.status, St::Completed | St::Canceled));
         for i in &open {
-            what = ui.push_id(i.id, |ui| self.item(ui, t, i, outside)).inner.map(|w| (i.id, w)).or(what);
+            what = self.row(ui, t, i, outside, long).map(|w| (i.id, w)).or(what);
         }
         if !over.is_empty() {
             ui.add_space(6.0);
@@ -1543,7 +1661,7 @@ impl dh_core::Page for Downloads {
             });
         }
         for i in &over {
-            what = ui.push_id(i.id, |ui| self.item(ui, t, i, outside)).inner.map(|w| (i.id, w)).or(what);
+            what = self.row(ui, t, i, outside, long).map(|w| (i.id, w)).or(what);
         }
         match what {
             Some((id, Do::Pause)) => e.pause(Some(id)),
@@ -1596,6 +1714,8 @@ mod tests {
         assert_eq!(clean_name("foto\u{202e}gpj.exe"), "fotogpj.exe");
         assert_eq!(clean_name(" .. "), "download");
         assert_eq!(clean_name("a%"), "a%");
+        assert_eq!([clean_name("com¹.txt"), clean_name("CONIN$"), clean_name("common.txt")], ["_com¹.txt", "_CONIN$", "common.txt"]);
+        assert!(!clean_name(&("x".repeat(179) + " y".repeat(9).as_str())).ends_with(' '), "Windows drops it, and the file would be another");
         assert!(clean_name(&("ã".repeat(300) + ".tar")).ends_with("ã.tar") && clean_name(&"x".repeat(300)).len() == 180);
         assert_eq!(disposition("attachment; filename=\"a b.zip\"").as_deref(), Some("a b.zip"));
         assert_eq!(disposition("attachment; filename=x.zip; filename*=UTF-8''ol%C3%A1.zip").as_deref(), Some("olá.zip"));
@@ -1694,7 +1814,12 @@ mod tests {
     struct Lab(PathBuf, Arc<Engine>);
     impl Drop for Lab {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // the engine may be writing its list right now, which makes the folder again
+            for _ in 0..8 {
+                lock(&self.1.s).dirty = false;
+                let _ = std::fs::remove_dir_all(&self.0);
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
     fn lab(name: &str) -> Lab {
@@ -1720,6 +1845,264 @@ mod tests {
     }
     fn item(w: &Web) -> Item {
         Item { url: format!("http://127.0.0.1:{}/x", w.port), ..Default::default() }
+    }
+
+    fn fails(e: &Engine) -> Item {
+        for _ in 0..500 {
+            let i = lock(&e.s).d.items.last().unwrap().clone();
+            if i.status == St::Error {
+                return i;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("it did not fail");
+    }
+    /// A server that answers what the test says: the head after `HTTP/1.1 ` and the body, by the first line of the request.
+    fn says(f: impl Fn(&str) -> (String, Vec<u8>) + Send + Sync + 'static) -> String {
+        let (l, f) = (TcpListener::bind("127.0.0.1:0").unwrap(), Arc::new(f));
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut c in l.incoming().flatten() {
+            let f = f.clone();
+            std::thread::spawn(move || {
+                let mut b = vec![0; 8192];
+                let n = c.read(&mut b).unwrap_or(0);
+                let (head, body) = f(String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or_default());
+                _ = write!(c, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                _ = c.write_all(&body);
+            });
+        });
+        at
+    }
+    /// A download stopped in the middle.
+    fn half(l: &Lab, w: &Web) -> Item {
+        l.1.add(Item { limit_kb: 1500, ..item(w) }).unwrap();
+        while lock(&l.1.s).d.items.last().unwrap().done() < MB {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        l.1.pause(None);
+        let i = until(&l.1, St::Paused);
+        l.1.edit(|s| s.d.items.last_mut().unwrap().limit_kb = 0);
+        i
+    }
+
+    /// The link expired and opens the login page, or the server takes no parts for a while: what came is not thrown away.
+    #[test]
+    fn a_half_is_kept_when_the_answer_is_another() {
+        let data = bytes(6 << 20);
+        let (w, l) = (web(data.clone(), true), lab("kept"));
+        let i = half(&l, &w);
+        let login = says(|_| ("200 OK\r\nContent-Type: text/html; charset=utf-8".into(), b"<html>sign in</html>".to_vec()));
+        let whole = web(data.clone(), false);
+        let gone = says(|_| ("200 OK\r\nContent-Type: application/json".into(), br#"{"error":"expired"}"#.to_vec()));
+        for (url, words) in [(format!("{login}/x"), "opens a web page"), (item(&whole).url, "no longer accepts"), (format!("{gone}/x"), "no longer accepts")] {
+            l.1.relink(i.id, &url).unwrap();
+            let bad = fails(&l.1);
+            assert!(bad.error.as_ref().unwrap().en.contains(words), "{:?}", bad.error);
+            assert_eq!((bad.done(), bad.part().unwrap().metadata().unwrap().len()), (i.done(), data.len() as u64), "{words}");
+        }
+        let new = web(data.clone(), true);
+        l.1.relink(i.id, &item(&new).url).unwrap();
+        assert!(std::fs::read(until(&l.1, St::Completed).file.unwrap()).unwrap() == data);
+        assert!(lock(&new.asked).iter().filter(|r| r.contains("range: bytes=")).count() > 0);
+    }
+
+    /// The disk said no: it is told at once, without asking the server again, and what came is still there.
+    #[test]
+    fn a_file_that_cannot_be_written_is_told_at_once() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for n in [39, 112] {
+            assert!(matches!(disk(std::io::Error::from_raw_os_error(n)), Stop::Here(e) if e.en.starts_with("The disk is full")));
+        }
+        let data = bytes(6 << 20);
+        let (w, l) = (web(data.clone(), true), lab("disk"));
+        let i = half(&l, &w);
+        // the paused one lets go of the file a moment later
+        let held = (0..200).find_map(|_| std::fs::OpenOptions::new().read(true).share_mode(0).open(i.part().unwrap()).ok().or_else(|| { std::thread::sleep(Duration::from_millis(10)); None })).unwrap();
+        let t = Instant::now();
+        l.1.resume(Some(i.id));
+        let bad = fails(&l.1);
+        assert!(bad.error.as_ref().unwrap().en.starts_with("The file could not be written") && t.elapsed() < Duration::from_secs(3), "{:?}", bad.error);
+        assert_eq!(bad.done(), i.done());
+        drop(held);
+        l.1.resume(Some(i.id));
+        assert!(std::fs::read(until(&l.1, St::Completed).file.unwrap()).unwrap() == data);
+    }
+
+    /// No name from the server: the one at the end of the redirects, or the kind of the file, so that Windows opens it.
+    #[test]
+    fn a_link_without_a_name_still_gives_one() {
+        let at = says(|line| match line.split(' ').nth(1).unwrap_or_default() {
+            "/get?id=1" => ("302 Found\r\nLocation: /files/app-1.2.zip?token=x".into(), vec![]),
+            "/doc/7" => ("200 OK\r\nContent-Type: application/pdf; x=y".into(), b"%PDF".to_vec()),
+            _ => ("200 OK\r\nContent-Type: application/octet-stream".into(), b"PK".to_vec()),
+        });
+        let l = lab("named");
+        for (link, name) in [("/get?id=1", "app-1.2.zip"), ("/doc/7", "7.pdf"), ("/v1.2", "v1.2"), ("/a.bin", "a.bin")] {
+            l.1.add(Item { url: format!("{at}{link}"), ..Default::default() }).unwrap();
+            let i = until(&l.1, St::Completed);
+            assert_eq!((i.name.as_str(), i.file.unwrap().file_name().unwrap().to_str().unwrap()), (name, name));
+        }
+    }
+
+    /// A server that takes parts and has no tag for the file, only its date: another date is another file.
+    #[test]
+    fn the_date_says_that_the_file_is_another() {
+        let p = |date: &'static str| probe(&says(move |_| (format!("206 Partial Content\r\nContent-Range: bytes 0-0/9\r\nLast-Modified: {date}"), b"x".to_vec())), "").unwrap_or_else(|_| panic!("it answers"));
+        let (a, b) = (p("Tue, 01 Dec 2026 00:00:00 GMT"), p("Wed, 02 Dec 2026 00:00:00 GMT"));
+        assert!(a.resumable && a.size == 9 && a.etag.contains("01 Dec") && a.etag != b.etag);
+        // one made for each answer has the time of the answer: it says nothing about the file
+        let now = "Wed, 02 Dec 2026 00:00:30 GMT\r\nDate: Wed, 02 Dec 2026 00:00:31 GMT";
+        assert_eq!([p(now).etag, p("yesterday").etag], ["", ""]);
+    }
+
+    /// The address where the link ends lasts less than the download: the link itself gives another one.
+    #[test]
+    fn an_address_that_ends_in_the_middle_is_asked_again() {
+        let data = Arc::new(bytes(3 << 20));
+        let (n, body) = (AtomicU64::new(0), data.clone());
+        // each address answers twice: the look at the file and one piece
+        let used: Mutex<HashMap<String, u32>> = Mutex::default();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut c in l.incoming().flatten() {
+            let mut b = vec![0; 8192];
+            let k = c.read(&mut b).unwrap_or(0);
+            let req = String::from_utf8_lossy(&b[..k]).to_lowercase();
+            let path = req.split(' ').nth(1).unwrap_or_default().to_string();
+            if path == "/file.bin" {
+                _ = write!(c, "HTTP/1.1 302 Found\r\nLocation: /signed/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", n.fetch_add(1, Relaxed));
+                continue;
+            }
+            let mut u = lock(&used);
+            let times = u.entry(path).or_default();
+            *times += 1;
+            if *times > 2 {
+                _ = write!(c, "HTTP/1.1 403 Expired\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let (x, y) = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| r.trim().split_once('-')).map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
+            _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {x}-{y}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len(), y - x + 1);
+            _ = c.write_all(&body[x..=y]);
+        });
+        let l = lab("signed");
+        l.1.edit(|s| s.d.settings.retries = 1);
+        l.1.add(Item { url: format!("{at}/file.bin"), connections: 1, ..Default::default() }).unwrap();
+        assert!(std::fs::read(until(&l.1, St::Completed).file.unwrap()).unwrap() == *data);
+    }
+
+    /// A server that changes the file in the middle and does not look at `If-Range`: two versions are never joined.
+    #[test]
+    fn two_versions_are_not_joined() {
+        for new in ["bytes X/6291456\r\nETag: W/\"b\"", "bytes X/6291457\r\nETag: W/\"a\""] {
+            let first = AtomicBool::new(true);
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}", l.local_addr().unwrap());
+            std::thread::spawn(move || for mut c in l.incoming().flatten() {
+                let mut b = vec![0; 8192];
+                let k = c.read(&mut b).unwrap_or(0);
+                let range = String::from_utf8_lossy(&b[..k]).to_lowercase().lines().find_map(|l| Some(l.strip_prefix("range: bytes=")?.trim().to_string())).unwrap();
+                let (x, y) = range.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
+                let head = if first.swap(false, Relaxed) { "bytes X/6291456\r\nETag: W/\"a\"" } else { new };
+                _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Range: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", head.replace('X', &range), y - x + 1);
+                _ = c.write_all(&vec![1; y - x + 1]);
+            });
+            let l = lab("versions");
+            l.1.edit(|s| s.d.settings.retries = 0);
+            l.1.add(Item { url: format!("{at}/a.bin"), ..Default::default() }).unwrap();
+            let bad = fails(&l.1);
+            assert!(bad.error.unwrap().en.contains("the file changed") && bad.pieces.iter().all(|p| p.done == 0), "{new}");
+        }
+    }
+
+    /// The disk where the half is was unplugged: it is asked for, and the download does not start again somewhere else.
+    #[test]
+    fn a_half_on_a_disk_that_is_away_is_not_forgotten() {
+        let Some(root) = ('D'..='Z').map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()) else { return };
+        let (w, l) = (web(bytes(3 << 20), true), lab("away"));
+        let file = Path::new(&root).join("x").join("dado.bin");
+        let it = Item { id: 1, status: St::Queued, size: 3 << 20, resumable: true, etag: "\"v1\"".into(), name: "dado.bin".into(), file: Some(file.clone()), pieces: vec![Piece { start: 0, end: 3 << 20, done: MB }], ..item(&w) };
+        l.1.edit(|s| s.d.items.push(it));
+        let bad = fails(&l.1);
+        assert!(bad.error.as_ref().unwrap().en.contains("is not connected"), "{:?}", bad.error);
+        assert!(bad.file == Some(file) && bad.done() == MB && !l.0.join("out").exists());
+    }
+
+    /// The name was taken meanwhile and an antivirus holds the file: the next try finds what came, and downloads nothing.
+    #[test]
+    fn a_name_that_cannot_be_given_keeps_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let data = bytes(2 << 20);
+        let (w, l) = (web(data.clone(), true), lab("name"));
+        l.1.add(item(&w)).unwrap();
+        let f = until(&l.1, St::Completed).file.unwrap();
+        let part = f.with_added_extension("dhpart");
+        std::fs::copy(&f, &part).unwrap(); // and `f` is now the file of someone else
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&part).unwrap(); // read and write, not rename
+        l.1.edit(|s| {
+            let i = &mut s.d.items[0];
+            (i.status, i.got, i.pieces) = (St::Queued, 0, vec![Piece { start: 0, end: data.len() as u64, done: data.len() as u64 }]);
+        });
+        assert_eq!(fails(&l.1).part(), Some(part.clone()));
+        drop(held);
+        lock(&w.asked).clear();
+        l.1.resume(Some(1));
+        let i = until(&l.1, St::Completed);
+        assert!(i.name == "dado (1).bin" && !part.exists() && std::fs::read(i.file.unwrap()).unwrap() == data);
+        assert_eq!(lock(&w.asked).len(), 1, "only the look at the file");
+    }
+
+    /// Outside the hours it waits in the queue, where it can be paused, and a paused one does not start with them.
+    #[test]
+    fn what_waits_for_the_hours_can_be_paused() {
+        let (w, l) = (web(bytes(6 << 20), true), lab("hours"));
+        for _ in 0..2 {
+            l.1.add(Item { limit_kb: 300, ..item(&w) }).unwrap();
+        }
+        let look = || lock(&l.1.s).d.items.iter().map(|i| i.status).collect::<Vec<_>>();
+        let wait = |s: &[St]| assert!((0..300).any(|_| look() == s || { std::thread::sleep(Duration::from_millis(10)); false }), "{:?}", look());
+        wait(&[St::Downloading; 2]);
+        let m = chrono::Timelike::hour(&chrono::Local::now().time());
+        l.1.edit(|s| s.d.settings.schedule = Schedule { enabled: true, start: format!("{:02}:00", (m + 10) % 24), stop: format!("{:02}:00", (m + 11) % 24) });
+        wait(&[St::Queued; 2]);
+        l.1.pause(Some(1));
+        l.1.edit(|s| s.d.settings.schedule.enabled = false);
+        wait(&[St::Paused, St::Downloading]);
+        l.1.pause(None);
+    }
+
+    /// Years of downloads: only what is near the screen is drawn, and the end of the list is still at the end.
+    #[test]
+    fn a_very_long_list_is_light() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let l = lab("long");
+        let count = 3000u64;
+        l.1.edit(|s| s.d.items = (1..=count).map(|id| Item { id, name: format!("arquivo {id} ação 🎮.zip"), status: St::Completed, page: id == 5, size: 1000, file: Some(l.0.join("x")), ..Default::default() }).collect());
+        let (t, sensors) = (I18n::new(dh_core::i18n::Lang::Pt), dh_core::sensors::Sensors::start(|| {}));
+        let mut first = true;
+        let mut h = Harness::builder().with_size([960.0, 600.0]).build_ui_state(
+            move |ui, p: &mut Downloads| {
+                if std::mem::take(&mut first) {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install(ui.ctx());
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| dh_core::Page::show(p, ui, &mut Cx { t: &t, sensors: &sensors, go: &mut None }));
+            },
+            Downloads { e: Some(l.1.clone()), ..Default::default() },
+        );
+        h.run_steps(8);
+        let drawn = |h: &Harness<_>| h.query_all_by_label_contains("Mais ações: arquivo").count();
+        assert!((1..40).contains(&drawn(&h)), "{}", drawn(&h));
+        h.get_by_label("Mais ações: arquivo 3000 ação 🎮.zip");
+        let (at, n) = (Instant::now(), 10);
+        h.run_steps(n);
+        println!("{:?} for each picture, {} lines drawn", at.elapsed() / n as u32, drawn(&h));
+        h.hover_at(pos2(400.0, 400.0));
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -1e7), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE });
+        h.run_steps(60);
+        let end = h.get_by_label("Mais ações: arquivo 1 ação 🎮.zip").rect();
+        assert!(end.bottom() <= 600.0 && end.top() > 300.0, "{end:?}");
+        assert!(drawn(&h) < 40);
     }
 
     /// A server that is busy for a moment, and that takes fewer connections than were opened: with a single try after the first,

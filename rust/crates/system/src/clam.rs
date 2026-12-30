@@ -42,7 +42,8 @@ pub fn update(stop: &AtomicBool, mut line: impl FnMut(String)) -> Result<(), Str
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     let conf = d.with_file_name("freshclam.conf");
     settings::write_atomic(&conf, format!("DatabaseMirror database.clamav.net\r\nDatabaseDirectory \"{}\"\r\nScriptedUpdates yes\r\nChecks 0\r\n", d.display()).as_bytes()).map_err(|e| e.to_string())?;
-    let mut c = proc::hidden(exe);
+    // its settings are in a folder of the person, and they can name programs to start: never as administrator
+    let mut c = proc::for_user(exe);
     c.arg(format!("--config-file={}", conf.display())).arg("--stdout");
     let mut last = String::new();
     let r = proc::run(c, None, Duration::from_secs(300), stop, |l| {

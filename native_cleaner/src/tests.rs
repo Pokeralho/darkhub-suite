@@ -74,6 +74,7 @@ fn rules_outside_expected_folders_are_refused() {
         env.vars.insert("temp".into(), vec![base.join(dir)]);
         assert_eq!(env.check_rule(&base.join(dir), &any, true).is_ok(), ok, "{dir}");
     }
+    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -159,6 +160,44 @@ fn protected_files_survive_and_shred_unlinks() {
     let left: Vec<_> = fs::read_dir(&cache).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     assert!(!left.iter().any(|n| n.ends_with(".dhs")), "no renamed leftovers: {left:?}");
     let _ = fs::remove_dir_all(&base);
+}
+
+/// The list comes from the internet: no way of writing the name of a folder may reach what DarkHub keeps, passwords above all.
+#[test]
+fn what_darkhub_keeps_is_never_reached() {
+    let base = tmp("own");
+    let env = Env::rooted(&base);
+    let ours = base.join("Users\\me\\AppData\\Roaming\\DarkHub Native");
+    let other = base.join("Users\\me\\AppData\\Roaming\\App\\data");
+    for f in ["vault.dhv", "vault.dhv.bak-1", "settings.json", "clips\\a.json"] {
+        put(&ours.join(f), 10);
+    }
+    put(&other.join("cofre.dhv"), 10);
+    put(&other.join("x.json"), 10);
+    let any = "|*.json;*.dhv;*.bak*|RECURSE";
+    for dir in ["DarkHub Native", "DarkHub Native.", "DarkHub Native ", "DARKHU~1", "DarkHub Native\\clips", "Dark* Native", "*", "App\\data"] {
+        let ini = format!("[App]\nFileKey1=%AppData%\\{dir}{any}\n");
+        let (targets, _) = winapp2::load_all(&env, Some(&ini), &no_reg);
+        let Some(t) = targets.iter().find(|t| t.id == "w2:App") else { continue };
+        files::run(&env, &[t], &opts(true, 0));
+        assert_eq!(fs::read_dir(&ours).unwrap().count(), 4, "{dir}");
+        assert!(ours.join("clips\\a.json").exists(), "{dir}");
+        assert!(!dir.ends_with(['.', ' ', '1']) || t.rules.is_empty(), "{dir}");
+    }
+    assert!(other.join("cofre.dhv").exists() && !other.join("x.json").exists());
+    // a folder of a program that has such a name is said to be refused, and not another folder in its place
+    assert!(env.check_rule(&base.join("Users\\me\\AppData\\Local\\App ~ x\\Cache"), &["*.*".into()], true).is_ok());
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// What SQLite had not joined to the database yet has the newest passwords and bookmarks.
+#[test]
+fn what_is_beside_a_protected_database_stays() {
+    use crate::safety::is_protected_file;
+    for n in ["places.sqlite-wal", "Key4.db-journal", "Login Data-shm", "Login Data For Account-journal", "logins.json"] {
+        assert!(is_protected_file(n), "{n}");
+    }
+    assert!(!is_protected_file("favicons.sqlite-wal") && !is_protected_file("data-journal"));
 }
 
 #[test]
@@ -295,6 +334,8 @@ mod reg {
         ap.set("Bin", 3, &(0u8..60).collect::<Vec<_>>());
         k("App Paths\\gone.exe\\Sub").set("Deep", 1, &sz("x"));
         k("App Paths\\cmd.exe").set("", 1, &sz(&live));
+        // a program that is there does not become a dead one for having an argument after its name
+        k("App Paths\\args.exe").set("", 1, &sz(&format!("{live} /c exit")));
         let appr = k("StartupApproved\\Run");
         appr.set("Live", 3, &[2, 0, 0, 0]);
         appr.set("Ghost", 3, &[3, 0, 0, 0]);

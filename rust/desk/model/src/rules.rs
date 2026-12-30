@@ -11,8 +11,8 @@ pub struct Now {
     pub contrast: bool,
     pub remote: bool,
     pub calm: bool,
-    /// A graphics card with its own memory.
-    pub strong: bool,
+    /// The card draws without being felt (`Power::takes`).
+    pub fits: bool,
     /// No driver of a graphics card: the processor would draw everything.
     pub soft: bool,
     /// A place behind the icons.
@@ -31,16 +31,18 @@ pub fn show(c: &Config, t: &Theme, n: Now) -> Show {
         // what the person chose here by hand is worth more than what they told Windows in general
         .or(still(n.calm && c.mode == Mode::Auto && c.video.is_none(), Why::Calm))
         .or(still(n.soft && c.mode == Mode::Auto && c.video.is_none(), Why::NoCard))
-        .or(still(c.mode == Mode::Still, Why::Asked));
-    stop.unwrap_or(match wants_video(c, n.strong) {
+        .or(still(c.mode == Mode::Still, Why::Asked))
+        .or(still(!n.fits && c.mode == Mode::Auto && c.video.is_none(), Why::Slow));
+    stop.unwrap_or(match wants_video(c) {
         true if n.video => Show::Video,
         true => Show::Still(Why::Baking),
         false => Show::Live,
     })
 }
-/// Is it a video that plays, and not the drawing itself?
-pub fn wants_video(c: &Config, strong: bool) -> bool {
-    c.video.is_some() || c.mode == Mode::Baked || c.mode == Mode::Auto && !strong
+/// Is it a video that plays, and not the drawing itself? Only when the person asks: a video is drawn over the whole screen, and
+/// takes three times the card and twice the memory of a drawing of which a part moves.
+pub fn wants_video(c: &Config) -> bool {
+    c.video.is_some() || c.mode == Mode::Baked
 }
 
 pub type Rect = [i32; 4];
@@ -255,14 +257,14 @@ mod tests {
     #[test]
     fn what_is_shown() {
         let t = theme();
-        let good = Now { strong: true, place: true, ..Default::default() };
+        let good = Now { fits: true, place: true, ..Default::default() };
         let c = Config::default();
         let s = |c: &Config, n| show(c, &t, n);
         assert_eq!(s(&c, good), Show::Live);
-        // a weak card plays the video, once there is one
-        assert_eq!(s(&c, Now { strong: false, ..good }), Show::Still(Why::Baking));
-        assert_eq!(s(&c, Now { strong: false, video: true, ..good }), Show::Video);
-        assert_eq!(s(&Config { mode: Mode::Live, ..c.clone() }, Now { strong: false, ..good }), Show::Live);
+        // a card that cannot is left alone, unless the person asks
+        assert_eq!(s(&c, Now { fits: false, video: true, ..good }), Show::Still(Why::Slow));
+        assert_eq!(s(&Config { mode: Mode::Live, ..c.clone() }, Now { fits: false, ..good }), Show::Live);
+        assert_eq!(s(&Config { mode: Mode::Baked, ..c.clone() }, Now { fits: false, ..good }), Show::Still(Why::Baking));
         assert_eq!(s(&Config { mode: Mode::Baked, ..c.clone() }, Now { video: true, ..good }), Show::Video);
         assert_eq!(s(&Config { video: Some("a.mp4".into()), mode: Mode::Live, ..c.clone() }, Now { video: true, ..good }), Show::Video);
         assert_eq!(s(&Config { mode: Mode::Still, ..c.clone() }, good), Show::Still(Why::Asked));
@@ -275,6 +277,18 @@ mod tests {
         }
         assert_eq!(s(&Config { mode: Mode::Live, ..c.clone() }, Now { calm: true, ..good }), Show::Live);
         assert_eq!(s(&Config { battery: true, ..c }, Now { battery: true, ..good }), Show::Live);
+    }
+    #[test]
+    fn a_weak_card_draws_less() {
+        use crate::files::Power;
+        let p = |ms| Power { soft: false, ms };
+        assert_eq!(p(0.05).takes((60, 15)), Some((60, 15)));
+        assert_eq!(p(3.0).takes((60, 15)), Some((33, 11)));
+        assert_eq!(p(8.0).takes((60, 15)), Some((12, 4)));
+        assert_eq!((p(12.0).takes((60, 15)), Power { soft: true, ms: 0.0 }.takes((60, 15))), (None, None));
+        assert!(p(1.0).weak() && !p(0.1).weak() && p(0.05).like(p(0.2)) && p(3.0).like(p(4.0)) && !p(3.0).like(p(6.0)) && !p(0.1).like(p(3.0)));
+        // the state of a DarkHub before this one
+        assert!(serde_json::from_str::<crate::files::State>(r#"{"card":[true,false]}"#).unwrap().power.is_none());
     }
     #[test]
     fn who_covers_a_monitor() {

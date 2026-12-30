@@ -34,7 +34,7 @@ pub struct Now {
     /// Memory transfers per second (MT/s), from the firmware tables.
     pub ram_rate: Option<f64>,
     pub power: Power,
-    /// The last minute of fps, gpu, cpu, gpu temperature, cpu temperature: a value a second.
+    /// The last minute of fps, gpu, cpu, gpu temperature, cpu temperature: a value a second, not a number where nothing was read.
     pub history: [Vec<f32>; 5],
     pub clock: String,
 }
@@ -494,6 +494,7 @@ impl Widget {
         opt(&mut self.width, 0.0, 1200.0);
         opt(&mut self.line_width, 0.5, 6.0);
         opt(&mut self.columns, 1.0, 4.0);
+        opt(&mut self.size, 6.0, 160.0);
         if self.kind == "value" {
             let mut i = self.item();
             i.check();
@@ -763,6 +764,9 @@ fn places(m: &Metric) -> usize {
     }
 }
 
+/// The ones that are a word and not a number: how long it is nobody knows before it is read.
+const WORDS: [&str; 8] = ["bound", "presentMode", "gpu.name", "gpu.pcie", "gpu.throttle", "cpu.name", "session.time", "clock"];
+
 struct Pen<'a> {
     t: &'a I18n,
     n: &'a Now,
@@ -811,7 +815,9 @@ impl Pen<'_> {
         j.append(s, 0.0, TextFormat { font_id: self.font(t), color: t.color.gamma_multiply(t.opacity), background: t.back.gamma_multiply(t.opacity), extra_letter_spacing: t.spacing * self.k, ..Default::default() });
         let g = ui.painter().layout_job(j);
         let up = g.rows.first().map_or(0.0, |r| r.pos.y + r.glyphs.first().map_or(0.0, |x| x.pos.y));
-        Piece { gap, w: g.size().x, up, down: g.size().y - up, ink: Ink::Text(g, Box::new(t.clone())) }
+        // nothing to read takes no height: with no first letter there is no line to stand on
+        let down = if s.is_empty() { 0.0 } else { g.size().y - up };
+        Piece { gap, w: g.size().x, up, down, ink: Ink::Text(g, Box::new(t.clone())) }
     }
     /// An icon beside text of `size`, as high as its capitals.
     fn icon(&self, name: &'static str, size: f32, c: Color32) -> Piece {
@@ -915,22 +921,35 @@ impl Pen<'_> {
             Some(Val::S(s)) => (s, 0),
             None => {
                 out.extend(name(0.0));
-                let faint = Text { color: self.c(&self.th.unit_color, look.color), ..look };
+                let faint = Text { color: self.c(&self.th.unit_color, look.color), ..look.clone() };
                 push_next(&mut out, vec![self.piece(ui, "--", &faint, 0.0)], after);
+                // in the room of the number that is not there, or the box would shrink and grow each time a reading stops
+                if self.roomy && !WORDS.contains(&m.id.as_str()) {
+                    let digits = i.decimals.map_or(m.digits, |d| d as usize);
+                    let zeros = if look.size < 20.0 { places(m) } else { last_held(ui, (&w.id, &m.id)).unwrap_or(places(m)) };
+                    let mut like = vec![self.piece(ui, &format!("{}{}", "0".repeat(zeros.saturating_sub(1)), self.number(0.0, digits)), &look, if prefix.is_empty() { 0.0 } else { after })];
+                    like.extend(name(0.0));
+                    like.extend(self.unit(ui, w, i, m, tone, &look));
+                    let room = (wide(&like) - wide(&out)).max(0.0);
+                    if let Some(first) = out.first_mut() {
+                        first.gap += room;
+                    }
+                }
                 return out;
             }
         };
         let room = if lead > 0 { lead as f32 * ui.ctx().fonts_mut(|f| f.glyph_width(&self.font(&look), '0')) } else { 0.0 };
         out.extend(name(room));
         out.push(self.piece(ui, &s, &look, if prefix.is_empty() { room } else { after }));
+        out.extend(self.unit(ui, w, i, m, tone, &look));
+        out
+    }
+    fn unit(&self, ui: &Ui, w: &Widget, i: &Item, m: &Metric, tone: Option<Tone>, look: &Text) -> Option<Piece> {
         let unit = i.unit.as_deref().unwrap_or(m.unit).trim();
         // the star stays even when the unit is hidden: an estimate never looks like a reading
         let unit = format!("{unit}{}", if m.star { "*" } else { "" });
-        if !unit.is_empty() {
-            let close = unit.starts_with(['%', '°', '*']);
-            out.push(self.piece(ui, &unit, &self.small(w, Part::Unit, tone, false, &look), look.size.min(24.0) * self.k * if close { 0.06 } else { 0.22 }));
-        }
-        out
+        let close = unit.starts_with(['%', '°', '*']);
+        (!unit.is_empty()).then(|| self.piece(ui, &unit, &self.small(w, Part::Unit, tone, false, look), look.size.min(24.0) * self.k * if close { 0.06 } else { 0.22 }))
     }
     fn head(&self, ui: &mut Ui, w: &Widget, info: &str, width: f32) {
         if w.title.is_empty() && info.is_empty() {
@@ -1020,7 +1039,7 @@ impl Pen<'_> {
         let edge = self.edge.unwrap_or(self.n.trace.last());
         let mut around: Option<(f32, f32)> = None;
         let mut see = |v: f32| around = Some(around.map_or((v, v), |(a, b)| (a.min(v), b.max(v))));
-        if frames { self.n.trace.within(edge, SPAN).for_each(|f| see(f.1)) } else { past(&w.series[0].source, self.n).iter().for_each(|v| see(*v)) }
+        if frames { self.n.trace.within(edge, SPAN).for_each(|f| see(f.1)) } else { past(&w.series[0].source, self.n).iter().filter(|v| v.is_finite()).for_each(|v| see(*v)) }
         let info = match around {
             Some((lo, hi)) if w.info != Some(false) => format!("{} – {}", self.number(lo.into(), usize::from(frames)), self.number(hi.into(), usize::from(frames))),
             _ => String::new(),
@@ -1045,30 +1064,29 @@ impl Pen<'_> {
         let ink = |c: Color32| c.gamma_multiply(self.text.opacity);
         for s in &w.series {
             let c = ink(color(&s.color).unwrap_or(self.text.color));
-            let pts: Vec<_> = if s.source == "frametime" {
-                self.n.trace.slices(edge, SPAN, (width / (1.5 * self.k)).clamp(20.0, 400.0) as usize).into_iter().map(|(x, v)| pos2(r.left() + r.width() * x, y(v))).collect()
+            let runs: Vec<Vec<Pos2>> = if s.source == "frametime" {
+                vec![self.n.trace.slices(edge, SPAN, (width / (1.5 * self.k)).clamp(20.0, 400.0) as usize).into_iter().map(|(x, v)| pos2(r.left() + r.width() * x, y(v))).collect()]
             } else {
                 // the last minute, a point a second: it comes in from the right
                 let v = past(&s.source, self.n);
-                v.iter().enumerate().map(|(i, x)| pos2(r.right() - (v.len() - 1 - i) as f32 * r.width() / (PAST - 1) as f32, y(*x))).collect()
+                pieces(v).into_iter().map(|run| run.map(|i| pos2(r.right() - (v.len() - 1 - i) as f32 * r.width() / (PAST - 1) as f32, y(v[i]))).collect()).collect()
             };
-            if pts.len() < 2 {
-                continue;
-            }
-            if w.fill == Some(true) {
-                let mut m = egui::Mesh::default();
-                for (i, q) in pts.iter().enumerate() {
-                    m.colored_vertex(*q, c.gamma_multiply(0.34));
-                    m.colored_vertex(pos2(q.x, r.bottom()), Color32::TRANSPARENT);
-                    if i > 0 {
-                        let b = i as u32 * 2;
-                        m.add_triangle(b - 2, b - 1, b);
-                        m.add_triangle(b - 1, b, b + 1);
+            for pts in runs.into_iter().filter(|p| p.len() > 1) {
+                if w.fill == Some(true) {
+                    let mut m = egui::Mesh::default();
+                    for (i, q) in pts.iter().enumerate() {
+                        m.colored_vertex(*q, c.gamma_multiply(0.34));
+                        m.colored_vertex(pos2(q.x, r.bottom()), Color32::TRANSPARENT);
+                        if i > 0 {
+                            let b = i as u32 * 2;
+                            m.add_triangle(b - 2, b - 1, b);
+                            m.add_triangle(b - 1, b, b + 1);
+                        }
                     }
+                    p.add(Shape::mesh(m));
                 }
-                p.add(Shape::mesh(m));
+                p.add(Shape::line(pts, Stroke::new(line, c)));
             }
-            p.add(Shape::line(pts, Stroke::new(line, c)));
         }
         if let Some(t) = limit {
             let c = ink(self.c(&self.th.good, P.ok));
@@ -1128,23 +1146,26 @@ impl Pen<'_> {
     fn dials(&self, ui: &mut Ui, w: &Widget, inside: f32) -> f32 {
         let size = w.size.unwrap_or(52.0) * self.k;
         let small = Text { size: self.text.size * 0.92, ..self.text.clone() };
+        let mut widest: f32 = 0.0;
         let cells: Vec<_> = w.keys.iter().filter_map(|k| PARTS.into_iter().find(|p| p.0 == k)).map(|(id, name, load, under, icon)| {
             let tint = tint(id);
             let mut label = vec![self.icon(icon, small.size, tint)];
             push(&mut label, vec![self.piece(ui, name, &Text { color: tint, ..small.clone() }, 0.0)], 4.0 * self.k);
-            let mut below = vec![];
+            let (mut below, mut room) = (vec![], 0.0);
             for u in under.into_iter().filter(|u| !u.is_empty()) {
                 let v = Text { weight: 500.0, ..small.clone() };
-                let keep = self.value_as(ui, w, u, &v);
+                let keep = self.value_as(ui, w, u, &v, false);
                 push_next(&mut below, keep, 7.0 * self.k);
+                room += wide(&self.value_as(ui, w, u, &v, true)) + if room > 0.0 { 7.0 * self.k } else { 0.0 };
             }
+            // in the middle of its ring, but the rings stand as far from each other as the widest number needs
+            widest = widest.max(room).max(wide(&label)).max(size);
             (tint, load, label, below)
         }).collect();
         if cells.is_empty() {
             return 0.0;
         }
         let gap = 16.0 * self.k;
-        let widest = cells.iter().map(|c| wide(&c.2).max(wide(&c.3)).max(size)).fold(0.0, f32::max);
         let n = cells.len() as f32;
         let asks = widest * n + gap * (n - 1.0);
         let line = |p: &[Piece]| p.iter().map(|p| p.up + p.down).fold(0.0, f32::max);
@@ -1171,8 +1192,8 @@ impl Pen<'_> {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, say.join(", ")));
         asks
     }
-    fn value_as(&self, ui: &Ui, w: &Widget, id: &str, look: &Text) -> Vec<Piece> {
-        let pen = Pen { text: look.clone(), sheet: self.sheet.clone(), cols: vec![], new: vec![], roomy: false, ..*self };
+    fn value_as(&self, ui: &Ui, w: &Widget, id: &str, look: &Text, roomy: bool) -> Vec<Piece> {
+        let pen = Pen { text: look.clone(), sheet: self.sheet.clone(), cols: vec![], new: vec![], roomy, ..*self };
         let decimals = metric(id).filter(|m| m.unit == "GB").map(|_| 1.0);
         pen.value(ui, w, &Item { metric: id.into(), decimals, ..Default::default() }, None)
     }
@@ -1245,6 +1266,26 @@ fn held(ui: &Ui, id: (&str, &str), have: usize) -> usize {
         d.insert_temp(id, keep);
         keep.0
     })
+}
+/// The digits that number had when it was last there.
+fn last_held(ui: &Ui, id: (&str, &str)) -> Option<usize> {
+    let id = ui.scope_id().with(id).with("digits");
+    ui.data(|d| d.get_temp::<(usize, f64)>(id)).map(|h| h.0)
+}
+/// The stretches of a line that were read, without the holes between them.
+fn pieces(v: &[f32]) -> Vec<std::ops::Range<usize>> {
+    let (mut out, mut from) = (vec![], None);
+    for i in 0..=v.len() {
+        match (v.get(i).is_some_and(|x| x.is_finite()), from) {
+            (true, None) => from = Some(i),
+            (false, Some(f)) => {
+                out.push(f..i);
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
 }
 /// A scale on its way to `goal`: up at once, down slowly.
 fn settle(ui: &Ui, id: Id, goal: f32) -> f32 {
@@ -1510,13 +1551,13 @@ mod tests {
     fn pictures() {
         use crate::float::{Sky, place, scene};
         use crate::raster::shots;
-        let (t, k, stage) = (I18n::new(Lang::Pt), 2.0, vec2(960.0, 420.0));
+        let (t, k, stage) = (I18n::new(Lang::Pt), 2.0, vec2(960.0, 540.0));
         let px = [stage.x, stage.y].map(|v| (v * k) as usize);
-        for (id, ..) in READY {
+        for id in READY.map(|r| r.0).into_iter().chain(PRESETS) {
             let l = ready(id);
             let mut size = Vec2::ZERO;
             shots::frame([1, 1], 1.0, |ui| size = draw(ui, &l, &t, &SAMPLE, 1.0, 1.0, None).rect.size());
-            assert!(size.x > 40.0 && size.x < 900.0 && size.y > 20.0 && size.y < 400.0, "{id} {size}");
+            assert!(size.x > 40.0 && size.x < 900.0 && size.y > 20.0 && size.y < 520.0, "{id} {size}");
             let own = [size.x.ceil() as usize, size.y.ceil() as usize];
             let (_, took) = shots::timed(own, 1.0, |ui| {
                 draw(ui, &l, &t, &SAMPLE, 1.0, 1.0, None);
@@ -1532,6 +1573,68 @@ mod tests {
                 shots::save(&format!("{id}-{name}"), px, &p);
             }
         }
+    }
+    /// The box of a layout with these numbers, after it settled.
+    fn boxes(id: &str, all: &[Now]) -> Vec<Vec2> {
+        let sizes = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let at = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (out, now, l, all) = (sizes.clone(), at.clone(), ready(id), all.to_vec());
+        let n = all.len();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1600.0, 900.0)).build_ui(move |ui| {
+            dh_core::theme::install(ui.ctx());
+            let s = draw(ui, &l, &I18n::new(Lang::En), &all[now.get()], 1.0, 1.0, None).rect.size();
+            out.borrow_mut().push(s);
+        });
+        (0..n).map(|i| {
+            at.set(i);
+            h.run_steps(4);
+            *sizes.borrow().last().unwrap()
+        }).collect()
+    }
+    /// What the readings can be at one moment and the next: nothing of it moves the box in the corner of the game.
+    #[test]
+    fn the_box_does_not_jump() {
+        let with = |fps: f64, load: f32, temp: Option<f32>, watts: f32| {
+            let mut n = sample();
+            let f = n.frames.as_mut().unwrap();
+            (f.fps, f.ms, f.low1, f.low01) = (fps, 1000.0 / fps, fps * 0.8, fps * 0.6);
+            let mut s = Snapshot::clone(&n.snap);
+            (s.cpu_load, s.cpu_temp, s.cpu_power) = (Some(load), temp, Some(watts));
+            (s.gpus[0].load, s.gpus[0].temp, s.gpus[0].power) = (Some(load), temp, Some(watts));
+            n.snap = Arc::new(s);
+            n
+        };
+        let mut still = with(100.0, 50.0, Some(60.0), 100.0);
+        still.frames = None;
+        let mut blind = with(100.0, 50.0, None, 100.0);
+        blind.snap = Arc::default();
+        let all = [with(144.0, 99.0, Some(67.0), 138.0), with(100.0, 100.0, Some(70.0), 100.0), with(101.0, 7.0, Some(41.0), 9.0), with(240.0, 0.0, Some(35.0), 20.0), still, blind];
+        let mut bad = vec![];
+        for id in READY.map(|r| r.0).into_iter().chain(PRESETS) {
+            let b = boxes(id, &all);
+            println!("{id}: {:?}", b.iter().map(|b| (b.x, b.y)).collect::<Vec<_>>());
+            for (i, s) in b.iter().enumerate() {
+                if (s.x - b[0].x).abs() > 4.5 || (s.y - b[0].y).abs() > 1.0 {
+                    bad.push(format!("{id} {i}: {s} instead of {}", b[0]));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+    #[test]
+    fn a_line_has_holes_where_nothing_was_read() {
+        let n = f32::NAN;
+        assert_eq!(pieces(&[1.0, 2.0, n, n, 3.0]), [0..2, 4..5]);
+        assert_eq!(pieces(&[n, 1.0]), [1..2]);
+        assert!(pieces(&[n, n]).is_empty() && pieces(&[]).is_empty());
+        // and they change neither the scale nor what the title says
+        let l = Layout { widgets: vec![Widget { series: vec![Line { source: "gpu.temp".into(), color: "#fff".into() }], ..Widget::new("graph") }], ..Default::default() };
+        let mut now = sample();
+        now.history[3] = vec![60.0, n, 70.0, 71.0, n];
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 200.0)).build_ui(move |ui| _ = draw(ui, &l, &I18n::new(Lang::En), &now, 1.0, 1.0, None));
+        h.run_steps(2);
+        use egui_kittest::kittest::Queryable as _;
+        assert!(h.query_all_by_label_contains("60 – 71").count() == 2);
     }
     /// The CSS changes what is drawn; a broken one draws the plain layout.
     #[test]

@@ -17,14 +17,14 @@ pub fn show(ui: &mut Ui, t: &I18n) -> Option<Go> {
     motion::arriving(ui, e, 14.0, |ui| {
         let n = guide::tools().count().to_string();
         let y = eclipse::words(ui, r, y, t.tx("Bem-vindo ao DarkHub", "Welcome to DarkHub"), &t.tx("São {n} ferramentas para o seu PC. O Guia explica cada função e abre a que você quiser.", "There are {n} tools for your PC. The Guide explains each function and opens the one you want.").replace("{n}", &n));
-        let wide = (r.width() - 64.0).min(1120.0);
+        let wide = (r.width() - 24.0).min(1260.0); // the six areas in one line, from 1280 on
         let mut y = y + 26.0;
         // a short window keeps what matters: the two ways out
         if r.bottom() - y > 190.0 {
             let mut inside = ui.new_child(UiBuilder::new().id_salt("areas").max_rect(Rect::from_min_size(pos2(r.center().x - wide / 2.0, y), vec2(wide, 92.0))));
             let l: Vec<_> = nav::SECTIONS.iter().filter(|s| s.id != "overview").collect();
-            // on one line, or none: half of them would look like all
-            if wide / l.len() as f32 > 200.0 {
+            // on one line with their gaps, or none: half of them would look like all
+            if wide >= l.len() as f32 * 210.0 - 10.0 {
                 ui::grid(&mut inside, 200.0, l.len(), |ui, n| {
                     if ui::tile(ui, l[n].icon, l[n].tint(), l[n].name(t), l[n].about(t), None).clicked() {
                         go = Some(Go::Guide(l[n].id));

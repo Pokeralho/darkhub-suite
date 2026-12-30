@@ -66,12 +66,9 @@ fn n(v: &Value, k: &str) -> u64 {
 fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
-fn fail(e: impl ToString) -> Value {
-    json!({ "ok": false, "error": e.to_string() })
-}
 /// The engine says everything in Portuguese.
 fn english(s: &str) -> String {
-    const SAYS: [(&str, &str); 19] = [
+    const SAYS: [(&str, &str); 20] = [
         ("a Lixeira recebeu itens depois da análise, e nada saiu dela: confira o novo tamanho e apague de novo", "the Recycle Bin got more items after the analysis, and nothing left it: check the new size and delete again"),
         ("não foi possível ler a Lixeira", "the Recycle Bin could not be read"),
         ("o Windows não esvaziou a Lixeira", "Windows did not empty the Recycle Bin"),
@@ -84,6 +81,7 @@ fn english(s: &str) -> String {
         ("padrão inválido", "invalid pattern"),
         ("fora das pastas permitidas (AppData, Temp, ProgramData, logs do Windows)", "outside the allowed folders (AppData, Temp, ProgramData, Windows logs)"),
         ("pasta protegida", "protected folder"),
+        ("nome de pasta que o Windows lê de outro jeito", "folder name that Windows reads in another way"),
         ("pasta do sistema em ProgramData", "system folder in ProgramData"),
         ("apagaria a pasta raiz inteira", "it would delete the whole root folder"),
         ("apagaria a pasta inteira de um programa (só caches e logs são aceitos)", "it would delete the whole folder of a program (only caches and logs are accepted)"),
@@ -106,19 +104,8 @@ fn call(args: &[&str], extra: &[String], watch: &Watch) -> Value {
     let a: Vec<String> = args.iter().map(|s| s.to_string()).chain(extra.iter().cloned()).collect();
     cleaner_core::execute_watched(&a, watch).1
 }
-/// Runs the engine with the ids in a private temporary file, which is removed afterwards.
 fn with_ids(args: &[&str], ids: &BTreeSet<String>, extra: &[String], watch: &Watch) -> Value {
-    let mut salt = [0u8; 8];
-    if getrandom::fill(&mut salt).is_err() {
-        return fail("random");
-    }
-    let file = std::env::temp_dir().join(format!("dh-cleaner-{:016x}.json", u64::from_le_bytes(salt)));
-    if let Err(e) = std::fs::write(&file, serde_json::to_vec(ids).unwrap_or_default()) {
-        return fail(e);
-    }
-    let r = call(&[args, &["--ids-file", &file.to_string_lossy()]].concat(), extra, watch);
-    let _ = std::fs::remove_file(file);
-    r
+    call(&[args, &["--ids", &json!(ids).to_string()]].concat(), extra, watch)
 }
 
 /// Something to clean that this PC has.
@@ -354,8 +341,12 @@ fn mirrored(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     k.contains("\\wow6432node\\") && k.contains("\\app paths\\")
 }
+/// Windows itself is installed with files of old .NET counted in the registry and never there: no program that was removed left them.
+fn of_windows(missing: &str) -> bool {
+    missing.to_ascii_lowercase().contains("\\windows\\microsoft.net\\framework")
+}
 fn dead(v: &Value) -> Vec<Dead> {
-    list(&v["findings"]).iter().filter(|f| !mirrored(text(f, "key"))).map(|f| Dead {
+    list(&v["findings"]).iter().filter(|f| !mirrored(text(f, "key")) && !(text(f, "kind") == "shared_dll" && of_windows(text(f, "missing")))).map(|f| Dead {
         id: text(f, "id").into(),
         kind: match text(f, "kind") { "shared_dll" => "shared", "app_path" => "appPath", "run" => "run", "startup_approved" => "approved", _ => "folder" },
         name: f["value"].as_str().filter(|v| !v.is_empty()).unwrap_or(text(f, "key")).rsplit('\\').next().unwrap_or("").into(),
@@ -567,6 +558,7 @@ pub mod tests {
         assert_eq!(english("a Lixeira recebeu itens depois da análise, e nada saiu dela: confira o novo tamanho e apague de novo").find(['ã', 'á', 'ê']), None);
         // the longer sentence is not cut by the shorter one it begins with
         assert_eq!(english("link ou junção no caminho, ou pasta presa por outro programa"), "link or junction in the path, or folder held by another program");
+        assert_eq!(english("nome de pasta que o Windows lê de outro jeito (darkhu~1)"), "folder name that Windows reads in another way (darkhu~1)");
         let v = answer(call(&["clean", "--shred", "9", "--ids-file", "C:\\dh-none.json"], &[], &Watch::default()));
         assert!(v.is_err());
     }
@@ -577,6 +569,8 @@ pub mod tests {
         let f = |key: &str, kind: &str, value: Option<&str>| json!({ "id": key, "kind": kind, "hive": "HKLM", "key": key, "value": value, "missing": "x" });
         let l = dead(&json!({ "findings": [f(&format!("{k}App Paths\\x.exe"), "app_path", None), f(&format!("{k}Run"), "run", Some("Old")), f(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\y.exe", "app_path", None), f("K", "shared_dll", Some(r"C:\a\b.dll"))] }));
         assert_eq!(l.iter().map(|d| (d.kind, &*d.name)).collect::<Vec<_>>(), [("run", "Old"), ("appPath", "y.exe"), ("shared", "b.dll")]);
+        let of = |missing: &str| dead(&json!({ "findings": [{ "id": "1", "kind": "shared_dll", "hive": "HKLM", "key": "K", "value": missing, "missing": missing }] })).len();
+        assert_eq!((of(r"C:\Windows\Microsoft.NET\Framework\v1.0.3705\system.data.dll"), of(r"C:\Windows\System32\old.dll")), (0, 1));
     }
 
     /// DarkHub puts them back as administrator: a file that somebody changed must not write anywhere else.

@@ -62,6 +62,21 @@ impl Rail {
     }
 }
 
+/// A header where a fan or a pump is plugged in, and that takes a speed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Control {
+    /// Never changes on the same motherboard.
+    pub id: String,
+    /// The chip that turns it.
+    pub part: String,
+    pub name: String,
+    /// `None`: this header has no tachometer.
+    pub rpm: Option<f32>,
+    pub percent: Option<f32>,
+    /// A helper that turned it was ended by force, and the motherboard only takes it again when Windows restarts.
+    pub lost: bool,
+}
+
 /// One sample. Names and values of parts are pairs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Advanced {
@@ -82,6 +97,8 @@ pub struct Advanced {
     pub board: Vec<(String, f32)>,
     pub fans: Vec<(String, f32)>,
     pub volts: Vec<(String, f32)>,
+    /// What turns a fan: the headers of the motherboard and of fan controllers.
+    pub controls: Vec<Control>,
     /// Every sensor of every part.
     pub all: Vec<Hardware>,
 }
@@ -166,6 +183,13 @@ pub fn summarize(v: &Value) -> Advanced {
             out.all.push(Hardware { kind, name, sensors });
         }
     }
+    out.controls = v["ctl"].as_array().into_iter().flatten().filter(|_| ring0).filter_map(|c| {
+        let n = |k: &str| c[k].as_f64().map(|v| v as f32);
+        // "Fan #2" of the tachometer says less than "System Fan #1" of the control, or the other way around
+        let (name, fan) = (text(&c["name"]), text(&c["fan"]));
+        let name = if name.is_empty() || name.starts_with("Fan #") && !fan.is_empty() && !fan.starts_with("Fan #") { fan } else { name };
+        Some(Control { id: Some(text(&c["id"])).filter(|i| !i.is_empty() && !i.contains(char::is_whitespace))?, part: text(&c["hw"]), name, rpm: n("rpm"), percent: n("pct"), lost: c["lost"] == true })
+    }).collect();
     for g in v["nvrails"].as_array().into_iter().flatten() {
         out.rails.extend(g["rails"].as_array().into_iter().flatten().map(|r| {
             let n = |k: &str| r[k].as_f64().map(|v| v as f32);
@@ -192,10 +216,17 @@ pub struct Client {
     /// Milliseconds between two of its readings.
     every: Arc<AtomicU32>,
     state: Arc<Mutex<State>>,
+    pub fans: super::fans::Fans,
 }
 
 const SETTING: &str = "hwsensors";
 const FRESH: Duration = Duration::from_secs(10);
+/// A helper that says nothing for this long is started again.
+const SILENT: Duration = Duration::from_secs(30);
+/// Between a helper that failed and the next one.
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5000 });
+/// The same after three failures, with a fan left behind.
+const SLOWLY: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 60_000 });
 
 impl Client {
     pub fn start() -> Self {
@@ -203,7 +234,7 @@ impl Client {
             let old = std::fs::read(settings::electron_dir().join("hwsensors.json")).ok()?;
             serde_json::from_slice::<Value>(&old).ok()?["enabled"].as_bool()
         });
-        let c = Self { on: Arc::new(AtomicBool::new(on.unwrap_or(true))), ..Default::default() };
+        let c = Self { on: Arc::new(AtomicBool::new(on.unwrap_or(true))), fans: super::fans::mine(), ..Default::default() };
         let me = c.clone();
         std::thread::Builder::new().name("advanced sensors".into()).spawn(move || me.supervise()).expect("the thread starts");
         c
@@ -211,6 +242,10 @@ impl Client {
     /// Without a helper, for a picture that stands still.
     pub fn still(on: bool) -> Self {
         Self { on: Arc::new(AtomicBool::new(on)), ..Default::default() }
+    }
+    /// The same, with a helper that did not work.
+    pub fn failed(why: &str) -> Self {
+        Self { state: Arc::new(Mutex::new(State { last: None, error: Some(why.into()) })), ..Self::still(true) }
     }
     pub fn enabled(&self) -> bool {
         self.on.load(Relaxed)
@@ -243,10 +278,15 @@ impl Client {
 
     fn supervise(self) {
         std::thread::sleep(Duration::from_millis(1500)); // the window comes first: starting it reads a lot from the disk
-        let mut failures = 0;
+        self.keep(checked_exe);
+    }
+    fn keep(self, exe: impl Fn() -> Result<std::path::PathBuf, String>) {
+        let (mut failures, mut failed) = (0u32, Instant::now());
         loop {
-            // a helper that keeps failing is not started forever: only when the user turns it off and on
-            if !self.enabled() || failures >= 3 {
+            // a helper that keeps failing is not started forever: only when the user turns it off and on. Unless it left a fan
+            // at a speed that nobody looks after: the next one gives it back
+            let waits = failures >= 3 && !(self.fans.left() && failed.elapsed() > SLOWLY);
+            if !self.enabled() || waits {
                 if !self.enabled() {
                     failures = 0;
                     *self.lock() = State::default();
@@ -259,15 +299,15 @@ impl Client {
             }
             self.stop.store(false, Relaxed);
             let started = Instant::now();
-            let why = match checked_exe() {
+            let why = match exe() {
                 Err(e) => {
                     failures = 3;
                     e
                 }
                 Ok(exe) => {
                     let mut good = false;
-                    let why = self.read_from(&exe, &mut good);
-                    failures = if good && started.elapsed() > Duration::from_secs(60) { 0 } else { failures + 1 };
+                    let why = self.read_from(&exe, &mut good, SILENT);
+                    failures = if good && started.elapsed() > Duration::from_secs(60) { 0 } else { failures.saturating_add(1) };
                     let Some(why) = why else {
                         failures = 0;
                         continue;
@@ -276,23 +316,28 @@ impl Client {
                 }
             };
             self.lock().error = Some(why);
-            std::thread::sleep(Duration::from_secs(5));
+            failed = Instant::now();
+            std::thread::sleep(AGAIN);
         }
     }
 
     /// Reads until it ends or `stop` is set (`None`). `proc::run` closes stdin, and this helper ends when that happens.
-    fn read_from(&self, exe: &std::path::Path, good: &mut bool) -> Option<String> {
+    fn read_from(&self, exe: &std::path::Path, good: &mut bool, silent: Duration) -> Option<String> {
         use std::io::{BufRead, Read, Write};
         use std::process::Stdio;
         use std::sync::mpsc::{RecvTimeoutError, channel};
-        let every = || self.every.load(Relaxed).max(1000);
+        // a fan is turned by what is read
+        let driving = self.fans.driving();
+        let every = || self.every.load(Relaxed).clamp(1000, if driving { 2000 } else { u32::MAX });
         let mut said = every();
         // lean: without what only the Electron edition reads, and it lets the disks sleep
         let mut child = match proc::hidden(exe).args([&said.to_string(), "lean"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => return Some(e.to_string()),
         };
-        let _group = proc::Group::new(&child);
+        // one that turns fans is never ended by force: it gives them back to the motherboard when its input closes, also when
+        // DarkHub dies
+        let _group = (!driving).then(|| proc::Group::new(&child));
         self.helper.store(child.id(), Relaxed);
         let mut open = child.stdin.take();
         let (tx, rx) = channel();
@@ -309,16 +354,23 @@ impl Client {
         let end = loop {
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(l) => {
-                    last = Instant::now();
                     if let Some(v) = serde_json::from_str::<Value>(&l).ok().filter(|v| v["type"] == "lhm") {
+                        last = Instant::now();
                         *good = true;
-                        *self.lock() = State { last: Some((Instant::now(), Arc::new(summarize(&v)))), error: None };
+                        let a = Arc::new(summarize(&v));
+                        *self.lock() = State { last: Some((Instant::now(), a.clone())), error: None };
+                        self.fans.heard(&a);
+                        if driving && let Some(i) = open.as_mut() {
+                            for (id, p) in self.fans.turn(&a) {
+                                let _ = writeln!(i, "fan {id} {}", p.map_or("auto".into(), |p| p.to_string()));
+                            }
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => break Some("DarkHub.HwSensors.exe"),
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            if self.stop.load(Relaxed) {
+            if self.stop.load(Relaxed) || self.fans.driving() != driving {
                 break None;
             }
             // a turn takes 200 ms: after a long one the PC was asleep, and so was the helper
@@ -330,11 +382,17 @@ impl Client {
                 said = every();
                 _ = open.as_mut().map(|i| writeln!(i, "{said}"));
             }
-            if last.elapsed() > Duration::from_secs(30) {
+            if last.elapsed() > silent {
                 break Some("DarkHub.HwSensors.exe: timeout");
             }
         };
         self.helper.store(0, Relaxed);
+        self.fans.rest(end.is_some());
+        drop(open);
+        let start = Instant::now();
+        while driving && start.elapsed() < Duration::from_secs(17) && matches!(child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = child.kill();
         let code = child.wait().ok().and_then(|s| s.code());
         let said = errors.and_then(|e| e.join().ok()).unwrap_or_default();
@@ -344,6 +402,11 @@ impl Client {
 
 /// The helper runs with the rights of the app and loads a dozen libraries: a release only starts the shipped ones.
 pub fn checked_exe() -> Result<std::path::PathBuf, String> {
+    // a helper of paper, to try the fans without a motherboard
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var_os("DH_PAPER_SENSORS") {
+        return Ok(p.into());
+    }
     let exe = sys::bundled("electron/services/hwsensors/DarkHub.HwSensors.exe").ok_or("DarkHub.HwSensors.exe")?;
     if cfg!(debug_assertions) {
         return Ok(exe);
@@ -367,6 +430,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// With the helper of `crates/hardware/paper/sensors.cs`: the whole way, from the plan to the chip and back.
+    /// `DH_PAPER_SENSORS=<exe> cargo test -p dh_core paper_fans -- --ignored`
+    #[test]
+    #[ignore = "needs the helper of paper"]
+    fn paper_fans() {
+        use crate::sensors::fans::{How, Plan, Source};
+        let exe = std::path::PathBuf::from(std::env::var_os("DH_PAPER_SENSORS").expect("DH_PAPER_SENSORS"));
+        let log = exe.with_extension("log");
+        let _ = std::fs::remove_file(&log);
+        let c = Client { on: Arc::new(AtomicBool::new(true)), every: Arc::new(AtomicU32::new(1000)), ..Default::default() };
+        let me = c.clone();
+        std::thread::spawn(move || me.supervise());
+        let until = |what: &str| {
+            let t = Instant::now();
+            while !std::fs::read_to_string(&log).unwrap_or_default().contains(what) {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}: {:?}", std::fs::read_to_string(&log));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        until("sample");
+        std::thread::sleep(Duration::from_secs(1));
+        let one = c.sample().unwrap();
+        assert!(!one.controls.is_empty() && !std::fs::read_to_string(&log).unwrap().contains("fan "), "nobody asked");
+        let id = one.controls[0].id.clone();
+        // the helper starts again, and the time of the search only runs from there
+        c.fans.find(&id);
+        until(&format!("fan {id} 100"));
+        until(&format!("fan {id} auto"));
+        c.fans.put(Plan { on: true, how: [(id.clone(), How::Curve(Source::Cpu, crate::sensors::fans::curve([30, 40, 55, 75, 100])))].into(), ..Default::default() });
+        until(&format!("fan {id} 5"));
+        let n = std::fs::read_to_string(&log).unwrap().matches("closed").count();
+        c.fans.put(Plan::default());
+        let t = Instant::now();
+        while std::fs::read_to_string(&log).unwrap().matches("closed").count() == n {
+            assert!(t.elapsed() < Duration::from_secs(20), "it was ended by force");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        c.on.store(false, Relaxed);
+        c.restart();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
     fn sample(pawnio: bool, admin: bool) -> Value {
         json!({ "type": "lhm", "pawnio": pawnio, "admin": admin, "hw": [
             { "kind": "Cpu", "name": "Ryzen", "s": [["Load", "CPU Total", 12.5], ["Temperature", "Core (Tctl/Tdie)", 61.25], ["Temperature", "CCD1 (Tdie)", 58], ["Power", "Package", 45], ["Clock", "Core #1", 4400], ["Clock", "Core #1 (Effective)", 30]] },
@@ -374,6 +479,8 @@ mod tests {
             { "kind": "Storage", "name": "SSD", "s": [["Temperature", "Warning Temperature", 70], ["Temperature", "Temperature", 38], ["Level", "Life", 97], ["Data", "Data Written", 2], ["Factor", "Power On Hours", 0], ["Factor", "Power On Count", 12]] },
             { "kind": "Memory", "name": "Total Memory", "s": [["Temperature", "DIMM #1", 41.5], ["Temperature", "Thermal Sensor High Limit", 55]] },
             { "kind": "SuperIO", "name": "ITE", "s": [["Fan", "Fan #1", 900], ["Fan", "Fan #2", 0], ["Voltage", "+12V", 12.1], ["Voltage", "Vx", 0.02], ["Temperature", "VRM MOS", 52], ["Temperature", "Temperature #3", -55]] },
+        ], "ctl": [
+            { "id": "/lpc/it8613e/0/control/0", "hw": "ITE", "name": "Fan #1", "fan": "CPU Fan", "rpm": 1420, "pct": 55.5, "lost": true }, { "id": "/lpc/it8613e/0/control/1", "hw": "ITE", "name": "System Fan #1", "fan": "Fan #2" }, { "id": "a b" }, 7,
         ], "nvrails": [{ "name": "RTX", "state": "ok", "boardW": 31.1, "rails": [{ "id": "PCIE", "w": 12.6, "v": 12.3, "a": 1.0 }, { "id": "16PIN0", "v": 11.2 }] }] })
     }
 
@@ -385,6 +492,8 @@ mod tests {
         assert_eq!((a.fans, a.volts, a.modules, a.board), (vec![("Fan #1".into(), 900.0)], vec![("+12V".into(), 12.1)], vec![("DIMM #1".into(), 41.5)], vec![("VRM MOS".into(), 52.0)]));
         assert_eq!(a.disks, [Disk { name: "SSD".into(), temp: Some(38.0), life: Some(97), hours: None, cycles: Some(12), read: None, written: Some(2 << 30) }]);
         assert_eq!(a.rails.iter().map(|r| (r.id.as_str(), r.watts, r.low())).collect::<Vec<_>>(), [("PCIE", Some(12.6), false), ("16PIN0", None, true)]);
+        assert_eq!(a.controls.iter().map(|c| (c.name.as_str(), c.rpm, c.percent)).collect::<Vec<_>>(), [("CPU Fan", Some(1420.0), Some(55.5)), ("System Fan #1", None, None)]);
+        assert_eq!(a.controls.iter().map(|c| c.lost).collect::<Vec<_>>(), [true, false]);
         let g = &a.cards[0];
         assert_eq!((g.temp, g.hotspot, g.memory, g.vram_used), (Some(47.0), None, Some(56.0), Some(1 << 30)), "255 is not a temperature");
         assert!(a.all.iter().flat_map(|h| &h.sensors).all(|s| s.kind != "Temperature" || (0.0..=130.0).contains(&s.value)), "and it is not on the list of all sensors");
@@ -418,7 +527,7 @@ mod tests {
         let me = c.clone();
         let t = std::thread::spawn(move || {
             let mut good = false;
-            let r = me.read_from(&checked_exe().unwrap(), &mut good);
+            let r = me.read_from(&checked_exe().unwrap(), &mut good, SILENT);
             (good, r)
         });
         let start = Instant::now();
@@ -430,6 +539,51 @@ mod tests {
         assert!(!a.all.is_empty() && a.ring0 == (a.pawnio && sys::elevated()));
         c.restart();
         assert_eq!(t.join().unwrap(), (true, None));
+    }
+    /// A helper of a few lines: it writes `said` and does `then`. Gives its path and the file with a line for each start.
+    fn script(name: &str, said: &str, then: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("dh-lhm-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("said.txt"), format!("{said}\r\n")).unwrap();
+        let (exe, starts) = (d.join("helper.cmd"), d.join("starts.txt"));
+        let _ = std::fs::remove_file(&starts);
+        std::fs::write(&exe, format!("@echo off\r\necho x>>\"%~dp0starts.txt\"\r\n:again\r\ntype \"%~dp0said.txt\"\r\n%SystemRoot%\\System32\\ping.exe -n 2 127.0.0.1 >nul\r\n{then}\r\n")).unwrap();
+        (exe, starts)
+    }
+    #[test]
+    fn a_fan_left_behind_by_a_crash_is_not_given_up() {
+        use crate::sensors::fans::{How, Plan};
+        let mut said = sample(true, true);
+        said["ctl"][0]["lost"] = json!(false);
+        let (exe, starts) = script("crash", &said.to_string(), "exit 3");
+        let starts = || std::fs::read_to_string(&starts).unwrap_or_default().lines().count();
+        let c = Client { on: Arc::new(AtomicBool::new(true)), ..Default::default() };
+        let how = |on| Plan { on, how: [("/lpc/it8613e/0/control/1".to_string(), How::Fixed(30))].into(), ..Default::default() };
+        c.fans.put(how(true));
+        let me = c.clone();
+        std::thread::spawn(move || me.keep(move || Ok(exe.clone())));
+        let t = Instant::now();
+        while starts() < 6 {
+            assert!(t.elapsed() < Duration::from_secs(40), "only {} helpers, and the fan stays at the speed of the last one", starts());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        c.on.store(false, Relaxed);
+        c.stop.store(true, Relaxed);
+    }
+    #[test]
+    fn a_helper_that_makes_no_sense_is_not_waited_for_ever() {
+        let (exe, _) = script("noise", "{\"type\":\"lhm\",\"hw\":[{", "goto again");
+        let c = Client { on: Arc::new(AtomicBool::new(true)), ..Default::default() };
+        let (me, end) = (c.clone(), Arc::new(Mutex::new(None)));
+        let e = end.clone();
+        std::thread::spawn(move || *e.lock().unwrap() = Some(me.read_from(&exe, &mut false, Duration::from_secs(3))));
+        let t = Instant::now();
+        while end.lock().unwrap().is_none() && t.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        c.stop.store(true, Relaxed);
+        let end = end.lock().unwrap().clone();
+        assert!(end.clone().flatten().is_some_and(|e| e.contains("timeout")), "the page would say that it waits: {end:?}");
     }
     #[test]
     fn core_names() {

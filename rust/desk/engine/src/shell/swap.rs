@@ -17,6 +17,7 @@ use windows::core::*;
 /// Our explorer says that the next window of Windows was asked for.
 pub const THEIRS: PCWSTR = w!("DarkHubDeskTheirs");
 const CLASS: &str = "CabinetWClass";
+/// The end of its title: the folder comes before.
 const OURS: &str = "DarkHub Files";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -295,9 +296,9 @@ fn windows() -> Vec<isize> {
 }
 fn our_window() -> Option<isize> {
     every(|h| {
-        let mut b = [0; 32];
+        let mut b = [0; 256];
         let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
-        String::from_utf16_lossy(&b[..n]) == OURS && unsafe { IsWindowVisible(h) }.as_bool() && win::program(h).is_some_and(|e| e.to_lowercase().ends_with(r"\darkhubfiles.exe"))
+        String::from_utf16_lossy(&b[..n]).ends_with(OURS) && unsafe { IsWindowVisible(h) }.as_bool() && win::program(h).is_some_and(|e| e.to_lowercase().ends_with(r"\darkhubfiles.exe"))
     }).first().copied()
 }
 

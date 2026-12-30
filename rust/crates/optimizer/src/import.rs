@@ -12,7 +12,7 @@ pub fn read(text: &str, cat: &Catalog, facts: &Facts, sys: &dyn Sys) -> Vec<Entr
         let Some(item) = cat.get(id) else { continue };
         let wants = cat.wants(item, facts, sys);
         let owner = cat.shown_as(id);
-        let got: Option<Vec<Entry>> = snap["entries"].as_array().into_iter().flatten().filter(|e| e["unknown"] != true).map(|e| {
+        let got: Option<Vec<Entry>> = snap["entries"].as_array().into_iter().flatten().filter(|e| e["unknown"] != true).filter_map(|e| (|| {
             let on = Setting::Reg { key: e["key"].as_str()?.into(), name: e["name"].as_str()?.into() };
             let prev = if e["existed"] == true {
                 let (kind, data) = reg::encode(&values::parse_data(e["type"].as_str()?, &e["data"])?);
@@ -20,9 +20,17 @@ pub fn read(text: &str, cat: &Catalog, facts: &Facts, sys: &dyn Sys) -> Vec<Entr
             } else {
                 None
             };
-            let want = wants.iter().find(|w| w.on.to_string().eq_ignore_ascii_case(&on.to_string()))?.to.clone();
-            Some(Entry { on, prev, made: None, want, owners: vec![owner.into()] })
-        }).collect();
+            let want = match wants.iter().find(|w| w.on.to_string().eq_ignore_ascii_case(&on.to_string())) {
+                Some(w) => w.to.clone(),
+                // the tweak no longer sets this one, or is not offered on this PC any more: what is there now goes back all the same
+                None if cat.may_touch(&on) => match sys.read(std::slice::from_ref(&on)).remove(0).ok()?.or(prev.clone()) {
+                    Some(now) => now,
+                    None => return Some(None), // not there, and it was not there before
+                },
+                None => return None,
+            };
+            Some(Some(Entry { on, prev, made: None, want, owners: vec![owner.into()] }))
+        })().map_or(Some(None), |x| x.map(Some))).collect();
         for e in got.unwrap_or_default() {
             match out.iter_mut().find(|o| o.on == e.on) {
                 Some(o) => o.owners.extend(e.owners),
@@ -125,6 +133,18 @@ mod tests {
         assert_eq!(find("HideFileExt").prev, Some(Val::Reg { kind: 4, data: vec![1, 0, 0, 0] }));
         assert_eq!(find("LongPathsEnabled").prev, None);
         assert!(read("not json", catalog(), &Default::default(), &Win).is_empty());
+    }
+
+    /// A row that a tweak no longer sets does not lose the rest of its record, and goes back as well.
+    #[test]
+    fn a_dropped_setting_does_not_lose_the_tweak() {
+        let k = r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+        let row = |name: &str| format!(r#"{{"key": "{}", "name": "{name}", "existed": true, "type": "REG_DWORD", "data": "1"}}"#, k.replace('\\', r"\\"));
+        let text = format!(r#"{{"tweak:blockAdsAndSuggestions": {{"entries": [{}, {}]}}}}"#, row("SoftLandingEnabled"), row("RotatingLockScreenEnabled"));
+        let f = crate::engine::tests::Fake::new(26100);
+        f.put(k, "RotatingLockScreenEnabled", Val::Reg { kind: 4, data: vec![0, 0, 0, 0] });
+        let e = read(&text, catalog(), &f.facts, &f);
+        assert_eq!(e.iter().map(|e| (e.prev.clone(), e.want.clone())).collect::<Vec<_>>(), vec![(Some(Val::Reg { kind: 4, data: vec![1, 0, 0, 0] }), Val::Reg { kind: 4, data: vec![0, 0, 0, 0] }); 2]);
     }
 
     /// Closed by force with everything on: the values from before come back, a forged record reaches nothing else.

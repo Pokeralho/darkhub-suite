@@ -141,7 +141,7 @@ pub static TOOLS: &[Tool] = &[
             p(tx("Ventoinhas", "Fans"), tx("Cinco pontos de temperatura com a velocidade de cada um; o de 85 °C nunca fica abaixo de 80%.", "Five points of temperature with the speed of each one; the one of 85 °C never goes below 80%."), ""),
             p(tx("Perfis", "Profiles"), tx("Guarda até oito conjuntos de números por placa, para trocar entre jogar e silêncio.", "Keeps up to eight sets of numbers for each card, to change between playing and silence."), ""),
             p(tx("No lugar do AMD Software", "In place of AMD Software"), tx("Em placas AMD, se o programa da AMD trocar os números, o DarkHub aberto põe os seus de volta em até meio minuto.", "On AMD cards, if the program of AMD changes the numbers, DarkHub puts yours back within half a minute while it is open."), ""),
-            p(tx("Aplicar ao abrir o DarkHub", "Apply when DarkHub opens"), tx("Repõe o ajuste da placa a cada início; se o PC cair no primeiro minuto, para de repor.", "Puts the tune of the card back at each start; if the PC dies in the first minute, it stops doing so."), ""),
+            p(tx("Aplicar ao abrir o DarkHub", "Apply when DarkHub opens"), tx("Repõe o ajuste da placa a cada início; se o PC cair ou o driver travar com ele, para de repor.", "Puts the tune of the card back at each start; if the PC dies or the driver crashes with it, it stops doing so."), ""),
         ],
     },
     Tool {

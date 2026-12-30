@@ -403,13 +403,17 @@ pub fn parse_config(text: &str) -> Vec<Host> {
     list.filter(|h| host_ok(&h.hostname)).collect()
 }
 
-/// Hosts of `%USERPROFILE%\.ssh\config`; nothing when there is no such file.
-pub fn ssh_config() -> Result<Vec<Host>, Say> {
+/// The file sends to others, which are not read.
+fn includes(text: &str) -> bool {
+    text.lines().any(|l| l.trim().split(|c: char| c.is_whitespace() || c == '=').next().is_some_and(|k| k.eq_ignore_ascii_case("include")))
+}
+/// Hosts of `%USERPROFILE%\.ssh\config`, and whether it has more in other files; nothing when there is no such file.
+pub fn ssh_config() -> Result<(Vec<Host>, bool), Say> {
     let f = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r".ssh\config");
     match std::fs::read_to_string(&f) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], false)),
         Err(e) => Err(say!("Não foi possível ler {}: {}", "Could not read {}: {}", f.display(), e)),
-        Ok(s) => Ok(parse_config(&s)),
+        Ok(s) => Ok((parse_config(&s), includes(&s))),
     }
 }
 
@@ -668,6 +672,7 @@ mod tests {
         let t = "Host a\n HostName a.lan\n User x\nHost b\n User x\n ProxyJump a\nHost ok\n User x\n ProxyJump a,b\nHost cut\n User x\n ProxyJump b,a\nHost lost\n User x\n ProxyJump gone\nHost me\n HostName me.lan\n";
         let a = add_config(&mut Vault::default(), parse_config(t));
         let w: Vec<_> = a.warn.iter().map(|w| w.en.split(':').next().unwrap()).collect();
+        assert!(includes("Host a\n\tinclude work/*\n") && includes("Include=x") && !includes(t) && !includes("# Include x\nHost include\n"));
         assert_eq!((w, a.new[5].username.as_str(), a.new[2].jump_host_id == a.new[1].id), (vec!["lost", "me", "cut"], "root", true));
     }
 

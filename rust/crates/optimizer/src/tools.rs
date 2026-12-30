@@ -295,7 +295,7 @@ impl OptimizerPage {
     fn windows_apps(&mut self, ui: &mut Ui, t: &I18n) {
         let (n, idle) = (self.tools.picked.len(), !self.busy(|a| matches!(a, Act::RemoveApps(_))));
         let mut go = false;
-        self.header(ui, t, Tool::Apps.name(t), t.tx("Marque o que você não usa. Se fizer falta, volta pela Microsoft Store.", "Mark what you do not use. If you miss it, it returns from the Microsoft Store."), |ui| {
+        self.header(ui, t, Tool::Apps.name(t), t.tx("Marque o que você não usa. Se fizer falta, quase tudo volta pela Microsoft Store.", "Mark what you do not use. If you miss it, almost everything returns from the Microsoft Store."), |ui| {
             let text = if n == 0 { t.tx("Remover", "Remove").to_string() } else { format!("{} {n}", t.tx("Remover", "Remove")) };
             go = ui::risk(ui, "Trash2", &text, n > 0 && idle).on_disabled_hover_text(t.tx("Marque ao menos um", "Mark at least one")).clicked();
         });
@@ -337,7 +337,7 @@ impl OptimizerPage {
             let l: Vec<String> = catalog().bloatware.iter().filter(|b| ids.contains(&b.0.as_str())).map(|b| app_name(&b.1, t).to_string()).collect();
             self.ask(Ask {
                 question: t.t("optimizer.audit.debloat.confirmTitle").into(),
-                text: format!("{}\n\n{}", t.tx("Eles saem para todos os usuários deste PC. Voltam pela Microsoft Store, mas os dados salvos dentro deles podem se perder:", "They go for every user of this PC. They can return from the Microsoft Store, but data saved inside them may be lost:"), names(&l, t)),
+                text: format!("{}\n\n{}", t.tx("Eles saem para todos os usuários deste PC. Quase todos voltam pela Microsoft Store, menos os que a Microsoft aposentou, e os dados salvos dentro deles podem se perder:", "They go for every user of this PC. Almost all can return from the Microsoft Store, except those Microsoft has retired, and data saved inside them may be lost:"), names(&l, t)),
                 go: t.t("optimizer.audit.debloat.confirmBtn").into(),
                 acts: vec![Act::RemoveApps(ids)],
             });

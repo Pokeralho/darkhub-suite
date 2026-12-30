@@ -236,6 +236,26 @@ pub mod shots {
         }
         (px, took)
     }
+    /// The room of a page in a window of 1366x820 and in the smallest one, and that one with Windows at 125, 150 and 200 %.
+    pub const ROOMS: [(&str, [f32; 2], f32); 5] = [("1366", [1060.0, 760.0], 1.0), ("960", [890.0, 560.0], 1.0), ("960-125", [890.0, 560.0], 1.25), ("960-150", [890.0, 560.0], 1.5), ("960-200", [890.0, 560.0], 2.0)];
+    /// A page in each of them, in both languages, as pictures to look at. `start` gives it as new, `show` draws it.
+    pub fn rooms<S>(name: &str, id: &'static str, start: impl Fn(&dh_core::i18n::I18n) -> S, mut show: impl FnMut(&mut S, &mut egui::Ui, &dh_core::i18n::I18n)) {
+        if std::env::var_os("DH_RASTER").is_none() {
+            return;
+        }
+        for (room, size, k) in ROOMS {
+            for (lang, l) in [(dh_core::i18n::Lang::Pt, "pt"), (dh_core::i18n::Lang::En, "en")] {
+                let t = dh_core::i18n::I18n::new(lang);
+                let (mut s, px) = (start(&t), size.map(|v| (v * k) as usize));
+                let p = frame(px, k, |ui| {
+                    ui.painter().rect_filled(ui.max_rect(), 0, theme::P.panel);
+                    dh_core::ui::set_here(ui.ctx(), dh_core::ui::Here { id, icon: "Overlay", tint: theme::P.violet });
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect().shrink(17.0)), |ui| show(&mut s, ui, &t));
+                });
+                save(&format!("{name}-{room}-{l}"), px, &p);
+            }
+        }
+    }
     /// Only with a folder in `DH_RASTER`: pictures to look at.
     pub fn save(name: &str, size: [usize; 2], px: &[Pixel]) {
         let Some(f) = std::env::var_os("DH_RASTER") else { return };

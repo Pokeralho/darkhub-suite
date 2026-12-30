@@ -115,8 +115,9 @@ pub fn ports(list: &[Device]) -> Vec<Port> {
         // gaming mice also carry a keyboard (macros) and keyboards a mouse
         let kind = if ["controlador de jogo", "game controller", "gamecontroller", "gamepad", "xbox", "dualsense", "dualshock", "wireless controller"].iter().any(|k| names.contains(k)) { Kind::Gamepad }
             else if has("Keyboard") && has("Mouse") { Kind::Input } else if has("Keyboard") { Kind::Keyboard } else if has("Mouse") { Kind::Mouse }
-            else if has("DiskDrive") || kids.iter().any(|k| starts(&k.id, "USBSTOR")) { Kind::Storage }
-            else if has("Camera") || has("Image") { Kind::Camera } else if has("Media") || has("AudioEndpoint") { Kind::Audio } else if has("Ports") { Kind::Serial } else if has("Bluetooth") { Kind::Bluetooth } else if has("HIDClass") { Kind::Hid } else { Kind::Other };
+            // a headset or a camera may carry a small disk with its program
+            else if has("Camera") { Kind::Camera } else if has("Media") || has("AudioEndpoint") { Kind::Audio }
+            else if has("DiskDrive") || kids.iter().any(|k| starts(&k.id, "USBSTOR")) { Kind::Storage } else if has("Image") { Kind::Camera } else if has("Ports") { Kind::Serial } else if has("Bluetooth") { Kind::Bluetooth } else if has("HIDClass") { Kind::Hid } else { Kind::Other };
         let name = [&d.bus_name, &d.name].into_iter().chain(kids.iter().flat_map(|k| [&k.bus_name, &k.name])).find(|n| !generic(n)).unwrap_or(&d.name);
         Some(Port { id: d.id.clone(), name: if name.is_empty() { d.id.clone() } else { name.clone() }, kind, port, hub: d.parent.clone(), enabled: d.problem != 22, problem: d.problem, input, parts: kids.iter().map(|k| k.name.clone()).collect(), link: None, inside: false })
     }).collect();
@@ -616,6 +617,18 @@ mod tests {
         assert!(!ports(&l)[1].enabled);
         l[2].service = "USBHUB3".into();
         assert_eq!(ports(&l).len(), 2, "a hub without the word in its name");
+    }
+    /// Some headsets carry a small disk with the program of their maker.
+    #[test]
+    fn a_headset_with_a_disk_inside_is_a_headset() {
+        let mut l = sample();
+        l.push(dev(r"USB\VID_040D&PID_3408\1", "USB Composite Device", "USB", "Port_#0003.Hub_#0003", r"USB\ROOT_HUB30\5&1"));
+        l.push(dev(r"USB\VID_040D&PID_3408&MI_00\2", "USBAudio2.0", "MEDIA", "0000.0000", r"USB\VID_040D&PID_3408\1"));
+        l.push(dev(r"USBSTOR\DISK&VEN_VIA\3&0", "VIA Setup USB Device", "DiskDrive", "", r"USB\VID_040D&PID_3408\1"));
+        assert_eq!(ports(&l).iter().find(|p| p.port == 3 && p.id.contains("040D")).map(|p| p.kind), Some(Kind::Audio));
+        // a printer with a slot for cards still warns about what is on the card
+        l[10].class = "Image".into();
+        assert_eq!(ports(&l).iter().find(|p| p.id.contains("040D")).map(|p| p.kind), Some(Kind::Storage));
     }
     #[test]
     fn hubs_that_answer_and_hubs_that_do_not() {

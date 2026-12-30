@@ -123,9 +123,14 @@ pub static LINK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 fn link_file() -> std::path::PathBuf {
     std::env::var_os("ProgramData").map_or_else(std::env::temp_dir, Into::into).join("DarkHub-open-link.txt")
 }
+/// What the other copy has just left. One that nobody took (this program was closing) does not wait for the next click.
+fn read_link(f: &std::path::Path) -> Option<String> {
+    let age = std::fs::metadata(f).and_then(|m| m.modified()).ok()?.elapsed();
+    if age.is_ok_and(|a| a.as_secs() > 60) { None } else { std::fs::read_to_string(f).ok() }
+}
 /// The package another copy was asked to open, once.
 pub fn take_link() -> Option<String> {
-    let id = std::fs::read_to_string(link_file()).ok()?;
+    let id = read_link(&link_file())?;
     let _ = std::fs::remove_file(link_file());
     is_package(&id).then_some(id)
 }
@@ -294,8 +299,8 @@ pub fn listen(w: Window, ctx: &egui::Context) {
 
 /// The page on screen, for the record of a stop.
 pub static PAGE: std::sync::Mutex<&str> = std::sync::Mutex::new("");
-/// How long the last picture took DarkHub itself, in ms: a stop longer than that was the PC or the graphics card, busy with
-/// something else.
+/// How long the last frame took DarkHub itself before the graphics card, in ms: a stop longer than that was the PC or the
+/// card, busy with something else.
 pub static DRAWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn slow_log() -> std::path::PathBuf {
     dh_core::settings::data_dir().join("slow.log")
@@ -414,7 +419,7 @@ pub fn tray(ctx: &egui::Context, w: Window, t: &I18n, hidden: bool) -> Option<Tr
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             while unsafe { WaitForSingleObject(HANDLE(e as *mut _), INFINITE) } == WAIT_OBJECT_0 && SHOW.load(Relaxed) != 0 {
-                if std::fs::read_to_string(link_file()).is_ok_and(|l| quiet(&l)) {
+                if read_link(&link_file()).is_some_and(|l| quiet(&l)) {
                     ORDERS.lock().unwrap_or_else(|e| e.into_inner()).extend(take_link());
                 } else {
                     w.show();
@@ -536,6 +541,16 @@ mod tests {
         std::fs::write(d.join("000005.log"), b"nothing here").unwrap();
         assert_eq!(super::old_language(&d).as_deref(), Some("en-US"));
         std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn an_order_that_nobody_took_does_not_wait_for_the_next_click() {
+        let f = std::env::temp_dir().join(format!("dh-link-{}.txt", std::process::id()));
+        std::fs::write(&f, "flip.overlay").unwrap();
+        assert_eq!(super::read_link(&f).as_deref(), Some("flip.overlay"));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(old).unwrap();
+        assert_eq!(super::read_link(&f), None);
+        std::fs::remove_file(f).unwrap();
     }
     #[test]
     fn only_package_links_are_understood() {

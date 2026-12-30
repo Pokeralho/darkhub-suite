@@ -718,6 +718,62 @@ async fn screen() {
     assert!(!asks() && std::fs::read_to_string(l.dir.join("srv/home/notas.txt")).unwrap().contains("tres"));
 }
 
+/// A password or a key that is typed, and then another kind is chosen: neither is shown, and neither is saved as the other.
+#[test]
+fn a_secret_does_not_change_its_kind() {
+    use dh_core::i18n::{I18n, Lang};
+    use dh_core::{Cx, Page, sensors::Sensors, theme};
+    use eframe::egui::{accesskit::Role, vec2};
+    use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+    let d = std::env::temp_dir().join(format!("dh-ssh-kind-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    for lang in [Lang::Pt, Lang::En] {
+        let mut page = super::page::Ssh::at(d.join("kind.json"), d.join("no-electron"));
+        page.open_form(super::forms::Form::Key(Credential { kind: "password".into(), ..Default::default() }, String::new(), String::new()));
+        let (t, sensors) = (I18n::new(lang), Sensors::start(|| {}));
+        let words = t.clone();
+        let mut h = Harness::builder().with_size(vec2(960.0, 600.0)).build_ui_state(
+            move |ui, (page, ready): &mut (super::page::Ssh, bool)| {
+                if !std::mem::replace(ready, true) {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install(ui.ctx());
+                    return;
+                }
+                page.show(ui, &mut Cx { t: &words, sensors: &sensors, go: &mut None });
+            },
+            (page, false),
+        );
+        for _ in 0..400 {
+            h.step();
+            if h.query_by_role(Role::PasswordInput).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.run_steps(5);
+        let has = |h: &Harness<_>, x: &str| h.root().children_recursive().any(|n| n.accesskit_node().value().is_some_and(|v| v.contains(x)));
+        let to = |h: &mut Harness<_>, what: &str| {
+            h.get_by_label(t.t(what)).click();
+            h.run_steps(4);
+        };
+        h.get_by_role(Role::PasswordInput).focus();
+        h.run_steps(2);
+        h.event(eframe::egui::Event::Text("hunter2".into()));
+        h.run_steps(2);
+        to(&mut h, "ssh.key.kind.key");
+        assert!(h.query_by_role(Role::MultilineTextInput).is_some() && !has(&h, "hunter2"), "the password can be read");
+        h.get_by_role(Role::MultilineTextInput).focus();
+        h.run_steps(2);
+        h.event(eframe::egui::Event::Text("-----BEGIN".into()));
+        h.run_steps(2);
+        assert!(has(&h, "-----BEGIN"));
+        to(&mut h, "ssh.key.kind.password");
+        to(&mut h, "ssh.key.kind.key");
+        assert!(!has(&h, "-----BEGIN"), "the key was in the field of the password");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// A server to look at the screen with: `DH_VAULT=<file>` gets a vault that leads to it, and it stays for `DH_SECS`.
 /// `cargo test -p dh_network a_server_for_pictures -- --ignored`, then `DarkHub --shot ssh`.
 #[tokio::test(flavor = "multi_thread")]

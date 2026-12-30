@@ -5,11 +5,17 @@ use dh_core::settings;
 use serde_json::{Map, Value};
 use std::path::Path;
 
-const NAMES: [&str; 13] = ["settings", "overlay", "pacer", "converter", "ocr", "youtube", "devtools-colors", "ps-snippets", "library-view", "sensor-alerts", "maintenance", "clips", "diskmap"];
+const NAMES: [&str; 17] = ["desk", "share", "files", "autoclicker", "settings", "overlay", "pacer", "converter", "ocr", "youtube", "devtools-colors", "ps-snippets", "library-view", "sensor-alerts", "maintenance", "clips", "diskmap"];
 /// What belongs to the PC and not to the person: it neither goes nor comes. `a.b` is inside `a`.
 fn here(name: &str) -> &'static [&'static str] {
     match name {
         "settings" => &["window", "maximized", "welcomed", "crash_seen", "opened"],
+        // the engine is told by the page, not by the file
+        "desk" => &["on", "startup", "video", "own", "projects"],
+        // and nothing of who made the file may start to be sent
+        "share" => &["config.folder", "config.monitor", "config.regionMonitor", "config.autoUpload", "links", "imported"],
+        "files" => &["own", "pins", "recent", "window", "maximized"],
+        "autoclicker" => &["on"],
         "overlay" => &["power", "settings.logFolder", "settings.monitor"],
         "pacer" => &["game"],
         "youtube" => &["dir", "cookies_browser", "cookies_file"],
@@ -81,7 +87,7 @@ pub fn apply(dir: &Path) {
     for (name, new) in known(&v) {
         let f = dir.join(format!("{name}.json"));
         let mut new = new.clone();
-        let old = settings::read(&f).ok().flatten();
+        let Ok(old) = settings::read(&f) else { continue }; // held by another program: not the same as not being there
         own(name, &mut new, &old.as_deref().and_then(|b| serde_json::from_slice(settings::no_bom(b)).ok()).unwrap_or_default());
         if old.is_some() && std::fs::copy(&f, f.with_extension("before")).is_err() {
             continue; // without a copy of what was there it stays as it is
@@ -104,6 +110,12 @@ mod tests {
         let mut p = v(r#"{"fps":60,"game":"D:\\g.exe"}"#);
         own("pacer", &mut p, &Value::Null);
         assert_eq!(p, v(r#"{"fps":60}"#));
+        let mut s = v(r#"{"config":{"autoUpload":true,"folder":"D:\\x","ttl":3600},"links":[1]}"#);
+        own("share", &mut s, &v(r#"{"config":{"autoUpload":false,"folder":"C:\\y"},"links":[]}"#));
+        assert_eq!(s, v(r#"{"config":{"autoUpload":false,"folder":"C:\\y","ttl":3600},"links":[]}"#));
+        let mut d = v(r#"{"on":true,"video":"D:\\x.mp4","own":"D:\\x.mp4","tone":"ivory"}"#);
+        own("desk", &mut d, &Value::Null);
+        assert_eq!(d, v(r#"{"tone":"ivory"}"#));
         let task = r#"{"enabled":true,"enabledAt":1,"lastRunAt":2,"lastAttemptAt":3,"failures":4,"freq":"daily"}"#;
         let all = v(&format!(r#"{{"tasks":{{"clamav":{task}}},"history":[1]}}"#));
         let mut m = all.clone();
@@ -140,6 +152,15 @@ mod tests {
         assert_eq!(read("pacer.json")["fps"], 120);
         assert_eq!(read("settings.before")["language"], "pt-BR");
         assert!(!b.join(WAITING).exists() && !b.join("vault.json").exists());
+        // a file that another program holds, and that cannot be read, is not taken for one that is not there
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::remove_file(b.join("pacer.before")).ok();
+        std::fs::write(b.join("pacer.json"), r#"{"fps":30}"#).unwrap();
+        receive(&b, &file).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(4).open(b.join("pacer.json")).unwrap();
+        apply(&b);
+        drop(held);
+        assert_eq!(read("pacer.json")["fps"], 30);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

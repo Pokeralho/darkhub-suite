@@ -40,7 +40,7 @@ fn when(t: &I18n, cpu: &Cpu, c: Choice) -> String {
     let s = match c {
         Choice::All => t.tx("O jogo usa o que precisar. É o certo para a maioria dos jogos.", "The game uses what it needs. It is right for most games."),
         Choice::Fast => t.tx("Ajuda um jogo antigo que cai nos núcleos eficientes e engasga. Jogos novos usam todos e podem perder FPS.", "Helps an old game that lands on the efficient cores and stutters. New games use all of them and may lose FPS."),
-        Choice::Stacked => t.tx("O cache maior ajuda a maioria dos jogos. O Windows já tenta fazer isso quando reconhece o jogo; aqui a preferência é sua.", "The larger cache helps most games. Windows already tries to do this when it recognises the game; here the preference is yours."),
+        Choice::Stacked => t.tx("O cache maior ajuda a maioria dos jogos. O Windows já tenta fazer isso quando reconhece o jogo; aqui a preferência é sua.", "The larger cache helps most games. Windows already tries to do this when it recognizes the game; here the preference is yours."),
         Choice::OneBlock if cpu.choices().contains(&Choice::Stacked) => t.tx("Para os poucos jogos que preferem clock a cache, como alguns competitivos antigos. Meça os dois.", "For the few games that prefer clock to cache, such as some old competitive ones. Measure both."),
         Choice::OneBlock => t.tx("Evita a troca lenta de dados entre CCDs. Bom para jogos que usam até {n} núcleos; os que usam mais podem perder FPS.", "Avoids the slow exchange of data between CCDs. Good for games that use up to {n} cores; the ones that use more may lose FPS."),
         Choice::OnePerCore => t.tx("Ajuda poucos jogos antigos que engasgam com dois threads no mesmo núcleo. Os que usam muitos threads perdem FPS.", "Helps a few old games that stutter with two threads on the same core. The ones that use many threads lose FPS."),
@@ -231,7 +231,8 @@ impl View {
                 ui::glyph(ui, "Gamepad2", if now == Choice::All && *priority == Now::Off { P.muted } else { part::cpu() }, 34.0);
                 ui.add_space(4.0);
                 let (line, color) = line(t, cpu, g, now, *priority, engine.state(&g.exe));
-                let wide = (ui.available_width() - 372.0).max(120.0);
+                let mine = config.chosen.iter().any(|x| x.exe.eq_ignore_ascii_case(&g.exe));
+                let wide = (ui.available_width() - if mine { 412.0 } else { 372.0 }).max(120.0);
                 ui.allocate_ui(vec2(wide, 40.0), |ui| ui.vertical(|ui| {
                     ui.set_width(wide);
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -239,6 +240,13 @@ impl View {
                     ui.add(Label::new(RichText::new(&line).size(12.0).color(color)).truncate()).on_hover_text(line);
                 }));
                 ui::at_right(ui, |ui| {
+                    // chosen by mistake, or not used any more
+                    if mine && ui::icon_button(ui, "X", &t.tx("Tirar da lista: {n}", "Take off the list: {n}").replace("{n}", &g.name)).clicked() {
+                        let mut n = config.clone();
+                        n.forget(&g.exe);
+                        engine.set(n, wake());
+                        self.again = true;
+                    }
                     if guarded {
                         ui::badge(ui, t.tx("Não mexe", "Left alone"), P.soft);
                         // turned on before the anti-cheat came: it can still be turned off

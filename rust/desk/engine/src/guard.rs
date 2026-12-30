@@ -4,24 +4,25 @@ use crate::look::{self, Root};
 use crate::scene::DESK_GONE;
 use crate::win::{self, Games, Monitor};
 use crate::{Home, R, Theme, bake, dress, picture, shell, taskbar};
-use desk_model::files::{self, Check, Config, Mode, Report, Show, State, Why};
+use desk_model::files::{self, Check, Config, Mode, Pace, Power, Report, Show, State, Why};
 use desk_model::rules::{self, Falls, Now, Steady};
 use desk_model::shell::Layout;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
-use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CreateMutexW, NORMAL_PRIORITY_CLASS, ResetEvent, SetEvent};
+use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CreateMutexW, NORMAL_PRIORITY_CLASS, ResetEvent, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -34,6 +35,40 @@ struct Work {
     said: Receiver<(bool, String)>,
     last: String,
     error: String,
+}
+/// The scene or the shell, and the last thing it said. That is heard all the time and never waited for: what it opened keeps
+/// the same way out, and a guard that waits for its end stands still for as long as that lives, with no bar on the PC.
+struct Kid(Child, Arc<Mutex<String>>);
+impl Kid {
+    fn new(mut c: Child) -> Self {
+        let last = Arc::new(Mutex::new(String::new()));
+        if let Some(e) = c.stderr.take() {
+            let last = last.clone();
+            std::thread::spawn(move || {
+                for l in BufReader::new(e).split(b'\n').map_while(std::result::Result::ok) {
+                    let l = String::from_utf8_lossy(&l).trim().chars().take(400).collect::<String>();
+                    if !l.is_empty() && let Ok(mut s) = last.lock() {
+                        *s = l;
+                    }
+                }
+            });
+        }
+        Self(c, last)
+    }
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+    /// Why it ended.
+    fn why(&self, code: ExitStatus) -> String {
+        for _ in 0..10 {
+            if let Some(s) = self.1.lock().ok().filter(|s| !s.is_empty()) {
+                return s.clone();
+            }
+            std::thread::sleep(Duration::from_millis(5)); // it may still be on the way
+        }
+        format!("{:#x}", code.code().unwrap_or(-1))
+    }
 }
 struct Guard {
     window: HWND,
@@ -48,11 +83,11 @@ struct Guard {
     /// The desktop was made again: once is Explorer starting, many times is something to go slow with.
     gone: Falls,
     born: Instant,
-    scene: Option<(Child, String)>,
+    scene: Option<(Kid, String)>,
     /// The one before, until the new one is over it.
-    past: Option<(Child, Instant)>,
+    past: Option<(Kid, Instant)>,
     /// Bars, dock and widgets, what they were opened with, whether they know of the game, and what they look like.
-    shell: Option<(Child, String, bool, String)>,
+    shell: Option<(Kid, String, bool, String)>,
     shell_falls: Falls,
     shell_wait: Option<Instant>,
     /// Since when its window does not answer.
@@ -61,8 +96,6 @@ struct Guard {
     work: Option<Work>,
     /// Work that failed: not again until the person changes something.
     bad: HashSet<Vec<String>>,
-    strong: Option<bool>,
-    soft: bool,
     /// When to ask what the card is: at once the first time, a little later when it is known from the last one.
     card_at: Option<Instant>,
     locked: bool,
@@ -79,18 +112,32 @@ struct Guard {
     wait: Option<Instant>,
     /// Everything started here ends with the guard, however it ends.
     group: HANDLE,
+    /// It is ending, and nothing calls it back.
+    ending: bool,
 }
-thread_local!(static GUARD: RefCell<Option<Guard>> = const { RefCell::new(None) });
+thread_local! {
+    static GUARD: RefCell<Option<Guard>> = const { RefCell::new(None) };
+    /// The person changed something while the guard was busy: the next look sees it.
+    static LATE: Cell<bool> = const { Cell::new(false) };
+}
 
 pub fn run(home: Home, logon: bool) -> R<()> {
+    let one = unsafe { CreateMutexW(None, true, w!("Local\\DarkHubDesk"))? };
     unsafe {
-        let one = CreateMutexW(None, true, w!("Local\\DarkHubDesk"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Some(h) = guard() {
-                let _ = PostMessageW(Some(h), WM_APP + files::RELOAD, WPARAM(0), LPARAM(0));
+            // the one that is there may be giving Windows back: then it does not answer, and this one takes its place
+            let from = Instant::now();
+            loop {
+                let mut said = 0;
+                let there = guard().is_some_and(|h| SendMessageTimeoutW(h, WM_APP + files::RELOAD, WPARAM(0), LPARAM(0), SMTO_BLOCK, 2000, Some(&mut said)).0 != 0);
+                if there && said == 1 || from.elapsed() > Duration::from_secs(60) {
+                    let _ = CloseHandle(one);
+                    return Ok(());
+                }
+                if [WAIT_OBJECT_0, WAIT_ABANDONED].contains(&WaitForSingleObject(one, 500)) {
+                    break;
+                }
             }
-            let _ = CloseHandle(one);
-            return Ok(());
         }
     }
     let config = home.config();
@@ -106,7 +153,7 @@ pub fn run(home: Home, logon: bool) -> R<()> {
     if !config.on {
         return undo(&home);
     }
-    state = State { guard: std::process::id(), report: state.report, card: state.card, ..Default::default() };
+    state = State { guard: std::process::id(), report: state.report, power: state.power, ..Default::default() };
     let theme = home.themed(&config);
     let group = unsafe {
         let j = CreateJobObjectW(None, None)?;
@@ -118,8 +165,8 @@ pub fn run(home: Home, logon: bool) -> R<()> {
     let h = win::window(w!("DarkHubDeskGuard"), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, [0; 4], Some(heard))?;
     debug_assert_eq!(win::class_of(h), files::GUARD);
     let g = Guard {
-        window: h, strong: state.card.map(|c| c.0), soft: state.card.is_some_and(|c| c.1), card_at: Some(Instant::now() + Duration::from_secs(if state.card.is_some() { 30 } else { 0 })), gone: Falls::default(), home, config, theme, written: State::default(), state, games: Games::default(), steady: Steady::default(), falls: Falls::default(), born: Instant::now(), scene: None, past: None, work: None, shell: None, shell_falls: Falls::default(), shell_wait: None, hung: None, dress: Default::default(),
-        bad: HashSet::new(), locked: false, dark: false, put: vec![], look_at: None, looked: 0, screens: (vec![], Instant::now()), awake: crate::scene::awake()?, wait: None, group,
+        window: h, card_at: Some(Instant::now() + Duration::from_secs(if state.power.is_some() { 30 } else { 0 })), gone: Falls::default(), home, config, theme, written: State::default(), state, games: Games::default(), steady: Steady::default(), falls: Falls::default(), born: Instant::now(), scene: None, past: None, work: None, shell: None, shell_falls: Falls::default(), shell_wait: None, hung: None, dress: Default::default(),
+        bad: HashSet::new(), locked: false, dark: false, put: vec![], look_at: None, looked: 0, screens: (vec![], Instant::now()), awake: crate::scene::awake()?, wait: None, group, ending: false,
     };
     GUARD.set(Some(g));
     win::light(true);
@@ -146,6 +193,11 @@ pub fn run(home: Home, logon: bool) -> R<()> {
         g.write();
         if !g.config.on || g.state.fell {
             undo(&g.home)?;
+        }
+        // turned off and on again before the end of it: the page found this one still here and opened no other
+        if !g.config.on && !g.state.fell && g.home.read().is_some_and(|c| c.on) {
+            let _ = unsafe { CloseHandle(one) };
+            Command::new(std::env::current_exe()?).arg("--data").arg(&g.home.data).creation_flags(CREATE_NO_WINDOW.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         }
     }
     Ok(())
@@ -212,11 +264,21 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 });
             }
         }
-        WM_CLOSE | WM_ENDSESSION if m == WM_CLOSE || w.0 != 0 => unsafe { PostQuitMessage(0) },
-        _ if m == WM_APP + files::RELOAD => with(|g| {
-            g.changed();
-            g.tick();
-        }),
+        WM_CLOSE | WM_ENDSESSION if m == WM_CLOSE || w.0 != 0 => {
+            with(|g| g.ending = true);
+            unsafe { PostQuitMessage(0) }
+        }
+        _ if m == WM_APP + files::RELOAD => {
+            let busy = GUARD.with(|g| g.try_borrow_mut().is_err());
+            LATE.set(busy);
+            let mut stays = busy;
+            with(|g| {
+                g.changed();
+                stays = !g.ending;
+                g.tick();
+            });
+            return LRESULT(isize::from(stays));
+        }
         _ if m == WM_APP + files::TEST => with(|g| {
             g.state.report = Report::default();
             g.bad.clear();
@@ -233,8 +295,14 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 impl Guard {
     /// The person changed something on the page.
     fn changed(&mut self) {
-        self.config = self.home.config();
+        if self.ending {
+            return;
+        }
+        if let Some(c) = self.home.read() {
+            self.config = c;
+        }
         if !self.config.on {
+            self.ending = true;
             return unsafe { PostQuitMessage(0) };
         }
         self.theme = self.home.themed(&self.config);
@@ -255,7 +323,7 @@ impl Guard {
     }
     /// The bar of Windows comes back, and stays until the person chooses ours again.
     fn no_bars(&mut self) {
-        let mut c = self.home.config();
+        let mut c = self.home.read().unwrap_or_else(|| self.config.clone());
         c.bars = Layout::Windows;
         if files::save(&self.home.data.join(files::CONFIG), &c).is_ok() {
             self.config = c;
@@ -268,13 +336,12 @@ impl Guard {
             let w = WPARAM(if next { shell::NEXT } else { 0 });
             let told = win::find(None, None, shell::CLASS).is_some_and(|h| unsafe { PostMessageW(Some(h), WM_CLOSE, w, LPARAM(0)) }.is_ok());
             for _ in 0..if told { 40 } else { 0 } {
-                if !matches!(k.try_wait(), Ok(None)) {
+                if !matches!(k.0.try_wait(), Ok(None)) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let _ = k.kill();
-            let _ = k.wait();
+            k.end();
         }
         if !next {
             taskbar::give(&self.home);
@@ -286,25 +353,22 @@ impl Guard {
     fn keep_shell(&mut self, theme: Option<&Theme>, still: bool) {
         let c = &self.config;
         let want = theme.filter(|_| (c.bars != Layout::Windows || c.widgets) && !self.state.shell_fell && !win::high_contrast() && (!self.tested() || self.state.report.passed(Check::Bars)));
-        let looks = want.map(|t| format!("{} {:?} {:?}", t.key, (c.bars, c.dock_hides, c.tinted, c.pace), c.custom)).unwrap_or_default();
+        let looks = want.map(|t| format!("{} {:?} {:?}", t.key, (c.bars, c.dock_hides, c.tinted, c.pace, self.state.power.is_some_and(Power::weak)), c.custom)).unwrap_or_default();
         let want = want.map(|t| format!("{:?} {:?} {:?}", t.t.id, (c.bars == Layout::Windows, c.widgets, c.icons, c.start, c.files, c.menu), c.projects));
         if let Some((k, ..)) = &mut self.shell {
-            let stuck = win::find(None, None, shell::CLASS).is_some_and(|h| unsafe { IsHungAppWindow(h) }.as_bool());
+            // asked, as `IsHungAppWindow` only knows of who leaves clicks and keys unread
+            let stuck = win::find(None, None, shell::CLASS).is_some_and(|h| unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 150, None) }.0 == 0);
             let since = *self.hung.get_or_insert_with(Instant::now);
             if !stuck {
                 self.hung = None;
-            } else if since.elapsed() > Duration::from_secs(6) {
-                let _ = k.kill();
-                let _ = k.wait();
+            } else if since.elapsed() > Duration::from_secs(8) {
+                k.end();
             }
-            if let Ok(Some(code)) = k.try_wait() {
-                let mut why = String::new();
-                if let Some(e) = k.stderr.take() {
-                    let _ = e.take(4000).read_to_string(&mut why);
-                }
+            if let Ok(Some(code)) = k.0.try_wait() {
+                let why = k.why(code);
                 (self.shell, self.hung, self.state.shell) = (None, None, 0);
                 taskbar::give(&self.home); // before anything else: nobody stays without a bar
-                self.state.error = why.trim().lines().last().map_or_else(|| format!("{:#x}", code.code().unwrap_or(-1)), String::from);
+                self.state.error = why;
                 self.shell_wait = Some(Instant::now() + Duration::from_secs(2));
                 self.state.shell_fell = self.shell_falls.add(self.born.elapsed().as_secs_f64());
                 return;
@@ -320,9 +384,9 @@ impl Guard {
         }
         let Some(want) = want else { return };
         if self.shell.is_none() && self.shell_wait.is_none_or(|t| Instant::now() >= t) {
-            match self.start(&["shell".into(), std::process::id().to_string()], false) {
+            match self.start(&["shell".into(), std::process::id().to_string()], false).map(Kid::new) {
                 Ok(k) => {
-                    self.state.shell = k.id();
+                    self.state.shell = k.0.id();
                     self.shell = Some((k, want, false, looks.clone()));
                 }
                 Err(e) => {
@@ -350,7 +414,9 @@ impl Guard {
     fn start(&self, args: &[String], with_us: bool) -> R<Child> {
         let mut c = Command::new(std::env::current_exe()?);
         let p = if with_us { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
-        c.args(args).arg("--data").arg(&self.home.data).creation_flags((CREATE_NO_WINDOW | p).0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.args(args).arg("--data").arg(&self.home.data).creation_flags((CREATE_NO_WINDOW | p).0).stdin(Stdio::null()).stderr(Stdio::piped());
+        // nobody listens to what these two say there: a way out that fills up would stop them
+        c.stdout(if matches!(args[0].as_str(), "scene" | "shell") { Stdio::null() } else { Stdio::piped() });
         let k = c.spawn()?;
         if with_us {
             let _ = unsafe { AssignProcessToJobObject(self.group, HANDLE(k.as_raw_handle())) };
@@ -359,14 +425,16 @@ impl Guard {
     }
     fn stop_scene(&mut self) {
         for mut k in self.scene.take().map(|s| s.0).into_iter().chain(self.past.take().map(|s| s.0)) {
-            let _ = k.kill();
-            let _ = k.wait();
+            k.end();
         }
         self.state.scene = 0;
     }
 
     fn tick(&mut self) {
-        if !self.config.on {
+        if LATE.take() {
+            self.changed();
+        }
+        if !self.config.on || self.ending {
             return;
         }
         let monitors = win::monitors();
@@ -386,6 +454,9 @@ impl Guard {
             self.theme = Ok(theme);
         } else {
             self.theme = self.home.themed(&self.config);
+            if self.theme.is_ok() {
+                self.state.error.clear();
+            }
             self.keep_shell(None, false);
             self.stop_scene();
             self.state.show = Show::Still(Why::Failed);
@@ -397,7 +468,12 @@ impl Guard {
     }
     fn decide(&mut self, theme: &Theme, monitors: &[Monitor], game: bool, away: bool) {
         let files = bake::files(&self.home, theme, &self.config, monitors);
-        let strong = self.strong.unwrap_or(false);
+        let live = theme.t.wallpaper.live.clone();
+        let live = self.config.pace.of(live.fps, if live.rest > 0 { live.rest } else { live.fps });
+        let power = self.state.power.unwrap_or_default();
+        let takes = power.takes(live);
+        // what the person asked for by hand stays as they asked
+        let pace = takes.filter(|_| self.config.mode == Mode::Auto && self.config.pace != Pace::Smooth).unwrap_or(live);
         let sizes: Vec<[u32; 2]> = monitors.iter().map(Monitor::size).collect();
         if !away && self.screens.0 != sizes {
             // the first ones are not news
@@ -427,12 +503,12 @@ impl Guard {
             }
         }
         let now = Now {
-            game, away, strong, soft: self.soft, battery: win::on_battery(), contrast: win::high_contrast(), remote: win::remote(), calm: win::no_animations(),
+            game, away, fits: takes.is_some(), soft: power.soft, battery: win::on_battery(), contrast: win::high_contrast(), remote: win::remote(), calm: win::no_animations(),
             place: self.state.report.passed(Check::Behind), video: files.is_ok(),
         };
         let mut show = rules::show(&self.config, &theme.t, now);
         // before it is known what the card is and whether there is a place, nothing moves
-        let testing = self.strong.is_none() || !self.tested() || self.work.as_ref().is_some_and(|w| w.args[0] == "test");
+        let testing = self.state.power.is_none() || !self.tested() || self.work.as_ref().is_some_and(|w| w.args[0] == "test");
         if testing && !matches!(show, Show::Still(Why::Game | Why::Away)) {
             show = Show::Still(Why::Baking);
         }
@@ -441,38 +517,34 @@ impl Guard {
         }
         self.state.show = show;
         let want = match (show, files) {
-            (Show::Live, _) => format!("live {} {} {:?} {}", theme.key, self.config.music, self.config.pace, self.config.custom.lines),
+            (Show::Live, _) => format!("live {} {} {:?} {pace:?} {}", theme.key, self.config.music, self.config.pace, self.config.custom.lines),
             (Show::Video, Ok(f)) => f.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join("\n"),
             _ => String::new(),
         };
         let sleeps = matches!(show, Show::Still(Why::Game | Why::Away)) && !self.config.free;
-        self.keep_scene(want, show == Show::Video, sleeps);
+        self.keep_scene(want, (show != Show::Video).then_some(pace), sleeps);
     }
     /// `sleeps`: the one that is there stays, with its last picture, and none begins.
-    fn keep_scene(&mut self, want: String, video: bool, sleeps: bool) {
+    fn keep_scene(&mut self, want: String, live: Option<(u32, u32)>, sleeps: bool) {
         let _ = unsafe { if sleeps { ResetEvent(self.awake) } else { SetEvent(self.awake) } };
-        if let Some((kid, _)) = &mut self.scene && let Ok(Some(code)) = kid.try_wait() {
-            let mut why = String::new();
-            if let Some(e) = kid.stderr.take() {
-                let _ = e.take(4000).read_to_string(&mut why);
-            }
+        if let Some((kid, _)) = &mut self.scene && let Ok(Some(code)) = kid.0.try_wait() {
+            let why = kid.why(code);
             self.scene = None;
             self.state.scene = 0;
             let gone = code.code() == Some(DESK_GONE);
             let often = gone && self.gone.add(self.born.elapsed().as_secs_f64());
             self.wait = Some(Instant::now() + Duration::from_millis(if often { 20_000 } else if gone { 400 } else { 2000 }));
             if !gone {
-                self.state.error = why.trim().lines().last().map_or_else(|| format!("{:#x}", code.code().unwrap_or(-1)), String::from);
+                self.state.error = why;
                 if self.falls.add(self.born.elapsed().as_secs_f64()) {
-                    self.state.fell = true;
+                    (self.state.fell, self.ending) = (true, true);
                     unsafe { PostQuitMessage(0) };
                     return;
                 }
             }
         }
         if let Some((k, _)) = self.past.as_mut().filter(|p| p.1.elapsed() > Duration::from_millis(900)) {
-            let _ = k.kill();
-            let _ = k.wait();
+            k.end();
             self.past = None;
         }
         if sleeps {
@@ -490,16 +562,18 @@ impl Guard {
             return;
         }
         let mut args = vec!["scene".to_string()];
-        if video {
+        if let Some((fps, rest)) = live {
+            args.extend(["live".into(), fps.to_string(), rest.to_string()]);
+        } else {
             let list = self.home.dir().join("scene.txt");
             if std::fs::write(&list, &want).is_err() {
                 return;
             }
             args.push(list.to_string_lossy().into_owned());
         }
-        match self.kid(&args) {
+        match self.kid(&args).map(Kid::new) {
             Ok(k) => {
-                self.state.scene = k.id();
+                self.state.scene = k.0.id();
                 self.scene = Some((k, want));
             }
             Err(e) => {
@@ -516,7 +590,7 @@ impl Guard {
             (!self.tested()).then(|| vec!["test".into()]),
             files.as_ref().err().filter(|_| own).map(|a| make(a)),
             (still && (!own || files.is_ok())).then(|| make(&["stills".into()])),
-            files.as_ref().err().filter(|_| !own && rules::wants_video(&self.config, self.strong.unwrap_or(true)) && !(self.soft && self.config.mode == Mode::Auto)).map(|a| make(a)),
+            files.as_ref().err().filter(|_| !own && rules::wants_video(&self.config)).map(|a| make(a)),
         ];
         let Some(args) = next.into_iter().flatten().find(|a| !self.bad.contains(a)) else { return };
         if args[0] == "test" {
@@ -553,8 +627,15 @@ impl Guard {
         let ok = code.success();
         match w.args[0].as_str() {
             "card" => {
-                let c = (ok && w.last.trim() == "strong", w.last.trim() == "none");
-                (self.strong, self.soft, self.card_at, self.state.card) = (Some(c.0), c.1, None, ok.then_some(c));
+                self.card_at = None;
+                let new = if ok { serde_json::from_str::<Power>(&w.last).ok() } else { None };
+                match (self.state.power, new) {
+                    (Some(old), Some(n)) if old.like(n) => {}
+                    (Some(_), None) => {}
+                    // it could not even be measured: the still picture
+                    (_, n) => self.state.power = Some(n.unwrap_or(Power { soft: true, ms: 0.0 })),
+                }
+                self.write(); // the shell reads it there
             }
             // a test that fell says it too: nothing passed
             "test" => self.state.report = Report { build: win::build(), checks: serde_json::from_str(&w.last).unwrap_or_else(|_| vec![(Check::Draw, false, if w.error.is_empty() { code.to_string() } else { w.error.clone() })]) },
@@ -573,4 +654,28 @@ impl Guard {
 }
 fn make(args: &[String]) -> Vec<String> {
     ["make".to_string()].into_iter().chain(args.iter().cloned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// What the shell opened (the menu of Windows, a program) goes on after it, with the same way out.
+    #[test]
+    fn the_end_of_one_is_heard_while_what_it_opened_lives() {
+        let run = |line: &str| Command::new("cmd").arg("/d").arg("/c").raw_arg(line).creation_flags(CREATE_NO_WINDOW.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let from = Instant::now();
+        let mut k = Kid::new(run("start /b ping -n 9 127.0.0.1 & echo first>&2 & echo it fell>&2 & exit 3"));
+        let code = loop {
+            if let Some(c) = k.0.try_wait().unwrap() {
+                break c;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!((k.why(code).as_str(), code.code()), ("it fell", Some(3)));
+        let mut quiet = Kid::new(run("exit 5"));
+        let code = quiet.0.wait().unwrap();
+        assert_eq!(quiet.why(code), "0x5");
+        assert!(from.elapsed() < Duration::from_secs(6), "{:?}", from.elapsed());
+    }
 }

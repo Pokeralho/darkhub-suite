@@ -39,6 +39,11 @@ impl Config {
             self.rules.push(Rule { game: game.clone(), choice });
         }
     }
+    /// Takes a program that the person chose off the list, with its rule.
+    pub fn forget(&mut self, exe: &str) {
+        self.rules.retain(|r| !r.game.exe.eq_ignore_ascii_case(exe));
+        self.chosen.retain(|g| !g.exe.eq_ignore_ascii_case(exe));
+    }
     fn works(&self) -> bool {
         self.on && !self.rules.is_empty()
     }
@@ -326,11 +331,11 @@ impl Programs for Windows {
         const PROCESSES: u32 = 5;
         const SHORT: i32 = 0xC000_0004_u32 as i32;
         let mut need = 0;
-        for _ in 0..5 {
+        for n in 1.. {
             self.room.resize(self.room.len().max(need as usize / 8 + (32 << 10)), 0);
             match unsafe { NtQuerySystemInformation(PROCESSES, self.room.as_mut_ptr().cast(), (self.room.len() * 8) as u32, &mut need) } {
                 0 => break,
-                SHORT => {}
+                SHORT if n < 5 => {}
                 _ => return None,
             }
         }

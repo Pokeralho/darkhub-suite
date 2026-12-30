@@ -111,9 +111,18 @@ pub fn want(guid: &str, servers: &[&str], six: bool) -> Want {
     Want { on: Setting::Piece(format!("dns:{guid}")), to: Val::Text(to), usual: None }
 }
 
+/// Does one of the two answer from here? A server that closed, or a provider that lets only its own through, would leave the PC
+/// without internet.
+pub fn alive(servers: [&str; 2]) -> bool {
+    (0..2).any(|_| servers.iter().filter_map(|s| s.trim().parse().ok()).any(|s| ask(s, Duration::from_millis(1500)).is_some()))
+}
+
 pub fn apply(e: &Engine, primary: &str, secondary: &str) -> Result<Outcome, String> {
     if !usable(primary) || !usable(secondary) {
         return Err("invalid server".into());
+    }
+    if !alive([primary, secondary]) {
+        return Err("the server does not answer".into());
     }
     let (guid, _) = win::primary_nic().ok_or("no network adapter in use")?;
     e.apply_as(OWNER, vec![want(&guid, &[primary.trim(), secondary.trim()], !win::dns_servers6(&guid).is_empty())])
@@ -122,6 +131,17 @@ pub fn apply(e: &Engine, primary: &str, secondary: &str) -> Result<Outcome, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 192.0.2.x belongs to nobody (RFC 5737): nothing answers there, and nothing changes.
+    #[test]
+    fn a_silent_server_is_never_used() {
+        let (dir, f) = (crate::engine::tests::Dir::new("silent"), crate::engine::tests::Fake::new(26100));
+        let e = dir.engine(&f);
+        assert_eq!(apply(&e, "192.0.2.1", "192.0.2.2").unwrap_err(), "the server does not answer");
+        assert!(e.applied().is_empty());
+        let t = dh_core::i18n::I18n::new(dh_core::i18n::Lang::En);
+        assert!(why(&t, "the server does not answer").contains("nothing changed"));
+        assert!(!catalog().dns.iter().any(|d| d.0 == "UncensoredDNS"), "closed to common DNS since 2022");
+    }
     #[test]
     fn questions_and_answers() {
         let q = question(0x1234, "a.bc");

@@ -202,11 +202,25 @@ pub fn remove_onedrive() -> Result<bool, String> {
     if !onedrive_installed() {
         return Ok(false);
     }
-    let setup = ["SysWOW64", "System32"].map(|d| win::system32("").join("..").join(d).join("OneDriveSetup.exe")).into_iter().find(|p| p.is_file()).ok_or("OneDriveSetup.exe not found")?;
+    // the one for the whole PC, that Office brings, has an uninstaller of its own
+    let all = [r"HKLM\SOFTWARE", r"HKLM\SOFTWARE\WOW6432Node"].into_iter().find_map(|k| win::text(&format!(r"{k}\Microsoft\Windows\CurrentVersion\Uninstall\OneDriveSetup.exe"), "UninstallString")).and_then(|s| onedrive_of_all(&s));
+    let own = ["SysWOW64", "System32"].map(|d| win::system32("").join("..").join(d).join("OneDriveSetup.exe")).into_iter().find(|p| p.is_file());
+    let mut setups: Vec<(PathBuf, &[&str])> = vec![];
+    setups.extend(all.filter(|p| p.is_file()).map(|p| (p, &["/uninstall", "/allusers"][..])));
+    setups.extend(own.map(|p| (p, &["/uninstall"][..])));
+    if setups.is_empty() {
+        return Err("OneDriveSetup.exe not found".into());
+    }
     let _ = win::tool("taskkill.exe", &["/F", "/IM", "OneDrive.exe"]); // fails when it is not open
-    let mut c = proc::hidden(setup);
-    c.arg("/uninstall");
-    let r = proc::output(c, Duration::from_secs(180));
+    let mut r = Ok(String::new());
+    for (setup, args) in setups {
+        let mut c = proc::hidden(setup);
+        c.args(args);
+        r = proc::output(c, Duration::from_secs(180));
+        if !onedrive_installed() {
+            return Ok(true);
+        }
+    }
     for _ in 0..20 {
         if !onedrive_installed() {
             return Ok(true);
@@ -214,6 +228,16 @@ pub fn remove_onedrive() -> Result<bool, String> {
         std::thread::sleep(Duration::from_secs(1));
     }
     Err(r.err().unwrap_or_else(|| "OneDrive is still installed".into()))
+}
+
+/// The uninstaller in the entry that Windows keeps for the whole PC. Only from the folder of OneDrive where only
+/// administrators write: it runs with the rights of DarkHub.
+fn onedrive_of_all(command: &str) -> Option<PathBuf> {
+    let s = command.trim().trim_start_matches('"');
+    let end = s.to_ascii_lowercase().find("onedrivesetup.exe")? + "OneDriveSetup.exe".len();
+    let p = win::expand(&s[..end]).to_lowercase();
+    let mine = ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|v| std::env::var(v).ok()).any(|d| p.starts_with(&format!(r"{}\microsoft onedrive\", d.to_lowercase())));
+    (mine && !p.contains("..") && !p.contains('/')).then(|| p.into())
 }
 
 /// Creates a restore point and returns its number. The limit of one per day is lifted only meanwhile.
@@ -286,6 +310,16 @@ mod tests {
         assert_eq!(shaders_in(&d), Ok(Cleaned::default()));
         assert!(other.join("x").is_file());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_onedrive_of_the_whole_pc() {
+        let good = onedrive_of_all(r#""C:\Program Files\Microsoft OneDrive\25.1.2\OneDriveSetup.exe"  /uninstall  /allusers "#).unwrap();
+        assert!(good.ends_with(r"microsoft onedrive\25.1.2\onedrivesetup.exe"), "{good:?}");
+        assert!(onedrive_of_all(r"%ProgramFiles%\Microsoft OneDrive\1\OneDriveSetup.exe /uninstall").is_some());
+        for bad in [r"C:\Users\Ana\AppData\Local\Microsoft\OneDrive\1\OneDriveSetup.exe /uninstall", r"C:\Program Files\Microsoft OneDrive\..\..\Temp\OneDriveSetup.exe", r"C:\Program Files\Microsoft OneDrive\x.exe", ""] {
+            assert_eq!(onedrive_of_all(bad), None, "{bad}");
+        }
     }
 
     #[test]

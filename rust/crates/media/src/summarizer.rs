@@ -95,12 +95,21 @@ fn open(f: &Path, t: &I18n) -> Result<String, String> {
     let s = match tool::ext(f).as_str() {
         "pdf" => pdf::text(f, &AtomicBool::new(false)).map_err(|e| recognize::why(e, t))?,
         "docx" => docx(f).ok_or_else(|| t.tx("Este DOCX está danificado ou protegido por senha.", "This DOCX is damaged, or protected by a password."))?,
-        _ => textfile::read(f, 5 << 20)?.ok_or_else(|| t.t("textx.notText"))?.text,
+        e => {
+            let s = textfile::read(f, 5 << 20)?.ok_or_else(|| t.t("textx.notText"))?.text;
+            if e == "srt" { spoken(&s) } else { s }
+        }
     };
     if s.trim().is_empty() {
         return Err(t.tx("Não há texto neste arquivo. Se é um documento escaneado, use Texto de imagem.", "There is no text in this file. For a scanned document, use Text from pictures.").into());
     }
     Ok(s)
+}
+/// What is said in a file of subtitles, without the numbers and the times.
+fn spoken(s: &str) -> String {
+    let l: Vec<&str> = s.lines().collect();
+    let time = |n: usize| l.get(n).is_some_and(|x| x.contains("-->"));
+    l.iter().enumerate().filter(|(n, x)| !x.trim().is_empty() && !time(*n) && !(time(n + 1) && x.trim().bytes().all(|b| b.is_ascii_digit()))).map(|x| x.1.trim()).collect::<Vec<_>>().join("\n")
 }
 /// The paragraphs of a Word document.
 fn docx(f: &Path) -> Option<String> {
@@ -447,6 +456,7 @@ mod tests {
         assert_eq!(open(&f, &t).unwrap(), "Olá & bem vindo.\n\nDois<3\t.");
         std::fs::write(&f, "x").unwrap();
         assert!(open(&f, &t).unwrap_err().contains("DOCX"));
+        assert_eq!(spoken("1\n00:00:00,000 --> 00:00:01,000\nOi, eu\nsou\n\n2\n00:00:02,000 --> 00:00:03,000\n42\n"), "Oi, eu\nsou\n42");
         let e = d.0.join("vazio.txt");
         std::fs::write(&e, " \n").unwrap();
         assert!(open(&e, &t).is_err());

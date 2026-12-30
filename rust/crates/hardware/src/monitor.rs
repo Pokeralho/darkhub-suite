@@ -459,6 +459,15 @@ impl dh_core::Page for Page {
     }
 }
 
+/// The speed of the memory: as on the box, with the clock that the driver counts below it, where the two are known.
+pub(crate) fn mem_speed(t: &I18n, g: &Gpu) -> (String, String) {
+    let clock = opt(t, g.mem_clock, 0, "MHz");
+    match g.mem_rate() {
+        Some(r) => (format!("{} Gbps", t.num(r.into(), if r.fract() == 0.0 { 0 } else { 1 })), format!("driver: {clock}")),
+        None => (clock, String::new()),
+    }
+}
+
 impl Page {
     fn collect(&mut self, ctx: &egui::Context, cx: &Cx) {
         if self.facts.is_none() && !self.facts_job.running() {
@@ -887,7 +896,10 @@ impl Page {
             }
             l.extend(g.hotspot.map(|v| ("Flame", t.t("monitor.hist.m.gpuHotspot"), opt(t, Some(v), 0, "°C"), String::new(), None)));
             l.extend(g.mem_temp.map(|v| ("Thermometer", t.t("monitor.adv.vram"), opt(t, Some(v), 0, "°C"), String::new(), None)));
-            l.extend(g.mem_clock.map(|v| ("Gauge", t.tx("Clock da memória", "Memory clock"), opt(t, Some(v), 0, "MHz"), String::new(), None)));
+            if g.mem_clock.is_some() {
+                let (v, d) = mem_speed(t, g);
+                l.push(("Gauge", t.tx("Velocidade da memória", "Memory speed"), v, d, None));
+            }
             l.extend(g.pcie.map(|p| ("Board", t.tx("Ligação com a placa-mãe", "Link to the motherboard"), link(p), g.pcie_max.filter(|m| *m != p).map_or(String::new(), |m| t.tx("vai a {n} em uso", "goes to {n} in use").replace("{n}", &link(m))), None)));
             l.extend(g.encoder.map(|v| ("Video", t.tx("Gravação de vídeo", "Video encoder"), opt(t, Some(v), 0, "%"), "NVENC".into(), Some(v / 100.0))));
             l.extend(g.decoder.map(|v| ("Film", t.tx("Reprodução de vídeo", "Video decoder"), opt(t, Some(v), 0, "%"), "NVDEC".into(), Some(v / 100.0))));
@@ -1177,7 +1189,11 @@ impl Page {
                         ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * part.clamp(0.0, 1.0)), 2.0, tint);
                     }
                 });
-                ui.label(RichText::new(&p.name).color(P.text));
+                // a long name gives way to its number
+                let wide = (ui.available_width() - 52.0).max(40.0);
+                let g = ui::text_in(ui, &p.name, FontId::proportional(13.0), P.text, wide, 1);
+                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                ui.painter().galley(r.min, g, P.text);
                 ui.label(RichText::new(p.pid.to_string()).font(theme::mono(11.0)).color(P.faint));
             });
             if resp.clicked() {
@@ -1540,8 +1556,7 @@ impl Page {
             }
         }
         if self.install_ask {
-            let text = t.tx("O DarkHub baixa o PawnIO 2.2.0 do autor (namazso, GitHub), confere o SHA-256 e a assinatura e instala o driver. Ele fica instalado até você removê-lo em Aplicativos do Windows.", "DarkHub downloads PawnIO 2.2.0 from its author (namazso, GitHub), checks the SHA-256 and the signature and installs the driver. It stays installed until you remove it in Windows Apps.");
-            if let Some(yes) = ui::confirm(ctx, t, "pawnio", t.tx("Instalar o driver dos sensores?", "Install the driver of the sensors?"), text, t.tx("Instalar", "Install")) {
+            if let Some(yes) = ask_pawnio(ctx, t) {
                 self.install_ask = false;
                 if yes {
                     self.install.start(ctx, || installer::install_pawnio(&Default::default()));
@@ -1549,6 +1564,11 @@ impl Page {
             }
         }
     }
+}
+
+pub fn ask_pawnio(ctx: &egui::Context, t: &I18n) -> Option<bool> {
+    let text = t.tx("O DarkHub baixa o PawnIO 2.2.0 do autor (namazso, GitHub), confere o SHA-256 e a assinatura e instala o driver. Ele fica instalado até você removê-lo em Aplicativos do Windows.", "DarkHub downloads PawnIO 2.2.0 from its author (namazso, GitHub), checks the SHA-256 and the signature and installs the driver. It stays installed until you remove it in Windows Apps.");
+    ui::confirm(ctx, t, "pawnio", t.tx("Instalar o driver dos sensores?", "Install the driver of the sensors?"), text, t.tx("Instalar", "Install"))
 }
 
 /// The five lines of "hottest now": every part by its own temperature, and then its other places while there is room. The
@@ -1802,6 +1822,15 @@ mod tests {
         }
         s.procs_cpu = false;
         on(Tab::Procs, s).get_by_label("game.exe, PID 1000, CPU --, 4,7 GB");
+    }
+    #[test]
+    fn a_long_name_does_not_cover_the_numbers() {
+        let mut s = pc();
+        s.procs[0].name = "Microsoft.Management.Services.IntuneWindowsAgent.AgentExecutor.With.A.Very.Long.Name.That.Never.Ends.And.Goes.On.exe".into();
+        let h = on(Tab::Procs, s);
+        let row = h.get_by_label_contains("Never.Ends").rect();
+        let pid = h.get_by_label("1000").rect();
+        assert!(pid.right() < row.right() - 2.0 * 146.0 - 104.0, "{pid:?} {row:?}");
     }
     /// A click must end the program that was under the pointer when the hand went down.
     #[test]

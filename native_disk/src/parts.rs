@@ -440,6 +440,8 @@ pub fn partitions(dev: &mut dyn BlockDevice) -> io::Result<(String, Vec<Part>)> 
     if let Some(g) = gpt.filter(|_| !plain_mbr(&lba0)) {
         let parts = parse_gpt_entries(&g)
             .into_iter()
+            // an entry that ends before it begins, or beyond what bytes can count, is no place at all
+            .filter(|e| e.first_lba <= e.last_lba && e.last_lba < u64::MAX / 4096 - 1)
             .map(|e| Part {
                 index: e.index,
                 start_lba: e.first_lba,

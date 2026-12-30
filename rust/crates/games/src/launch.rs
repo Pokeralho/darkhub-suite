@@ -147,7 +147,12 @@ fn record() -> PathBuf {
 }
 /// What is to be undone, after what an earlier game could not undo yet.
 fn write_down(file: &Path, new: impl Iterator<Item = Undo>) -> Res<()> {
-    let mut all: Vec<Undo> = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut all: Vec<Undo> = match std::fs::read(file) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        // held by another program: writing over it would lose what an earlier game still has to undo
+        Err(e) => return Err(fail("Não foi possível ler o registro do que falta desfazer, então nada foi mudado.", "The record of what is still to be undone could not be read, so nothing was changed.").with(format!("{}: {e}", file.display()))),
+    };
     all.extend(new);
     Ok(settings::write_atomic(file, &serde_json::to_vec(&all).map_err(|e| e.to_string())?)?)
 }
@@ -512,6 +517,12 @@ mod tests {
         std::fs::write(&f, serde_json::to_vec(&l).unwrap()).unwrap();
         assert_eq!(revert(&f, |u| if matches!(u, Undo::Plan(_)) { Err(fail("a", "b")) } else { Ok(()) }).len(), 1);
         assert_eq!(serde_json::from_slice::<Vec<Undo>>(&std::fs::read(&f).unwrap()).unwrap(), [Undo::Plan(5)]);
+        // held by another program, it is not taken for empty
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = std::fs::OpenOptions::new().read(true).share_mode(4).open(&f).unwrap();
+            assert!(write_down(&f, [Undo::Plan(9)].into_iter()).is_err());
+        }
         // the next game adds its own, and the old one is undone last
         write_down(&f, [Undo::Plan(7)].into_iter()).unwrap();
         let order = std::cell::RefCell::new(vec![]);

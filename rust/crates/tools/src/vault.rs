@@ -25,8 +25,10 @@ const MAX_FILE: u64 = 64 << 20;
 
 #[derive(Debug, PartialEq)]
 pub enum Fail {
-    /// Wrong password or words. AES-GCM cannot tell that from a changed file.
+    /// Wrong password or words. AES-GCM cannot tell that from a changed wrapper.
     Password,
+    /// The password was right, and what it protects does not open: the file is damaged.
+    Damaged,
     Short,
     Locked,
     NotAVault,
@@ -34,6 +36,8 @@ pub enum Fail {
     Changed,
     /// The entry is not in the vault any more.
     Gone,
+    /// It would be a file that `read_file` refuses: nothing was written.
+    TooBig,
     Io(String),
 }
 impl From<std::io::Error> for Fail {
@@ -327,7 +331,11 @@ fn check(bytes: &[u8]) -> R<Value> {
 
 /// On disk before it replaces the old file: a power cut must not cost the vault.
 fn write_file(path: &Path, v: &Value) -> R<()> {
-    Ok(write_atomic(path, &serde_json::to_vec_pretty(v).map_err(|e| Fail::Io(e.to_string()))?)?)
+    let b = serde_json::to_vec_pretty(v).map_err(|e| Fail::Io(e.to_string()))?;
+    if b.len() as u64 > MAX_FILE {
+        return Err(Fail::TooBig);
+    }
+    Ok(write_atomic(path, &b)?)
 }
 
 /// What is inside the data: the entries, the draft and what another version stores.
@@ -394,7 +402,8 @@ pub fn open_file(path: &Path, with: &With) -> R<Opened> {
             (key, up)
         }
     };
-    let (entries, draft, rest) = read_data(&key, &file)?;
+    // the key came out, so the password is the right one
+    let (entries, draft, rest) = read_data(&key, &file).map_err(|_| Fail::Damaged)?;
     let seal = file["data"]["cipher"]["tagB64"].clone();
     Ok(Opened { open: Open { key, seal, entries, draft, rest, via_recovery: matches!(with, With::Words(_)) }, wrapper })
 }
@@ -656,9 +665,20 @@ impl Vault {
     }
 }
 
-/// 0 to 100, as in the Electron edition.
+/// How many characters of a password make it harder to guess: "aaaaaaaa", "12345678" and the same few letters over and over are
+/// long and are not strong.
+pub fn telling(p: &str) -> usize {
+    let c = Zeroizing::new(p.chars().collect::<Vec<char>>());
+    let mut kinds = c.clone();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let steps = c.windows(2).filter(|w| u32::from(w[0]).abs_diff(w[1].into()) <= 1).count();
+    (c.len() - if steps * 2 >= c.len() { steps } else { 0 }).min(kinds.len() * 2)
+}
+
+/// 0 to 100. The points are those of the Electron edition, over the characters that count.
 pub fn strength(p: &str) -> u32 {
-    let n = p.chars().count();
+    let n = telling(p);
     let has = |f: fn(char) -> bool| p.chars().any(f);
     [(n >= 8, 20), (n >= 14, 20), (n >= 20, 15), (has(|c| c.is_ascii_lowercase()), 10), (has(|c| c.is_ascii_uppercase()), 10), (has(|c| c.is_ascii_digit()), 10), (has(|c| !c.is_ascii_alphanumeric()), 15)].iter().filter(|x| x.0).map(|x| x.1).sum()
 }
@@ -1010,5 +1030,45 @@ pub mod tests {
         assert!(generate(9, [false, false, true, false]).bytes().all(|b| b.is_ascii_digit()));
         assert!(generate(9, [false; 4]).is_empty());
         assert_eq!((strength("abc"), strength(&generate(20, [true; 4]))), (10, 100));
+        // long is not strong
+        assert!(["aaaaaaaaaaaaaaaaaaaa", "12345678901234567890", "abcdefghijklmnop", "98765432109876", ""].iter().all(|p| strength(p) < WEAK));
+        assert!(strength("Aa1!Aa1!Aa1!Aa1!Aa1!") < 70);
+        assert_eq!((strength("senha inventada 1"), telling("a"), telling("ab1c")), (75, 1, 4));
+        assert!((0..50).all(|_| telling(&generate(20, [true; 4])) == 20));
+    }
+    /// The right password with damaged passwords inside is not "wrong password": the person would look for another one for ever.
+    #[test]
+    fn a_damaged_vault_is_not_a_wrong_password() {
+        let d = Dir::new("damaged");
+        let v = fixture(&d, "vault-strong.json");
+        let good = read_file(&v.path).unwrap();
+        for part in ["dataB64", "tagB64", "ivB64"] {
+            let mut f = good.clone();
+            let mut b = B64.decode(f["data"]["cipher"][part].as_str().unwrap()).unwrap();
+            b[3] ^= 1;
+            f["data"]["cipher"][part] = B64.encode(b).into();
+            write_file(&v.path, &f).unwrap();
+            assert_eq!(open_file(&v.path, &master(PW)).err(), Some(Fail::Damaged), "{part}");
+            assert_eq!(open_file(&v.path, &With::Words(words())).err(), Some(Fail::Damaged), "{part}");
+            assert_eq!(open_file(&v.path, &master("errada mesmo")).err(), Some(Fail::Password), "{part}");
+        }
+        std::fs::write(&v.path, &serde_json::to_vec(&good).unwrap()[..900]).unwrap(); // cut short
+        assert_eq!(open_file(&v.path, &master(PW)).err(), Some(Fail::NotAVault));
+        std::fs::write(&v.path, "").unwrap();
+        assert_eq!(open_file(&v.path, &master(PW)).err(), Some(Fail::NotAVault));
+    }
+    /// A vault that DarkHub would not read again is never written.
+    #[test]
+    fn a_vault_too_big_to_open_is_not_saved() {
+        let d = Dir::new("big");
+        let mut v = fixture(&d, "vault-strong.json");
+        open(&mut v, master(PW)).unwrap();
+        let (before, n) = (std::fs::read(&v.path).unwrap(), v.entries().len());
+        assert_eq!(v.add(Draft { site: "a".into(), notes: "x".repeat(50 << 20).into(), ..Default::default() }), Err(Fail::TooBig));
+        assert!(std::fs::read(&v.path).unwrap() == before && v.entries().len() == n);
+        v.add(Draft { site: "b".into(), ..Default::default() }).unwrap(); // and it goes on working
+        v.lock();
+        open(&mut v, master(PW)).unwrap();
+        assert_eq!(v.entries().len(), n + 1);
     }
 }

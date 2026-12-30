@@ -145,9 +145,15 @@ fn usable(dir: &Path, precious: &[PathBuf]) -> bool {
     dir.parent().is_some() && !precious.iter().any(|p| below(p, dir))
 }
 
+fn precious() -> Vec<PathBuf> {
+    let mut precious: Vec<_> = ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramData", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|k| var(k)).collect();
+    precious.extend(crate::realtime::personal());
+    precious
+}
+
 /// Crash dumps are not in them: they are what explains a blue screen.
 fn folders() -> Vec<PathBuf> {
-    let precious: Vec<_> = ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramData", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|k| var(k)).collect();
+    let precious = precious();
     let mut out: Vec<PathBuf> = vec![];
     for d in [var("TEMP"), var("TMP"), var("SystemRoot").map(|w| w.join("Temp"))].into_iter().flatten() {
         // the long form: TEMP often comes as C:\Users\DARKOS~1\...
@@ -390,6 +396,9 @@ mod tests {
     fn refuses_folders_with_the_users_things() {
         let p = [PathBuf::from(r"C:\Users\a"), PathBuf::from(r"C:\Windows")];
         assert!(usable(Path::new(r"C:\Users\a\AppData\Local\Temp"), &p));
+        // the folders of this person, wherever they were moved to
+        let mine = precious();
+        assert!(crate::realtime::personal().iter().all(|f| !usable(f, &mine)));
         assert!(!usable(Path::new(r"C:\"), &p) && !usable(Path::new(r"c:\users"), &p) && !usable(Path::new(r"C:\USERS\A"), &p));
     }
 

@@ -550,7 +550,7 @@ pub fn report(t: &I18n, f: &Found, pc: &[(&str, String)]) -> String {
         l.push(String::new());
         l.push(format!("* {}{}", s.title, if g.0.len() > 1 { format!(" ({}x)", g.0.len()) } else { String::new() }));
         l.push(format!("  {}", s.what));
-        let when: Vec<String> = g.0.iter().take(8).map(|c| crate::when(c.at)).collect();
+        let when: Vec<String> = g.0.iter().take(8).map(|c| crate::when(t, c.at)).collect();
         l.push(format!("  {}: {}{}", t.tx("Quando", "When"), when.join(", "), if g.0.len() > when.len() { "..." } else { "" }));
         l.push(format!("  {} ({}): {}", t.tx("Causa", "Cause"), s.sure.word(t).to_lowercase(), s.cause));
         if !s.detail.is_empty() {

@@ -190,6 +190,30 @@ pub static TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        id: "fans",
+        what: tx("Muda a velocidade das ventoinhas ligadas na placa-mãe (processador, gabinete e bomba) com uma curva de temperatura para cada uma, em quase toda placa de PC de mesa.", "Changes the speed of the fans plugged into the motherboard (processor, case and pump) with a curve of temperature for each one, on almost every desktop board."),
+        when: tx("O PC faz barulho sem estar quente, ou esquenta demais com as ventoinhas devagar.", "The PC is noisy without being hot, or gets too hot with the fans running slow."),
+        safe: tx("Nada muda antes de você ligar a chave. Ao fechar o DarkHub, a placa-mãe volta a cuidar de tudo; se a temperatura some ou uma ventoinha para, também. A 90 °C todas vão a 100%.", "Nothing changes before you turn the switch on. When DarkHub closes, the motherboard takes care of everything again; the same when the temperature goes missing or a fan stops. At 90 °C all of them go to 100%."),
+        parts: &[
+            p(tx("Todas de uma vez", "All at once"), tx("Silencioso, Equilibrado ou Mais frio, em todas as que estão girando; a bomba fica como está na BIOS.", "Quiet, Balanced or Cooler, on all of those that are turning; the pump stays as it is in the BIOS."), ""),
+            p(tx("Curva", "Curve"), tx("Arraste os pontos: para os lados a temperatura, para cima a velocidade. O aceso é o PC agora.", "Drag the points: sideways for the temperature, up for the speed. The lit one is the PC now."), ""),
+            p(tx("Fixa", "Fixed"), tx("Sempre a mesma velocidade, menos quando o processador ou a placa de vídeo chega a 90 °C.", "Always the same speed, except when the processor or the graphics card gets to 90 °C."), ""),
+            p(tx("Achar", "Find"), tx("Gira uma delas no máximo por alguns segundos, para você ver qual é e dar um nome.", "Turns one of them at its most for some seconds, for you to see which one it is and give it a name."), ""),
+        ],
+    },
+    Tool {
+        id: "rgb",
+        what: tx("Escolhe a cor e o efeito das luzes do PC, de qualquer marca: conectores ARGB da placa-mãe, memórias, coolers, placa de vídeo, teclado e mouse. Usa o OpenRGB, um programa aberto.", "Chooses the colour and the effect of the lights of the PC, of any maker: ARGB headers of the motherboard, memory, coolers, graphics card, keyboard and mouse. It uses OpenRGB, an open program."),
+        when: tx("Cada peça tem uma cor e um programa, e você quer tudo igual, ou tudo apagado.", "Each part has its own colour and its own program, and you want them all the same, or all dark."),
+        safe: tx("O OpenRGB só entra com o seu sim, roda escondido enquanto a página está aberta e fecha depois. É feito pela comunidade: em modelos raros uma luz pode ficar errada até desligar o PC da tomada.", "OpenRGB only goes in with your yes, runs hidden while the page is open and closes afterwards. It is made by the community: on rare models a light may stay wrong until the PC is unplugged."),
+        parts: &[
+            p(tx("O PC inteiro", "The whole PC"), tx("Uma cor, respirando, arco-íris ou tudo apagado, em todas as peças de uma vez.", "One colour, breathing, rainbow or all dark, on every part at once."), ""),
+            p(tx("Cada peça", "Each part"), tx("Os efeitos que ela mesma tem, com cor, brilho e velocidade.", "The effects that it has by itself, with colour, brightness and speed."), ""),
+            p(tx("LEDs do conector", "LEDs of the header"), tx("A placa-mãe não sabe o que foi ligado nela: diga quantos LEDs a fita ou as ventoinhas têm.", "The motherboard does not know what was plugged into it: say how many LEDs the strip or the fans have."), ""),
+            p(tx("Repor ao abrir o DarkHub", "Put back when DarkHub opens"), tx("Para as peças que esquecem a cor quando o PC desliga.", "For the parts that forget the colour when the PC turns off."), ""),
+        ],
+    },
+    Tool {
         id: "inputs",
         what: tx(
             "Mostra na tela o controle, o teclado e o mouse, e acende cada botão que você aperta. Mede o desvio dos analógicos, teclas e cliques que repetem sozinhos e quantas vezes por segundo cada aparelho responde.",

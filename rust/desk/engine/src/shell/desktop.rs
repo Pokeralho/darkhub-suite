@@ -250,8 +250,10 @@ pub fn watch(on: Arc<AtomicBool>, to: isize, message: u32) {
         TO.set((to, message));
         ON.with(|o| _ = o.set(on.clone()));
         loop {
-            if !on.load(Relaxed) || !near() {
-                std::thread::sleep(Duration::from_millis(80));
+            let wanted = on.load(Relaxed);
+            if !wanted || !near() {
+                // with a game in front nobody asks for the menu: it is not looked for so many times
+                std::thread::sleep(Duration::from_millis(if wanted { 80 } else { 300 }));
                 continue;
             }
             let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(heard), None, 0) else { return };
@@ -502,8 +504,9 @@ fn windows_of_mine() -> bool {
 }
 
 /// The person chose it here: it stays, and the page of DarkHub sees it.
-pub fn set(home: &Home, f: impl FnOnce(&mut files::Config)) {
-    let mut c = home.config();
+/// `now`: the one in use, for when the file cannot be read.
+pub fn set(home: &Home, now: &files::Config, f: impl FnOnce(&mut files::Config)) {
+    let mut c = home.read().unwrap_or_else(|| now.clone());
     f(&mut c);
     if files::save(&home.data.join(files::CONFIG), &c).is_ok() && let Some(g) = win::find(None, None, w!("DarkHubDeskGuard")) {
         let _ = unsafe { PostMessageW(Some(g), WM_APP + files::RELOAD, WPARAM(0), LPARAM(0)) };

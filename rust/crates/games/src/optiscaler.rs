@@ -362,7 +362,19 @@ pub struct Past {
     installs: Vec<Record>,
     /// Files of the game that were replaced, and where their copies are.
     pub originals: BTreeMap<String, Kept>,
-    ours: BTreeMap<String, Added>,
+    ours: BTreeMap<String, Ours>,
+}
+/// What DarkHub put at one place, by every install that counts: one that was cut leaves the file of the one before.
+#[derive(Default)]
+struct Ours {
+    path: String,
+    hashes: Vec<String>,
+}
+impl Ours {
+    /// Without a hash there is no telling.
+    fn may_be(&self, sha256: &str) -> bool {
+        sha256.is_empty() || self.hashes.last().is_none_or(|h| h.is_empty()) || self.hashes.iter().any(|h| h == sha256)
+    }
 }
 impl Past {
     pub fn broken(&self) -> bool {
@@ -590,7 +602,7 @@ fn keep(p: &Path, dir: &Path, r: &mut Record) -> Res<()> {
     if p.is_dir() {
         fsx::copy_tree(p, &to)?;
     } else {
-        std::fs::copy(p, &to)?;
+        fsx::place(p, &to)?;
         (k.kind, k.sha256) = ("file".into(), web::sha256_file(p)?);
         if web::sha256_file(&to)? != k.sha256 {
             return Err(fail("A cópia de segurança não ficou igual ao original. Nada foi trocado:", "The backup did not match the original. Nothing was replaced:").with(p.display()));
@@ -601,7 +613,15 @@ fn keep(p: &Path, dir: &Path, r: &mut Record) -> Res<()> {
 }
 /// Before each change: if the program dies in the middle, the backup still says what to put back.
 fn note(dir: &Path, r: &Record) -> Res<()> {
-    Ok(settings::write_atomic(&dir.join("manifest.json"), &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?)?)
+    write(&dir.join("manifest.json"), r)
+}
+/// The same beside the game.
+fn record(target: &Path, r: &Record) -> Res<()> {
+    write(&target.join(RECORD), r)
+}
+fn write(file: &Path, r: &Record) -> Res<()> {
+    fsx::step();
+    Ok(settings::write_atomic(file, &serde_json::to_vec_pretty(r).map_err(|e| e.to_string())?)?)
 }
 
 fn new_backup(target: &Path, prefix: &str) -> Res<PathBuf> {
@@ -663,6 +683,7 @@ pub fn put(exe: &Path, dir: Option<&Path>, c: &Choice, gpu: Gpu, force: bool, ve
 /// `extra`: NVIDIA's file, for a game that has none.
 fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Path>) -> Res<()> {
     let t = &a.target;
+    fsx::sweep(t);
     // a clean folder: what older copies call the original is from before some update
     if !t.join(RECORD).exists() && !a.active() && !a.broken {
         retire(t)?;
@@ -686,12 +707,12 @@ fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Pat
             let p = t.join(l);
             if !l.eq_ignore_ascii_case(&a.loader) && p.is_file() && is_opti(&p) {
                 keep(&p, &backup, &mut r)?;
-                std::fs::remove_file(p)?;
+                fsx::wipe(&p)?;
             }
         }
         if !a.agility && t.join("D3D12_Optiscaler").is_dir() {
             keep(&t.join("D3D12_Optiscaler"), &backup, &mut r)?;
-            std::fs::remove_dir_all(t.join("D3D12_Optiscaler"))?;
+            fsx::wipe(&t.join("D3D12_Optiscaler"))?;
         }
         let mut put = |from: &Path, name: &str| -> Res<()> {
             let to = t.join(name);
@@ -699,7 +720,7 @@ fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Pat
             let sha256 = if from.is_file() && !name.eq_ignore_ascii_case("OptiScaler.ini") { web::sha256_file(from)? } else { String::new() };
             r.copied.push(Added { path: to.display().to_string(), sha256 }); // before copying: a half-copied file must be rolled back too
             note(&backup, &r)?;
-            if from.is_dir() { fsx::copy_tree(from, &to)? } else { std::fs::copy(from, &to).map(|_| ())? }
+            if from.is_dir() { fsx::copy_tree(from, &to)? } else { fsx::place(from, &to)? }
             Ok(())
         };
         for e in std::fs::read_dir(source)?.flatten() {
@@ -726,11 +747,11 @@ fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Pat
         let own = settings.iter().flat_map(|s| values(s)).filter(|(s, k, v)| !v.eq_ignore_ascii_case("auto") && !ours(s, k, v)).filter_map(|(s, k, v)| Some((term(&fresh, &s, &k, &v)?, s, k)));
         let base = own.fold(fresh.clone(), |t, (v, s, k)| set_ini(&t, &s, &k, &v));
         let text = ini_patch(c, &a.input, &a.fg_input, a.agility, gpu).iter().filter_map(|(s, k, v)| Some((s, k, term(&fresh, s, k, v)?))).fold(base, |t, (s, k, v)| set_ini(&t, s, k, &v));
-        std::fs::write(&mine, text)?;
+        fsx::step();
+        settings::write_atomic(&mine, text.as_bytes())?;
         r.partial = false;
         note(&backup, &r)?;
-        std::fs::write(t.join(RECORD), std::fs::read(backup.join("manifest.json"))?)?;
-        Ok(())
+        record(t, &r)
     })();
     if let Err(mut e) = done {
         let left = rollback(t, &r);
@@ -747,9 +768,9 @@ fn install(a: &Analysis, c: &Choice, gpu: Gpu, source: &Path, extra: Option<&Pat
     // our own files of the last time need no copy: 60 MB for each update of each game. When in doubt it stays.
     // shortcut: folders are not compared, ask for their hashes when a release keeps big files in one
     let all = r.backed_up.len();
-    r.backed_up.retain(|k| k.sha256.is_empty() || ours.get(&fsx::key(&k.path)).is_none_or(|o| o.sha256 != k.sha256) || std::fs::remove_file(&k.backup_path).is_err());
+    r.backed_up.retain(|k| k.sha256.is_empty() || ours.get(&fsx::key(&k.path)).is_none_or(|o| !o.hashes.contains(&k.sha256)) || fsx::wipe(Path::new(&k.backup_path)).is_err());
     if r.backed_up.len() < all && note(&backup, &r).is_ok() {
-        let _ = std::fs::copy(backup.join("manifest.json"), t.join(RECORD));
+        let _ = record(t, &r);
     }
     Ok(())
 }
@@ -772,10 +793,8 @@ fn rollback(target: &Path, r: &Record) -> Vec<String> {
 }
 
 fn remove(p: &Path) -> std::io::Result<()> {
-    match if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) } {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    fsx::step();
+    fsx::wipe(p)
 }
 fn put_back(b: &Kept) -> Res<()> {
     let (from, to) = (Path::new(&b.backup_path), Path::new(&b.path));
@@ -783,7 +802,11 @@ fn put_back(b: &Kept) -> Res<()> {
         remove(to)?;
         fsx::copy_tree(from, to)?;
     } else {
-        std::fs::copy(from, to)?;
+        // it never changed, or it is back already: a file in use is no problem then
+        if to.is_file() && web::sha256_file(from)? == web::sha256_file(to)? {
+            return Ok(());
+        }
+        fsx::place(from, to)?;
         if web::sha256_file(from)? != web::sha256_file(to)? {
             return Err(fail("O arquivo restaurado não ficou igual à cópia:", "The restored file does not match the copy:").with(&b.path));
         }
@@ -835,19 +858,21 @@ fn usable(k: &Kept, target: &Path) -> bool {
 
 /// The game's own files as they were before the first install, or as its last update left them.
 /// Also what we put in the folder: path and hash.
-fn originals(records: &[Record], target: &Path) -> (BTreeMap<String, Kept>, BTreeMap<String, Added>) {
-    let (mut orig, mut ours): (BTreeMap<String, Kept>, BTreeMap<String, Added>) = Default::default();
+fn originals(records: &[Record], target: &Path) -> (BTreeMap<String, Kept>, BTreeMap<String, Ours>) {
+    let (mut orig, mut ours): (BTreeMap<String, Kept>, BTreeMap<String, Ours>) = Default::default();
     for r in records {
         for k in r.backed_up.iter().filter(|k| fsx::inside(Path::new(&k.path), target)) {
             let id = fsx::key(&k.path);
             // without a hash there is no telling a game update from our own file: the first copy counts
-            let game = ours.get(&id).is_none_or(|a| !a.sha256.is_empty() && !k.sha256.is_empty() && a.sha256 != k.sha256);
+            let game = ours.get(&id).is_none_or(|a| !a.may_be(&k.sha256));
             if game && !(is_loader(Path::new(&k.path)) && is_opti(Path::new(&k.backup_path))) {
                 orig.insert(id, k.clone());
             }
         }
         for c in r.copied.iter().filter(|c| Path::new(&c.path).parent().is_some_and(|d| fsx::key(d) == fsx::key(target))) {
-            ours.insert(fsx::key(&c.path), c.clone());
+            let o = ours.entry(fsx::key(&c.path)).or_default();
+            o.path.clone_from(&c.path);
+            o.hashes.push(c.sha256.clone());
         }
     }
     (orig, ours)
@@ -872,10 +897,11 @@ pub fn restore(target: &Path, id: Option<&str>) -> Res<Vec<String>> {
     } else if manual.is_none() && !records.iter().any(|r| r.partial) && !LOADERS.iter().any(|l| is_opti(&target.join(l))) {
         return Err(fail("Não há nada do OptiScaler nesta pasta.", "There is nothing from OptiScaler in this folder."));
     }
+    fsx::sweep(target);
     // decide everything first
     let (mut orig, ours) = originals(&records, target);
     // a file that is no longer the one we put there came with an update of the game: it is the original now
-    let newer = |p: &Path| p.is_file() && ours.get(&fsx::key(p)).is_some_and(|a| !a.sha256.is_empty() && web::sha256_file(p).is_ok_and(|h| h != a.sha256));
+    let newer = |p: &Path| p.is_file() && ours.get(&fsx::key(p)).is_some_and(|a| web::sha256_file(p).is_ok_and(|h| !a.may_be(&h)));
     orig.retain(|_, k| !newer(Path::new(&k.path)));
     let settings = fsx::key(target.join("OptiScaler.ini"));
     for k in manual.iter().flat_map(|r| &r.backed_up).filter(|k| usable(k, target) && fsx::key(&k.path) != settings && !is_opti(Path::new(&k.backup_path))) {
@@ -945,7 +971,7 @@ pub fn delete_backup(target: &Path, id: &str) -> Res<()> {
     if !b.manual && !b.spare(there) {
         return Err(fail("Esta cópia guarda os arquivos originais do jogo. Restaure o jogo antes de apagá-la.", "This backup holds the game's original files. Restore the game before deleting it."));
     }
-    Ok(std::fs::remove_dir_all(&b.dir)?)
+    Ok(fsx::wipe(&b.dir)?)
 }
 
 #[cfg(test)]
@@ -1065,6 +1091,89 @@ mod tests {
         std::fs::write(b.dir.join("dxgi.dll"), b"tampered").unwrap();
         let e = restore(&game, Some(&b.id)).err().unwrap();
         assert!(e.en.contains("changed") && is_opti(&game.join("dxgi.dll")));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The PC goes off at every step of an install, of a second one with another release, and of the way back.
+    #[test]
+    fn cut_at_any_moment_the_game_gets_its_own_files_back() {
+        let (d, src, game) = setup("opti-cut");
+        std::fs::create_dir_all(game.join("Licenses")).unwrap();
+        std::fs::write(game.join(r"Licenses\game.txt"), b"of the game").unwrap();
+        let v2 = d.join("v2");
+        fsx::copy_tree(&src, &v2).unwrap();
+        std::fs::write(v2.join("libxess.dll"), b"newest xess").unwrap();
+        std::fs::write(v2.join("version.txt"), "v2").unwrap();
+        let (clean, exe) = (d.join("clean"), game.join("game.exe"));
+        std::fs::rename(&game, &clean).unwrap();
+        let before = listing(&clean);
+        let c = Choice { loader: "dxgi.dll".into(), ..Default::default() };
+        let go = |src: &Path| put(&exe, None, &c, Gpu::Nvidia, false, None, &|_| Ok(src.into())).map(|_| ()).map_err(|e| format!("{e:?}"));
+        let same = |what: &str, n: usize| {
+            assert_eq!(listing(&game), before, "{what} {n}");
+            let l = std::fs::read_dir(game.join("Licenses")).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>();
+            assert_eq!(l, ["game.txt"], "{what} {n}");
+            std::fs::remove_dir_all(&game).unwrap();
+        };
+        let back = || if past(&game).record.is_some() || past(&game).broken() || loaders(&game).iter().any(|l| l.1) { restore(&game, None).unwrap(); };
+        for (what, first, then) in [("install", None, Some(&src)), ("update", Some(&src), Some(&v2)), ("restore", Some(&src), None)] {
+            for n in 0.. {
+                fsx::copy_tree(&clean, &game).unwrap();
+                first.iter().for_each(|s| go(s).unwrap());
+                let cut = fsx::cut::at(n, || match then {
+                    Some(s) => go(s).unwrap(),
+                    None => _ = restore(&game, None).unwrap(),
+                });
+                if n % 2 == 0 {
+                    back();
+                    same(what, n);
+                } else {
+                    // or the person installs again first
+                    go(&v2).unwrap();
+                    restore(&game, None).unwrap();
+                    same(&format!("{what}, again"), n);
+                }
+                if !cut {
+                    assert!(n > 5);
+                    break;
+                }
+            }
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// A file of the game that another program has open, and read-only ones.
+    #[test]
+    fn a_file_in_use_changes_nothing_and_read_only_ones_come_back_so() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (d, src, game) = setup("opti-use");
+        let ro = |f: &str| std::fs::metadata(game.join(f)).unwrap().permissions().readonly();
+        let mut p = std::fs::metadata(game.join("libxess.dll")).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(game.join("libxess.dll"), p).unwrap();
+        let before = listing(&game);
+        let c = Choice { loader: "dxgi.dll".into(), ..Default::default() };
+        let go = || put(&game.join("game.exe"), None, &c, Gpu::Nvidia, false, None, &|_| Ok(src.clone())).map(|_| ());
+        // read, but not changed, while it is open
+        let open = |f: &str| std::fs::OpenOptions::new().read(true).share_mode(1).open(game.join(f)).unwrap();
+        for f in ["dxgi.dll", "libxess.dll"] {
+            let hold = open(f);
+            let e = go().unwrap_err();
+            assert!(!e.detail.contains('['), "nothing is left to put back: {e:?}");
+            drop(hold);
+            assert!(listing(&game) == before && ro("libxess.dll") && past(&game).record.is_none() && !past(&game).broken());
+        }
+        go().unwrap();
+        assert_eq!(std::fs::read(game.join("libxess.dll")).unwrap(), b"new xess");
+        // the way back meets one in use: it says so, and the second time it ends
+        let hold = open("libxess.dll");
+        assert!(restore(&game, None).unwrap_err().detail.contains("libxess.dll"));
+        drop(hold);
+        assert!(restore(&game, None).unwrap().is_empty());
+        assert!(listing(&game) == before && ro("libxess.dll") && !ro("dxgi.dll"));
+        // the copies of a read-only file can be deleted too
+        let ids: Vec<String> = backups(&game).into_iter().map(|b| b.id).collect();
+        ids.iter().for_each(|i| delete_backup(&game, i).unwrap());
+        assert!(backups(&game).is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 

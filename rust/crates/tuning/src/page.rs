@@ -330,6 +330,33 @@ mod tests {
         p.engine.set(c, || {});
         assert!(p.background(&t).is_some_and(|b| !b.on && b.line.starts_with("Paused")));
     }
+    /// A program chosen by mistake goes away with its rule; the games of the library have no such button.
+    #[test]
+    fn a_chosen_program_leaves_the_list() {
+        let _one = crate::testkit::alone();
+        let root = Root::test("cores-chosen");
+        let p = page(Tab::Cores, "7950X3D", &root, Arc::new(Fake::new(false)));
+        let g = Game { name: "Wrong".into(), exe: r"D:\DarkHub-test\wrong.exe".into(), ..Default::default() };
+        // paused: no thread looks at the programs of this PC
+        let mut c = Config { on: false, chosen: vec![g.clone()], ..Default::default() };
+        c.set(&g, Choice::Stacked);
+        p.engine.set(c, || {});
+        let mut h = screen(p, Lang::En);
+        wait(&mut h, "Take off the list: Wrong");
+        assert!(h.query_by_label("Take off the list: Quake").is_none());
+        press(&mut h, "Take off the list: Wrong");
+        for _ in 0..300 {
+            h.step();
+            if h.query_by_label("Take off the list: Wrong").is_none() && !h.state().base.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let c = h.state().engine.config();
+        assert!(h.query_by_label("Take off the list: Wrong").is_none() && c.chosen.is_empty() && c.rules.is_empty());
+        assert!(matches!(&h.state().base.got, Some(Ok(b)) if b.games.iter().all(|g| g.0.name != "Wrong")));
+        root.delete();
+    }
     #[test]
     fn a_processor_with_nothing_to_choose() {
         let root = Root::test("old-page");
@@ -354,6 +381,7 @@ mod tests {
         press(&mut h, "Back to what it was");
         press(&mut h, "Put back");
         wait(&mut h, "Suggestions for 2 parts");
+        wait(&mut h, "Restart the PC"); // the parts still work as changed
         root.delete();
     }
     #[test]

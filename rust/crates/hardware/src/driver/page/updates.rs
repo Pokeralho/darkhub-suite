@@ -237,7 +237,8 @@ impl Page {
             Some((last, rest)) if !rest.is_empty() => format!("{} {} {last}", rest.join(", "), t.tx("e", "and")),
             _ => l.concat(),
         };
-        ui::empty(ui, "CheckCircle2", t.tx("Nenhum driver mais novo", "No newer driver"), &t.tx("Resposta de {who} para os dispositivos deste PC.", "Answer of {who} for the devices of this PC.").replace("{who}", &who), |_| {});
+        let title = if self.s.items.is_empty() { t.tx("Nenhum driver mais novo", "No newer driver") } else { t.tx("Nada além do que você ignorou", "Nothing besides what you ignored") };
+        ui::empty(ui, "CheckCircle2", title, &t.tx("Resposta de {who} para os dispositivos deste PC.", "Answer of {who} for the devices of this PC.").replace("{who}", &who), |_| {});
     }
 
     // ---- the list

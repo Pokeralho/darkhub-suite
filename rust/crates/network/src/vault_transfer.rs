@@ -13,7 +13,7 @@ const HEAD: usize = 5 + 12;
 const MAX: u64 = 64 << 20;
 
 /// A vault waiting at Susuya. It goes away by itself after one hour.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Sent {
     /// What the user types on the other PC. It holds the key: never write it to disk or to a log.
     pub code: String,
@@ -21,6 +21,13 @@ pub struct Sent {
     pub expires_at: i64,
     id: String,
     token: String,
+}
+
+/// Without the code: whoever prints one of these must not print the key of the vault.
+impl std::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sent").field("expires_at", &self.expires_at).finish_non_exhaustive()
+    }
 }
 
 fn invalid() -> Say {
@@ -199,6 +206,7 @@ mod tests {
         let vault = br#"{"version":1,"data":"cifrado"}"#;
         let s = send_by(&c, vault, &n, &no).unwrap();
         assert_eq!((s.expires_at, n.load(Relaxed)), (5, vault.len() as u64 + 33));
+        assert_eq!(format!("{s:?}"), "Sent { expires_at: 5, .. }", "the code opens the vault: it is never printed");
         let there = crate::lock(&kept).clone().unwrap();
         assert!(there.starts_with(MAGIC) && !there.windows(7).any(|w| w == b"cifrado"));
         assert_eq!(receive_by(&c, &s.code, &n, &no).unwrap(), vault);

@@ -575,7 +575,6 @@ pub const DNS: &[Dns] = &[
     dns("Verisign", "64.6.64.6", "64.6.65.6"),
     dns("DNS.Watch", "84.200.69.80", "84.200.70.40"),
     dns("Comodo Secure DNS", "8.26.56.26", "8.20.247.20"),
-    dns("UncensoredDNS", "91.239.100.100", "89.233.43.71"),
     dns("Hurricane Electric", "74.82.42.42", "204.9.214.118"),
 ];
 
@@ -1419,6 +1418,8 @@ mod tests {
     }
     #[test]
     fn the_dns_in_use_is_found_in_the_list() {
+        assert!(!DNS.iter().any(|d| d.name == "UncensoredDNS"));
+        assert!(told("the server does not answer".into()).en.contains("nothing changed"));
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!((dns_in_use(&l(&["8.8.4.4", "8.8.8.8"])), dns_in_use(&l(&["192.168.0.1", "1.1.1.1"])), dns_in_use(&[])), (Some(1), None, None));
         assert!(DNS.iter().all(|d| d.ip.iter().all(|i| dns::usable(i))));

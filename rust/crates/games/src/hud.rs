@@ -307,15 +307,29 @@ struct State {
     turn: f64,
     from: f32,
     edge: Edge,
-    /// Size of the layout and of the line beside it.
+    /// Size of the layout and of the line beside it, and where the line begins, from the corner of the layout.
     size: Vec2,
     line: Vec2,
+    to: Vec2,
+    /// How much smaller than asked, and for what: a layout as big as the game's window would go out of it.
+    less: f32,
+    of: Option<(Arc<Layout>, f32, f32, [i32; 4])>,
     /// Being dragged: the mouse and the layout when it began.
     grab: Option<([i32; 2], [i32; 2])>,
     held: f64,
 }
 const LINE: f32 = 30.0;
 const GAP: f32 = 6.0;
+/// Where the line goes, from the corner `at` of a layout of `size` that is in a part of the screen of `all`: beside it, on
+/// the side of the middle of the screen, and never out of that part.
+fn beside(all: Vec2, at: Vec2, size: Vec2, wide: f32, low: bool, side: f32) -> Vec2 {
+    let x = (at.x + (size.x - wide) * side).clamp(0.0, (all.x - wide).max(0.0));
+    let (over, under) = (at.y - GAP - LINE, at.y + size.y + GAP);
+    let (first, other) = if low { (over, under) } else { (under, over) };
+    let fits = |y: f32| y >= 0.0 && y + LINE <= all.y;
+    let y = if fits(first) || !fits(other) { first.clamp(0.0, (all.y - LINE).max(0.0)) } else { other };
+    (vec2(x, y) - at).round()
+}
 
 fn paint(ui: &mut Ui, place: &mut Place, s: &Show, st: &mut State, e: &Engine) {
     let now = ui.input(|i| i.time);
@@ -343,19 +357,32 @@ fn paint(ui: &mut Ui, place: &mut Place, s: &Show, st: &mut State, e: &Engine) {
         Some(b'r') => 1.0,
         _ => 0.0,
     });
-    // the layout keeps its place whatever is beside it
-    let mut own = vec2(((st.line.x - st.size.x) * side).max(0.0).round(), 0.0);
-    let beside = vec2(((st.size.x - st.line.x) * side).max(0.0).round(), if low { 0.0 } else { st.size.y + GAP });
-    if low && s.tag != Tag::None {
-        own.y = LINE + GAP;
+    let all = vec2((s.area[2] - s.area[0]) as f32, (s.area[3] - s.area[1]) as f32) / s.dpi;
+    if !st.of.as_ref().is_some_and(|o| Arc::ptr_eq(&o.0, l) && (o.1, o.2, o.3) == (s.scale, s.dpi, s.area)) {
+        (st.less, st.of) = (1.0, Some((l.clone(), s.scale, s.dpi, s.area)));
     }
+    // the layout keeps its place whatever is beside it. One that is being dragged keeps the line as it was
+    if s.tag == Tag::None {
+        st.to = Vec2::ZERO;
+    } else if st.grab.is_none() {
+        let at = spot(s.area, s.dpi, st.size, &l.anchor, vec2(l.offset_x, l.offset_y));
+        st.to = beside(all, vec2((at[0] - s.area[0]) as f32, (at[1] - s.area[1]) as f32) / s.dpi, st.size, st.line.x, low, side);
+    }
+    let own = (-st.to).max(Vec2::ZERO);
+    let beside = st.to + own;
     let inside = |ui: &mut Ui, at: Vec2, add: &mut dyn FnMut(&mut Ui)| ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(at.to_pos2(), Vec2::splat(4000.0))), |ui| add(ui));
     let was = (st.size, st.line);
     let edge = s.now.frames.is_some().then(|| st.edge.at(frames::real(), &s.now.trace)).filter(|_| !sample);
-    inside(ui, own, &mut |ui| st.size = layout::draw(ui, l, &s.t, &s.now, s.scale, s.opacity, edge).rect.size().ceil());
+    inside(ui, own, &mut |ui| st.size = layout::draw(ui, l, &s.t, &s.now, s.scale * st.less, s.opacity, edge).rect.size().ceil());
+    // only smaller, or a number that grows by a digit would change it back and forth
+    let most = (all / st.size.max(Vec2::splat(1.0))).min_elem();
+    if most < 1.0 && st.less > 0.3 {
+        st.less = (st.less * most * 20.0).floor().max(6.0) / 20.0;
+        ui.ctx().request_discard("the layout did not fit");
+    }
     st.line = Vec2::ZERO;
     if s.tag != Tag::None {
-        inside(ui, beside, &mut |ui| st.line = line(ui, s, e));
+        inside(ui, beside, &mut |ui| st.line = line(ui, s, e, all.x));
     }
     if was != (st.size, st.line) {
         ui.ctx().request_discard("the overlay was measured");
@@ -406,10 +433,12 @@ fn drag(ui: &mut Ui, s: &Show, st: &mut State, e: &Engine, r: Rect, at: &mut [i3
     }
     ui.ctx().request_repaint();
 }
-/// The line beside the layout. Returns its size.
-fn line(ui: &mut Ui, s: &Show, e: &Engine) -> Vec2 {
+/// The line beside the layout, not wider than `most`. Returns its size.
+fn line(ui: &mut Ui, s: &Show, e: &Engine, most: f32) -> Vec2 {
     let t = &s.t;
     let slot = ui.painter().add(egui::Shape::Noop);
+    // a game in a small window: only what matters the most
+    let narrow = most < 440.0;
     let out = ui.horizontal(|ui| {
         ui.set_min_height(LINE);
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -421,7 +450,7 @@ fn line(ui: &mut Ui, s: &Show, e: &Engine) -> Vec2 {
                 let word = if *left == 0 { t.tx("Prévia", "Preview").into() } else { fill(t.tx("Prévia, some em {n} s", "Preview, gone in {n} s"), &[("n", &left.to_string())]) };
                 text(ui, &word, P.strong);
                 ui.add_space(2.0);
-                if !s.keys[0].is_empty() {
+                if !s.keys[0].is_empty() && !narrow {
                     keys(ui, &s.keys[0]);
                     text(ui, t.tx("fecha", "closes"), P.soft);
                     ui.add_space(2.0);
@@ -435,7 +464,7 @@ fn line(ui: &mut Ui, s: &Show, e: &Engine) -> Vec2 {
                 ui.add_space(-6.0);
             }
             Tag::Hint => {
-                for (k, word) in s.keys.iter().zip([t.tx("esconde", "hides"), t.tx("ajusta", "adjusts")]).filter(|x| !x.0.is_empty()) {
+                for (k, word) in s.keys.iter().zip([t.tx("esconde", "hides"), t.tx("ajusta", "adjusts")]).filter(|x| !x.0.is_empty()).take(if narrow { 1 } else { 2 }) {
                     keys(ui, k);
                     text(ui, word, P.soft);
                     ui.add_space(4.0);
@@ -443,7 +472,11 @@ fn line(ui: &mut Ui, s: &Show, e: &Engine) -> Vec2 {
                 ui.add_space(-4.0);
             }
             Tag::Note(n) => {
-                text(ui, n, P.strong);
+                // the name of a game or an error can be longer than the window of the game: the page has it whole
+                let g = ui::text_in(ui, n, theme::medium(12.5), P.strong, most - 30.0, 1);
+                let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, n));
+                ui.painter().galley(r.min, g, P.strong);
             }
             Tag::None => {}
         }
@@ -562,6 +595,47 @@ mod tests {
                 last = st.size;
             }
         }
+    }
+    /// The whole window, with the line and all, for a place and what is in it.
+    fn drawn(id: &str, corner: &str, area: [i32; 4], dpi: f32, tag: Tag) -> ([i32; 4], State) {
+        let mut l = layout::ready(id);
+        l.anchor = corner.into();
+        let m = margin(corner, &l.theme.shape);
+        (l.offset_x, l.offset_y) = (m.x, m.y);
+        let show = Show { visible: true, layout: Arc::new(l), scale: 1.0, opacity: 1.0, now: layout::SAMPLE.clone(), area, dpi, tag, keys: ["Ctrl+Shift+F9".into(), "Ctrl+Shift+F10".into()], t: I18n::new(dh_core::i18n::Lang::Pt) };
+        let (mut st, mut place, e) = (State::default(), Place::default(), Engine::default());
+        shots::frame([64, 64], dpi, |ui| paint(ui, &mut place, &show, &mut st, &e));
+        let to = [0, 1].map(|a| place.at[a] + (place.size[a] * dpi).round() as i32);
+        ([place.at[0], place.at[1], to[0], to[1]], st)
+    }
+    /// Whatever the window of the game, the monitor and its scale are, nothing goes out: beside it is another monitor.
+    #[test]
+    fn nothing_leaves_the_area() {
+        let long = || Tag::Note(format!("Medindo {}…", "The Legend of a Very Long Name ".repeat(9)));
+        let areas = [([0, 0, 1920, 1080], 1.0), ([-1080, -672, 0, 1248], 1.0), ([-1080, -672, 0, 1248], 2.0), ([100, 100, 420, 290], 1.0), ([100, 100, 740, 460], 1.5), ([0, 0, 1366, 768], 2.0)];
+        for (area, dpi) in areas {
+            for id in layout::READY.map(|r| r.0) {
+                for corner in ["tl", "tr", "bc", "br", "ml"] {
+                    for tag in [Tag::None, Tag::Hint, long(), Tag::Preview(12)] {
+                        let ([l, t, r, b], st) = drawn(id, corner, area, dpi, tag.clone());
+                        assert!(l >= area[0] - 1 && t >= area[1] - 1 && r <= area[2] + 1 && b <= area[3] + 1, "{id} {corner} {tag:?} in {area:?} at {dpi}: {:?}, {}", [l, t, r, b], st.less);
+                    }
+                }
+            }
+        }
+        // there is room: as big as asked
+        assert_eq!(drawn("dh-compact", "tl", areas[0].0, 1.0, Tag::None).1.less, 1.0);
+        assert!(drawn("dh-bar", "tc", areas[3].0, 1.0, Tag::None).1.less < 1.0);
+    }
+    #[test]
+    fn the_line_goes_where_there_is_room() {
+        let (all, size) = (vec2(800.0, 400.0), vec2(200.0, 100.0));
+        assert_eq!(beside(all, vec2(16.0, 16.0), size, 300.0, false, 0.0), vec2(0.0, 106.0));
+        assert_eq!(beside(all, vec2(584.0, 284.0), size, 300.0, true, 1.0), vec2(-100.0, -36.0));
+        // wider than what is left at the side of the layout; no room under it; no room at all
+        assert_eq!(beside(all, vec2(100.0, 16.0), size, 750.0, false, 0.0), vec2(-50.0, 106.0));
+        assert_eq!(beside(all, vec2(16.0, 280.0), size, 300.0, false, 0.0), vec2(0.0, -36.0));
+        assert_eq!(beside(vec2(300.0, 120.0), vec2(16.0, 10.0), size, 300.0, false, 0.0), vec2(-16.0, 80.0));
     }
     fn game(pid: u32) -> Program {
         Program { pid, exe: format!("g{pid}.exe"), name: format!("Game {pid}") }

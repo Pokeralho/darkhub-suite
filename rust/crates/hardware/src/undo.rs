@@ -154,28 +154,52 @@ pub fn set_start(service: &str, start: SERVICE_START_TYPE, delayed: bool) -> win
     Ok(())
 }
 
-/// `Err`: the Windows error code (1058 disabled, 1060 does not exist).
+fn state(service: &str) -> Option<SERVICE_STATUS> {
+    let mut st = SERVICE_STATUS::default();
+    let s = open(service, SERVICE_QUERY_STATUS).ok()?;
+    unsafe { QueryServiceStatus(s.0, &mut st) }.ok().map(|()| st)
+}
+
+/// Starts it and waits until it is there. `Err`: the Windows error code (1053 took too long, 1058 disabled, 1060 does not exist).
 pub fn run(service: &str) -> Result<(), u32> {
     let code = |e: windows::core::Error| e.code().0 as u32 & 0xFFFF;
     let s = open(service, SERVICE_START).map_err(code)?;
-    match unsafe { StartServiceW(s.0, None) }.map_err(code) {
-        Err(1056) => Ok(()), // already running
-        r => r,
+    begin(|| unsafe { StartServiceW(s.0, None) }.map_err(code), || state(service).map(|s| (s.dwCurrentState, s.dwWin32ExitCode)), || std::thread::sleep(std::time::Duration::from_millis(250)))
+}
+/// Windows answers before the service is really there, and it may still give up. `look`: its state and why it stopped.
+fn begin(mut start: impl FnMut() -> Result<(), u32>, mut look: impl FnMut() -> Option<(SERVICE_STATUS_CURRENT_STATE, u32)>, nap: impl Fn()) -> Result<(), u32> {
+    // 1056: it is running, but also when it is still starting, or still closing
+    const THERE: Result<(), u32> = Err(1056);
+    let mut asked = start();
+    for _ in 0..120 {
+        if asked.is_err() && asked != THERE {
+            return asked;
+        }
+        match look() {
+            Some((SERVICE_STOPPED, _)) if asked == THERE => {
+                asked = start(); // it has just closed
+                continue;
+            }
+            Some((SERVICE_STOPPED, why)) if why != 0 => return Err(why),
+            Some((SERVICE_START_PENDING | SERVICE_STOP_PENDING, _)) => nap(),
+            _ => return Ok(()),
+        }
     }
+    Err(1053)
 }
 
+#[cfg(test)]
 pub fn running(service: &str) -> bool {
-    let mut st = SERVICE_STATUS::default();
-    open(service, SERVICE_QUERY_STATUS).is_ok_and(|s| unsafe { QueryServiceStatus(s.0, &mut st) }.is_ok()) && st.dwCurrentState == SERVICE_RUNNING
+    state(service).is_some_and(|s| s.dwCurrentState == SERVICE_RUNNING)
 }
 
-/// Asks it to stop and waits a little. Services that refuse stay as they are.
+/// Asks it to stop and waits a little, until it has let go of its files. Services that refuse stay as they are.
 pub fn stop(service: &str) {
     let mut st = SERVICE_STATUS::default();
     if let Ok(s) = open(service, SERVICE_STOP) {
         let _ = unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) };
         for _ in 0..40 {
-            if !running(service) {
+            if state(service).is_none_or(|s| s.dwCurrentState == SERVICE_STOPPED) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -215,5 +239,27 @@ mod tests {
     fn reads_services() {
         assert_eq!((start_type("no such service"), running("no such service")), (None, false));
         assert!(running("RpcSs") && start_type("RpcSs") == Some(2));
+        assert_eq!(run("no such service"), Err(1060));
+    }
+    /// "Started" is said only of a service that is there, and one that was still closing is started again.
+    #[test]
+    fn a_service_is_waited_for() {
+        const DOWN: (SERVICE_STATUS_CURRENT_STATE, u32) = (SERVICE_STOPPED, 0);
+        let (up, coming, going) = ((SERVICE_RUNNING, 0), (SERVICE_START_PENDING, 0), (SERVICE_STOP_PENDING, 0));
+        // what it answers to each start, what it looks like each time (the last one stays), and how many starts it took
+        let go = |starts: &[Result<(), u32>], looks: &[(SERVICE_STATUS_CURRENT_STATE, u32)]| {
+            let (mut n, mut k) = (0, 0);
+            let r = begin(|| { n += 1; starts[(n - 1).min(starts.len() - 1)] }, || { k += 1; looks.get(k - 1).or(looks.last()).copied() }, || ());
+            (r, n)
+        };
+        assert_eq!(go(&[Ok(())], &[coming, coming, up]), (Ok(()), 1));
+        assert_eq!(go(&[Ok(())], &[coming, (SERVICE_STOPPED, 1067)]), (Err(1067), 1), "it gave up");
+        assert_eq!(go(&[Ok(())], &[DOWN]), (Ok(()), 1), "it had nothing to do and left");
+        assert_eq!(go(&[Err(1056)], &[up]), (Ok(()), 1));
+        assert_eq!(go(&[Err(1056)], &[coming, (SERVICE_STOP_PENDING, 0), up]), (Ok(()), 1));
+        assert_eq!(go(&[Err(1056), Ok(())], &[going, going, DOWN, coming, up]), (Ok(()), 2), "it was still closing");
+        assert_eq!(go(&[Err(1056), Err(1058)], &[going, DOWN]), (Err(1058), 2));
+        assert_eq!(go(&[Err(1058)], &[DOWN]), (Err(1058), 1));
+        assert_eq!(go(&[Ok(())], &[coming]), (Err(1053), 1));
     }
 }

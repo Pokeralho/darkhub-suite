@@ -389,15 +389,9 @@ pub fn ghost(ui: &mut Ui, whole: bool) {
     ui::skeleton(ui, vec2(ui.available_width(), if whole { CARD } else { SHORT }));
 }
 
-/// The least width of a cell for `cells`, so that `count` of them fill their lines in `wide`: 3 and 3, and not 5 and 1.
-fn even(wide: f32, min: f32, count: usize) -> f32 {
-    let all = wide + 10.0;
-    let fit = ((all / (min + 10.0)) as usize).max(1);
-    if count > fit { all / count.div_ceil(count.div_ceil(fit)) as f32 - 10.5 } else { min }
-}
 /// `ui::grid` with even lines, whose cells arrive one after the other.
 pub fn cells(ui: &mut Ui, min: f32, count: usize, mut cell: impl FnMut(&mut Ui, usize)) {
-    let min = even(ui.available_width(), min, count);
+    let min = ui::even(ui.available_width(), min, count);
     ui::grid(ui, min, count, |ui, i| motion::staged(ui, |ui| cell(ui, i)));
 }
 
@@ -478,7 +472,7 @@ mod tests {
     }
     #[test]
     fn no_card_alone_on_a_line() {
-        let per = |wide: f32, min: f32, count: usize| ((wide + 10.0) / (even(wide, min, count) + 10.0)) as usize;
+        let per = |wide: f32, min: f32, count: usize| ((wide + 10.0) / (ui::even(wide, min, count) + 10.0)) as usize;
         assert_eq!([4, 5, 6, 7, 8, 9, 10, 11].map(|n| per(1020.0, 190.0, n).min(n)), [4, 5, 3, 4, 4, 5, 5, 4]);
         assert_eq!((per(1600.0, 190.0, 6), per(150.0, 190.0, 6), per(400.0, 190.0, 1)), (8, 1, 2));
     }
