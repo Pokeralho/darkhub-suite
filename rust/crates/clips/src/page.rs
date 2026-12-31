@@ -170,8 +170,9 @@ impl Page {
         let size = now.how.as_ref().map(|h| h.size).filter(|_| c.lines == 0).or_else(|| screen.map(Target::size));
         let mut l = vec![];
         l.extend(screen.map(|s| s.name.clone()));
-        l.push(if c.lines > 0 { format!("{}p", c.lines) } else { size.map_or("--".into(), |s| format!("{}x{}", s.0, s.1)) });
-        l.push(format!("{} fps", c.fps));
+        let less = now.how.as_ref().filter(|h| h.less);
+        l.push(if let Some(h) = less { format!("{}x{}", h.size.0, h.size.1) } else if c.lines > 0 { format!("{}p", c.lines) } else { size.map_or("--".into(), |s| format!("{}x{}", s.0, s.1)) });
+        l.push(format!("{} fps", less.map_or(c.fps, |h| h.fps)));
         l.push(match (c.sound, c.mic > 0) {
             (true, true) => t.tx("com som e microfone", "with sound and microphone"),
             (true, false) => t.tx("com som", "with sound"),
@@ -237,7 +238,9 @@ impl Page {
             if h.gdi {
                 ui::notice(ui, P.warn, t.tx("Este monitor só pode ser gravado do jeito antigo do Windows: pesa mais no processador, e jogos em tela cheia exclusiva podem sair pretos. Use o jogo em janela sem bordas.", "This monitor can only be recorded in the old way of Windows: it is heavier on the processor, and games in exclusive full screen may come out black. Use the game in a borderless window."));
             } else {
-                if h.slow {
+                if h.less {
+                    ui::notice(ui, P.warn, &t.tx("O PC não deu conta do que foi pedido: o vídeo está saindo em {} até você mudar os ajustes ou ligar de novo.", "The PC could not keep up with what was asked: the video is being made in {} until you change the settings or turn it on again.").replace("{}", &format!("{}x{}, {} fps", h.size.0, h.size.1, h.fps)));
+                } else if h.slow {
                     ui::notice(ui, P.warn, t.tx("O PC não deu conta de gravar assim, e o vídeo parou por alguns segundos. Um vídeo menor resolve.", "The PC could not keep up with this, and the video stopped for some seconds. A smaller video solves it."));
                 }
                 if h.on_card && !h.whole {
@@ -666,7 +669,7 @@ impl Page {
         if !folder.is_empty() {
             s.c.folder = folder.into();
         }
-        let how = How { label: "NVENC", on_card: true, whole: true, slow: false, gdi: false, hdr: false, size: (2560, 1440) };
+        let how = How { label: "NVENC", on_card: true, whole: true, slow: false, less: false, gdi: false, hdr: false, size: (2560, 1440), fps: 60 };
         match what {
             "rec" => (s.rec, s.phase, s.how) = (Some(Rec { since: Instant::now() - Duration::from_secs(83), bytes: 187 << 20, ending: false }), Phase::On, Some(how)),
             "replay" => (s.c.replay, s.kept, s.phase, s.how, s.msg) = (true, 21.0, Phase::On, Some(how), Some((Instant::now(), Ok(say!("Salvo: {}", "Saved: {}", "Hollow Knight 2026-12-26 18-49-03"))))),
@@ -675,6 +678,7 @@ impl Page {
                 (s.phase, s.how) = (Phase::Waiting(say!("O Windows está pedindo permissão ou o PC está bloqueado. A gravação continua sozinha depois.", "Windows is asking for permission or the PC is locked. The recording goes on by itself afterwards.")), Some(How { gdi: true, hdr: true, ..how }));
             }
             "slow" => (s.c.replay, s.kept, s.phase, s.how) = (true, 9.0, Phase::On, Some(How { whole: false, slow: true, ..how })),
+            "less" => (s.c.replay, s.kept, s.phase, s.how) = (true, 9.0, Phase::On, Some(How { slow: true, less: true, fps: 30, ..how })),
             "end" => (s.rec, s.phase, s.how) = (Some(Rec { since: Instant::now() - Duration::from_secs(83), bytes: 187 << 20, ending: true }), Phase::On, Some(how)),
             "settings" => self.options = true,
             "cut" => {
@@ -704,7 +708,7 @@ mod tests {
         let sensors = dh_core::sensors::Sensors::start(|| {});
         let mut bad = vec![];
         for lang in [Lang::Pt, Lang::En] {
-            for state in ["", "rec", "end", "replay", "wait", "slow", "settings"] {
+            for state in ["", "rec", "end", "replay", "wait", "slow", "less", "settings"] {
                 let e = Engine::with(Config { folder: std::env::temp_dir().join("dh-clips-none"), ..Default::default() }, true, std::env::temp_dir(), None, || {});
                 let mut p = Page { e: Some(e.clone()), ..Default::default() };
                 p.open_tab(state);
@@ -737,9 +741,9 @@ mod tests {
                 let want = if state == "rec" { t.tx("Parar e salvar", "Stop and save") } else { t.tx("Gravar agora", "Record now") };
                 assert!(names.contains(want), "{state}: {names}");
                 let badge = h.state().0.badge(&t).map(|b| b.0);
-                assert_eq!(badge.as_deref(), match state { "rec" | "end" => Some(t.tx("Gravando 01:23", "Recording 01:23")), "replay" | "wait" | "slow" => Some(t.tx("Últimos 30 s", "Last 30 s")), _ => None });
+                assert_eq!(badge.as_deref(), match state { "rec" | "end" => Some(t.tx("Gravando 01:23", "Recording 01:23")), "replay" | "wait" | "slow" | "less" => Some(t.tx("Últimos 30 s", "Last 30 s")), _ => None });
                 let b = h.state().0.background(&t).unwrap();
-                assert!(b.on == matches!(state, "replay" | "wait" | "slow") && b.line.ends_with("Ctrl+Shift+F8"), "{}", b.line);
+                assert!(b.on == matches!(state, "replay" | "wait" | "slow" | "less") && b.line.ends_with("Ctrl+Shift+F8"), "{}", b.line);
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");

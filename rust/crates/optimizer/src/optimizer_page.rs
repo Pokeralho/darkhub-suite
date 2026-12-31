@@ -50,7 +50,7 @@ enum Part {
     States(All),
     /// The active power plan; what the first versions left in the network settings: still there, and taken away; and whether
     /// this is a processor that rests one of its two dies during a game.
-    Rest(String, (Vec<&'static str>, Vec<String>), bool),
+    Rest(String, (Vec<&'static str>, Vec<String>), bool, Option<(bool, bool)>),
 }
 
 #[derive(PartialEq)]
@@ -119,6 +119,8 @@ pub struct OptimizerPage {
     plan: String,
     old_tcp: (Vec<&'static str>, Vec<String>),
     one_die: bool,
+    /// HAGS as it works since the start: the card can, and it is on.
+    hags_now: Option<(bool, bool)>,
     /// When it was last read.
     fresh: Option<Instant>,
     queue: Option<Queue>,
@@ -416,6 +418,8 @@ fn not_here<'a>(i: &Item, one_die: bool, t: &'a I18n) -> &'a str {
         t.tx("Este processador não tem a falha, ou o Windows não soube dizer", "This processor does not have the flaw, or Windows could not tell")
     } else if i.dynamic == "battery" {
         t.tx("Este PC não tem bateria, ou o Windows é outro", "This PC has no battery, or runs another Windows")
+    } else if i.id == "tweak:s3Sleep" {
+        t.tx("Este PC não usa o Modern Standby, então não há o que trocar", "This PC does not use Modern Standby, so there is nothing to change")
     } else if i.dynamic == "standby" {
         t.tx("Este PC já dorme sem internet", "This PC already sleeps without internet")
     } else if i.id == "tweak:nicGreen" {
@@ -461,7 +465,7 @@ impl OptimizerPage {
                 late.lock().unwrap_or_else(PoisonError::into_inner).extend(items.into_iter().filter(|i| states.get(&i.id).is_some_and(|s| s.state == State::Unknown(String::new()))));
                 out.send(Part::States(states))
             });
-            out.send(Part::Rest(win::active_plan().map_or(String::new(), |p| win::plan_name(&p)), (oldtcp::found(&*e.sys), oldtcp::removed()), one_die_rests(&facts.cpu)));
+            out.send(Part::Rest(win::active_plan().map_or(String::new(), |p| win::plan_name(&p)), (oldtcp::found(&*e.sys), oldtcp::removed()), one_die_rests(&facts.cpu), win::hags()));
             // what only PowerShell can read takes seconds
             let late = late.into_inner().unwrap_or_else(PoisonError::into_inner);
             if !late.is_empty() && !out.stopped() {
@@ -474,7 +478,7 @@ impl OptimizerPage {
         for p in self.load.poll() {
             match p {
                 Part::Record(applied, flags) => (self.applied, self.flags) = (Some(applied), flags),
-                Part::Rest(plan, tcp, one) => (self.plan, self.old_tcp, self.one_die) = (plan, tcp, one),
+                Part::Rest(plan, tcp, one, hags) => (self.plan, self.old_tcp, self.one_die, self.hags_now) = (plan, tcp, one, hags),
                 // what is still on its way does not hide what was known
                 Part::States(s) => self.all.extend(s.into_iter().filter(|(_, s)| s.state != State::Unknown(String::new())).collect::<Vec<_>>()),
             }
@@ -808,7 +812,7 @@ impl OptimizerPage {
             ui::notice(ui, P.warn, t.tx("Outra janela do DarkHub está aberta. Feche-a e abra o DarkHub de novo para mudar algo aqui.", "Another DarkHub window is open. Close it and open DarkHub again to change anything here."));
         }
         if self.flags[4] {
-            ui::notice(ui, P.warn, t.tx("O DarkHub foi aberto com a senha de outra conta. Barra de tarefas, Explorador, tema, mouse e o que mais é de cada conta mudaria nela, e não na sua. Para mudar a sua, entre no Windows com uma conta de administrador.", "DarkHub was opened with the password of another account. The taskbar, Explorer, theme, mouse and whatever else belongs to each account would change there, not in yours. To change yours, sign in to Windows with an administrator account."));
+            ui::notice(ui, P.sky, t.tx("O DarkHub foi aberto com a senha de outra conta. O que é de cada conta, como barra de tarefas, tema e mouse, muda na sua, a que entrou no Windows. Para desfazer depois, abra o DarkHub com a mesma senha.", "DarkHub was opened with the password of another account. What belongs to each account, such as the taskbar, theme and mouse, changes in yours, the one signed in to Windows. To undo it later, open DarkHub with the same password."));
         }
         if self.flags[3] {
             ui::notice(ui, P.warn, t.tx("Não deu para ler a lista do que o DarkHub mudou, então nada muda por aqui. Feche o DarkHub e abra de novo.", "The list of what DarkHub changed could not be read, so nothing changes here. Close DarkHub and open it again."));
@@ -1083,7 +1087,7 @@ impl OptimizerPage {
             Control::Changed => (t.tx("Mudou por fora", "Changed elsewhere").to_string(), P.warn, t.tx("O DarkHub tinha ligado; outro programa ou o Windows voltou atrás.", "DarkHub had turned it on; another program or Windows changed it back.").to_string()),
             Control::Partly(a, b) => (format!("{a} {} {b}", t.tx("de", "of")), P.warn, t.tx("Só uma parte está ligada", "Only part of it is on").into()),
             Control::Through(o) => (format!("{} {}", t.tx("Ligado por", "On through"), owner_name(o, t)), P.ok, t.tx("Outro ajuste ligado já faz isto. Desligue aquele para mudar este.", "Another tweak that is on already does this. Turn that one off to change this one.").into()),
-            Control::Already(_) if self.flags[2] => (t.tx("Já ligado", "Already on").into(), P.ok, t.tx("Já vem assim no DarkOS, ou foi ligado por você", "DarkOS comes this way, or you turned it on").into()),
+            Control::Already(_) if self.flags[2] => (t.tx("Já ligado", "Already on").into(), P.ok, t.tx("Já vem assim no DarkOS, ou foi ligado por você. Desligar põe o padrão do Windows", "DarkOS comes this way, or you turned it on. Turning it off puts the Windows default").into()),
             Control::Already(_) => (t.tx("Já ligado", "Already on").into(), P.ok, t.tx("Ligado por você ou pelo próprio Windows, não pelo DarkHub", "Turned on by you or by Windows itself, not by DarkHub").into()),
             Control::Unknown(e) => (t.tx("Não deu para ler", "Could not be read").into(), P.warn, reason(t, e)),
             Control::Absent => (t.tx("Não se aplica", "Does not apply").into(), P.muted, not_here(i, self.one_die, t).into()),
@@ -1155,7 +1159,12 @@ impl OptimizerPage {
         let st = HAGS.map(|id| self.all.get(id));
         let on = st.map(|s| s.is_some_and(|s| s.state == State::On));
         let name = t.tx("Agendamento pela placa de vídeo (HAGS)", "Hardware-accelerated GPU scheduling (HAGS)");
-        let line = t.tx("A geração de quadros da DLSS precisa dele. Vale depois de reiniciar", "DLSS frame generation needs it. Takes effect after a restart");
+        let line = match self.hags_now {
+            Some((false, _)) => t.tx("Esta placa de vídeo, ou o driver dela, não tem este recurso", "This graphics card, or its driver, does not have this feature"),
+            Some((_, true)) => t.tx("Agora: ligado; muda ao reiniciar. A geração de quadros da DLSS precisa dele", "Now: on; changes after a restart. DLSS frame generation needs it"),
+            Some(_) => t.tx("Agora: desligado; muda ao reiniciar. A geração de quadros da DLSS precisa dele", "Now: off; changes after a restart. DLSS frame generation needs it"),
+            None => t.tx("A geração de quadros da DLSS precisa dele. Vale depois de reiniciar", "DLSS frame generation needs it. Takes effect after a restart"),
+        };
         choice_row(ui, ("Cpu", P.violet, name, line), HAGS.iter().any(|id| self.on_it(id)), |ui| {
             for (n, text) in [(1, t.tx("Desligado", "Off")), (0, t.tx("Ligado", "On"))] {
                 if ui::pick(ui, on[n], text).clicked() && !on[n] {
@@ -1922,7 +1931,7 @@ mod tests {
         }
     }
 
-    /// Opened with the password of an administrator: what belongs to an account would go to the wrong one, and the page says so.
+    /// Opened with the password of an administrator: the page says whose settings change, and how to undo them later.
     #[test]
     fn another_account_is_told() {
         for (lang, what) in [(Lang::Pt, "senha de outra conta"), (Lang::En, "password of another account")] {

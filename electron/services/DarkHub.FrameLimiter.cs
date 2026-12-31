@@ -192,9 +192,12 @@ class DarkHubFrameLimiter
     static readonly string[] AntiCheatModules = {
         "easyanticheat", "eac_", "eosac", "beclient", "battleye", "bedaisy", "vgk", "vanguard",
         "npggnt", "gameguard", "xigncode", "x3.xem", "equ8", "faceit", "acebase", "ace-base",
-        "sguard", "nprotect", "pbcl", "punkbuster", "atvi-randgrid", "ricochet"
+        "sguard", "nprotect", "pbcl", "punkbuster", "atvi-randgrid", "ricochet", "eaanticheat", "mhyprot", "hoyokprotect"
     };
     static readonly string[] AntiCheatDirs = { "EasyAntiCheat", "EasyAntiCheat_EOS", "BattlEye", "XIGNCODE", "GameGuard", "EQU8", "PunkBuster", "AntiCheatExpert" };
+    // Anti-cheats that sit beside the game with no folder of their own: Easy Anti-Cheat, EA's, Call of Duty's and HoYoverse's.
+    // The same as `anticheat_file` in rust/crates/games/src/fsx.rs.
+    static readonly string[] AntiCheatFiles = { "start_protected_game.exe", "easyanticheat*", "eaanticheat*", "randgrid.sys", "mhyprot*", "hoyokprotect.sys" };
 
     internal static bool IsBlacklisted(string processName)
     {
@@ -222,6 +225,26 @@ class DarkHubFrameLimiter
     internal static bool IsVac(string path)
     {
         foreach (string p in (path ?? "").Split('\\')) if (VacFolders.Contains(p)) return true;
+        return false;
+    }
+
+    // Riot's anti-cheat (Vanguard) lives in a folder of its own, far from the games: they are known by the folder of its
+    // installer, wherever the person put them.
+    internal static bool IsRiot(string path, string notes)
+    {
+        string p = (path ?? "").ToLowerInvariant();
+        if (p.Contains("\\riot games\\")) return true;
+        try
+        {
+            foreach (string f in Directory.EnumerateFiles(notes, "*.product_settings.yaml", SearchOption.AllDirectories))
+                foreach (string l in File.ReadAllLines(f))
+                {
+                    if (!l.StartsWith("product_install_full_path:")) continue;
+                    string dir = l.Substring(l.IndexOf(':') + 1).Trim().Trim('"').Replace('/', '\\').TrimEnd('\\').ToLowerInvariant();
+                    if (dir.Length > 3 && p.StartsWith(dir + "\\")) return true;
+                }
+        }
+        catch { }
         return false;
     }
 
@@ -402,6 +425,7 @@ class DarkHubFrameLimiter
     static string AntiCheatFound(List<string> modules, string exePath)
     {
         if (IsVac(exePath)) return "VAC game";
+        if (IsRiot(exePath, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Riot Games", "Metadata"))) return "Riot Vanguard";
         foreach (string m in modules)
         {
             string lm = m.ToLowerInvariant();
@@ -410,11 +434,16 @@ class DarkHubFrameLimiter
         try
         {
             string dir = Path.GetDirectoryName(exePath);
-            if (File.Exists(Path.Combine(dir, "start_protected_game.exe"))) return "start_protected_game.exe";
             for (int up = 0; up < 4 && !string.IsNullOrEmpty(dir); up++)
             {
                 foreach (string d in AntiCheatDirs)
                     if (Directory.Exists(Path.Combine(dir, d))) return "folder " + Path.Combine(dir, d);
+                try
+                {
+                    foreach (string f in AntiCheatFiles)
+                        foreach (string there in Directory.EnumerateFiles(dir, f)) return "file " + there;
+                }
+                catch { } // a folder that cannot be listed (Game Pass) must not end the search in the ones above
                 dir = Path.GetDirectoryName(dir);
             }
         }

@@ -276,15 +276,27 @@ fn gcm(password: &str, salt: &[u8]) -> Aes256Gcm {
     Aes256Gcm::new_from_slice(&*k).expect("32 bytes")
 }
 
-/// Key and IV as `openssl enc -md md5` and CryptoJS derive them.
-fn evp(password: &str, salt: &[u8], n: usize) -> Vec<u8> {
+/// Key and IV as CryptoJS and the old OpenSSL derive them (MD5), or OpenSSL since 1.1.0 (SHA-256).
+fn evp<D: Digest>(password: &str, salt: &[u8], n: usize) -> Vec<u8> {
     let (mut out, mut last) = (vec![], vec![]);
     while out.len() < n {
-        last = md5::Md5::new().chain_update(&last).chain_update(password).chain_update(salt).finalize().to_vec();
+        last = D::new().chain_update(&last).chain_update(password).chain_update(salt).finalize().to_vec();
         out.extend(&last);
     }
     out.truncate(n);
     out
+}
+/// The ways a password became the key: nothing in the data says which. The last one is `openssl enc -pbkdf2`.
+fn keys(way: usize, password: &str, salt: &[u8], n: usize) -> Vec<u8> {
+    match way {
+        0 => evp::<md5::Md5>(password, salt, n),
+        1 => evp::<sha2::Sha256>(password, salt, n),
+        _ => {
+            let mut k = vec![0; n];
+            pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), salt, 10_000, &mut k);
+            k
+        }
+    }
 }
 
 fn rc4(key: &[u8], data: &mut [u8]) {
@@ -365,7 +377,7 @@ fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-/// `aes-gcm` is the one to use; the others exist to open data from OpenSSL and CryptoJS (`Salted__` + MD5).
+/// `aes-gcm` is the one to use; the others exist to open data from OpenSSL and CryptoJS (`Salted__`), and write as CryptoJS does (MD5).
 pub fn cipher(mode: &str, s: &str, enc: bool, password: &str) -> R<String> {
     if password.is_empty() {
         return Err(Bad::Key);
@@ -387,11 +399,15 @@ pub fn cipher(mode: &str, s: &str, enc: bool, password: &str) -> R<String> {
     };
     macro_rules! cbc {
         ($c:ty, $k:expr, $iv:expr) => {{
-            let k = evp(password, &salt, $k + $iv);
             if enc {
+                let k = keys(0, password, &salt, $k + $iv);
                 cbc::Encryptor::<$c>::new_from_slices(&k[..$k], &k[$k..]).expect("sizes match").encrypt_padded_vec_mut::<Pkcs7>(&data)
             } else {
-                cbc::Decryptor::<$c>::new_from_slices(&k[..$k], &k[$k..]).expect("sizes match").decrypt_padded_vec_mut::<Pkcs7>(&data).map_err(|_| Bad::Key)?
+                (0..3).find_map(|way| {
+                    let k = keys(way, password, &salt, $k + $iv);
+                    let out = cbc::Decryptor::<$c>::new_from_slices(&k[..$k], &k[$k..]).expect("sizes match").decrypt_padded_vec_mut::<Pkcs7>(&data).ok()?;
+                    std::str::from_utf8(&out).is_ok_and(|s| !s.is_empty()).then_some(out) // with another key the padding may look right by chance
+                }).ok_or(Bad::Key)?
             }
         }};
     }
@@ -399,12 +415,12 @@ pub fn cipher(mode: &str, s: &str, enc: bool, password: &str) -> R<String> {
         "aes" => cbc!(aes::Aes256, 32, 16),
         "tripledes" => cbc!(des::TdesEde3, 24, 8),
         "rabbit" => {
-            let k = evp(password, &salt, 24);
+            let k = keys(0, password, &salt, 24);
             Rabbit::new(&k[..16], &k[16..]).apply(&mut data);
             data
         }
         "rc4" => {
-            rc4(&evp(password, &salt, 32), &mut data);
+            rc4(&keys(0, password, &salt, 32), &mut data);
             data
         }
         _ => return Err(Bad::Format),
@@ -562,6 +578,13 @@ mod tests {
         assert_eq!(cipher("aes-gcm", &g, false, "outra"), Err(Bad::Key));
         assert_eq!(identify(&g)[0], Guess::Cipher("DarkHub AES-256-GCM", "aes-gcm"));
     }
+    /// Made by OpenSSL 4.1: as it does by itself, and with `-pbkdf2`.
+    #[test]
+    fn opens_what_openssl_encrypted() {
+        for (m, s) in [("aes", "U2FsdGVkX19/a07hl0j2dD8SvJmCHZgfz8Bl9VMdT8E="), ("aes", "U2FsdGVkX18V2r71HHBc5qeidO/jkblGB//8lGMPinU="), ("tripledes", "U2FsdGVkX1/Xu+TlWBk2J4yllHZ8SF+RDeDQvzK3/nQ="), ("tripledes", "U2FsdGVkX19z1riE08OgHK7GtnIdrh0/01Ceskt57OU=")] {
+            assert_eq!((cipher(m, s, false, "chave"), cipher(m, s, false, "outra")), (Ok("ação 123".into()), Err(Bad::Key)), "{m} {s}");
+        }
+    }
     #[test]
     fn known_hashes() {
         let get = |s: &str, k: &str, n| hashes(s.as_bytes(), k.as_bytes()).into_iter().find(|x| x.0 == n).unwrap().1;
@@ -570,6 +593,24 @@ mod tests {
         assert_eq!(get("", "", "Keccak-256"), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
         assert_eq!(get("", "", "RIPEMD-160"), "9c1185a5c5e9fc54612808977ee8f548b2258d31");
         assert_eq!(get("The quick brown fox jumps over the lazy dog", "key", "SHA-256"), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
+    }
+    /// Against Python's hashlib and hmac, with a key longer than any block.
+    #[test]
+    fn every_hash_against_another_program() {
+        let key = "k".repeat(200);
+        let (plain, keyed) = (hashes(b"abc", b""), hashes(b"abc", key.as_bytes()));
+        for (n, h, m) in [
+            ("MD5", "900150983cd24fb0d6963f7d28e17f72", "7ef8227eb2b17dfa84429313"),
+            ("SHA-1", "a9993e364706816aba3e25717850c26c9cd0d89d", "825ab55bf90c797c40d1063e"),
+            ("SHA-224", "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7", "295dc535ec918d600acea22c"),
+            ("SHA-384", "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7", "88d48bad4ff0f4e74f8a79bf"),
+            ("SHA-512", "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "600057e6cba9ce3e078c0ae3"),
+            ("SHA3-512", "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", "fe39336ae4e29b5cc9b5a1e3"),
+            ("RIPEMD-160", "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc", "0dc81cb8bb93b577792a4268"),
+        ] {
+            let get = |l: &[(&'static str, String)]| l.iter().find(|x| x.0 == n).unwrap().1.clone();
+            assert!(get(&plain) == h && get(&keyed).starts_with(m), "{n}");
+        }
     }
     #[test]
     fn guesses() {

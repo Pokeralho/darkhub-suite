@@ -449,6 +449,8 @@ impl Engine {
         let _ = self.hand.set(hand.thread().clone());
         let (e, c) = (self.clone(), ctx.clone());
         std::thread::spawn(move || {
+            // hashing a download gives way to a game; `optimize` does not: with the processor full it has to work
+            dh_core::work::quiet();
             e.look();
             e.protect(&c);
         });
@@ -1102,6 +1104,43 @@ mod tests {
         assert_eq!((guard(&p(true, &["C:\\a"]), 9, false), guard(&p(true, &["C:\\a"]), 0, true)), (Guard::On, Guard::On));
         assert_eq!(guard(&p(true, &[]), 9, false), Guard::Nowhere);
         assert!(usual_folders().iter().all(|f| Path::new(f).is_absolute()));
+    }
+    /// Beside a game this has to cost nothing. Nothing is changed: what acts on other programs is off, and only the looking is on.
+    #[test]
+    #[ignore = "by hand: forty seconds, prints numbers"]
+    fn what_it_costs() {
+        use windows::Win32::Foundation::FILETIME;
+        let time = || {
+            let mut t = [FILETIME::default(); 4];
+            let [a, b, c, d] = &mut t;
+            // SAFETY: this very process
+            unsafe { th::GetProcessTimes(th::GetCurrentProcess(), a, b, c, d).unwrap() };
+            [t[2], t[3]].iter().map(|t| (i64::from(t.dwHighDateTime) << 32 | i64::from(t.dwLowDateTime)) as f64 / 1e4).sum::<f64>()
+        };
+        let quiet = |enabled| Optimizer { enabled, smart: false, balance: false, memory: false, ..Default::default() };
+        for (name, optimizer, files) in [("all off", quiet(false), false), ("optimizer looking", quiet(true), false), ("both", quiet(true), true)] {
+            let folder = std::env::temp_dir().join(format!("dh-cost-{}", std::process::id())); // a folder of its own, empty
+            std::fs::create_dir_all(&folder).unwrap();
+            let folders = vec![folder.display().to_string()];
+            let e = engine(Config { optimizer, protection: Protection { enabled: files, folders, ..Default::default() }, ..Default::default() });
+            e.start(&Context::default());
+            std::thread::sleep(Duration::from_secs(3));
+            let from = time();
+            std::thread::sleep(Duration::from_secs(10));
+            println!("{name}: {:.2} ms of processor in each second", (time() - from) / 10.0);
+            e.set(|c| (c.optimizer.enabled, c.protection.enabled) = (false, false));
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        // the page open: it looks every two seconds even with everything off
+        let e = engine(Config::default());
+        e.start(&Context::default());
+        let from = time();
+        (0..100).for_each(|_| {
+            e.follow();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        println!("page open: {:.2} ms of processor in each second", (time() - from) / 10.0);
+        assert!(lock(&e.live).as_ref().is_some_and(|l| l.ram.0 > 0 && !l.heavy.is_empty() && l.cpu.is_some()), "the page has numbers");
     }
     /// While a disk answers slowly the window can still ask for more files.
     #[test]

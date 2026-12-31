@@ -65,6 +65,7 @@ fn step(t: &I18n, s: &Step) -> (Color32, &'static str, String) {
     match s {
         Step::Ok => (P.ok, t.tx("Ligado", "On"), String::new()),
         Step::Limited("anticheat") => (P.soft, t.tx("Este jogo tem anti-cheat", "This game has an anti-cheat"), t.tx("Mudar a prioridade dele por fora pode parecer trapaça. O DarkHub não mexe nela; o resto vale.", "Changing its priority from outside may look like cheating. DarkHub leaves it alone; the rest applies.").into()),
+        Step::Limited("two-dies") => (P.soft, t.tx("Neste processador, melhor não", "Better not on this processor"), t.tx("Este Ryzen descansa metade dos núcleos durante o jogo, e o plano de alto desempenho acordaria todos. A AMD indica o Equilibrado, então o plano ficou como está.", "This Ryzen rests half of its cores during a game, and the high performance plan would wake them all. AMD recommends Balanced, so the plan stayed as it is.").into()),
         Step::Limited(_) => (P.warn, t.tx("Só para o DarkHub", "Only for DarkHub"), { let [.., more] = part("timerResolution05").1; t.tx(more[0], more[1]).into() }),
         Step::Waiting => (P.soft, t.tx("Espera o jogo abrir", "Waits for the game to open"), String::new()),
         Step::NeedsGame => (P.warn, t.tx("Escolha o jogo aqui embaixo", "Choose the game below"), String::new()),

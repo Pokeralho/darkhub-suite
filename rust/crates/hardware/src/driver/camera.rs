@@ -52,8 +52,7 @@ fn capture_services() -> Vec<String> {
     all.into_iter().filter(|n| ["CaptureService", "DevicesFlowUserSvc"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.is_empty() || r.starts_with('_')))).collect()
 }
 fn consent(machine: bool, sub: &str) -> bool {
-    let k = RegKey::predef(if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER });
-    k.open_subkey(format!("{CONSENT}{sub}")).and_then(|k| k.get_value::<String, _>("Value")).is_ok_and(|v| v.eq_ignore_ascii_case("deny"))
+    undo::key(machine, &format!("{CONSENT}{sub}"), KEY_READ).and_then(|k| k.get_value::<String, _>("Value")).is_ok_and(|v| v.eq_ignore_ascii_case("deny"))
 }
 
 /// Each obstacle with the changes that remove it.

@@ -463,7 +463,7 @@ impl dh_core::Page for Page {
                 Care::Security => t.t("boot.confirmSecurity"),
                 Care::System => t.t("boot.confirmSystem"),
                 Care::Driver => t.tx("\"{name}\" vem com o driver de um aparelho. Desligado, o aparelho pode perder funções. Continuar?", "\"{name}\" comes with the driver of a device. Without it, the device may lose features. Continue?"),
-            }.replace("{name}", &i.name);
+            }.replace("{name}", &i.name) + "\n\n" + t.tx("Para voltar atrás, ligue de novo aqui mesmo ou em \"O que mudei\".", "To go back, turn it on again right here or in \"What I changed\".");
             if let Some(yes) = ui::confirm(&ctx, t, "startup care", &i.name, &text, t.tx("Desligar", "Turn off")) {
                 let asked = self.asking.take();
                 if let Some((i, _)) = asked.filter(|_| yes) {

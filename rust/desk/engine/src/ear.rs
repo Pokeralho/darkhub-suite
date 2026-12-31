@@ -54,7 +54,17 @@ fn speaker() -> Result<(IMMDevice, IAudioMeterInformation)> {
         Ok((d, m))
     }
 }
-/// Until nobody wants it, a silence, or a minute: then the way out of the sound is looked at again.
+/// Which one it is, as Windows names it.
+fn name(d: &IMMDevice) -> Option<String> {
+    unsafe {
+        let p = d.GetId().ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast()));
+        s
+    }
+}
+/// Until nobody wants it, a silence, or the sound of the PC goes to another one. Not at fixed times: the lines would fall
+/// to the ground in the middle of a song.
 fn hear(d: &IMMDevice, n: usize, want: &impl Fn() -> bool, told: &mut impl FnMut(&[f32])) -> Result<()> {
     unsafe {
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
@@ -70,8 +80,16 @@ fn hear(d: &IMMDevice, n: usize, want: &impl Fn() -> bool, told: &mut impl FnMut
         c.Start()?;
         let mut last = vec![0.0f32; WINDOW];
         let mut bars = vec![0.0f32; n];
-        let (from, mut heard, mut gain, mut seen) = (Instant::now(), Instant::now(), Gain::default(), Instant::now());
-        while want() && from.elapsed().as_secs() < 60 && heard.elapsed() < PAUSE {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let (me, mut looked) = (name(d), Instant::now());
+        let (mut heard, mut gain, mut seen) = (Instant::now(), Gain::default(), Instant::now());
+        while want() && heard.elapsed() < PAUSE {
+            if looked.elapsed().as_secs() >= 5 {
+                looked = Instant::now();
+                if all.GetDefaultAudioEndpoint(eRender, eConsole).is_ok_and(|d| name(&d) != me) {
+                    break;
+                }
+            }
             std::thread::sleep(Duration::from_millis(16));
             let mut some = false;
             while take.GetNextPacketSize()? > 0 {

@@ -204,7 +204,7 @@ fn loud(ui: &mut Ui, t: &I18n, m: &Monitor, many: bool, busy: bool) -> bool {
         });
         let who = if many { title(t, m) } else { t.tx("Seu monitor", "Your monitor").into() };
         let head = t.tx("{m} faz {b} Hz e está em {n}", "{m} does {b} Hz and is at {n}").replace("{m}", &who).replace("{b}", &best.to_string()).replace("{n}", &now.to_string());
-        let line = t.tx("{x} vezes mais quadros na tela, sem custo.", "{x} times more frames on the screen, for free.").replace("{x}", &t.num(f64::from(best) / f64::from(now.max(1)), 1));
+        let line = t.tx("{x} vezes mais quadros na tela, sem custo.", "{x} times as many frames on the screen, for free.").replace("{x}", &t.num(f64::from(best) / f64::from(now.max(1)), 1));
         headline(ui, Rect::from_x_y_ranges(left..=right.max(left + 40.0), r.y_range()), &head, &line);
         fix
     })

@@ -6,6 +6,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -16,6 +17,16 @@ use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotific
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+/// What is put in it ends when the last one who holds it does.
+pub fn group() -> R<HANDLE> {
+    unsafe {
+        let j = CreateJobObjectW(None, None)?;
+        let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(j, JobObjectExtendedLimitInformation, (&raw const i).cast(), size_of_val(&i) as u32)?;
+        Ok(j)
+    }
+}
 pub fn build() -> u32 {
     // the version Windows tells everybody is the one of the manifest; this one is of the system itself
     windows::core::link!("ntdll.dll" "system" fn RtlGetVersion(v: *mut OSVERSIONINFOW) -> i32);
@@ -344,6 +355,11 @@ pub fn remote() -> bool {
 pub fn no_animations() -> bool {
     let mut on = BOOL(1);
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) }.is_ok() && !on.as_bool()
+}
+/// The same as `dh_core::sys::only_in_vm`, which is not known here.
+#[cfg(test)]
+pub fn only_in_vm() {
+    assert!(std::path::Path::new(r"C:\dh\vm-ok").exists(), "this test changes Windows and only runs in the test VM");
 }
 /// 0..12, with minutes, as the shader wants it.
 pub fn hour() -> f32 {

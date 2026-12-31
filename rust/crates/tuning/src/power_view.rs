@@ -98,7 +98,7 @@ impl View {
                 }
             });
             if parks {
-                let has = if cpu.stacked() { t.tx("Seu processador tem 3D V-Cache e dois CCDs.", "Your processor has 3D V-Cache and two CCDs.") } else { t.tx("Seu processador tem dois CCDs.", "Your processor has two CCDs.") };
+                let has = if cpu.stacked() { t.tx("Seu processador tem 3D V-Cache e dois CCDs (blocos de núcleos).", "Your processor has 3D V-Cache and two CCDs (blocks of cores).") } else { t.tx("Seu processador tem dois CCDs (blocos de núcleos).", "Your processor has two CCDs (blocks of cores).") };
                 let rest = t.tx("Ele precisa que o Windows possa pôr núcleos para dormir durante o jogo, e o Alto desempenho impede isso. Por isso o plano DarkHub parte do Equilibrado aqui e não mexe no processador.", "It needs Windows to be able to put cores to sleep during a game, and High performance prevents that. So here the DarkHub plan starts from Balanced and leaves the processor alone.");
                 ui::notice(ui, P.sky, &format!("{has} {rest}"));
                 if s.strong && s.used {

@@ -111,9 +111,21 @@ pub fn gentle(exe: &Path) -> Command {
     proc::gentle(&mut c);
     c
 }
+/// Whether `e` has an error of Windows, by its number or in the words of this Windows: 7-Zip and texconv only pass the words on.
+fn told(e: &str, numbers: &[i32]) -> bool {
+    static WORDS: Mutex<Vec<(i32, String)>> = Mutex::new(vec![]);
+    let mut w = WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    numbers.iter().any(|n| {
+        let tail = format!(" (os error {n})");
+        if !w.iter().any(|x| x.0 == *n) {
+            w.push((*n, std::io::Error::from_raw_os_error(*n).to_string().replace(&tail, "").trim_end_matches('.').into()));
+        }
+        e.contains(tail.trim_start()) || w.iter().any(|x| x.0 == *n && !x.1.is_empty() && e.contains(&x.1))
+    })
+}
 /// Windows refused, in the words of any of the programs.
 pub fn denied(e: &str) -> bool {
-    ["(os error 5)", "ermission denied", "Acesso negado", "Access is denied"].iter().any(|d| e.contains(d))
+    told(e, &[5]) || ["ermission denied", "Access is denied"].iter().any(|d| e.contains(d))
 }
 /// Does `f` with the rights of the person at the desktop and not with the ones of DarkHub. `None`: nobody is there to ask.
 fn as_person<T>(f: impl FnOnce() -> T) -> Option<T> {
@@ -160,7 +172,13 @@ pub fn free_name(dir: &Path, base: &str, ext: &str, taken: &mut Vec<PathBuf>) ->
         let (x, y) = (a.file_name().unwrap_or_default(), b.file_name().unwrap_or_default());
         (x.eq_ignore_ascii_case(y) || (x.len() == y.len() && !x.is_ascii() && x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())) && a.parent() == b.parent()
     };
-    let p = (1u64..).map(|i| dir.join(if i == 1 { format!("{base}{dot}{ext}") } else { format!("{base} ({i}){dot}{ext}") })).find(|p| !p.exists() && !taken.iter().any(|t| same(t, p))).expect("endless names");
+    // Windows takes 255 letters: a longer extension, or the number, takes the place of the last ones
+    let fit = |tail: String| {
+        let mut room = 255usize.saturating_sub(tail.encode_utf16().count());
+        let end = base.char_indices().find(|(_, c)| room.checked_sub(c.len_utf16()).map(|r| room = r).is_none()).map_or(base.len(), |(i, _)| i);
+        dir.join(format!("{}{tail}", if end < base.len() { base[..end].trim_end() } else { base }))
+    };
+    let p = (1u64..).map(|i| fit(if i == 1 { format!("{dot}{ext}") } else { format!(" ({i}){dot}{ext}") })).find(|p| !p.exists() && !taken.iter().any(|t| same(t, p))).expect("endless names");
     taken.push(p.clone());
     p
 }
@@ -190,11 +208,11 @@ pub fn said(e: windows::core::Error) -> String {
 }
 /// Another program has the file open. The last three are of the replacing of a file.
 pub fn busy(e: &str) -> bool {
-    [32, 33, 1175, 1176, 1177].iter().any(|n| e.contains(&format!("(os error {n})")))
+    told(e, &[32, 33, 1175, 1176, 1177])
 }
 /// The disk is full.
 pub fn full(e: &str) -> bool {
-    e.contains("(os error 112)") || e.contains("o space left")
+    told(e, &[112]) || e.contains("o space left")
 }
 
 /// Where each folder or file made in a place of the user is written down, for the next start when the app dies before removing it.
@@ -357,6 +375,14 @@ mod tests {
         assert!(last.exists() && !bad.exists());
     }
     #[test]
+    fn errors_in_the_words_of_this_windows() {
+        for (n, is) in [(5, denied as fn(&str) -> bool), (32, busy), (112, full)] {
+            let all = std::io::Error::from_raw_os_error(n).to_string();
+            let words = all.replace(&format!(" (os error {n})"), "");
+            assert!(is(&all) && is(&format!("ERROR: {words} : a.txt")) && !is("ERROR: something else"), "{words}");
+        }
+    }
+    #[test]
     fn runs_are_bounded() {
         let no = AtomicBool::new(false);
         let mut c = proc::hidden("cmd.exe");
@@ -405,6 +431,14 @@ mod tests {
         let mut taken = vec![];
         assert_eq!(free_name(&t.0, "a", "png", &mut taken), t.0.join("a (2).png"));
         assert_eq!(free_name(&t.0, "A", "png", &mut taken), t.0.join("A (3).png"));
+        // a name as long as Windows lets it be, and one of letters that take two places
+        for (base, ext, first, second) in [("n".repeat(251), "flac", 250, 246), ("😀".repeat(125), "flac", 125, 123)] {
+            for n in [first, second] {
+                let p = free_name(&t.0, &base, ext, &mut taken);
+                assert_eq!(p.file_stem().unwrap().to_string_lossy().split(" (").next().unwrap().chars().count(), n, "{p:?}");
+                std::fs::write(&p, "x").unwrap();
+            }
+        }
         std::fs::write(t.0.join("b"), "y").unwrap();
         assert!(place(&t.0.join("b"), &t.0.join("a.png")).is_err());
         assert_eq!(std::fs::read(t.0.join("a.png")).unwrap(), b"x");

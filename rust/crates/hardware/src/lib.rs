@@ -29,6 +29,7 @@ mod stress;
 mod testkit;
 mod dies;
 mod timings;
+mod undervolt;
 mod undo;
 mod usb;
 mod usb_hub;

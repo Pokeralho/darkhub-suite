@@ -126,17 +126,20 @@ fn account(process: HANDLE) -> windows::core::Result<String> {
 pub fn me() -> Option<String> {
     account(unsafe { GetCurrentProcess() }).ok()
 }
-/// Is it the one that signed in to Windows? Not when somebody opened DarkHub with the password of another account.
-pub fn is_at_desktop() -> bool {
-    let theirs = || unsafe {
+/// The account that signed in to Windows and sees this desktop. `None` without a desktop.
+pub fn at_desktop() -> Option<String> {
+    unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let _p = OwnedHandle::from_raw_handle(p.0);
         account(p).ok()
-    };
+    }
+}
+/// Is it the one DarkHub runs as? Not when somebody opened DarkHub with the password of another account.
+pub fn is_at_desktop() -> bool {
     // without a desktop to compare with there is no other account to speak of
-    theirs().is_none_or(|t| me().is_some_and(|m| m == t))
+    at_desktop().is_none_or(|t| me().is_some_and(|m| m == t))
 }
 
 /// Starts `cmd` (program, arguments, folder and variables) as the person at the desktop.

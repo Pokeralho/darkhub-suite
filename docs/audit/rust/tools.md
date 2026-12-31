@@ -134,3 +134,48 @@ The cleaner had most of the attention, with its engine, which is another crate (
 - The vault warns of weak and repeated passwords. It could also warn of the ones nobody changed for years, with the date it already has.
 
 Added later by the coordinator: a file called `=...` no longer runs as a formula when the CSV of the disk map is opened in a spreadsheet (`totals_and_reports`); DarkHub waits for a registry backup that is going back before it closes (read only); the macro recorder uses Ctrl+Shift+F3 and F4 when nobody chose others, because F7 and F8 are of the clips. Who already saved F7 and F8 keeps them. The text typed in the hash and JSON tools of DevTools stays after leaving the page, on purpose: only passwords, tokens and keys are cleared.
+
+## Cycle 2, 2026-12-31
+
+Over 1.2.1. What rounds 1 and 2 proved was not repeated: this looked at `read only`, at the ideas that were certain, at wrong input, and at every page in pictures.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Cleaner, registry: "left over from removed programs" | Seen on this PC with `--shot cleaner ... registry`; `scan_backup_clean_and_restore`, with one more case | fixed | Windows 11 brings an entry in App Paths for a file that it does not ship (`SystemApps\MicrosoftWindows.Client.Core_...\ShellMcpServers.Packaging.exe`). It was shown as left by a removed program, already ticked. What is inside a package of Windows or of the Store is of Windows, and is left alone. After the fix the same page on this PC says that nothing is left |
+| Cleaner: every built-in rule | `every_builtin_rule_in_a_whole_tree`: a made-up Windows with documents, saves, passwords and bookmarks among the junk, each rule counted and then cleaned | ok | The bytes counted are the bytes that went, and everything else stays |
+| Ciphers: open data that OpenSSL encrypted | `opens_what_openssl_encrypted`, with texts made by OpenSSL 4.1 (AES and 3DES, plain and with `-pbkdf2`). Checked first by hand that the old way gives another result | fixed | "AES-256-CBC (OpenSSL)" only opened what CryptoJS or OpenSSL before 1.1.0 (2016) made; anything newer said "wrong password". The three ways are tried. What it writes did not change. `-iter` with another number is not opened: the data does not say it |
+| Hashes and HMAC | `every_hash_against_another_program`: against Python, with a key longer than a block | ok | |
+| Disk map: colours given to items | `colours_stay_with_the_place` | improved | They were lost with the map, also after five minutes on another page. They are kept for each place read (the last 20) |
+| Cleaner: registry backup and undo, orphans of the bin | read only (`registry.rs`, `recycle.rs`, `cleaner/parts.rs`) | ok | Without a whole backup nothing is removed; links are never followed |
+| Passwords, bridge of the browser, autoclicker page, developer tools | read only over the tests of rounds 1 and 2, which pass | ok | Nothing found. The real vault was never opened |
+| Pictures: passwords, passwords/browser, ciphers, ciphers/aes, ciphers/hash, autoclicker, autoclicker/recorder, cleaner, cleaner/registry, cleaner/browsers, disk map (with a folder of accents and Japanese), developer tools | `--shot` with an empty data folder. The first view of each page in Portuguese at 1366x820 and in English at 960x600; each tab in one of the two | ok | Nothing cut, covered or in the wrong language |
+
+Tests on the final code: `cargo test -p dh_tools --lib`, 120 pass, 5 are ignored; `native_cleaner`, 23 pass.
+
+Decided not to do: warn of passwords nobody changed for years. Age alone is not a reason to change a password (NIST SP 800-63B), so the warning would send people to do work for nothing.
+
+`DarkHub.Cleaner.exe`, the same engine as a program apart, was not built again (`npm run build:cleaner` and `npm run integrity`). The Rust edition has the engine inside.
+
+**VM.** Nothing new. The steps under "For the virtual machine" stay, with `vm_a_bin_that_got_more_is_not_emptied`.
+
+## Cycle 3, second look, 2026-12-31
+
+The diff of cycle 2 was read line by line. "Broken on purpose" means: in a copy of the project outside the tree, the line was undone and the test named here failed.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Developer tools: JSON with a mistake | Used through the page; `a_mistake_in_json_is_told_in_words` | improved | The message came only in English, also with DarkHub in Portuguese. Line, column and what is wrong are now in the language of the app |
+| Disk map: network drives | Read; not run as another account | fixed | With DarkHub opened by the password of another account, it listed the drives of that account. Now those of who is at the desktop |
+| Passwords: browser, with DarkHub opened by the password of another account | Read: the browser looks in the registry of its own account, and could not open the folder of the other | improved | The switches said "on" and nothing ever came to the browser. The page now says why. Making it work across accounts would open the vault of one account to another, and was not done |
+| Passwords: list, warnings, browser, safety, new password | Used by `create_unlock_add_and_lock`; five views of a made-up vault in pictures, five sizes, both languages | ok | |
+| Bridge of the browser: a page without encryption, a token of another browser | `which_entry_fits_which_page`, `a_browser_pairs_reads_and_saves`; both broken on purpose | ok | |
+| Import from a CSV: only what is new | `a_csv_brings_only_what_is_new`; broken on purpose | ok | |
+| Autoclicker: clicker, points, recorder | `starts_and_stops` with a pretend mouse; pictures of the three tabs | ok | |
+| Developer tools: the 16 tools | `every_tool_draws` and the tests of each; a picture of each at 1366x820 in Portuguese | ok | |
+| Ciphers of the newer OpenSSL | `opens_what_openssl_encrypted`; broken on purpose | ok | |
+| Disk map: colours kept for a place | `colours_stay_with_the_place`; broken on purpose | ok | |
+| Cleaner: entries of the packages of Windows | `scan_backup_clean_and_restore`; broken on purpose | ok | |
+
+VM, by hand: as a standard account, open DarkHub with the password of an administrator. Passwords, Browser must show the notice, and the disk map must list the network drives of the standard account.
+
+Tests on the final code: `cargo test -p dh_tools --lib`, 121 pass, 5 are ignored; `native_cleaner`, 23 pass.

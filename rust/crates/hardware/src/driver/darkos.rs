@@ -44,7 +44,11 @@ fn cli() -> Result<PathBuf, String> {
 }
 
 pub fn revert_camera() -> Result<(), String> {
-    revert(&cli()?, &[])
+    // a DarkOS that lost its catalogue uses ours, like the DarkOS page
+    let kept = std::env::var_os("ProgramData").is_some_and(|d| Path::new(&d).join(r"DarkOS\Recovery\policy\catalog.json").is_file());
+    let ours = sys::bundled("electron/services/darkos/policy/catalog.json").filter(|_| !kept).map(|p| p.display().to_string());
+    let more: Vec<&str> = ours.iter().flat_map(|p| ["-CatalogPath", p]).collect();
+    revert(&cli()?, &more)
 }
 
 /// An item that is not applied counts as done.

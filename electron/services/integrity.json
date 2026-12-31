@@ -1,11 +1,11 @@
 {
  "algorithm": "sha256",
  "files": {
-  "DarkHub.Cleaner.exe": "fcf0ae56ceb6d8d3945083d71130d84ffe810dbe3cf6727e67c6c4074832ef08",
+  "DarkHub.Cleaner.exe": "85684097aa672e16133b10930da938ba62450aa5d9008de7ac602f0a64721525",
   "DarkHub.ClickEngine.exe": "39af44543260e5e7d2aec7097a850ba8ef48d8ddaf121ccda53e706f85972701",
   "DarkHub.DiskRescue.exe": "4b58aa74767f2bd9ab2c0a7331fc0d811c66f12e8b304d54ae9670718d12356e",
   "DarkHub.DiskScan.exe": "0816dc79539fbe33f15eedc30156b21cfd5a0ba4ff3c17d90d978f991c364a4b",
-  "DarkHub.FrameLimiter.exe": "eb56934be2853732b42f64548990fabf96c48b678340438c64591cf7936a2fe6",
+  "DarkHub.FrameLimiter.exe": "64df72ae401aa87aed3c582b5a2c627090706130991687650b7766690c395b57",
   "DarkHub.GpuBench.exe": "18306a1354f0717bd8371f1c08c45f7636c608c65a2023d467d8f6051c2d1221",
   "DarkHub.HotkeyWatch.exe": "1b073d67638b1525e803345b8ec892f281e94a77f9fe939dae8519a3d085ba58",
   "DarkHub.LatencyEngine.exe": "876ad705ba1904ab6ea977f600590342f691f92a9b3b6bf5aec2a4e0ea6330f1",

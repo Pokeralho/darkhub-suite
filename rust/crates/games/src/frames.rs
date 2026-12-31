@@ -28,6 +28,8 @@ pub struct Frame {
     pub gpu: Option<f64>,
     pub latency: Option<f64>,
     pub render: Option<f64>,
+    /// The picture of the program that it belongs to.
+    pub chain: u64,
 }
 /// The first line names the columns.
 #[derive(Default)]
@@ -50,7 +52,39 @@ impl Csv {
             // only from a click or key to the screen: the time until a frame shows is another, smaller number
             latency: num("MsAllInputToPhotonLatency").filter(|v| *v > 0.0),
             render: num("MsRenderPresentLatency").filter(|v| *v >= 0.0),
+            chain: self.0.get("SwapChainAddress").and_then(|i| u64::from_str_radix(f.get(*i)?.trim().trim_start_matches("0x"), 16).ok()).unwrap_or_default(),
         })
+    }
+}
+
+/// A program may draw more than one picture: a video, a tool inside the game. The time of a frame is since the one before of the same
+/// picture, so all of them together have no FPS: 60 frames and 2 of something else in a second would be 31.
+#[derive(Default)]
+pub struct Main {
+    on: u64,
+    /// Frames of each picture, the old ones worth half each time.
+    seen: Vec<(u64, f64)>,
+}
+impl Main {
+    /// Only the frames of the picture that moves the most.
+    pub fn only(&mut self, mut frames: Vec<Frame>) -> Vec<Frame> {
+        if frames.is_empty() {
+            return frames;
+        }
+        self.seen.retain_mut(|s| { s.1 /= 2.0; s.1 > 0.1 });
+        for f in &frames {
+            match self.seen.iter_mut().find(|s| s.0 == f.chain) {
+                Some(s) => s.1 += 1.0,
+                None => self.seen.push((f.chain, 1.0)),
+            }
+        }
+        let now = self.seen.iter().find(|s| s.0 == self.on).map_or(0.0, |s| s.1);
+        // two that move the same do not take turns
+        if let Some(s) = self.seen.iter().max_by(|a, b| a.1.total_cmp(&b.1)).filter(|s| s.1 > now * 1.5) {
+            self.on = s.0;
+        }
+        frames.retain(|f| f.chain == self.on);
+        frames
     }
 }
 
@@ -246,9 +280,8 @@ pub struct Session {
     pub total: f64,
     squares: f64,
     pub worst: f64,
-    hist: Vec<u32>,
-    /// Time of the frames past the last bucket.
-    over: f64,
+    /// Of each bucket, its frames and their time: a tenth of a millisecond is 10 % of a frame at 1000 FPS.
+    hist: Vec<(u32, f64)>,
     pub stutters: u32,
     pace: Pace,
     second: (f64, u32),
@@ -263,7 +296,7 @@ pub struct Session {
 }
 impl Default for Session {
     fn default() -> Self {
-        Self { frames: 0, total: 0.0, squares: 0.0, worst: 0.0, hist: vec![0; BUCKETS], over: 0.0, stutters: 0, pace: Pace::default(), second: (0.0, 0), line: vec![], stretch: 1, part: (0.0, 0), min: None, max: None, render: (f64::MAX, 0.0, 0.0, 0) }
+        Self { frames: 0, total: 0.0, squares: 0.0, worst: 0.0, hist: vec![(0, 0.0); BUCKETS], stutters: 0, pace: Pace::default(), second: (0.0, 0), line: vec![], stretch: 1, part: (0.0, 0), min: None, max: None, render: (f64::MAX, 0.0, 0.0, 0) }
     }
 }
 impl Session {
@@ -274,10 +307,7 @@ impl Session {
         self.squares += ms * ms;
         self.worst = self.worst.max(ms);
         let at = ((ms * 10.0).round() as usize).min(BUCKETS - 1);
-        self.hist[at] += 1;
-        if at == BUCKETS - 1 {
-            self.over += ms;
-        }
+        self.hist[at] = (self.hist[at].0 + 1, self.hist[at].1 + ms);
         self.stutters += u32::from(self.pace.stutter(ms));
         self.second = (self.second.0 + ms, self.second.1 + 1);
         if self.second.0 >= 1000.0 {
@@ -316,10 +346,9 @@ impl Session {
         }
         let k = ((self.frames as f64 * p / 100.0) as u64).max(1);
         let (mut left, mut sum) = (k, 0.0);
-        for (i, n) in self.hist.iter().enumerate().rev().filter(|x| *x.1 > 0) {
+        for (n, time) in self.hist.iter().rev().filter(|x| x.0 > 0) {
             let take = left.min(u64::from(*n));
-            let ms = if i == BUCKETS - 1 { self.over / f64::from(*n) } else { (i as f64 * 0.1).max(0.1) };
-            sum += ms * take as f64;
+            sum += time / f64::from(*n) * take as f64;
             left -= take;
             if left == 0 {
                 break;
@@ -379,6 +408,51 @@ mod tests {
             s.push(&f(100.0));
         }
         assert!((LINE..LINE * 2).contains(&s.line.len()) && s.line.iter().skip(1).all(|v| (*v - 10.0).abs() < 0.2), "{:?}", s.line);
+    }
+    /// Against the same thing worked out in the plainest way, from 30 to 1000 FPS.
+    #[test]
+    fn the_lows_are_exact() {
+        for fps in [30.0, 144.0, 500.0, 1000.0] {
+            let (mut w, mut s, mut x) = (Window::default(), Session::default(), 7u32);
+            let mut all = vec![];
+            for n in 0..KEEP {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let ms = 1000.0 / fps * (0.8 + f64::from(x >> 16) / 65536.0 * 0.4) * if n % 97 == 0 { 2.7 } else { 1.0 };
+                all.push(ms);
+                s.push(&f(ms));
+                w.add(n as f64, &[f(ms)]);
+            }
+            all.sort_by(|a, b| b.total_cmp(a));
+            let t = w.stats().unwrap();
+            for (p, k, live) in [(1.0, KEEP / 100, t.low1), (0.1, KEEP / 1000, t.low01)] {
+                let want = 1000.0 / (all[..k].iter().sum::<f64>() / k as f64);
+                let kept = s.low(p).unwrap();
+                assert!((live / want - 1.0).abs() < 1e-9 && (kept / want - 1.0).abs() < 0.005, "{fps} FPS, {p} %: {want} {live} {kept}");
+            }
+        }
+    }
+    /// A game at 60 FPS and something else in it at 2: the game's is 60. When the game makes its picture again, the new one is followed.
+    #[test]
+    fn one_picture_is_measured() {
+        let mut c = Csv::default();
+        c.line("Application,ProcessID,SwapChainAddress,MsBetweenPresents");
+        assert_eq!(c.line("a.exe,42,0x000001F2A0B3C4D0,16.6").unwrap().chain, 0x1F2_A0B3_C4D0);
+        let (mut m, mut w) = (Main::default(), Window::default());
+        let of = |chain: u64, ms: f64, n: usize| vec![Frame { ms, chain, ..Default::default() }; n];
+        for n in 0..24 {
+            let game = if n < 12 { 1 } else { 9 };
+            let mut l = of(game, 1000.0 / 60.0, 15);
+            if n % 2 == 0 {
+                l.insert(0, of(2, 500.0, 1).remove(0));
+            }
+            let l = m.only(l);
+            assert!(l.iter().all(|f| f.chain != 2));
+            assert_eq!(l.len(), if n == 12 { 0 } else { 15 }, "{n}");
+            w.add(f64::from(n) * 250.0, &l);
+        }
+        let t = w.stats().unwrap();
+        assert!((t.fps - 60.0).abs() < 0.1 && (t.low01 - 60.0).abs() < 0.1, "{t:?}");
+        assert!(m.only(vec![]).is_empty());
     }
     /// A click of a minute ago is not the latency of now, and a card that stopped answering has no number.
     #[test]

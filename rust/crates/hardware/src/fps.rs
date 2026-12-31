@@ -88,12 +88,22 @@ pub fn scan() -> Scan {
         tpm: tpm(),
         bitlocker: bitlocker(),
         isolation: isolation(),
-        hags: reg(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode").map(|v| v == 2),
+        hags: scheduling(reg(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode"), win::hags()),
         // Windows has it on from the start
         game_mode: reg(GAME_BAR, GAME_MODE) != Some(0),
         windowed: flag(&global(), "SwapEffectUpgradeEnable"),
         plan: win::active_plan().ok().and_then(|g| win::plan_personality(&g)),
         build: win::windows_build(),
+    }
+}
+
+/// The choice written in Windows counts, now or after the restart. Without one the driver decides, and only the kernel knows what it
+/// did: can the card do it, and is it on. A card that cannot has nothing to turn on.
+fn scheduling(chosen: Option<u32>, kernel: Option<(bool, bool)>) -> Option<bool> {
+    match (chosen, kernel) {
+        (_, Some((false, _))) => None,
+        (Some(v @ 1..=2), _) => Some(v == 2),
+        (_, k) => k.map(|k| k.1),
     }
 }
 
@@ -125,12 +135,7 @@ fn video() -> Vec<Video> {
     }
     out
 }
-pub fn laptop() -> bool {
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    let mut p = SYSTEM_POWER_STATUS::default();
-    // 128 = no battery, 255 = unknown
-    unsafe { GetSystemPowerStatus(&mut p) }.is_ok() && p.BatteryFlag & 128 == 0
-}
+pub use dh_optimizer::win::laptop;
 fn uefi() -> bool {
     use windows::Win32::System::SystemInformation::{FirmwareTypeUefi, GetFirmwareType};
     let mut k = Default::default();
@@ -230,8 +235,19 @@ impl Scan {
     pub fn memory(&self) -> Option<(u32, u32)> {
         let now = self.modules().filter_map(|m| m.running.or(m.rated)).min()?;
         // a kit cannot run faster than its slowest module
-        let sold = self.modules().map(|m| kit(&m.part).map(|k| k.0).max(m.rated)).min()??;
+        // some boards write the overclocked speed as the module's own: there the name of the kit is right
+        let own = |m: &facts::Module| match kit(&m.part) { Some(k) if m.rated == m.running => Some(k.0), k => k.map(|k| k.0).max(m.rated) };
+        let sold = self.modules().map(own).min()??;
         Some((now, sold))
+    }
+    /// The speed that the board does not let the memory pass, when the kit is made for more.
+    pub fn held(&self) -> Option<u32> {
+        let f = &self.facts.firmware;
+        crate::bios::held(&f.board, &self.cpu, &self.modules().next()?.kind)
+    }
+    /// The speed now and the one it can have in this PC.
+    pub fn reach(&self) -> Option<(u32, u32)> {
+        self.memory().map(|(now, sold)| (now, self.held().map_or(sold, |h| sold.min(h))))
     }
     pub fn card(&self) -> Option<&Video> {
         self.video.iter().filter(|v| v.dedicated()).max_by_key(|v| v.vram)
@@ -251,7 +267,7 @@ impl Scan {
     pub fn is(&self, i: Id) -> Is {
         let good = |v: Option<bool>| v.map_or(Is::Absent, |v| if v { Is::Good } else { Is::Could });
         match i {
-            Id::Memory => good(self.memory().map(|(now, sold)| now + 50 >= sold)),
+            Id::Memory => good(self.reach().map(|(now, sold)| now + 50 >= sold)),
             Id::Channel => {
                 let n = self.modules().count();
                 // soldered memory and one module of a server say nothing here
@@ -480,6 +496,10 @@ mod tests {
     fn finds_what_a_badly_set_pc_loses() {
         let mut s = pc();
         assert_eq!(s.memory(), Some((2133, 3600)));
+        let mut over = s.clone();
+        let m = &mut over.facts.firmware.modules[0];
+        (m.part, m.rated, m.running) = ("CMK16GX4M2A2400C16".into(), Some(2667), Some(2667));
+        assert_eq!((over.memory(), over.is(Id::Memory)), (Some((2667, 2400)), Is::Good), "overclocked, and the board says that 2667 is its own speed");
         for i in ALL {
             assert_eq!(s.is(i), if matches!(i, Id::Isolation | Id::Bios) { Is::Choice } else { Is::Could }, "{i:?}");
         }
@@ -491,6 +511,24 @@ mod tests {
         s.video[0].name = "NVIDIA GeForce GTX 1060".into();
         assert_eq!(s.is(Id::Rebar), Is::Absent, "it never had it");
         assert!(ALL.iter().all(|i| Scan::default().is(*i) != Is::Choice), "nothing known, nothing said");
+    }
+    #[test]
+    fn the_driver_may_turn_the_scheduling_on_by_itself() {
+        let on = |chosen, kernel| scheduling(chosen, kernel);
+        assert_eq!([on(None, Some((true, true))), on(None, Some((true, false))), on(None, None)], [Some(true), Some(false), None]);
+        assert_eq!([on(Some(2), Some((true, false))), on(Some(1), Some((true, true))), on(Some(2), None)], [Some(true), Some(false), Some(true)], "waits for the restart");
+        assert_eq!(on(Some(2), Some((false, false))), None, "a card without it");
+    }
+    /// Only the profile that the board can run is something to gain.
+    #[test]
+    fn the_board_may_hold_the_memory() {
+        let mut s = pc();
+        s.cpu = "Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz".into();
+        for (board, now, want) in [("PRIME B460M-A", 2666, Is::Good), ("PRIME B460M-A", 2133, Is::Could), ("PRIME Z490-A", 2666, Is::Could)] {
+            s.facts.firmware.board = board.into();
+            s.facts.firmware.modules[0].running = Some(now);
+            assert_eq!(s.is(Id::Memory), want, "{board} {now}");
+        }
     }
     #[test]
     fn says_what_held_the_game_back() {

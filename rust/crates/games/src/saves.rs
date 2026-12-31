@@ -565,6 +565,12 @@ fn export(key: &str, to: &Path) -> Res<bool> {
 /// Puts a key back as it was in the copy, without what was written there since. The present one waits under another name
 /// and comes back when Windows does not take the copy.
 fn import(key: &str, from: &Path) -> Result<(), String> {
+    let mut c = proc::hidden(system("reg.exe"));
+    c.arg("import").arg(from);
+    instead(key, || proc::output(c, Duration::from_secs(30)).map(|_| ()))
+}
+/// `write` makes the key again. When it stops in the middle, nothing of it stays.
+fn instead(key: &str, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let text = |e: std::io::Error| e.to_string();
     let (up, name) = key.trim_end_matches('\\').split_once('\\').and_then(|k| k.1.rsplit_once('\\')).ok_or("?")?;
     let up = RegKey::predef(HKEY_CURRENT_USER).create_subkey(up).map_err(text)?.0;
@@ -574,16 +580,16 @@ fn import(key: &str, from: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         r => r.map(|()| true).map_err(text)?,
     };
-    let mut c = proc::hidden(system("reg.exe"));
-    c.arg("import").arg(from);
-    let r = proc::output(c, Duration::from_secs(30));
+    let r = write();
     if r.is_ok() {
         let _ = up.delete_subkey_all(&aside);
-    } else if was {
+    } else {
         let _ = up.delete_subkey_all(name);
-        up.rename_subkey(&aside, name).map_err(text)?;
+        if was {
+            up.rename_subkey(&aside, name).map_err(text)?;
+        }
     }
-    r.map(|_| ())
+    r
 }
 fn system(exe: &str) -> PathBuf {
     PathBuf::from(var("windir")).join("System32").join(exe)
@@ -1242,9 +1248,16 @@ mod tests {
         let same = (read("level"), read("later"));
         let good = import(&key, &f);
         let now = (read("level"), read("later"), hkcu.open_subkey(&top).unwrap().enum_keys().count());
+        // Windows stops after a part of it was written: what was there stays, and where there was nothing there is nothing
+        let cut = |n: &str| instead(&format!(r"HKEY_CURRENT_USER\{top}\{n}"), || {
+            hkcu.create_subkey(format!(r"{top}\{n}")).unwrap().0.set_value("level", &9u32).unwrap();
+            Err("cut".into())
+        });
+        assert!(cut("Game").is_err() && cut("Never").is_err());
+        let after = (read("level"), hkcu.open_subkey(&top).unwrap().enum_keys().count());
         hkcu.delete_subkey_all(&top).unwrap();
         assert!(!none.unwrap() && kept.unwrap() && no_place.is_err() && bad.is_err() && good.is_ok());
-        assert_eq!((same, now), ((Some(2), Some(1)), (Some(1), None, 1)));
+        assert_eq!((same, now, after), ((Some(2), Some(1)), (Some(1), None, 1), (Some(1), 1)));
         std::fs::remove_dir_all(d).unwrap();
     }
     /// A restore that stops after it touched the registry: the key that was there has its values again, the other one goes.

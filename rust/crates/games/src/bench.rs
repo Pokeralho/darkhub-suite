@@ -16,6 +16,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 /// Bumped when a measurement changes. 1 and 2 belong to the Electron edition: their numbers are not comparable.
+/// The quick one is one more since its file is smaller.
 const SUITE: u32 = 3;
 /// Name, text, unit, higher is better.
 const METRICS: [(&str, &str, &str, bool); 8] = [
@@ -91,8 +92,11 @@ pub fn compare(a: &Metric, b: &Metric, higher: bool) -> Option<(f64, f64, Verdic
     let min = (2.0 * a.noise.max(b.noise)).max(0.03);
     let range = |m: &Metric| (m.samples.iter().copied().fold(f64::MAX, f64::min), m.samples.iter().copied().fold(f64::MIN, f64::max));
     let ((a0, a1), (b0, b1)) = (range(a), range(b));
-    // with few samples the variation is a rough guess: the two sets must not overlap either
-    let v = if change.abs() < min || (b0 <= a1 && b1 >= a0) { Verdict::Same } else if (change > 0.0) == higher { Verdict::Better } else { Verdict::Worse };
+    // with few samples the variation is a rough guess: the two sets must not overlap either. Three against three are apart by chance
+    // one time in twenty, and there are eight measures: those must be as far from each other as they are wide
+    let (gap, wide) = ((b0 - a1).max(a0 - b1), (a1 - a0).max(b1 - b0));
+    let few = a.samples.len().min(b.samples.len()) < 5;
+    let v = if change.abs() < min || gap <= 0.0 || few && gap < wide { Verdict::Same } else if (change > 0.0) == higher { Verdict::Better } else { Verdict::Worse };
     Some((change, min, v))
 }
 /// Text keys of what differs between the two runs besides the change being tested.
@@ -240,7 +244,7 @@ struct Size {
 }
 fn size(quick: bool) -> Size {
     if quick {
-        Size { runs: 3, cpu: 100_000_000, mem: 128 << 20, ticks: 300, disk: 256 << 20, sync: Duration::from_secs(1) }
+        Size { runs: 5, cpu: 100_000_000, mem: 128 << 20, ticks: 300, disk: 144 << 20, sync: Duration::from_secs(1) }
     } else {
         Size { runs: 5, cpu: 300_000_000, mem: 256 << 20, ticks: 1000, disk: 1 << 30, sync: Duration::from_secs(2) }
     }
@@ -512,7 +516,7 @@ impl Page {
             });
             let _ = std::fs::remove_file(&file);
             let (metrics, bad) = r?;
-            Ok((Run { id: format!("b{at}"), suite: Some(SUITE), at, ms: t.elapsed().as_millis() as f64, label, quick, context, metrics }, bad))
+            Ok((Run { id: format!("b{at}"), suite: Some(SUITE + u32::from(quick)), at, ms: t.elapsed().as_millis() as f64, label, quick, context, metrics }, bad))
         });
     }
 
@@ -615,7 +619,7 @@ impl Page {
             let r = ui.add(egui::TextEdit::singleline(&mut self.label).hint_text(t.t("bench.labelPh")).char_limit(80).desired_width(250.0));
             r.ctx.accesskit_node_builder(r.id, |n| n.set_label(t.tx("Nome da medição", "Name of the measurement")));
             ui.add_space(10.0);
-            ui::check(ui, &mut self.quick, t.t("bench.quick"));
+            ui::check(ui, &mut self.quick, t.tx("Rápido (testes menores)", "Quick (smaller tests)"));
             ui.add_space(6.0);
             let mut disk = !self.no_disk;
             ui::check(ui, &mut disk, t.t("bench.disk"));
@@ -645,7 +649,8 @@ impl Page {
                     line.push(fsx::when(t, r.at));
                 }
                 line.extend(r.context.power_plan.clone());
-                line.push(if r.quick { t.t("bench.quick") } else { t.tx("Completo (5 repetições)", "Full (5 repetitions)") }.into());
+                let times = r.metrics.values().map(|m| m.samples.len()).max().unwrap_or(0);
+                line.push(fill(if r.quick { t.tx("Rápido ({n} repetições)", "Quick ({n} repetitions)") } else { t.tx("Completo ({n} repetições)", "Full ({n} repetitions)") }, &[("n", &times.to_string())]));
                 let hit = ui::row(ui, &r.id, &title, on, 48.0, |ui| {
                     ui::at_right(ui, |ui| {
                         let c = ui.cursor().right_center() - vec2(8.0, 0.0);
@@ -690,6 +695,9 @@ fn comparison(ui: &mut Ui, t: &I18n, a: &Run, b: &Run) {
     ui.horizontal_wrapped(|ui| {
         let line = match (better, worse) {
             (0, 0) => t.tx("Nenhuma diferença de verdade", "No real difference"),
+            // one measure of eight is not the PC
+            (n, 0) if n < same => t.tx("Melhorou só em parte", "Only partly better"),
+            (0, n) if n < same => t.tx("Piorou só em parte", "Only partly worse"),
             (_, 0) => t.tx("Ficou mais rápido", "It got faster"),
             (0, _) => t.tx("Ficou mais lento", "It got slower"),
             _ => t.tx("Melhorou em parte, piorou em parte", "Better in part, worse in part"),
@@ -761,7 +769,7 @@ fn pair(ui: &mut Ui, t: &I18n, m: &(&str, &str, &str, bool), a: &Metric, b: &Met
             }
         }
     }
-    let mut help = fill(t.t("bench.noiseHelp"), &[("n", &t.num(min * 100.0, 1))]);
+    let mut help = fill(t.tx("Aqui, uma diferença só conta acima de {n} %.", "Here, a difference only counts above {n} %."), &[("n", &t.num(min * 100.0, 1))]);
     if m.0.starts_with("timer") {
         help = format!("{help}\n{}", t.t("bench.timerHelp"));
     }
@@ -783,6 +791,10 @@ mod tests {
         assert_eq!(compare(&a, &m(&[102.0, 102.0, 102.0]), true).unwrap().2, Verdict::Same); // under 3 %
         assert_eq!(compare(&a, &m(&[100.5, 110.0, 111.0]), true).unwrap().2, Verdict::Same); // overlaps
         assert!(compare(&Metric::default(), &a, true).is_none());
+        // three repetitions that only just do not touch say nothing; five do
+        let (few, more) = ([97.0, 100.0, 103.0], [97.0, 98.0, 100.0, 102.0, 103.0]);
+        let up = |v: &[f64], by: f64| m(&v.iter().map(|x| x + by).collect::<Vec<_>>());
+        assert_eq!([(&few[..], 10.0), (&few[..], 13.0), (&more[..], 10.0)].map(|(v, by)| compare(&m(v), &up(v, by), true).unwrap().2), [Verdict::Same, Verdict::Better, Verdict::Better]);
     }
     #[test]
     fn a_cancelled_measurement_is_not_kept() {

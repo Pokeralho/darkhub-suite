@@ -17,7 +17,7 @@ base64.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
 image = { workspace = true, features = ["tiff", "gif", "bmp", "ico"] }
-windows = { workspace = true, features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell"] }
+windows = { workspace = true, features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Globalization", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell"] }
 ammonia = "4"
 csv = "1"
 encoding_rs = "0.8"

@@ -133,11 +133,12 @@ impl Plan {
 
 const MIN: i64 = 60_000;
 
-/// May a due task start? On time, only a full-screen app holds it. Late, it waits for the PC to be free, but not forever:
-/// 4 hours with DarkHub open, or 30 minutes once it is 3 days late (a PC that is only on while in use).
+/// May a due task start? Never over a game or anything else in full screen: it starts when that ends. On time, nothing else holds
+/// it. Late, it waits for the PC to be free, but not forever: 4 hours with DarkHub open, or 30 minutes once it is 3 days late (a PC
+/// that is only on while in use).
 fn may_start(u: Use, late: i64, waited: i64) -> bool {
-    let free = !u.full_screen && (late < 5 * MIN || !u.battery && u.idle >= 5 * MIN);
-    free || waited >= 4 * 60 * MIN || late >= 3 * 24 * 60 * MIN && waited >= 30 * MIN
+    let free = late < 5 * MIN || !u.battery && u.idle >= 5 * MIN;
+    !u.full_screen && (free || waited >= 4 * 60 * MIN || late >= 3 * 24 * 60 * MIN && waited >= 30 * MIN)
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -788,7 +789,8 @@ mod tests {
         let u = |full_screen, battery, idle| Use { full_screen, battery, idle: idle * MIN };
         assert!(may_start(u(false, true, 0), 0, 0) && !may_start(u(true, false, 60), 0, 0), "on time");
         assert!(may_start(u(false, false, 5), 60 * MIN, 0));
-        for busy in [u(true, false, 60), u(false, true, 60), u(false, false, 1)] {
+        assert!(!may_start(u(true, false, 60), 60 * MIN, 240 * MIN) && !may_start(u(true, false, 60), 4320 * MIN, 600 * MIN), "never in the middle of a game");
+        for busy in [u(false, true, 60), u(false, false, 1)] {
             assert!(!may_start(busy, 60 * MIN, 60 * MIN) && may_start(busy, 60 * MIN, 240 * MIN) && may_start(busy, 4320 * MIN, 30 * MIN));
         }
         println!("{:?}", in_use());

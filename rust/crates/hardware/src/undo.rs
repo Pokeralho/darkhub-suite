@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::System::Services::*;
 use windows::core::{HSTRING, PCWSTR};
 use winreg::enums::*;
-use winreg::{RegKey, RegValue};
+use winreg::{HKEY, RegKey, RegValue};
 
 /// Type and bytes, exactly as stored. `None`: the value does not exist.
 type Value = Option<(u32, Vec<u8>)>;
@@ -32,7 +32,7 @@ impl Set {
     fn now(&self) -> Result<Option<Set>, String> {
         Ok(Some(match self {
             Set::Reg { machine, path, name, .. } => {
-                let value = match hive(*machine).open_subkey(path).and_then(|k| k.get_raw_value(name)) {
+                let value = match key(*machine, path, KEY_READ).and_then(|k| k.get_raw_value(name)) {
                     Ok(v) => Some((v.vtype as u32, v.bytes)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                     Err(e) => return Err(format!("{path}: {e}")),
@@ -58,9 +58,12 @@ impl Set {
                 let r = match value {
                     Some((kind, bytes)) => {
                         let vtype = TYPES.iter().find(|t| (*t).clone() as u32 == *kind).ok_or(format!("{path}: type {kind}"))?.clone();
-                        hive(*machine).create_subkey(path).and_then(|k| k.0.set_raw_value(name, &RegValue { bytes: bytes.clone(), vtype }))
+                        {
+                            let (root, path) = place(*machine, path);
+                            RegKey::predef(root).create_subkey(path).and_then(|k| k.0.set_raw_value(name, &RegValue { bytes: bytes.clone(), vtype }))
+                        }
                     }
-                    None => match hive(*machine).open_subkey_with_flags(path, KEY_SET_VALUE).and_then(|k| k.delete_value(name)) {
+                    None => match key(*machine, path, KEY_SET_VALUE).and_then(|k| k.delete_value(name)) {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                         r => r,
                     },
@@ -75,8 +78,22 @@ impl Set {
     }
 }
 
-fn hive(machine: bool) -> RegKey {
-    RegKey::predef(if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER })
+/// Where a key is. What belongs to a person is of who signed in to Windows, also when DarkHub was opened with the password of
+/// another account: it is never the one that lent the password.
+pub fn place(machine: bool, path: &str) -> (HKEY, String) {
+    place_of(machine, path, dh_optimizer::win::person())
+}
+fn place_of(machine: bool, path: &str, who: Option<&str>) -> (HKEY, String) {
+    match who {
+        _ if machine => (HKEY_LOCAL_MACHINE, path.into()),
+        Some(who) => (HKEY_USERS, format!(r"{who}\{path}")),
+        None => (HKEY_CURRENT_USER, path.into()),
+    }
+}
+/// An open key of the PC, or of the person.
+pub fn key(machine: bool, path: &str, access: u32) -> std::io::Result<RegKey> {
+    let (root, path) = place(machine, path);
+    RegKey::predef(root).open_subkey_with_flags(path, access)
 }
 
 pub fn pending(file: &str) -> bool {
@@ -123,7 +140,7 @@ pub fn revert(file: &str, ours: impl Fn(&Set) -> bool) -> Result<(), String> {
 }
 
 pub fn start_type(service: &str) -> Option<u32> {
-    hive(true).open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{service}")).ok()?.get_value("Start").ok()
+    key(true, &format!(r"SYSTEM\CurrentControlSet\Services\{service}"), KEY_READ).ok()?.get_value("Start").ok()
 }
 
 struct Handle(SC_HANDLE);
@@ -210,10 +227,17 @@ pub fn stop(service: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// DarkHub opened with the password of an administrator changes the account of who is at the PC, not the administrator's.
+    #[test]
+    fn a_person_has_their_own_keys() {
+        assert_eq!(place_of(false, r"Software\X", None), (HKEY_CURRENT_USER, r"Software\X".into()));
+        assert_eq!(place_of(false, r"Software\X", Some("S-1-5-21-7-1001")), (HKEY_USERS, r"S-1-5-21-7-1001\Software\X".into()));
+        assert_eq!(place_of(true, r"SOFTWARE\X", Some("S-1-5-21-7-1001")), (HKEY_LOCAL_MACHINE, r"SOFTWARE\X".into()));
+    }
     #[test]
     fn changes_and_comes_back() {
         let (path, file) = (format!(r"Software\DarkHubNativeTest{}undo", std::process::id()), format!("test-undo-{}", std::process::id()));
-        let k = hive(false).create_subkey(&path).unwrap().0;
+        let k = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&path).unwrap().0;
         k.set_value("old", &7u32).unwrap();
         let read = |n: &str| k.get_raw_value(n).ok().map(|v| (v.vtype as u32, v.bytes));
         let start = read("old");
@@ -229,7 +253,7 @@ mod tests {
         apply(&file, &sets).unwrap();
         revert(&file, |s| matches!(s, Set::Reg { path: p, .. } if *p == path)).unwrap();
         let end = (read("old"), read("new"), pending(&file));
-        hive(false).delete_subkey_all(&path).unwrap();
+        RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&path).unwrap();
         let _ = std::fs::remove_file(dh_core::settings::data_dir().join(format!("{file}.json")));
         assert_eq!(end, (start, None, false));
         apply(&file, &[Set::start("no such service", 3)]).unwrap();

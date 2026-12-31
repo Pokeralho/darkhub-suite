@@ -156,5 +156,55 @@ The whole diff of round 1 was read again, and what it had marked `read only` or 
 ## Ideas for the owner
 
 - Edit MP3 without ffmpeg, so that the stars and the links of a song stay. Now the page only says that they were lost.
-- The text editor could say that a file changed on the disk while it was open.
 - "Remove" of a photo with an HDR gain map (new iPhones and Pixels) may leave it without HDR. Not checked: there was no such photo to test.
+
+## Cycle 2, 2026-12-31
+
+Over 1.2.1. What rounds 1 and 2 proved was not repeated: this looked at `open`, at `read only`, at the ideas that were certain, at wrong input, and at every page in pictures. The YouTube pages belong to another area in this cycle.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Converter: files that are empty, cut in half or full of noise, 14 kinds of picture, GIF, JPEG XL, 11 of video, 10 of sound, 10 of document, ZIP and TAR.GZ | `strange_files`; the table of what each one answered was read line by line | fixed | Most damaged pictures, several sounds and videos and all damaged Office files showed the raw text of ffmpeg or LibreOffice ("Decode error rate 1 exceeds maximum", "source file could not be loaded"). They now say that the file is damaged |
+| Converter: a DOCX, XLSX, ODT or RTF whose inside is not a document | same test: 20 KB of noise gave a PDF of 626 KB and "Done" | fixed | LibreOffice printed the bytes as text. Now it fails, with a sentence. An empty one (what "New document" of Windows may make) still gives an empty page |
+| Converter: a video with a side under 128 pixels (sticker) to WebM or AV1, without a card that makes AV1 | `a_very_long_place` (64x48); each size by hand with ffmpeg | fixed | Failed always: the encoder was asked for four tiles, and refuses it on so small a picture |
+| Converter: names of 251 letters, folder deeper than 260 | `a_very_long_place` (sound, video, document), `names_never_collide` | fixed | The result failed with "os error 123" when the new name passed the 255 letters of Windows. The name is cut to fit |
+| Converter: CSV with the other decimal mark, and the line `sep=;` of Excel | `data_goes_and_comes_back` | fixed | "1,5" in a Windows that uses points (and the other way) became text or another number, and `sep=;` became a line of the sheet |
+| Converter: CSV with more columns of codes than the order to LibreOffice takes | `every_route_works` | fixed | Was `open`. Says so, and to split the file |
+| Converter: JSON or YAML with an error | `every_route_works`, `strange_files` | improved | Says the line and the column in the language of the app |
+| Converter and text from pictures: a PDF with one damaged page | read with the change | improved | Showed "PDF: 3". Says which page. No real damaged PDF of this kind was found to try |
+| Errors of Windows (full disk, file in use, denied) in a Windows of any language | `errors_in_the_words_of_this_windows` | fixed | Some programs give only the words and not the number, so the sentences of DarkHub came only in English and Portuguese |
+| Stop in a queue of documents, compress, extract | `a_stopped_queue_of_documents_and_archives` (157 MB, five orders) | ok | What was ready stays, nothing else is left |
+| Text editor: file changed, or gone, while open | `a_file_that_changes_outside` | improved | Was an idea for the owner. Without edits it is read again by itself; with edits it asks; a file that is gone counts as not saved |
+| Text editor: Tab in a text that uses tabs | same test | fixed | Put spaces between lines with tabs |
+| Text editor: large texts | `how_long_a_large_text_takes` (ignored; prints the times) | ok | 5 MB in lines: opens in 0.06 s, 8 ms a frame, a letter 0.06 to 0.08 s |
+| Text editor: one single line of 4.8 MB (a minified file) | same test | open | Opens in 1.4 s, but each frame takes 0.2 to 0.3 s and a letter 1.3 s. Slow, not frozen. Breaking the line only for the eyes would solve it, and is work for an owner's choice |
+| Summarizer: Word documents with text boxes and stops of the ruler | `a_word_document_gives_its_paragraphs` | fixed | The text of a box came twice, and the paragraph began with tabs that are not there |
+| Metadata, text from pictures, HEIC, notes of code | read only over the tests of rounds 1 and 2, which pass | ok | Nothing found. Not read again: the last part of `ocr.rs`, and `metadata.rs` from line 700 |
+| Pictures: converter (four mixed files), metadata (a photo with GPS), text from a picture, text editor (JSON), summarizer, YouTube | `--shot`, Portuguese 1366x820 and English 960x600 | ok | Nothing cut, covered or in the wrong language |
+
+Tests on the final code: `cargo test -p dh_media --lib`, 103 pass, 3 are ignored; `strange_files` and `a_very_long_place` also pass alone.
+
+Still `open`: a JPEG, JPEG XL or QOI cut in half converts with the lower part gray and no warning; sound and video that do not say their own length (TS, MPG, OGV, WAV, MP3) also give no warning when cut. The orange line of a result that lost something was not seen in a picture.
+
+**VM.** The five steps above, and one more: 6. A full disk. As administrator make a VHD of 60 MB with a letter, fill it until 2 MB are left, and choose it as the folder of the results: convert a video, compress a folder of 20 MB, extract a ZIP of 20 MB, and save a text of 5 MB with the text editor. Each says that the disk is full, nothing is left on the VHD, and the original text is whole.
+
+## Cycle 3, second look, 2026-12-31
+
+The diff of cycle 2 was read line by line, and its `open` points were taken up. "Broken on purpose" means: in a copy of the project outside the tree, the line was undone and the test named here failed.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Converter: a video or song cut before its end that says no length, or a wrong one | `a_file_that_ends_too_soon_is_told`: each of 16 formats whole and cut in half, made by the ffmpeg of DarkHub | fixed | TS, M2TS, MPG, OGV, OGG, OPUS, AVI, WMV, WMA, WAV, MP3 and AIFF came out short and "Done". The size that the file says, the last piece of it, or where the sound ended now give the orange line. A whole WAV of a program that never wrote its size gives no false warning (in the test) |
+| Converter: a JPEG, JPEG XL or QOI cut in half | `what_a_picture_loses_is_said`; broken on purpose | fixed | The picture still comes, with the orange line. A whole JPEG that only lacks the mark of its end, as some cameras write, gives no warning |
+| The orange line | A picture of the page with three results that lost something (sound cut, video cut, animation), five sizes, both languages, drawn by a temporary test that was removed | ok | Seen: "O arquivo original está incompleto: falta o fim dele." Nothing cut |
+| Text editor: one line of 4.8 MB | `how_long_a_large_text_takes`, before and after; `a_very_long_line_is_folded`; a picture | fixed | A frame took 0.2 to 0.3 s and now takes 2 to 3 ms. The line is folded only on the screen: the text and the numbers of the lines are the same. Opening takes 1.3 s and a letter 1 s, as before |
+| Text editor: save in a file that is read-only or in use, a folder dropped on it | `open_edit_save_keeps_the_bytes`, with these three cases (were `read only`) | ok | The file and the text stay, and the message says to use Save as |
+| Text editor: a file changed outside, with edits here | `a_file_that_changes_outside`; broken on purpose | fixed (test) | The edits are never replaced: two guards see to it, and either one alone is enough. The second, for letters typed while the file is being read again, had no test: now it has |
+| Names that exist, or are too long | `a_queue_never_replaces_and_survives_a_bad_file` and others; broken on purpose | ok | |
+| A DOCX or XLSX whose inside is noise | `strange_files` | ok | |
+| An XLS of Excel 2, which programs of shops still write, to CSV | one more case in `every_route_works` | ok | |
+| End of `ocr.rs` and `metadata.rs` from line 690 | read only | ok | Nothing found |
+
+Open: an EXR cut in half (ffmpeg says nothing), an MP3 without the header of its length, a bare AAC or AC3: nothing in the file tells that it is cut.
+
+Tests on the final code: `cargo test -p dh_media --lib`, 104 pass, 3 are ignored.

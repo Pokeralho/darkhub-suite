@@ -1,6 +1,7 @@
 //! What is drawn.
 use crate::app::{Act, App, Rename, named};
 use crate::disk::{self, By, Entry, Kind, View};
+use crate::loose;
 use crate::pack::{self, To, Work};
 use crate::shell;
 use dh_core::theme::{self, P};
@@ -1193,7 +1194,7 @@ impl App {
             Kind::Disc => self.t.tx("Disco", "Disc image"),
             Kind::Other => self.t.tx("Arquivo", "File"),
         };
-        if e.dir || e.ext().is_empty() || e.ext().len() > 6 { s.into() } else { format!("{s} {}", e.ext().to_uppercase()) }
+        if e.dir || e.ext().is_empty() || e.ext().len() > 6 { s.into() } else { self.t.tx("{s} {x}", "{x} {s}").replace("{x}", &e.ext().to_uppercase()).replace("{s}", s) }
     }
 
     fn menu_of(&self, ui: &mut Ui, e: &Entry, acts: &mut Vec<Act>) {
@@ -1454,8 +1455,12 @@ impl App {
             g.to = self.over.clone().filter(|t| !g.files.iter().any(|f| t.starts_with(f)));
             if let Some(moves) = g.drop.take() {
                 let g = std::mem::take(&mut *g);
-                if let Some(to) = g.to {
-                    acts.push(Act::Drop(g.files, to, moves));
+                match (g.to, g.held, g.wrong) {
+                    (_, _, Some(why)) => acts.push(Act::Unhanded(why)),
+                    (Some(to), Some(h), _) => acts.push(Act::Take(h, to)),
+                    (Some(to), None, _) => acts.push(Act::Drop(g.files, to, moves)),
+                    // nobody will take what was written for this
+                    _ => _ = loose::home(&g.files).map(|d| loose::leave(&d)),
                 }
             }
         }

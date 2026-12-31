@@ -171,7 +171,7 @@ impl App {
             self.setting_autostart.start(ui.ctx(), move || shell::set_autostart(on));
         }
         let name = self.t.t("settings.closeToTray");
-        ui::setting(ui, "AppWindow", name, self.t.tx("O X esconde a janela. Para sair de vez, clique com o botão direito no ícone perto do relógio.", "The X hides the window. To really quit, right-click the icon near the clock."), |ui| ui::switch(ui, &mut self.settings.close_to_tray, name));
+        ui::setting(ui, "AppWindow", name, self.t.tx("O X esconde a janela. Para sair de vez, clique com o botão direito no ícone perto do relógio.", "The X hides the window. To really quit, right-click the icon near the clock."), |ui| ui::switch(ui, &mut self.settings.stay_in_tray, name));
         let name = self.t.tx("Menu só com ícones", "Icon-only menu");
         ui::setting(ui, "PanelLeft", name, self.t.tx("Mais espaço para a página. O nome aparece embaixo de cada ícone.", "More room for the page. The name shows under each icon."), |ui| ui::switch(ui, &mut self.settings.nav_collapsed, name));
     }

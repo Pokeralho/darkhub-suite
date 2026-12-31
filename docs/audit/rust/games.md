@@ -124,3 +124,52 @@ Each one is a test that is there. In the VM (with `C:\dh\vm-ok`), with the test 
 | Library, saves, upscale at 960x600 in English | pictures of the real program with a data folder of its own | ok | Nothing cut |
 
 Only in the virtual machine: the same list as round 1, nothing new. `saves::tests::vm_copies_go_to_the_recycle_bin` and `saves::tests::vm_real_folder_registry_and_exit` matter most, since the way files are written changed.
+
+## Cycle 2, 2026-12-31
+
+Looked at what the rounds before had only read or left `open`, at what changed since, and at combinations. "Failed before" means that the old code, or its rule worked out beside the new one, gives the wrong answer.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Anti-cheat of the game, as seen by Upscale, the launch and the DLL page | test `anticheat_is_found_from_the_binaries_folder` (failed before) | fixed | Anti-cheats that put only a file beside the game were not seen: EA's (`EAAntiCheat.*`), Call of Duty's (`randgrid.sys`) and HoYoverse's (`mhyprot*`, `HoYoKProtect.sys`). Upscale swapped files without the warning, and the DLL page did not refuse |
+| Anti-cheat of the game, as seen by DarkPacer (`DarkHub.FrameLimiter.exe`) | the check of the old and of the new program called on folders made for it: the old one refused none of the six, the new one refuses all; `the same list` is asked by the test above | fixed | It went into those games, and into League of Legends and VALORANT too: Vanguard leaves nothing beside the game. Riot's games are known by the folder and by what its installer writes. Program built again, `integrity.json` too |
+| Mode "low latency" of DarkPacer in 32-bit games | dates of the files, code | open | `PacerHook.x86.dll` is older than this mode, so it works there as the steady one. The page already says so when such a game is open. To build it, `rustup target add i686-pc-windows-msvc` and `npm run build:pacer`: this PC does not have that target, and nothing was installed |
+| A game that asks DXGI if it may draw (`DXGI_PRESENT_TEST`), in the hook of DarkPacer | read only | open | The question counts as a frame. Games ask it only while they are covered, so nothing is seen; to be corrected when the hook is built again |
+| What the launch gives back, when it was changed while the game was open | test `registry_round_trip_in_a_test_key` (failed before) | fixed | A power plan, a mouse setting or a compatibility option that the person changed during the game was written over with what was there before the game. Now only what is still as DarkHub left it goes back. Records of earlier versions are still undone |
+| Launch: stub, launcher, store, game that closes at once, DarkHub closed by force | tests of `launch.rs`, read again | ok | The profile is written down before it is applied, and undone at the next start |
+| Benchmark before and after: is the difference real | simulated: 20,000 comparisons of two equal PCs for each rule; test `only_real_differences_count` (failed before) | fixed | With 3 repetitions each measure had a false change in 5 of 100 comparisons, so with 8 measures about 1 comparison in 3 showed one. The quick one now repeats 5 times, with a smaller file (the same total on the disk): 0.3 to 0.5 of 100. Old results with 3 count only when the sets are as far apart as they are wide: 0.8 of 100 |
+| Headline of the comparison | same test | fixed | "Improved" with one measure of eight. Now "Only partly better" when most did not change |
+| Registry of a restore that fails | test `the_registry_goes_back_as_it_was` (failed before) | fixed | Was `open`. A key that did not exist and was half written goes away |
+| OptiScaler, DLSS: install, versions, copies, undo, cut at any moment | tests of `optiscaler.rs`, `dlss.rs`, `upscale.rs`; both files read again | ok | |
+| Stores, folder of each game, covers, one program for each game | tests of `discover.rs`, `steam.rs`, `covers.rs`; read again | ok | |
+| Benchmark: a quick one of now beside a quick one of before | read again | fixed | The file of the disk test is another size, so the quick one has a number of its own and the page says that the two are not comparable |
+| Hook of DarkPacer: pace, limit that ends when DarkHub closes, numbers for the overlay | its 9 unit tests | ok | Built from the source of today, not the shipped DLL |
+| DLL page: warnings, refusals, what was used before | tests of `injector.rs`; picture | ok | Only the function and its warnings, nothing was injected here |
+| Pages library, before and after, upscale, DarkPacer, save backup, DLL | pictures looked at: library, before and after, upscale and DarkPacer in Portuguese at 1366x820; library, before and after, upscale, save backup and DLL in English at 960x600, with a data folder made for it | ok | Nothing cut, nothing on top of another thing |
+
+### VM
+
+One run, with nothing else open. First `pacer::tests::vm_limits_a_real_window`: `DarkHub.FrameLimiter.exe` was built again. Then, in `dh_games`: `launch::tests::vm_profile_and_playing_time`, all of `saves::tests::vm_*`, `optiscaler::tests::vm_real_release_in_and_out`, `dlss::tests::vm_update_an_older_release`, `bench::tests::vm_full_run_and_cancel`, `injector::tests::vm_*`. By hand: turn DarkPacer on, open a small DirectX program from a folder that also has an empty `randgrid.sys`: it has to be refused, by name, on the page.
+
+## Cycle 3, second look, 2026-12-31
+
+By somebody who did not write cycle 2. The whole difference since 1.2.1 of `games`, `clips` and `DarkHub.FrameLimiter.cs` was read.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| DarkPacer: anti-cheat beside the game, when Windows does not let a folder be listed (Game Pass) | The function of the old and of the new program called on five folders made for it: with a folder that cannot be listed, the old one let two protected games through, the new one refuses both; a clean folder still passes | fixed | The new search by file of cycle 2 ended at the first folder that refuses, before looking for the folders of anti-cheat and above. Each folder now fails alone. `DarkHub.FrameLimiter.exe` built again, only its line of `integrity.json` changed |
+| Guide: "Quick" of the benchmark | Read against `bench::size` | fixed | It said 3 repetitions; both do 5, and the quick one makes each test shorter |
+| Guide: stress test from 1 to 30 minutes, eight profiles of the graphics card | `monitor.rs` (1, 5, 15, 30) and `gpu_page.rs` (`MOST` = 8) | ok | |
+| Launch records of 1.2.1 (without `to`) | Read, `undo_is_kept_until_it_works` | ok | They are undone as before |
+| `bench::compare`, `frames::Main`, `launch::is_ours`, `clips::lighter` | Broken on purpose: see below | ok | |
+| Texts of DLL and DarkPacer in both languages | Read | ok | They say what a ban is, and that the DLL is only undone by closing the program |
+
+Open:
+- The profile of a game writes the settings of the account DarkHub runs as. With DarkHub open with the password of another account, "without full screen optimizations" and the mouse do not reach the player. Nothing is harmed.
+
+Broken on purpose, in a copy: `compare` without the check of few and scattered runs, `launch::is_ours` always true, `frames::Main` taking any larger picture, `clips::lighter` without halving the pace. The test of each one failed.
+
+Pictures looked at: overlay, saves and DLL in Portuguese, DarkPacer in English. Nothing cut, nothing in the other language.
+
+VM:
+- `pacer::tests::vm_limits_a_real_window` again: the program was built again.

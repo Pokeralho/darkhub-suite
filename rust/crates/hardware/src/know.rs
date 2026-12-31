@@ -36,7 +36,9 @@ fn find(l: &'static [Family], name: &str) -> Option<&'static Family> {
 }
 /// Of a laptop: the maker of it already chose the power, and the numbers of a desktop card do not hold.
 pub fn card(name: &str, laptop: bool) -> Option<&'static Family> {
-    (!laptop && !name.contains("Laptop") && !name.contains("Max-Q")).then(|| find(CARDS, name)).flatten()
+    // "GTX 980M", "RX 6800S": the older ones only say it with a letter
+    let mobile = Regex::new(r"Laptop|Max-Q|X \d{3,4}[MS]\b").is_ok_and(|r| r.is_match(name));
+    (!laptop && !mobile).then(|| find(CARDS, name)).flatten()
 }
 pub fn processor(name: &str) -> Option<&'static Family> {
     find(PROCESSORS, name)
@@ -170,7 +172,19 @@ mod tests {
             ("AMD Ryzen 7 5800X3D 8-Core Processor", "Ryzen 5000X3D"),
             ("AMD Ryzen 5 5600G with Radeon Graphics", "Ryzen 5000G"),
             ("AMD Ryzen 7 9800X3D 8-Core Processor", "Ryzen 9000X3D"),
-            ("AMD Ryzen 5 7600 6-Core Processor", "Ryzen 7000"),
+            ("AMD Ryzen 5 5600GT with Radeon Graphics", "Ryzen 5000G"),
+            ("AMD Ryzen 5 5600T 6-Core Processor", "Ryzen 5000"),
+            ("AMD Ryzen 5 7600 6-Core Processor", "Ryzen 7000 / 8000F"),
+            ("AMD Ryzen 5 8400F 6-Core Processor", "Ryzen 7000 / 8000F"),
+            ("AMD Ryzen 7 8700G w/ Radeon 780M Graphics", "Ryzen 8000G"),
+            ("Intel(R) Core(TM) i7-6700K CPU @ 4.00GHz", "Intel Core 6000K / 7000K"),
+            ("Intel(R) Core(TM) i5-7600K CPU @ 3.80GHz", "Intel Core 6000K / 7000K"),
+            ("Intel(R) Core(TM) i5-6500 CPU @ 3.20GHz", "Intel Core without K"),
+            ("Intel(R) Core(TM) i7-6700HQ CPU @ 2.60GHz", "Laptop Intel Core"),
+            ("Intel(R) Core(TM) i7-6850K CPU @ 3.60GHz", "none"),
+            ("Intel(R) Core(TM) i7-7820X CPU @ 3.60GHz", "none"),
+            ("Intel(R) Core(TM) i7-4790K CPU @ 4.00GHz", "none"),
+            ("Intel(R) Core(TM) Ultra 7 270K Plus", "Intel Core Ultra 200S"),
             ("AMD Ryzen 7 7745HX with Radeon Graphics", "Laptop Ryzen"),
             ("AMD Ryzen 5 5600U with Radeon Graphics", "Laptop Ryzen"),
             ("AMD Ryzen 5 5500U with Radeon Graphics", "Laptop Ryzen, up to Zen 2"),
@@ -194,6 +208,10 @@ mod tests {
             ("NVIDIA GeForce RTX 3070", "GeForce RTX 3050 / 3060 / 3070"),
             ("NVIDIA GeForce GTX 1660 SUPER", "GeForce GTX 1650 / 1660"),
             ("NVIDIA GeForce RTX 4070 Laptop GPU", "none"),
+            ("NVIDIA GeForce GTX 980M", "none"),
+            ("AMD Radeon RX 6800S", "none"),
+            ("AMD Radeon RX 6600M", "none"),
+            ("NVIDIA GeForce GTX 980", "GeForce GTX 750 / 900"),
             ("AMD Radeon RX 9070 XT", "Radeon RX 9000"),
             ("AMD Radeon RX 580 2048SP", "Radeon RX 470 / 480 / 570 / 580 / 590"),
             ("Radeon RX 570 Series", "Radeon RX 470 / 480 / 570 / 580 / 590"),
@@ -249,6 +267,22 @@ mod tests {
         assert_eq!(to("DDR5", k, 4800, 6000, 2, false), Goal::Profile(6000));
         assert_eq!(to("DDR3", "Intel(R) Core(TM) i7-4790K", 1333, 1600, 2, false), Goal::Profile(1600));
         assert_eq!(to("DDR3", "Intel(R) Core(TM) i7-4790K", 1600, 1600, 2, false), Goal::Done);
+    }
+    /// Every number of a level is at or past the one of the level before it, whatever the unit.
+    #[test]
+    fn the_levels_only_go_up() {
+        let first = Regex::new(r"-?\d+(?:[.]\d+)?").unwrap();
+        let n = |s: &str| first.find(s).and_then(|m| m.as_str().parse::<f32>().ok());
+        for f in CARDS.iter().chain(PROCESSORS) {
+            let l = [Setup::Light, Setup::Ideal, Setup::More, Setup::Most].map(|x| setup(f, x));
+            for w in l.windows(2) {
+                for a in &w[0] {
+                    let Some(b) = w[1].iter().find(|b| b.0[1] == a.0[1]) else { continue };
+                    let (Some(x), Some(y)) = (n(a.1[1]), n(b.1[1])) else { continue };
+                    assert!(if x < 0.0 || y < 0.0 { y <= x } else { y >= x }, "{} {}: {} then {}", f.name[1], a.0[1], a.1[1], b.1[1]);
+                }
+            }
+        }
     }
     #[test]
     fn no_table_asks_for_more_than_the_daily_limit() {

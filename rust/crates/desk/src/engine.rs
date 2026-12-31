@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Power::{GetPwrCapabilities, POWER_PLATFORM_ROLE_V2, PowerDeterminePlatformRoleEx, SYSTEM_POWER_CAPABILITIES};
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW, WM_APP};
@@ -218,7 +218,7 @@ pub fn wake(c: &Config, how: File) {
         return; // what is chosen is not known: nothing is taken from the desktop
     }
     let one = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    if !c.on || state().fell {
+    if !c.on {
         let _ = give_back(); // something may still be owed since a fall of the PC
     }
     if !c.on || !(cfg!(test) || user::is_at_desktop()) {
@@ -227,8 +227,7 @@ pub fn wake(c: &Config, how: File) {
     match guard() {
         // the choices may have come from another PC since it read them
         Some(h) => _ = tell(h, files::RELOAD),
-        None if !state().fell => _ = start(),
-        None => {}
+        None => _ = start(),
     }
     drop(one);
     // DarkHub may be in another folder now, and the first versions were in the slow list of Windows
@@ -320,6 +319,8 @@ pub struct Seen {
     /// Processor in percent of the whole PC, and memory in bytes, of all its programs.
     pub cost: Option<(f32, u64)>,
     pub busy: Option<(Instant, u64)>,
+    /// The set of widgets on the desktop, and the ones of it that have no place on the monitor.
+    pub out: (String, Vec<String>),
     /// Another program that also draws on the desktop.
     pub rival: Option<&'static str>,
 }
@@ -333,6 +334,7 @@ pub fn look(before: Option<&Seen>) -> Seen {
     let lost = config.as_ref().and_then(|c| c.video.as_ref()).is_some_and(|v| !v.is_file());
     let mut s = Seen { alive, owes: owed(), hung, stuck: hung && before.is_some_and(|b| b.hung), lost, config, with_windows: with_windows(), rival: RIVALS.iter().find(|(c, _)| !cfg!(test) && unsafe { FindWindowW(&HSTRING::from(*c), None) }.is_ok()).map(|r| r.1), ..Default::default() };
     if alive {
+        s.out = files::load(&data().join(files::OUT)).unwrap_or_default();
         let all: Vec<(u64, u64)> = [state.guard, state.scene, state.shell].into_iter().filter(|p| *p != 0).filter_map(used).collect();
         let (busy, bytes) = all.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         s.busy = Some((Instant::now(), busy));
@@ -377,10 +379,15 @@ pub struct Pc {
     /// The pictures of Eclipse: with red, and without.
     pub pictures: [Option<PathBuf>; 2],
 }
+/// As `fps::laptop` of the hardware pages: a laptop with its battery out still is one, and a desktop on a UPS (a battery "of
+/// short term") is not.
+fn portable(role: i32, battery: bool, short: bool) -> bool {
+    matches!(role, 2 | 8) || battery && !short
+}
 pub fn pc() -> Pc {
-    let mut s = SYSTEM_POWER_STATUS::default();
-    // 128: no battery; 255: Windows does not know
-    let battery = unsafe { GetSystemPowerStatus(&mut s) }.is_ok() && s.BatteryFlag & 128 == 0;
+    let mut s = SYSTEM_POWER_CAPABILITIES::default();
+    let told = unsafe { GetPwrCapabilities(&mut s) };
+    let battery = portable(unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) }.0, told && s.SystemBatteriesPresent, s.BatteriesAreShortTerm);
     Pc { build: build(), battery, pictures: ["", IVORY].map(|t| preview(ECLIPSE, t)) }
 }
 pub const ECLIPSE: &str = "pokeralho.eclipse";
@@ -498,6 +505,11 @@ mod tests {
         t.join().unwrap();
         let c = load().0;
         assert_eq!((c.on, c.startup, c.tone.as_str()), (true, true, IVORY));
+    }
+    #[test]
+    fn a_desktop_on_a_ups_is_not_a_laptop() {
+        // 1: desktop, 2: laptop, 8: tablet
+        assert_eq!([(1, true, true), (1, false, false), (2, false, false), (2, true, false), (8, true, false), (0, true, false)].map(|(r, b, s)| portable(r, b, s)), [false, false, true, true, true, true]);
     }
     #[test]
     fn off_is_when_it_left() {

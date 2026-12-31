@@ -346,12 +346,30 @@ impl View {
     /// Everything on a monitor, in pixels of the desktop.
     /// Each one with its scale: the widgets have a size of their own.
     pub fn place(&self, m: &Monitor, k: f32, news: &News) -> Vec<(Part, [i32; 4], f32)> {
-        let mut all = vec![];
-        let [l, t, r, b] = m.at.map(|x| x as f32 / k);
-        let wide = |w: &Widget| if w.size[0] > 0.0 { w.size[0] } else { 320.0 };
         let widest = self.profile().map_or(0.0, |p| p.widgets.iter().map(wide).fold(0.0, f32::max));
         // the size that was chosen, or what a narrow monitor has room for
-        let u = self.config.custom.widget_size.clamp(*custom::WIDGET.start(), *custom::WIDGET.end()).min((r - l - 56.0) / widest.max(1.0));
+        let mut u = self.config.custom.widget_size.clamp(*custom::WIDGET.start(), *custom::WIDGET.end()).min(((m.at[2] - m.at[0]) as f32 / k - 56.0) / widest.max(1.0));
+        let mut best = self.place_at(m, k, news, u);
+        let mut out = self.out(m, &best, news).len();
+        // a low one has room for all of them in a smaller size
+        while out > 0 && u > *custom::WIDGET.start() {
+            u = (u - 0.1).max(*custom::WIDGET.start());
+            let next = self.place_at(m, k, news, u);
+            let left = self.out(m, &next, news).len();
+            if left < out {
+                (best, out) = (next, left);
+            }
+        }
+        best
+    }
+    /// The widgets that have no place on the main monitor, by their names.
+    pub fn out(&self, m: &Monitor, all: &[(Part, [i32; 4], f32)], news: &News) -> Vec<String> {
+        let l = self.profile().filter(|_| m.main && self.config.widgets).map_or(&[][..], |p| &p.widgets);
+        l.iter().enumerate().filter(|(n, w)| !(player(w) && news.song.is_none()) && !all.iter().any(|x| x.0 == Part::Widget(*n))).map(|(_, w)| w.name().to_string()).collect()
+    }
+    fn place_at(&self, m: &Monitor, k: f32, news: &News, u: f32) -> Vec<(Part, [i32; 4], f32)> {
+        let mut all = vec![];
+        let [l, t, r, b] = m.at.map(|x| x as f32 / k);
         let (mut top, mut bottom) = (t, b);
         for (n, s) in self.surfaces().iter().enumerate().filter(|s| s.1.monitors == On::All || m.main) {
             match (s.kind, s.edge) {
@@ -830,11 +848,13 @@ impl View {
                 let Some(g) = &news.machine.gpu else { return body(vec![self.head("Gpu", self.tx("Placa de vídeo", "Graphics card"), String::new()), self.rows(vec![], self.tx("O Windows não informou a placa", "Windows gave no data about the card"))]) };
                 let gb = |b: u64| format!("{:.1}", b as f64 / 1_073_741_824.0).replace('.', self.tx(",", "."));
                 let fact = |v: String, n: &str| Node::Col(1.0, vec![text(v, Face::Mono, 15.0, Ink::Text), text(n, Face::Text, 11.5, Ink::Muted)]);
-                let mut l = vec![fact(percent(g.busy), self.tx("uso", "use")), fact(format!("{} GB", gb(g.memory.0)), self.tx("memória", "memory"))];
+                let mut l = vec![fact(percent(g.busy), self.tx("uso", "use"))];
                 l.extend(g.power.map(|p| fact(format!("{p}%"), self.tx("energia", "power"))));
                 l.extend(g.fan.map(|f| fact(f.to_string(), "rpm")));
+                // some cards of notebooks do not say how much there is
+                let memory = if g.memory.1 > 0 { self.tx("{a} de {b} GB", "{a} of {b} GB").replace("{a}", &gb(g.memory.0)).replace("{b}", &format!("{:.0}", g.memory.1 as f64 / 1_073_741_824.0)) } else { format!("{} GB", gb(g.memory.0)) };
                 let big = g.heat.map_or(percent(g.busy), |t| format!("{t} °C"));
-                body(vec![self.head("Gpu", self.tx("Placa de vídeo", "Graphics card"), short(&g.name.replace(" Laptop GPU", ""), 24)), Node::Row(8.0, vec![text(big, Face::Mono, 32.0, Ink::Strong)]), Node::Even(8.0, l), pad([0.0, 4.0, 0.0, 2.0], Node::Progress(if g.memory.1 > 0 { g.memory.0 as f32 / g.memory.1 as f32 } else { 0.0 }))])
+                body(vec![self.head("Gpu", self.tx("Placa de vídeo", "Graphics card"), short(&g.name.replace(" Laptop GPU", ""), 24)), Node::Row(8.0, vec![text(big, Face::Mono, 32.0, Ink::Strong)]), Node::Even(8.0, l), Node::Row(8.0, vec![grown(text(self.tx("memória", "memory"), Face::Text, 11.5, Ink::Muted)), text(memory, Face::Mono, 12.0, Ink::Text)]), pad([0.0, 0.0, 0.0, 2.0], Node::Progress(if g.memory.1 > 0 { g.memory.0 as f32 / g.memory.1 as f32 } else { 0.0 }))])
             }
             "clips-text" => {
                 let l = self.clips.iter().take(w.number("show", 3)).enumerate().map(|(n, t)| row(Act::Copy(n), self.tx("Copiar de novo", "Copy again"), vec![grown(text(t.split_whitespace().collect::<Vec<_>>().join(" "), Face::Mono, 12.0, Ink::Text))])).collect::<Vec<_>>();
@@ -1244,6 +1264,9 @@ fn parts<T>(l: &[T], columns: usize, line: impl Fn(&T) -> bool) -> Vec<&[T]> {
         &c[from..to]
     }).collect()
 }
+fn wide(w: &Widget) -> f32 {
+    if w.size[0] > 0.0 { w.size[0] } else { 320.0 }
+}
 /// The space over and under what is between two groups of a menu.
 fn rule(y: f32) -> f32 {
     (y - 3.0).max(1.0)
@@ -1388,6 +1411,31 @@ mod tests {
         assert!(playing(&v, &news));
         news.song = None;
         assert!(!playing(&v, &news));
+    }
+    /// Smaller before left out, and what is still left out is told to the page.
+    #[test]
+    fn widgets_that_do_not_fit_are_smaller_or_said() {
+        let (mut v, news) = (view(), sample_news());
+        v.memory.profile = "code".into();
+        v.config.custom.widget_size = 1.4;
+        let fits = |v: &View, size, k| {
+            let m = screen(size);
+            let l = v.place(&m, k, &news);
+            let shown = l.iter().filter(|x| matches!(x.0, Part::Widget(_))).count();
+            let out = v.out(&m, &l, &news);
+            assert_eq!(shown + out.len(), v.profile().unwrap().widgets.len(), "{size:?} {out:?}");
+            (l.iter().find(|x| matches!(x.0, Part::Widget(_))).map_or(0.0, |x| x.2 / k), out)
+        };
+        // the upright monitor of the report: all of them, and less than what was asked for
+        let (u, out) = fits(&v, [1080, 1920], 1.25);
+        assert!(out.is_empty() && u < 1.39, "{u} {out:?}");
+        let (u, out) = fits(&v, [2560, 1440], 1.0);
+        assert!(out.is_empty() && (u - 1.4).abs() < 0.01, "{u} {out:?}");
+        let (u, out) = fits(&v, [1280, 720], 2.0);
+        println!("1280x720 at 200 %: {u} {out:?}");
+        assert!(!out.is_empty());
+        v.config.widgets = false;
+        assert!(v.out(&screen([1280, 720]), &[], &news).is_empty());
     }
     #[test]
     fn a_pc_with_nothing_to_tell_and_one_with_long_names() {

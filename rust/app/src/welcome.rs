@@ -22,7 +22,7 @@ pub fn show(ui: &mut Ui, t: &I18n) -> Option<Go> {
         // a short window keeps what matters: the two ways out
         if r.bottom() - y > 190.0 {
             let mut inside = ui.new_child(UiBuilder::new().id_salt("areas").max_rect(Rect::from_min_size(pos2(r.center().x - wide / 2.0, y), vec2(wide, 92.0))));
-            let l: Vec<_> = nav::SECTIONS.iter().filter(|s| s.id != "overview").collect();
+            let l: Vec<_> = nav::SECTIONS.iter().filter(|s| s.items.len() > 1 && s.id != "overview").collect();
             // on one line with their gaps, or none: half of them would look like all
             if wide >= l.len() as f32 * 210.0 - 10.0 {
                 ui::grid(&mut inside, 200.0, l.len(), |ui, n| {

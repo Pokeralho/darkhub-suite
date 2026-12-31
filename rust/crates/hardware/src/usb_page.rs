@@ -501,6 +501,15 @@ fn socket(ui: &Ui, cell: Rect, x: &Socket, port: Option<&Port>, tint: Color32, h
     }
 }
 
+/// What the line has room for: a number is never cut in the middle. Without room for all, the picture already says what kind of
+/// device it is; then the last ones go to the hint.
+fn fitting(parts: &[String], fits: impl Fn(&[String]) -> bool) -> &[String] {
+    let n = parts.len();
+    if n > 2 && !fits(parts) && fits(&parts[1..]) {
+        return &parts[1..];
+    }
+    &parts[..(2..=n).rev().find(|k| fits(&parts[..*k])).unwrap_or(1.min(n))]
+}
 /// One device. True when its switch was moved.
 fn device(ui: &mut Ui, t: &I18n, p: &Port, hub: &str, on: &mut bool, was: bool, lit: &mut String) -> bool {
     let tint = ui::here(ui.ctx()).tint;
@@ -536,13 +545,9 @@ fn device(ui: &mut Ui, t: &I18n, p: &Port, hub: &str, on: &mut bool, was: bool, 
         let (left, wide) = (r.left() + 68.0, side.left() - r.left() - 80.0);
         let quiet = ui::quiet(hot);
         let line = |s: &str, f, c| ui::text_in(ui, s, f, c, wide, 1);
-        // a number is never cut in the middle: the last ones go to the hint
-        let mut fit = parts.len();
-        while fit > 1 && line(&parts[..fit].join("  "), FontId::proportional(12.0), quiet).elided {
-            fit -= 1;
-        }
-        let texts = [line(&p.name, theme::medium(13.0), if *on { P.strong } else { P.soft }), line(&parts[..fit].join("  "), FontId::proportional(12.0), quiet), line(&note, FontId::proportional(12.0), if color == P.muted { quiet } else { color })];
-        let cut = fit < parts.len() || texts.iter().any(|g| g.elided);
+        let shown = fitting(&parts, |l| !line(&l.join("  "), FontId::proportional(12.0), quiet).elided);
+        let texts = [line(&p.name, theme::medium(13.0), if *on { P.strong } else { P.soft }), line(&shown.join("  "), FontId::proportional(12.0), quiet), line(&note, FontId::proportional(12.0), if color == P.muted { quiet } else { color })];
+        let cut = shown.len() < parts.len() || texts.iter().any(|g| g.elided);
         for (g, y) in texts.into_iter().zip([12.0, 31.0, 49.0]) {
             ui.painter().galley(pos2(left, r.top() + y), g, P.text);
         }
@@ -678,6 +683,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_numbers_stay_when_the_line_is_short() {
+        let p = ["Keyboard and mouse", "480 Mb/s", "500 mA"].map(String::from);
+        let at = |room: usize| fitting(&p, |l| l.join("  ").len() <= room).join("  ");
+        assert_eq!([at(40), at(30), at(12), at(5)], ["Keyboard and mouse  480 Mb/s  500 mA", "480 Mb/s  500 mA", "Keyboard and mouse", "Keyboard and mouse"]);
+        assert_eq!(fitting(&p[..1], |_| false).len(), 1);
+    }
     /// The question comes before anything is done, and says that nothing else can point.
     #[test]
     fn asks_before_turning_off() {

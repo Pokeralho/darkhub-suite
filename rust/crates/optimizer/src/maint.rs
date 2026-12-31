@@ -1,6 +1,7 @@
 //! What runs once: temporary files, RAM, DNS cache, audio priority, OneDrive, restore point.
 use crate::win;
 use dh_core::proc;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -52,9 +53,21 @@ pub struct Trim {
 
 /// The programs that must keep their memory (the padlocks of Real time, games, anti-cheat): `dh_system` knows them.
 pub static SPARED: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+/// The programs with a window of the size of the screen: a game waits behind DarkHub, or minimized. Also from `dh_system`.
+pub static COVERING: std::sync::OnceLock<fn() -> HashSet<u32>> = std::sync::OnceLock::new();
+/// These, the program in use and the ones that fill a screen.
+fn in_use(keep: &[u32]) -> HashSet<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut front = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut front)) };
+    let mut all = COVERING.get().map(|f| f()).unwrap_or_default();
+    all.extend(keep.iter().copied().chain([front]));
+    all
+}
 /// Asks Windows to take back idle pages of ordinary programs using at least `min` bytes. They come back when used.
 pub fn trim_ram(min: u64, keep: &[u32]) -> Trim {
     let spared = |n: &str| SPARED.get().is_some_and(|f| f(n));
+    let keep = in_use(keep);
     let mut s = sysinfo::System::new();
     s.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_memory());
     let mut t = Trim { done: 0, refused: 0, before: free_ram(), after: 0 };
@@ -242,6 +255,8 @@ fn onedrive_of_all(command: &str) -> Option<PathBuf> {
 
 /// Creates a restore point and returns its number. The limit of one per day is lifted only meanwhile.
 pub fn restore_point() -> Result<u32, String> {
+    const PLACE: (&str, &str) = (r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore", "SystemRestorePointCreationFrequency");
+    let had = win::dword(PLACE.0, PLACE.1);
     let out = proc::ps(r"$ErrorActionPreference='Stop'
 $k='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
 $had=(Get-ItemProperty -Path $k -ErrorAction SilentlyContinue).SystemRestorePointCreationFrequency
@@ -254,13 +269,28 @@ finally { if($null -eq $had){Remove-ItemProperty -Path $k -Name SystemRestorePoi
   else{Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value $had -Type DWord -Force} }
 $after=Last
 if($after -le $before){throw 'Windows did not create the restore point (System Protection is off or blocked by a policy)'}
-'DH|'+$after", Duration::from_secs(240))?;
-    out.lines().find_map(|l| l.strip_prefix("DH|")?.trim().parse().ok()).ok_or_else(|| "no answer from Windows".into())
+'DH|'+$after", Duration::from_secs(240));
+    // stopped at its time, PowerShell does not reach its end: the limit goes back from here
+    if out.is_err() && win::dword(PLACE.0, PLACE.1) != had {
+        let _ = match had {
+            Some(v) => win::set_dword(PLACE.0, PLACE.1, v),
+            None => win::path(PLACE.0).and_then(|k| sysops_core::reg::delete_value(&k, PLACE.1)),
+        };
+    }
+    out?.lines().find_map(|l| l.strip_prefix("DH|")?.trim().parse().ok()).ok_or_else(|| "no answer from Windows".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game behind DarkHub, or minimized, keeps its memory when nobody named it.
+    #[test]
+    fn what_fills_the_screen_is_in_use() {
+        assert!(COVERING.set(|| [70_001].into()).is_ok());
+        assert!(in_use(&[]).contains(&70_001));
+        assert!([70_001, 70_002].iter().all(|p| in_use(&[70_002]).contains(p)));
+    }
 
     #[test]
     fn cleans_only_what_it_may() {

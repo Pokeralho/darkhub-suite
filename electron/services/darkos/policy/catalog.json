@@ -1868,13 +1868,11 @@
     },
     {
         "id":  "ui.widgets.taskbar.off",
-        "description":  "Ocultar o botao Widgets da barra de tarefas por politica.",
+        "description":  "[substituido por privacy.widgets.off] TaskbarDa nao e uma politica do Windows. Fora dos perfis.",
         "category":  "ui",
         "component":  "registry",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -2301,12 +2299,11 @@
     },
     {
         "id":  "perf.powerThrottling.off",
-        "description":  "Desativar a limitacao de energia (Power Throttling) para processos em segundo plano.",
+        "description":  "[sem efeito] Grava PowerThrottlingOff em uma chave que o Windows nao le (Power.admx usa SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling). Fora dos perfis.",
         "category":  "power",
         "component":  "registry",
         "profiles":  [
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,
@@ -3633,13 +3630,11 @@
     },
     {
         "id":  "perf.prioritySeparation.foreground",
-        "description":  "Win32PrioritySeparation=38 (0x26): prioriza o programa em primeiro plano com quantum curto e variavel (padrao gamer).",
+        "description":  "Win32PrioritySeparation=38 (0x26): o mesmo que o Windows cliente ja faz com o valor padrao (2). Sem ganho. Fora dos perfis.",
         "category":  "power",
         "component":  "registry",
         "profiles":  [
-                         "darkosDefault",
-                         "competitive",
-                         "maxPerformance"
+
                      ],
         "scope":  "machine",
         "securityRelated":  false,

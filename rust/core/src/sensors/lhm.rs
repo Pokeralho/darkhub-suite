@@ -235,6 +235,10 @@ impl Client {
             serde_json::from_slice::<Value>(&old).ok()?["enabled"].as_bool()
         });
         let c = Self { on: Arc::new(AtomicBool::new(on.unwrap_or(true))), fans: super::fans::mine(), ..Default::default() };
+        // each program of tests would start one and leave it until its end, dozens at once: who needs it starts it (`read_from`)
+        if settings::testing() {
+            return c;
+        }
         let me = c.clone();
         std::thread::Builder::new().name("advanced sensors".into()).spawn(move || me.supervise()).expect("the thread starts");
         c
@@ -519,6 +523,13 @@ mod tests {
         }
         assert_eq!(summarize(&json!({})), Advanced::default());
         assert_eq!(summarize(&json!({ "hw": [{ "s": [1, "x", ["Load"]] }] })), Advanced::default());
+    }
+    #[test]
+    fn a_page_under_test_starts_no_helper() {
+        let c = Client::start();
+        // the thread that starts it waits a second and a half
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(c.enabled() && c.helper() == 0 && c.error().is_none() && c.sample().is_none());
     }
     /// The shipped helper on this PC.
     #[test]

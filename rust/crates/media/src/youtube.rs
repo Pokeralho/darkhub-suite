@@ -117,6 +117,15 @@ fn says(t: &I18n, f: &Fail) -> String {
     if f.code == "refused" {
         return t.tx("O site recusou o download (erro 403). Tente de novo; se continuar, em Login e conexão atualize o motor ou troque como ele se apresenta ao YouTube.", "The site refused the download (error 403). Try again; if it goes on, in Login and connection update the engine or change how it introduces itself to YouTube.").into();
     }
+    if f.code == "server" {
+        return t.tx("O site está com problemas agora. Tente de novo mais tarde.", "The site has problems right now. Try again later.").into();
+    }
+    if f.code == "gate" {
+        return t.tx("Esta rede pede um login antes de liberar a internet. Abra o navegador, entre nela e tente de novo.", "This network asks for a sign-in before it lets you on the internet. Open the browser, sign in to it and try again.").into();
+    }
+    if f.code == "certificate" {
+        return t.tx("O certificado do site não é válido, e a conexão foi recusada por segurança. Confira a data e a hora do PC. Numa rede de hotel ou loja, faça antes o login dela no navegador.", "The certificate of the site is not valid, and the connection was refused for safety. Check the date and time of the PC. On the network of a hotel or shop, sign in to it in the browser first.").into();
+    }
     if f.code == "search" {
         return t.tx("Não foi possível abrir este link.", "This link could not be opened.").into();
     }
@@ -857,7 +866,7 @@ mod tests {
         let t = I18n::new(Lang::Pt);
         assert!(says(&t, &ytdlp::classify("ERROR: unable to create directory [WinError 3] Q:")).contains("pasta"));
         // every failure has its words
-        for code in ["cookies-browser", "age", "bot", "rate-limit", "private", "geo", "live", "unavailable", "drm", "unsupported", "format", "folder", "disk", "refused", "network", "unknown", "timeout", "bad-url", "bad-trim", "bad-items", "bad-rate", "cookies-missing", "search"] {
+        for code in ["cookies-browser", "age", "bot", "rate-limit", "private", "geo", "live", "unavailable", "drm", "unsupported", "format", "folder", "disk", "refused", "network", "server", "gate", "certificate", "unknown", "timeout", "bad-url", "bad-trim", "bad-items", "bad-rate", "cookies-missing", "search"] {
             assert!(!says(&t, &Fail { code, detail: String::new() }).contains("youtube."), "{code}");
         }
         assert!(says(&t, &Fail { code: "bot", detail: String::new() }).contains("Login e conexão") && !says(&t, &Fail { code: "geo", detail: String::new() }).contains("errHint"));

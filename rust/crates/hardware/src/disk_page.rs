@@ -170,7 +170,7 @@ struct Carver {
 }
 impl Default for Carver {
     fn default() -> Self {
-        Self { types: ["jpg", "png", "heic", "pdf", "docx", "xlsx", "mp4", "mov"].into(), out: None, ask: Default::default(), found: Default::default(), job: Default::default(), result: None, on: String::new(), went: None }
+        Self { types: ["jpg", "png", "heic", "avif", "pdf", "docx", "xlsx", "mp4", "mov", "3gp", "m4a"].into(), out: None, ask: Default::default(), found: Default::default(), job: Default::default(), result: None, on: String::new(), went: None }
     }
 }
 
@@ -1650,7 +1650,7 @@ impl Page {
     }
     /// Kinds of files, by family; the single types are one click away.
     fn types(&mut self, ui: &mut Ui, t: &I18n) {
-        let l = [("FileImage", t.tx("Fotos", "Photos")), ("Video", t.tx("Vídeos", "Videos")), ("FileText", t.tx("Documentos", "Documents")), ("FileArchive", t.tx("Pacotes e dados", "Archives and data"))];
+        let l = [("FileImage", t.tx("Fotos", "Photos")), ("Video", t.tx("Vídeos e gravações", "Videos and recordings")), ("FileText", t.tx("Documentos", "Documents")), ("FileArchive", t.tx("Pacotes e dados", "Archives and data"))];
         disk_map::cells(ui, 200.0, l.len(), |ui, i| {
             let (icon, name) = l[i];
             let mine: Vec<&'static str> = CARVE_TYPES.into_iter().filter(|k| family(k) == icon).collect();
@@ -1886,6 +1886,9 @@ impl Page {
                 return;
             }
             ui.label(format!("{} {}{}.", t.t("rescue.clone.willCopy"), size(t, &v["bytes"]), if v["target_bytes"].is_number() { format!(" {} {}", t.t("rescue.clone.into"), size(t, &v["target_bytes"])) } else { String::new() }));
+            if disks.iter().any(|d| of(d) == form.source && d.windows()) {
+                ui::notice(ui, P.warn, t.tx("O Windows em uso está neste disco e continua gravando nele durante a cópia. Feche os programas antes: um arquivo que muda no meio pode sair estragado na cópia.", "The Windows in use is on this disk and goes on writing to it during the copy. Close your programs first: a file that changes halfway may come out broken in the copy."));
+            }
             if form.to_image {
                 if ui::go(ui, "Disc", t.t("rescue.clone.startImage"), true).clicked() {
                     c.job.start(&ctx, move || form.run("", &v));
@@ -2043,8 +2046,8 @@ fn counter(t: &I18n, id: u8) -> &'static str {
 /// Icon of the family of a kind of file.
 fn family(kind: &str) -> &'static str {
     match kind {
-        "jpg" | "png" | "gif" | "bmp" | "heic" => "FileImage",
-        "mp4" | "mov" => "Video",
+        "jpg" | "png" | "gif" | "bmp" | "heic" | "avif" => "FileImage",
+        "mp4" | "mov" | "3gp" | "m4a" => "Video",
         "pdf" | "docx" | "xlsx" | "pptx" => "FileText",
         _ => "FileArchive",
     }
@@ -2427,6 +2430,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
             h.run_steps(1);
         }
+        assert!(!there(&h, "continua gravando nele"), "the disk being copied is not the one of Windows");
+        let c = &mut h.state_mut().cloner;
+        (c.form.source, c.form.target) = ("disk:0".into(), "disk:3".into());
+        c.looked = ("disk:0".into(), "disk:3".into());
+        c.checked = Some((c.form.clone(), json!({ "ok": true, "bytes": 1, "target_bytes": 1, "digest": "x" })));
+        h.run_steps(2);
+        assert!(there(&h, "continua gravando nele"), "files may change during the copy");
+        h.state_mut().cloner.form.source = "disk:1".into();
         // nor is one erased that turned out to start a system after it was chosen and checked
         for (target, erase) in [("disk:3", true), ("disk:2", false), ("disk:0", false)] {
             let c = &mut h.state_mut().cloner;

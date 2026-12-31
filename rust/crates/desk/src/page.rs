@@ -401,6 +401,12 @@ impl Page {
         if let Some((color, text)) = shown {
             ui.add_space(8.0);
             ui::notice(ui, color, &text);
+            if c.on && seen.alive && seen.state.scene_fell.is_some() && self.error.is_none() {
+                ui.add_space(4.0);
+                if ui::act(ui, "RefreshCw", t.tx("Tentar de novo", "Try again"), !self.work.running()).clicked() {
+                    self.work.start(ui.ctx(), engine::test_again);
+                }
+            }
         }
         if self.file != File::Good {
             ui.add_space(8.0);
@@ -480,7 +486,7 @@ impl Page {
             let own = c.video.is_some();
             let (name, help) = match c.mode {
                 Mode::Still => (t.tx("Imagem parada", "Still picture"), t.tx("Só a imagem, com o Windows cuidando dela. Não gasta nada.", "Only the picture, with Windows taking care of it. It uses nothing.")),
-                _ if own => (t.tx("Vídeo em repetição", "Repeating video"), t.tx("Sem som, decodificado pela placa de vídeo.", "Without sound, decoded by the graphics card.")),
+                _ if own => (t.tx("Vídeo em repetição", "Repeating video"), t.tx("Sem som, decodificado pela placa de vídeo. De um arquivo que o Windows não toca, o DarkHub faz uma cópia com até 10 minutos.", "Without sound, decoded by the graphics card. Of a file that Windows does not play, DarkHub makes a copy of up to 10 minutes.")),
                 Mode::Auto => (t.tx("Automático", "Automatic"), t.tx("Mede a placa de vídeo deste PC e desenha só o que ela faz sem pesar. Em placa muito fraca, a imagem fica parada.", "Measures the graphics card of this PC and draws only what it does without effort. On a very weak card the picture stands still.")),
                 Mode::Live => (t.tx("Ao vivo", "Live"), t.tx("Desenhado na hora: o relógio anda e a imagem pode reagir ao som.", "Drawn on the spot: the clock goes round and the picture can answer to the sound.")),
                 Mode::Baked => (t.tx("Vídeo pronto", "Ready video"), t.tx("O desenho vira um vídeo uma vez, neste PC. Usa mais memória que o desenho ao vivo; o relógio fica parado.", "The drawing becomes a video once, on this PC. It uses more memory than the live drawing; the clock stands still.")),
@@ -538,7 +544,7 @@ impl Page {
             (Layout::Theme, t.tx("Barra e dock", "Bar and dock"), t.tx("Duas, como no macOS", "Two, as on macOS")),
             (Layout::Single, t.tx("Uma barra só", "One bar"), t.tx("Embaixo, como no KDE", "At the bottom, as on KDE")),
             (Layout::Dock, t.tx("Só a dock", "Only the dock"), t.tx("Sem barra nenhuma em cima", "With no bar at the top")),
-            (Layout::Windows, t.tx("A do Windows", "The one of Windows"), t.tx("Deixa a barra de tarefas como está", "Leaves the taskbar as it is")),
+            (Layout::Windows, t.tx("A do Windows", "The one of Windows"), t.tx("Deixa a barra como está", "Leaves the taskbar as it is")),
         ];
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(820.0));
@@ -601,7 +607,7 @@ impl Page {
         });
         if c.widgets {
             ui.add_space(8.0);
-            mine::widgets(ui, t, c, &mut self.profile);
+            mine::widgets(ui, t, c, &mut self.profile, &self.seen.as_ref().map(|s| s.out.clone()).unwrap_or_default());
         }
         if !c.on {
             ui.add_space(8.0);
@@ -863,7 +869,6 @@ fn status(t: &I18n, c: &Config, s: &Seen, working: bool, closed: bool) -> (Strin
     let (text, color) = match (c.on, s.alive) {
         (false, true) if working => (t.tx("Devolvendo o Windows", "Giving Windows back"), P.muted),
         (false, _) => (t.tx("Desligado. Ligar veste o Windows com este tema: papel de parede vivo, barra, dock, widgets e ponteiros. Desligar devolve tudo como estava.", "Off. Turning it on dresses Windows in this theme: live wallpaper, bar, dock, widgets and pointers. Turning it off gives everything back as it was."), P.muted),
-        (true, false) if s.state.fell => (t.tx("Desligou sozinho depois de cair três vezes.", "Turned itself off after falling three times."), P.bad),
         (true, false) if closed && s.owes => (t.tx("Fechou. Devolvendo o Windows", "It closed. Giving Windows back"), P.warn),
         (true, false) if closed => (t.tx("Fechou, e o Windows está como era.", "It closed, and Windows is as it was."), P.warn),
         (true, false) => (t.tx("Abrindo", "Opening"), P.muted),
@@ -893,14 +898,17 @@ fn status(t: &I18n, c: &Config, s: &Seen, working: bool, closed: bool) -> (Strin
 }
 /// What the person should know even with everything on.
 fn trouble(t: &I18n, c: &Config, s: &Seen) -> Option<(Color32, String)> {
-    if s.state.fell {
-        return Some((P.bad, t.tx("O papel de parede caiu três vezes em um minuto e foi desligado, com o Windows de volta como era. Ligar de novo tenta mais uma vez. Motivo: {e}", "The wallpaper fell three times in a minute and was turned off, with Windows back as it was. Turning it on tries once more. Reason: {e}").replace("{e}", &s.state.error)));
+    if let Some((_, why)) = s.state.scene_fell.as_ref().filter(|_| s.alive) {
+        return Some((P.bad, t.tx("O papel de parede que se mexe caiu três vezes em um minuto e ficou só a imagem parada. O resto da área de trabalho continua como estava. Motivo: {e}", "The moving wallpaper fell three times in a minute, and only the still picture was left. The rest of the desktop goes on as it was. Reason: {e}").replace("{e}", why)));
     }
     if s.alive && s.state.shell_fell {
         return Some((P.bad, t.tx("A barra e os widgets caíram três vezes em um minuto, e a barra do Windows voltou. Mude qualquer opção aqui para tentar de novo. Motivo: {e}", "The bar and the widgets fell three times in a minute, and the bar of Windows is back. Change any option here to try again. Reason: {e}").replace("{e}", &s.state.error)));
     }
     if s.alive && !s.state.error.is_empty() {
         // the words of ffmpeg and of Windows say little to who only chose a file
+        if s.state.error == "no-room" {
+            return Some((P.warn, plain(t, &s.state.error)));
+        }
         if c.video.is_some() && s.state.show == Show::Still(Why::Failed) {
             return (!s.lost).then(|| (P.warn, t.tx("Este arquivo não pôde ser tocado como vídeo. Escolha outro. Motivo: {e}", "This file could not be played as a video. Choose another one. Reason: {e}").replace("{e}", &s.state.error)));
         }
@@ -918,6 +926,7 @@ fn plain(t: &I18n, e: &str) -> String {
         "kind" => t.tx("Este arquivo não é um vídeo nem um GIF. Servem MP4, MKV, WebM, MOV, AVI, WMV e GIF.", "This file is not a video nor a GIF. MP4, MKV, WebM, MOV, AVI, WMV and GIF will do.").into(),
         "empty" => t.tx("Este arquivo está vazio. O download dele pode não ter terminado.", "This file is empty. Its download may not have finished.").into(),
         "gone" => t.tx("Não foi possível abrir este arquivo. Ele pode ter saído do lugar ou estar em um disco desligado.", "This file could not be opened. It may have moved, or be on a disk that is not plugged in.").into(),
+        "no-room" => t.tx("Falta espaço no disco do Windows para preparar o vídeo. Libere pelo menos 2 GB e escolha o vídeo de novo.", "There is no room on the disk of Windows to get the video ready. Free at least 2 GB and choose the video again.").into(),
         "stopped" => t.tx("A tarefa parou no meio. Tente de novo.", "The task stopped halfway. Try again.").into(),
         e => t.tx("Não deu certo: {e}", "It did not work: {e}").replace("{e}", e),
     }
@@ -1406,7 +1415,7 @@ mod tests {
         assert!(h.query_by_label_contains("The chosen video is not where it was").is_some() && h.query_by_label("Choose another video").is_some());
         assert!(h.query_by_label_contains("With a video there is no ring").is_some() && h.query_by_label("Strength of the lines").is_none());
         let t = I18n::new(Lang::En);
-        for e in ["kind", "empty", "gone", "stuck", "closed", "account", "missing", "stopped", "missing-files"] {
+        for e in ["kind", "empty", "gone", "stuck", "closed", "account", "missing", "stopped", "missing-files", "no-room"] {
             assert!(!plain(&t, e).starts_with("It did not work"), "{e}");
         }
         let mut s = seen(Show::Still(Why::Failed));
@@ -1415,6 +1424,34 @@ mod tests {
         assert!(trouble(&t, &c, &s).unwrap().1.contains("Choose another one"));
         s.lost = true;
         assert!(trouble(&t, &c, &s).is_none());
+    }
+    #[test]
+    fn a_wallpaper_that_fell_is_said_and_can_be_tried_again() {
+        let _one = fake::clean();
+        let c = Config { on: true, ..Default::default() };
+        let mut s = seen(Show::Still(Why::Failed));
+        s.state.scene_fell = Some(("live a".into(), "device removed".into()));
+        desk_model::files::save(&fake::file(), &c).unwrap();
+        fake::change(|p| p.alive = true);
+        let mut h = screen(made(c.clone(), s, Tab::Bars), Lang::En);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("The rest of the desktop goes on as it was. Reason: device removed").is_some());
+        h.get_by_label("Try again").click();
+        h.run_steps(3);
+        wait(&mut h, |_| fake::now().told.contains(&desk_model::files::TEST));
+        // widgets of the set in use that found no place, and the same set only
+        let mut s = seen(Show::Live);
+        s.out = ("code".into(), vec!["ports".into()]);
+        for (set, there) in [("Code", true), ("Play", false)] {
+            let mut h = screen(made(c.clone(), s.clone(), Tab::Bars), Lang::En);
+            h.set_size(vec2(1100.0, 3600.0)); // below the window nothing is clicked
+            h.run_steps(3);
+            h.get_by_label(set).click();
+            h.run_steps(3);
+            h.get_all_by_label("Right").nth(1).unwrap().click();
+            h.run_steps(3);
+            assert_eq!(h.query_by_label_contains("It did not fit on the main monitor").is_some(), there, "{set}");
+        }
     }
     /// The bar has a menu of its own: what it changes shows here, and what is changed here does not undo it.
     #[test]

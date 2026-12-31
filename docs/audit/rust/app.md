@@ -74,3 +74,31 @@ Files: `rust/app`, `rust/core`. Cycle 1 started on 2026-12-29, over 1.2.0.
 ### Ideas for the owner
 
 - The English is British in some texts ("colour", "catalogue") and American in others ("optimizer", "analyze"). Choose one.
+
+## Cycle 2, 2026-12-31
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Preferences from another PC: clips | `what_is_of_the_pc_neither_goes_nor_comes` (extended) | fixed | A file from another PC could turn on the constant recording of the screen and open the microphone. Folder, monitor, constant recording, watching of games and microphone stay as they are on this PC |
+| Preferences from another PC: maintenance | The same test | fixed | "Install the updates by itself" and the accepted terms came along. They do not travel any more |
+| Guide: home, presets, settings | Each text read against the code | fixed | It said that security cannot undo the real-time check, and it can. "Free memory" now says that a minimized game is left alone |
+| Guide: games, hardware, online, tools | Each text read, numbers compared with the constants in the code | ok | Not confirmed in the code: the 5 passwords kept in the history, the stress test of 1 to 30 minutes, the 3 repetitions of the quick benchmark, the 8 profiles of the graphics card, the 10 MB of Discord |
+| Guide page, welcome, settings | Pictures pt and en | ok | 54 tools and 568 functions, the same in both |
+| Presets and extensions | Pictures pt and en only | ok | Its code is in the network crate and was not read in this cycle |
+| Update, start with Windows, single instance, preferences file | Read, tests | ok | Nothing to change |
+| Leftovers of round 2 | Pictures and code | ok | Closed: dates in English, "O PC desliga hoje", the QR code text, the desktop that did not read preferences brought from a file (read only) |
+| Installer | Read; pictures of eight scenes at 1366x820, each in one language; nothing was installed | ok | Nothing cut. It recognised the 1.2.0 of this PC and offered to update |
+| Whole suites | `cargo test -p dh_core --lib`, `-p darkhub`, `-p darkhub_setup` | open | 118 and 9 passed. In `darkhub` 16 passed and 1 failed: `the_template_has_every_text`, because texts changed and `template.json` is made again only by the coordinator (`DH_UPDATE=1 cargo test -p darkhub the_template`) |
+
+For the VM, none of it run in this cycle: bring a preferences file made with clips recording all the time and the microphone on. After it the clips page shows both as they were. The list "Only in the virtual machine" above is still not run.
+
+## Cycle 3, second look, 2026-12-31
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Tests that started `DarkHub.HwSensors.exe` (`lhm::Client::start`) | `a_page_under_test_starts_no_helper` | fixed | A page under test starts no helper. `helper_answers_and_stops` still does, because it is what it tests. The hardware crate passes without the helper: 262 passed, 28 ignored |
+| DarkHub at rest | `DARKHUB_REST=1` with `--shot` in a test build and its own data folder: draws only when the page asks. One minute, measured by process | ok | Home: 1.11 s of processor in 60 s (1.9% of one core), 165 MB in use, 177 MB private. Cleaner: 0.69 s (1.2%), 149 MB. The sensors helper: 1.1 s (1.8%), 66 MB. The same home drawing all the time: 42.6 s (71%). The PC was busy with other builds, and `--shot` does not start the work behind the pages (real time, clips, maintenance): the real cost with those on is higher |
+| Proxy of Windows (`web::proxy`), account at the desktop (`user::at_desktop`), preferences from another PC, welcome | Diff read, tests | ok | Nothing to change |
+| Test `the_proxy_of_windows` (`web.rs`) | It failed in 5 runs of 6 here; after the change the whole library passes | fixed | The test read the request once, and it may come in pieces. The product was right |
+| Installer (`rust/setup`) | No diff; its tests | ok |  |
+| Whole suites | `cargo test -p dh_core -p darkhub -p darkhub_setup` | open | `dh_core` 119 passed, 3 ignored. `darkhub_setup` 9 passed. `darkhub` 16 passed, 1 failed, 1 ignored: `the_template_has_every_text`, because texts changed and only the coordinator makes `template.json` again |

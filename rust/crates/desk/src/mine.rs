@@ -392,7 +392,8 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
     });
 }
 /// The size of the widgets, and which there are in each profile.
-pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String) {
+/// `out`: the set that is on the desktop, and the ones of it that have no place there.
+pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String, out: &(String, Vec<String>)) {
     let u = &mut c.custom;
     ui::card(ui, |ui| {
         if let Some(v) = slide(ui, "Expand", t.tx("Tamanho dos widgets", "Size of the widgets"), "", u.widget_size, custom::WIDGET) {
@@ -432,7 +433,9 @@ pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String) {
             };
             let was = u.side(&ECLIPSE, profile, id);
             let mut side = was.clone();
-            ui::setting(ui, icon, name, "", |ui| {
+            let away = !was.is_empty() && out.0 == *profile && out.1.iter().any(|w| w == id);
+            let line = if away { t.tx("Não coube no monitor principal. Diminua o tamanho dos widgets, troque o lado dele ou deixe de mostrar outro.", "It did not fit on the main monitor. Make the widgets smaller, change its side or stop showing another one.") } else { "" };
+            ui::setting(ui, icon, name, line, |ui| {
                 ui.push_id(id, |ui| {
                     ui::choice(ui, &mut side, String::new(), t.tx("Não mostrar", "Not shown"));
                     if id == "player" {

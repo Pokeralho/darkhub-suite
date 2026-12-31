@@ -54,7 +54,7 @@ impl From<String> for Say {
 }
 impl From<std::io::Error> for Say {
     fn from(e: std::io::Error) -> Self {
-        e.to_string().into()
+        downloads::words(&e).into()
     }
 }
 
@@ -111,7 +111,12 @@ pub(crate) fn qr(ui: &mut eframe::egui::Ui, text: &str, side: f32, label: &str) 
 /// For services with an API of their own: a refusal comes back with its body, and nothing is followed elsewhere.
 pub(crate) fn api(limit: std::time::Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::config_builder().https_only(true).max_redirects(0).http_status_as_error(false).timeout_connect(Some(std::time::Duration::from_secs(20))).timeout_global(Some(limit)).user_agent("DarkHub").tls_config(tls).build().into()
+    ureq::Agent::config_builder().https_only(true).max_redirects(0).http_status_as_error(false).timeout_connect(Some(std::time::Duration::from_secs(20))).timeout_global(Some(limit)).user_agent("DarkHub").proxy(dh_core::web::proxy()).tls_config(tls).build().into()
+}
+
+/// The folder of the person. A test only has one of its own: what starts in Downloads or Pictures never gets to the real ones.
+pub(crate) fn home() -> std::path::PathBuf {
+    if dh_core::settings::testing() { dh_core::settings::data_dir().join("home") } else { std::env::var_os("USERPROFILE").map(Into::into).unwrap_or_default() }
 }
 
 /// The language of the app, for threads that write text without a screen.

@@ -6,16 +6,23 @@ use crate::win::Monitor;
 use crate::{Fail, Home, R, Theme, bundled};
 use desk_model::files::Config;
 use desk_model::rules::{self, MARK, Moment};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+use windows::core::HSTRING;
 
 /// The widest that H.264 goes in the cards.
 const WIDEST: u32 = 4096;
-/// A film as wallpaper would fill the disk: only its beginning.
-const LONGEST: &str = "600";
+/// A film as wallpaper would fill the disk: only its beginning, in seconds, and never more than this of bytes.
+const LONGEST: f32 = 600.0;
+const HEAVIEST: u64 = 4 << 30;
+/// What stays free on the disk whatever is made: Windows itself needs it.
+const SPARE: u64 = 1 << 30;
+/// The page has words of its own for it.
+const NO_ROOM: &str = "no-room";
 
 pub fn cache(home: &Home) -> PathBuf {
     home.dir().join("cache")
@@ -59,8 +66,11 @@ fn ffmpeg() -> R<Command> {
     Ok(c)
 }
 /// `input` puts what comes before the filters; `feed` gives the pictures, when they come from here.
-fn encode(out: &Path, input: impl Fn(&mut Command), mut feed: impl FnMut(&mut dyn Write) -> R<()>) -> R<()> {
-    std::fs::create_dir_all(out.parent().ok_or("no folder")?)?;
+/// `long`: seconds of what comes, when ffmpeg is the one that knows how far it is.
+fn encode(out: &Path, long: f32, input: impl Fn(&mut Command), mut feed: impl FnMut(&mut dyn Write) -> R<()>) -> R<()> {
+    let dir = out.parent().ok_or("no folder")?;
+    std::fs::create_dir_all(dir)?;
+    let most = most(free(dir)).ok_or(NO_ROOM)?.to_string();
     let part = out.with_extension("part");
     let mut why = Fail("ffmpeg".into());
     for e in ENCODERS {
@@ -68,7 +78,11 @@ fn encode(out: &Path, input: impl Fn(&mut Command), mut feed: impl FnMut(&mut dy
         input(&mut c);
         c.args(["-an", "-sn", "-map_metadata", "-1", "-vf", &format!("scale='trunc(min({WIDEST},iw)/2)*2':-2:out_color_matrix=bt709:out_range=tv,format=yuv420p"), "-c:v"]).args(e);
         // one whole picture each second: the jump to the beginning is quick
-        c.args(["-bf", "0", "-g", "60", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", "-f", "mp4"]).arg(&part);
+        c.args(["-bf", "0", "-g", "60", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", "-fs", &most, "-f", "mp4"]);
+        if long > 0.0 {
+            c.args(["-progress", "pipe:1"]).stdout(Stdio::piped());
+        }
+        c.arg(&part);
         let mut kid = c.spawn()?;
         let mut err = kid.stderr.take().ok_or("no pipe")?;
         let said = std::thread::spawn(move || {
@@ -77,6 +91,11 @@ fn encode(out: &Path, input: impl Fn(&mut Command), mut feed: impl FnMut(&mut dy
             let _ = std::io::copy(&mut err, &mut std::io::sink());
             s
         });
+        if let Some(o) = kid.stdout.take() {
+            for at in BufReader::new(o).lines().map_while(Result::ok).filter_map(|l| l.strip_prefix("out_time_us=")?.parse::<f32>().ok()) {
+                println!("{:.3}", (at / 1e6 / long).clamp(0.0, 0.99));
+            }
+        }
         let fed = match kid.stdin.take() {
             Some(mut i) => feed(&mut i),
             None => Ok(()),
@@ -87,9 +106,32 @@ fn encode(out: &Path, input: impl Fn(&mut Command), mut feed: impl FnMut(&mut dy
             return Ok(std::fs::rename(&part, out)?);
         }
         let _ = std::fs::remove_file(&part);
+        if self::most(free(dir)).is_none() {
+            return Err(NO_ROOM.into()); // the other encoders would only fill it again
+        }
         why = Fail(said.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| fed.err().map_or("ffmpeg".into(), |e| e.0), String::from));
     }
     Err(why)
+}
+
+fn free(dir: &Path) -> u64 {
+    let mut n = u64::MAX;
+    let _ = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir), Some(&mut n), None, None) };
+    n
+}
+/// How big a video may be on a disk with this much free.
+fn most(free: u64) -> Option<u64> {
+    let room = free.saturating_sub(SPARE);
+    (room > 64 << 20).then(|| room.min(HEAVIEST))
+}
+/// Seconds of a video, as ffmpeg tells them when it is only asked to look.
+fn length(said: &str) -> Option<f32> {
+    let t = said.split("Duration: ").nth(1)?.split(',').next()?;
+    let mut all = 0.0;
+    for p in t.split(':') {
+        all = all * 60.0 + p.trim().parse::<f32>().ok()?;
+    }
+    Some(all)
 }
 
 /// `make video <width> <height>`: writes how far it is, 0..1, a line each.
@@ -112,7 +154,7 @@ pub fn bake(t: &Theme, size: [u32; 2], seconds: f32, out: &Path) -> R<()> {
     let input = |c: &mut Command| {
         c.args(["-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{}x{}", size[0], size[1]), "-r", &fps.to_string(), "-i", "-"]).stdin(Stdio::piped());
     };
-    encode(out, input, |pipe| {
+    encode(out, 0.0, input, |pipe| {
         for n in 0..frames + ring.len() {
             if n >= ring.len() {
                 g.lines(&ring[n % ring.len()], size, |l| pipe.write_all(l))?;
@@ -136,9 +178,13 @@ pub fn own(home: &Home) -> R<()> {
     std::fs::create_dir_all(cache(home))?;
     match Video::open(&Gpu::new(true)?, &file, false) {
         Ok(_) => Ok(std::fs::write(base.with_extension("txt"), file.to_string_lossy().as_bytes())?),
-        Err(_) => encode(&base.with_extension("mp4"), |c| {
-            c.args(["-t", LONGEST, "-i"]).arg(&file);
-        }, |_| Ok(())),
+        Err(_) => {
+            let said = ffmpeg()?.args(["-loglevel", "info", "-i"]).arg(&file).output()?.stderr;
+            let long = length(&String::from_utf8_lossy(&said)).filter(|l| *l > 0.0).unwrap_or(LONGEST).min(LONGEST);
+            encode(&base.with_extension("mp4"), long, |c| {
+                c.args(["-t", &LONGEST.to_string(), "-i"]).arg(&file);
+            }, |_| Ok(()))
+        }
     }
 }
 
@@ -155,6 +201,13 @@ pub fn tidy(home: &Home, keep: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_huge_video_has_a_limit_and_says_how_far_it_is() {
+        const GB: u64 = 1 << 30;
+        assert_eq!([0, GB, GB + (32 << 20), 3 * GB, 900 * GB].map(most), [None, None, None, Some(2 * GB), Some(HEAVIEST)]);
+        assert_eq!(length("  Duration: 01:02:03.50, start: 0.0, bitrate"), Some(3723.5));
+        assert_eq!((length("  Duration: N/A, bitrate: N/A"), length("no such file")), (None, None));
+    }
     /// Bakes a second of Eclipse, plays it back and compares: on no screen, in a folder of its own.
     #[test]
     fn a_drawing_goes_into_a_video_and_comes_back() {

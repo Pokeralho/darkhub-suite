@@ -22,13 +22,44 @@ pub fn platform(f: &Firmware, cpu: &str) -> Platform {
     of(&f.socket.to_uppercase(), &[(r"^(SOCKET )?AM5|LGA ?1718", Am5), (r"^(SOCKET )?AM4", Am4), (r"LGA ?1851", L1851), (r"LGA ?1700", L1700), (r"LGA ?1200", L1200), (r"^F[PLT]\d|BGA", Other)])
         // many boards put only "CPU 1" there. The letters of a laptop (U, H, HS, HX) do not fit
         .or_else(|| of(cpu, &[
-            (r"Ryzen \d (PRO )?[789]\d{3}(X3D|XT|X|F|G|GE|GT|E)?\b", Am5),
-            (r"Ryzen \d (PRO )?[1-5]\d{3}(X3D|XT|X|F|G|GE|GT|E|AF)?\b", Am4),
-            (r"Core\(TM\) Ultra \d 2\d5(K|KF|F|T)?\b", L1851),
+            (r"Ryzen \d (PRO )?[789]\d{3}(X3D2?|XT|X|F|G|GE|GT|E)?\b", Am5),
+            (r"Ryzen \d (PRO )?[1-5]\d{3}(X3D|XT|X|F|G|GE|GT|E|T|AF)?\b", Am4),
+            (r"Core\(TM\) Ultra \d (processor )?2\d[05](K|KF|F|T)?\b", L1851),
             (r"i\d-1[234]\d{3}(K|KF|KS|F|T)?\b", L1700),
             (r"i\d-1[01]\d{3}(K|KF|F|T)?\b", L1200),
         ]))
         .unwrap_or(Other)
+}
+
+/// "B460" of "PRIME B460M-A". Boards with a name of their own ("CROSSHAIR VIII") do not say it.
+pub fn chipset(board: &str) -> Option<String> {
+    Regex::new(r"(?:^|[^A-Z0-9])([ABHQWXZ]\d{2,3})(?:[^0-9]|$)").ok()?.captures(&board.to_uppercase()).map(|c| c[1].into())
+}
+/// The speed where this board stops the memory: the one that Intel gives to the processor. Up to the 400 series only the Z
+/// chipsets go past it, and after them the H510, H610 and H810 still do not.
+pub fn held(board: &str, cpu: &str, kind: &str) -> Option<u32> {
+    let c = chipset(board).filter(|_| cpu.contains("Intel"))?;
+    if !Regex::new(r"^(?:[HBQ](?:1[157]0|2[57]0|3[167]0|365|4[167]0)|H[568]10)$").ok()?.is_match(&c) {
+        return None;
+    }
+    if cpu.contains("Ultra") {
+        return Some(if cpu.contains("Plus") { 7200 } else { 6400 });
+    }
+    let n = Regex::new(r"i(\d)-(\d{1,2})\d{3}(K?)").ok()?.captures(cpu)?;
+    let (tier, made): (u32, u32) = (n[1].parse().ok()?, n[2].parse().ok()?);
+    Some(match (made, tier) {
+        (6, _) => 2133,
+        (7, _) | (8 | 9, 3) => 2400,
+        (8 | 9, _) | (10, 3 | 5) => 2666,
+        (10, _) => 2933,
+        (12.., _) if kind.starts_with("DDR5") => if made > 12 && (tier > 5 || &n[3] == "K") { 5600 } else { 4800 },
+        (11.., _) => 3200,
+        _ => return None,
+    })
+}
+/// The maker of the chipset leaves the clock of the processor out of it. Some boards of AMD show the settings all the same.
+pub fn locked(board: &str, cpu: &str) -> Option<String> {
+    chipset(board).filter(|c| if cpu.contains("Intel") { !c.starts_with(['Z', 'X', 'W']) && Regex::new(r"\dK").is_ok_and(|r| r.is_match(cpu)) } else { cpu.contains("Ryzen") && ["A320", "A520", "A620"].contains(&c.as_str()) })
 }
 
 pub struct Maker {
@@ -84,7 +115,7 @@ const AUTO: Say = ["Volte a opção para Auto.", "Put the option back to Auto."]
 pub static SETTINGS: &[Setting] = &[
     Setting { id: "xmp_expo", icon: "MemoryStick", name: ["Perfil da memória (XMP, DOCP, EXPO)", "Memory profile (XMP, DOCP, EXPO)"], what: ["Põe a memória na velocidade que você comprou.", "Puts the memory at the speed you bought."],
         why: ["Sem o perfil, a memória roda no padrão básico, bem abaixo do que diz a caixa. Jogos que dependem do processador ganham FPS e, principalmente, engasgam menos.", "Without the profile the memory runs at the basic standard, well below what the box says. Games that depend on the processor gain FPS and, above all, stutter less."],
-        mind: ["O primeiro início pode demorar minutos com a tela preta. Quatro módulos ou kits misturados podem não aceitar o perfil inteiro.", "The first start can take minutes with a black screen. Four modules or mixed kits may not take the whole profile."],
+        mind: ["É um overclock já testado pelo fabricante do kit, fora da garantia do processador. O primeiro início pode demorar minutos com a tela preta. Quatro módulos ou kits misturados podem não aceitar o perfil inteiro.", "It is an overclock already tested by the maker of the kit, outside the warranty of the processor. The first start can take minutes with a black screen. Four modules or mixed kits may not take the whole profile."],
         undo: ["Escolha Auto ou Disabled no mesmo lugar.", "Choose Auto or Disabled in the same place."], risk: 1, state: |s| match s.is(Id::Memory) { Is::Absent => Is::Choice, i => i }, on: ALL, names: "XMP, DOCP, EXPO, A-XMP, Memory Profile" },
     Setting { id: "resizable_bar", icon: "Expand", name: ["Resizable BAR", "Resizable BAR"], what: ["Deixa o processador enxergar toda a memória da placa de vídeo.", "Lets the processor see all the memory of the graphics card."],
         why: ["Ajuda RTX 30 ou mais nova, RX 5000 ou mais nova e, muito, as Intel Arc. O ganho muda de jogo para jogo.", "It helps RTX 30 or newer, RX 5000 or newer and, a lot, Intel Arc. The gain changes from game to game."],
@@ -96,7 +127,7 @@ pub static SETTINGS: &[Setting] = &[
         undo: ["Escolha o perfil Standard.", "Choose the Standard profile."], risk: 0, state: |s| if s.laptop { Is::Absent } else { Is::Choice }, on: ALL, names: "Q-Fan, Smart Fan, Fan-Tastic Tuning, Hardware Monitor" },
     Setting { id: "curve_optimizer", icon: "TrendingDown", name: ["Curve Optimizer", "Curve Optimizer"], what: ["Menos tensão no Ryzen: mais frio e com clock maior ao mesmo tempo.", "Less voltage on the Ryzen: cooler and with a higher clock at once."],
         why: ["Com menos tensão sobra temperatura e energia, e o próprio processador usa essa folga para subir o clock.", "With less voltage there is temperature and power to spare, and the processor uses that room to raise its clock."],
-        mind: ["O valor certo muda em cada processador. Se for demais, o PC reinicia parado, com pouca carga.", "The right value changes with each processor. If it is too much, the PC restarts when idle, with little load."],
+        mind: ["O valor certo muda em cada processador. Se for demais, o PC reinicia mesmo sem fazer nada.", "The right value changes with each processor. If it is too much, the PC restarts even when doing nothing."],
         undo: ["Volte Curve Optimizer para Disable ou magnitude 0.", "Put Curve Optimizer back to Disable or magnitude 0."], risk: 2, state: |s| if crate::know::curve(&s.cpu) { Is::Choice } else { Is::Absent }, on: AMD, names: "Curve Optimizer (Precision Boost Overdrive)" },
     Setting { id: "pbo", icon: "Rocket", name: ["Precision Boost Overdrive (PBO)", "Precision Boost Overdrive (PBO)"], what: ["Deixa o Ryzen usar mais energia para segurar o clock.", "Lets the Ryzen use more power to hold its clock."],
         why: ["Rende em tarefas pesadas. Em jogos o ganho costuma ser pequeno: o Curve Optimizer ajuda mais.", "It pays off in heavy work. In games the gain is usually small: Curve Optimizer helps more."],
@@ -312,6 +343,9 @@ mod tests {
             ("ASUSTeK COMPUTER INC.", "CPU 1", "AMD Ryzen 7 7800X3D 8-Core Processor", "ASUS", Am5),
             ("Micro-Star International Co., Ltd.", "U3E1", "13th Gen Intel(R) Core(TM) i7-13700K", "MSI", L1700),
             ("Gigabyte Technology Co., Ltd.", "LGA1851", "Intel(R) Core(TM) Ultra 7 265K", "Gigabyte", L1851),
+            ("ASRock", "CPU 1", "AMD Ryzen 5 5600T 6-Core Processor", "ASRock", Am4),
+            ("ASRock", "CPU 1", "AMD Ryzen 9 9950X3D2 16-Core Processor", "ASRock", Am5),
+            ("ASRock", "U3E1", "Intel(R) Core(TM) Ultra 7 270K Plus", "ASRock", L1851),
             ("LENOVO", "FP7", "AMD Ryzen 7 7745HX with Radeon Graphics", "Lenovo", Other),
             ("ASUSTeK COMPUTER INC.", "U3E1", "13th Gen Intel(R) Core(TM) i7-13700H", "ASUS", Other),
         ] {
@@ -322,6 +356,23 @@ mod tests {
         assert!(path(maker(&board("ASRock", "")), Am5, "xmp_expo").is_some_and(|p| p.sure));
         // a laptop does not get the menus of a desktop board
         assert!(path(maker(&board("ASUSTeK", "")), Other, "xmp_expo").is_none());
+    }
+    #[test]
+    fn the_chipset_says_what_the_board_does_not_do() {
+        for (board, want) in [("PRIME B460M-A", Some("B460")), ("Z390 AORUS PRO-CF", Some("Z390")), ("ROG STRIX B650E-F GAMING WIFI", Some("B650")), ("H610M S2H DDR4", Some("H610")), ("A320M-S2H-CF", Some("A320")), ("B85M-G", Some("B85")), ("ROG CROSSHAIR VIII HERO", None), ("0XJ8C4", None), ("", None)] {
+            assert_eq!(chipset(board).as_deref(), want, "{board}");
+        }
+        let (i5, i7, k) = ("Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz", "Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", "13th Gen Intel(R) Core(TM) i5-13600K");
+        for (board, cpu, kind, want) in [
+            ("PRIME B460M-A", i5, "DDR4", Some(2666)), ("PRIME B460M-A", i7, "DDR4", Some(2933)), ("PRIME Z490-A", i5, "DDR4", None), ("PRIME B560M-A", i5, "DDR4", None),
+            ("H310M S2H", "Intel(R) Core(TM) i3-9100F CPU @ 3.60GHz", "DDR4", Some(2400)), ("B250M-A", "Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz", "DDR4", Some(2400)), ("H110M-K", "Intel(R) Core(TM) i5-6500 CPU @ 3.20GHz", "DDR4", Some(2133)),
+            ("H610M-K D4", "12th Gen Intel(R) Core(TM) i5-12400F", "DDR4", Some(3200)), ("PRIME H610M-K", "12th Gen Intel(R) Core(TM) i5-12400F", "DDR5", Some(4800)), ("PRIME H610M-K", k, "DDR5", Some(5600)), ("PRIME B760M-K", k, "DDR5", None),
+            ("PRIME H810M-A", "Intel(R) Core(TM) Ultra 5 225F", "DDR5", Some(6400)), ("PRIME H810M-A", "Intel(R) Core(TM) Ultra 7 270K Plus", "DDR5", Some(7200)), ("B350M-A", "AMD Ryzen 5 3600 6-Core Processor", "DDR4", None),
+        ] {
+            assert_eq!(held(board, cpu, kind), want, "{board} {cpu}");
+        }
+        let is = |board, cpu| locked(board, cpu).is_some();
+        assert!(is("PRIME B760M-K", k) && !is("PRIME Z790-P", k) && !is("PRIME B760M-K", "13th Gen Intel(R) Core(TM) i5-13400F") && is("A620M-HDV", "AMD Ryzen 5 7600 6-Core Processor") && !is("B650M-HDV", "AMD Ryzen 5 7600 6-Core Processor"));
     }
     #[test]
     fn the_table_has_no_line_that_nobody_reaches() {

@@ -12,7 +12,8 @@ param(
     [switch]$DryRun,
     [string]$Root,
     [ValidateSet('DarkOS', 'Windows')][string]$Mode,
-    [string]$CatalogPath
+    [string]$CatalogPath,
+    [string]$Person
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,6 +65,7 @@ try {
     if ($Mode) { $envArgs.Mode = $Mode }
     if ($CatalogPath) { $envArgs.CatalogPath = $CatalogPath }
     if ($DryRun) { $envArgs.DryRun = $true }
+    if ($Person) { $envArgs.Person = $Person }
     Set-DarkOSEnvironment @envArgs | Out-Null
 
     # build parameters for the target command (only pass known keys; cast arrays)

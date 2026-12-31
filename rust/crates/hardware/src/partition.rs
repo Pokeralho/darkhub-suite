@@ -37,8 +37,8 @@ impl Fs {
     pub fn max_label(self) -> usize {
         match self {
             Fs::Ntfs => 32,
-            Fs::ExFat => 15,
-            Fs::Fat32 => 11,
+            // the field of a volume of either one has room for 11
+            Fs::ExFat | Fs::Fat32 => 11,
         }
     }
     pub fn max_size(self) -> Option<u64> {
@@ -534,9 +534,10 @@ try {
 } catch { }
 $pf = @()
 try { $pf = @(Get-CimInstance Win32_PageFileUsage | ForEach-Object { ([string]$_.Name).Substring(0, 1) }) } catch { }
-# letters of the session plus persistent network drives, which an elevated process does not see as mounted
+# letters of the session plus persistent network drives, which an elevated process does not see as mounted: of everybody
+# signed in, because DarkHub may run as another account
 $used = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) })
-try { $used += @(Get-ChildItem 'HKCU:\Network' -ErrorAction Stop | ForEach-Object { $_.PSChildName }) } catch { }
+try { $used += @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem ('Registry::' + $_.Name + '\Network') -ErrorAction SilentlyContinue } | ForEach-Object { $_.PSChildName }) } catch { }
 # one disk whose partitions cannot be read (card reader without media) must not hide the others
 $disks = @(Get-Disk)
 $partFailed = @()

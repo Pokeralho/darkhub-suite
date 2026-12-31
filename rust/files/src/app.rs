@@ -1,6 +1,7 @@
 //! The window: tabs, places, the folder as a list or as pictures, and a look at what is chosen. Whatever may wait for a disk
 //! is done elsewhere and arrives as `News`.
 use crate::disk::{self, By, Drive, Entry, Kind, Order, View};
+use crate::loose;
 use crate::pack::{self, Fail, Job, To, Work};
 use crate::shell::{self, Back, Do, Done, Guests, Thumbs};
 use crate::task::{End, Talk};
@@ -319,6 +320,10 @@ pub enum Act {
     Find,
     Deep,
     Drop(Vec<PathBuf>, PathBuf, bool),
+    /// What is on no disk yet, let go over this folder.
+    Take(loose::Held, PathBuf),
+    /// Let go here, and the other program gave nothing: why.
+    Unhanded(String),
     Windows,
     Trash,
     /// Windows asks before.
@@ -886,6 +891,7 @@ impl App {
         }
         // what joined a folder or took the place of a file has nowhere to go back to
         let lost = if did == Did::Undone { 0 } else { d.new.len().saturating_sub(d.back.iter().filter(|b| !matches!(b, Back::Dir(_))).count()) };
+        let nothing = lost == 0 && d.back.is_empty();
         if lost > 0 && d.back.is_empty() {
             self.undo.push(vec![]); // the next Ctrl+Z is about this one: it must not take back the one before
         }
@@ -937,7 +943,10 @@ impl App {
             if deep { self.found_again() } else { self.load() }
         }
         self.look_drives();
-        if did == Did::Undone && self.undo_next > 0 {
+        if did != Did::Undone && nothing {
+            self.undo_next = 0; // asked for while it worked, and there is nothing of it to take back
+        }
+        if self.busy == 0 && self.undo_next > 0 {
             self.undo_next -= 1;
             self.act(Act::Undo, ctx);
         }
@@ -1048,7 +1057,13 @@ impl App {
             Act::Paste => if let Some(d) = self.here().dir.clone() {
                 self.act(Act::PasteIn(d), ctx);
             },
-            Act::PasteIn(d) => if let Some((l, cut)) = shell::paste(self.window) {
+            Act::PasteIn(d) => {
+                let Some((l, cut)) = shell::paste(self.window) else {
+                    if loose::on_clipboard() {
+                        self.work(Do::Loose(d, None), Did::Quiet);
+                    }
+                    return;
+                };
                 if !cut {
                     return self.work(Do::Copy(l, d), Did::Quiet);
                 }
@@ -1059,7 +1074,7 @@ impl App {
                 self.cut = None;
                 self.cutting = Some((l.clone(), shell::clip_number()));
                 self.work(Do::Move(l, d), Did::Moved);
-            },
+            }
             Act::Bin => {
                 let l = self.here().paths();
                 if l.iter().any(|p| shell::binless(p)) {
@@ -1098,6 +1113,14 @@ impl App {
             },
             Act::Undo => {
                 self.toast = None;
+                // it would take back what was done before the one that is still going on
+                if self.busy > 0 && self.undoing.is_none() {
+                    if !self.jobs.is_empty() || self.tasks.iter().any(|t| !t.ended.load(Relaxed) && tell::long(t)) {
+                        return self.say(self.t.tx("Para desfazer, espere terminar o que está em andamento, ou pare", "To undo, wait for what is going on to end, or stop it").to_string(), 6.0);
+                    }
+                    self.undo_next = 1; // about to end: then it is the one that goes back
+                    return;
+                }
                 if self.undoing.is_some() {
                     self.undo_next = (self.undo_next + 1).min(self.undo.len());
                 } else if let Some(b) = self.undo.pop() {
@@ -1195,6 +1218,8 @@ impl App {
             Act::Address => self.address = Some(self.here().dir.as_ref().map_or(String::new(), |d| d.display().to_string())),
             Act::Find => self.to_find = self.here().dir.is_some(),
             Act::Deep => self.deep(),
+            Act::Take(h, to) => self.work(Do::Loose(to, Some(h)), Did::Quiet),
+            Act::Unhanded(why) => self.say(format!("{}. {why}", self.t.tx("O outro programa não entregou os arquivos", "The other program did not hand the files over")), 8.0),
             Act::Drop(l, to, cut) => {
                 // into itself, or where it already is
                 let l: Vec<PathBuf> = l.into_iter().filter(|p| !to.starts_with(p) && !(cut && p.parent() == Some(&to))).collect();
@@ -2073,6 +2098,15 @@ mod tests {
         the(&mut h).act(Act::Undo, &ctx); // before the first one ended, and it needs it
         settle(&mut h, |a| a.busy == 0 && a.undo.is_empty());
         assert!(t.0.join("a.txt").exists() && !t.0.join("d/b.txt").exists());
+        // an archive is coming out: it says so, instead of keeping quiet and undoing it at the end
+        let job = Arc::new(Job::default());
+        let a = the(&mut h);
+        (a.busy, a.undo) = (1, vec![vec![Back::Bin(t.0.join("x"))]]);
+        a.jobs.push((job.clone(), "x".into()));
+        a.act(Act::Undo, &ctx);
+        assert!(a.toast.as_ref().is_some_and(|x| x.0.contains("espere")) && a.undo_next == 0 && a.undo.len() == 1);
+        (a.busy, a.undo) = (0, vec![]);
+        a.jobs.clear();
         // given up in a window of Windows: it can still go back
         let a = the(&mut h);
         (a.toast, a.undoing) = (None, Some(vec![Back::Bin(t.0.join("x"))]));
@@ -2103,7 +2137,8 @@ mod tests {
         assert!(app(&h).toast.as_ref().is_some_and(|x| x.1) && app(&h).undo.len() == 1);
     }
     #[test]
-    fn the_window_asks_about_two_with_the_same_name() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_the_window_asks_about_two_with_the_same_name() {
         let _sweep = crate::shell::tests::sweep();
         let t = Temp::new("work-clash").with(&["a.txt", "b.txt", "c.txt", "to/", "to/a.txt", "to/b.txt", "to/c.txt"]);
         let read = |s: &str| std::fs::read_to_string(t.0.join(s)).unwrap_or_default();
@@ -2132,7 +2167,8 @@ mod tests {
         assert!(app(&h).toast.as_ref().is_some_and(|x| x.0.starts_with("1 substituiu") && x.1) && !app(&h).every, "{:?}", app(&h).toast);
     }
     #[test]
-    fn what_could_not_be_done_is_told_and_tried_again() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_what_could_not_be_done_is_told_and_tried_again() {
         use std::os::windows::fs::OpenOptionsExt;
         let _sweep = crate::shell::tests::sweep();
         let t = Temp::new("work-fail").with(&["a.txt", "b.txt", "to/"]);
@@ -2224,7 +2260,8 @@ mod tests {
         }
     }
     #[test]
-    fn the_panel_follows_the_file_and_ctrl_d_bins_it() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_the_panel_follows_the_file_and_ctrl_d_bins_it() {
         let _sweep = crate::shell::tests::sweep();
         let t = Temp::new("work-look").with(&["a.txt", "d/", "d/b.txt"]);
         let mut h = open(&t);
@@ -2300,7 +2337,8 @@ mod tests {
         assert!(t.0.join("achado pasta/achado 1.txt").exists());
     }
     #[test]
-    fn a_key_that_is_held_counts_once() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_a_key_that_is_held_counts_once() {
         let _sweep = crate::shell::tests::sweep();
         let t = Temp::new("work-held").with(&["a.txt", "b.txt", "c.txt"]);
         let mut h = open(&t);
@@ -2355,7 +2393,8 @@ mod tests {
     }
     /// How many went, what cannot come back, and which of the archives is a bad one.
     #[test]
-    fn what_is_said_is_what_happened() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_what_is_said_is_what_happened() {
         let _sweep = crate::shell::tests::sweep();
         let t = Temp::new("work-said").with(&["a.txt", "bad.zip", "bad2.zip", "to/", "to/a.txt", "b.txt", "d/", "d/x.txt", "to/d/"]);
         let mut h = open(&t);

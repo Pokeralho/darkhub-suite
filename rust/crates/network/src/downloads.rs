@@ -35,8 +35,7 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-        Self { download_dir: home.join(r"Downloads\DarkHub"), max_concurrent: 3, default_connections: 0, max_connections: 32, limit_kb: 0, retries: 5, organize_by_category: false, schedule: Schedule::default() }
+        Self { download_dir: crate::home().join(r"Downloads\DarkHub"), max_concurrent: 3, default_connections: 0, max_connections: 32, limit_kb: 0, retries: 5, organize_by_category: false, schedule: Schedule::default() }
     }
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -208,8 +207,8 @@ enum Stop {
     Asked,
     /// No network, or the server is out of reach: worth waiting for.
     Offline(Say),
-    /// The server asks to come back in a moment: a few more tries.
-    Busy(Say),
+    /// The server asks to come back in a moment: a few more tries, not before the seconds that it said.
+    Busy(Say, u64),
     Failed(Say),
     /// This PC, and not the network: the disk is full, or went away. Trying again changes nothing.
     Here(Say),
@@ -231,8 +230,9 @@ impl<T: Into<Say>> From<T> for Stop {
 
 /// A connection that is open and brings nothing.
 const IDLE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
-fn agent(secure: bool, body: Option<Duration>) -> ureq::Agent {
+fn agent(url: &str, body: Option<Duration>) -> ureq::Agent {
     use ureq::config::AutoHeaderValue;
+    let secure = url.starts_with("https:");
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let c = ureq::Agent::config_builder()
         .https_only(secure) // an https link never ends in plain http
@@ -243,10 +243,16 @@ fn agent(secure: bool, body: Option<Duration>) -> ureq::Agent {
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(body)
         .timeout_per_read(Some(IDLE))
+        .proxy(if near(url) { None } else { web::proxy() })
         .accept_encoding(AutoHeaderValue::Provided(Arc::new("identity".into())))
         .user_agent("DarkHub")
         .tls_config(tls);
     c.build().into()
+}
+
+/// A name without a dot, such as `http://nas/`, is of the local network: a proxy does not know it.
+fn near(url: &str) -> bool {
+    url.parse::<ureq::http::Uri>().is_ok_and(|u| u.host().is_some_and(|h| !h.contains(['.', ':'])))
 }
 
 pub(crate) fn net(e: ureq::Error) -> Say {
@@ -259,14 +265,29 @@ pub(crate) fn net(e: ureq::Error) -> Say {
         ureq::Error::Io(e) if matches!(e.raw_os_error(), Some(11001..=11004)) => say!("Endereço não encontrado. Confira o link e a sua internet.", "Address not found. Check the link and your internet."),
         ureq::Error::Io(e) if e.raw_os_error() == Some(10061) => say!("O servidor recusou a conexão.", "The server refused the connection."),
         ureq::Error::Io(e) => broke(&e),
+        ureq::Error::StatusCode(c) => http(c),
+        ureq::Error::ConnectProxyFailed(e) => say!("O proxy do Windows não deixou a conexão passar ({}). Confira em Configurações, Rede e internet, Proxy.", "The proxy of Windows did not let the connection through ({}). Check it in Settings, Network and internet, Proxy.", e.trim()),
+        ureq::Error::NativeTls(e) => secure(&e.to_string()),
         e => e.to_string().into(),
     }
 }
+/// Why the encrypted connection did not open; Windows only gives a number inside of a text.
+fn secure(text: &str) -> Say {
+    let code = text.split("(os error ").nth(1).and_then(|n| n.split(')').next()?.parse::<i32>().ok()).unwrap_or(0) as u32;
+    // SEC_E_WRONG_PRINCIPAL, UNTRUSTED_ROOT, CERT_UNKNOWN and CERT_EXPIRED; CRYPT_E_REVOKED; every CERT_E and TRUST_E
+    if matches!(code, 0x8009_0322 | 0x8009_0325 | 0x8009_0327 | 0x8009_0328 | 0x8009_2010 | 0x800B_0000..=0x800B_FFFF) {
+        return say!("O certificado do servidor não é válido. Confira a data do PC. Em hotel ou loja, faça antes o login da rede no navegador.", "The certificate of the server is not valid. Check the date of the PC. In a hotel or shop, sign in to the network in the browser first.");
+    }
+    say!("A conexão segura não abriu: {}", "The secure connection did not open: {}", text.split(" (os error").next().unwrap_or_default())
+}
 /// In the words of Windows, without the number that Rust adds to them.
-fn words(e: &std::io::Error) -> String {
+pub(crate) fn words(e: &std::io::Error) -> String {
     e.to_string().split(" (os error").next().unwrap_or_default().into()
 }
 fn broke(e: &std::io::Error) -> Say {
+    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+        return say!("O servidor fechou a conexão no meio.", "The server closed the connection in the middle.");
+    }
     say!("A conexão falhou: {}", "The connection failed: {}", words(e))
 }
 /// What says that it is still the same file: its tag, or else its date. A date of a moment ago says when the server
@@ -288,9 +309,16 @@ fn lost(e: ureq::Error) -> Stop {
 fn http(code: u16) -> Say {
     match code {
         401 | 403 => say!("O servidor recusou o acesso (HTTP {}).", "The server refused access (HTTP {}).", code),
+        429 => say!("O servidor pediu para esperar: foram pedidos demais em pouco tempo (HTTP 429).", "The server asked to wait: there were too many requests in a short time (HTTP 429)."),
+        511 => say!("Esta rede pede um login antes de liberar a internet. Abra o navegador e entre nela.", "This network asks for a sign-in before it lets you on the internet. Open the browser and sign in to it."),
         404 | 410 => say!("O arquivo não existe mais nesse endereço (HTTP {}).", "The file is no longer at that address (HTTP {}).", code),
         _ => say!("O servidor respondeu HTTP {}.", "The server answered HTTP {}.", code),
     }
+}
+
+/// Seconds that the server asks to wait, up to ten minutes. A date instead of a number is rare: the usual pause does.
+fn later(h: &ureq::http::HeaderMap) -> u64 {
+    h.get("retry-after").and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok()).unwrap_or(0).min(600)
 }
 
 struct Probe {
@@ -306,7 +334,7 @@ struct Probe {
 
 fn get(url: &str, referer: &str, range: Option<(u64, u64)>, etag: &str) -> Result<ureq::http::Response<ureq::Body>, Stop> {
     // A piece that stalls is asked again from where it was; the limit is not a failure while bytes arrive.
-    let mut r = agent(url.starts_with("https:"), range.map(|_| Duration::from_secs(120))).get(url);
+    let mut r = agent(url, range.map(|_| Duration::from_secs(120))).get(url);
     if !referer.is_empty() {
         r = r.header("Referer", referer);
     }
@@ -334,7 +362,7 @@ fn probe(url: &str, referer: &str) -> Result<Probe, Stop> {
         200 => (h("content-length").and_then(|c| c.trim().parse().ok()).unwrap_or(0), false),
         // an empty file has no first byte
         416 if h("content-range").is_some_and(|c| c.trim().ends_with("/0")) => (0, false),
-        c @ (429 | 500 | 502..=504) => return Err(Stop::Busy(http(c))),
+        c @ (429 | 500 | 502..=504) => return Err(Stop::Busy(http(c), later(r.headers()))),
         c => return Err(http(c).into()),
     };
     let kind = h("content-type").and_then(|c| Some(c.split(';').next()?.trim().to_lowercase())).unwrap_or_default();
@@ -411,7 +439,7 @@ impl Engine {
                             i.status = St::Completed;
                             news.push((i.name.clone(), i.page.then(|| say!("veio uma página da web, e não o arquivo.", "a web page came, and not the file."))));
                         }
-                        Err(Stop::Failed(e) | Stop::Offline(e) | Stop::Busy(e) | Stop::Here(e)) => {
+                        Err(Stop::Failed(e) | Stop::Offline(e) | Stop::Busy(e, _) | Stop::Here(e)) => {
                             news.push((i.name.clone(), Some(e.clone())));
                             (i.status, i.error) = (St::Error, Some(e));
                         }
@@ -589,10 +617,11 @@ impl Engine {
             if now > before {
                 *n = (0, 0);
             }
-            let (count, max, e) = match e {
+            let (count, max, e, least) = match e {
                 Stop::Asked | Stop::Here(_) => return Err(e),
-                Stop::Failed(e) | Stop::Busy(e) => (&mut n.0, tries, e),
-                Stop::Offline(e) => (&mut n.1, if began && tries > 1 { 1000 } else { tries }, e),
+                Stop::Failed(e) => (&mut n.0, tries, e, 0),
+                Stop::Busy(e, least) => (&mut n.0, tries, e, least),
+                Stop::Offline(e) => (&mut n.1, if began && tries > 1 { 1000 } else { tries }, e, 0),
             };
             *count += 1;
             if *count >= max {
@@ -601,7 +630,7 @@ impl Engine {
             if now <= before {
                 self.with(id, stop, |i| i.error = Some(e))?;
             }
-            let end = Instant::now() + Duration::from_secs((1 << (*count - 1).min(4)).min(15));
+            let end = Instant::now() + Duration::from_secs((1 << (*count - 1).min(4)).min(15).max(least));
             while Instant::now() < end && !stop.load(Relaxed) && !halt.load(Relaxed) {
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -611,7 +640,7 @@ impl Engine {
         let p = loop {
             match probe(&it.url, &it.referer) {
                 Ok(p) => break p,
-                Err(e @ (Stop::Offline(_) | Stop::Busy(_))) => again(&mut attempt, it.size > 0 || it.done() > 0, 0, 0, e)?,
+                Err(e @ (Stop::Offline(_) | Stop::Busy(..))) => again(&mut attempt, it.size > 0 || it.done() > 0, 0, 0, e)?,
                 Err(e) => return Err(e),
             }
             self.with(id, stop, |_| ())?;
@@ -836,6 +865,9 @@ impl Engine {
         // some servers answer another range than the one asked
         if r.status() != 206 || other || !range.starts_with(&format!("bytes {from}-")) {
             let c = r.status().as_u16();
+            if matches!(c, 429 | 503) {
+                return Err(Stop::Busy(http(c), later(r.headers())));
+            }
             return Err(if c >= 400 { http(c) } else { say!("O servidor parou de aceitar downloads parciais, ou o arquivo mudou. Tente de novo.", "The server stopped accepting partial downloads, or the file changed. Try again.") }.into());
         }
         let mut left = to - from;
@@ -2117,6 +2149,50 @@ mod tests {
         let i = until(&l.1, St::Completed);
         assert!(lock(&w.full).iter().all(|f| f.1 == 0), "it was refused as many times as planned");
         assert!(std::fs::read(i.file.unwrap()).unwrap() == data);
+    }
+
+    /// It says how long to wait: asking again before that only gets another refusal, and at some places a longer ban.
+    #[test]
+    fn a_busy_server_says_how_long_to_wait() {
+        let (l, first) = (lab("later"), Mutex::new(None::<Instant>));
+        let at = says(move |_| {
+            let mut f = lock(&first);
+            match *f {
+                Some(t) if t.elapsed() >= Duration::from_secs(3) => ("200 OK\r\nContent-Type: application/octet-stream".into(), b"done".to_vec()),
+                Some(_) => ("410 Gone".into(), vec![]), // it came back too soon
+                None => {
+                    *f = Some(Instant::now());
+                    ("429 Too Many Requests\r\nRetry-After: 3".into(), vec![])
+                }
+            }
+        });
+        l.1.add(Item { url: format!("{at}/a.bin"), ..Default::default() }).unwrap();
+        assert_eq!(std::fs::read(until(&l.1, St::Completed).file.unwrap()).unwrap(), b"done");
+        assert!(near("http://nas:5000/a.b") && !near("https://github.com/a") && !near("http://192.168.0.9/") && !near("http://[::1]/"));
+        let h = |v: &str| later(&ureq::http::HeaderMap::from_iter([(ureq::http::header::RETRY_AFTER, v.parse().unwrap())]));
+        assert_eq!((h("30"), h("86400"), h("Wed, 21 Oct 2026 07:28:00 GMT"), later(&Default::default())), (30, 600, 0, 0));
+    }
+    /// What Windows says of a bad certificate becomes words, and nothing is downloaded from there.
+    #[test]
+    fn a_bad_certificate_in_plain_words() {
+        for code in [0x8009_0322u32, 0x8009_0325, 0x8009_0328, 0x800B_0101, 0x800B_0109] {
+            let s = secure(&format!("something in the language of Windows (os error {})", code as i32));
+            assert!(s.en.starts_with("The certificate of the server is not valid") && s.pt.starts_with("O certificado"), "{code:x}: {}", s.en);
+        }
+        assert_eq!(secure("no common algorithm (os error -2146893007)").en, "The secure connection did not open: no common algorithm");
+        assert_eq!(net(ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Peer disconnected"))).en, "The server closed the connection in the middle.");
+        assert!(net(ureq::Error::ConnectProxyFailed("HTTP/1.1 407".into())).en.contains("proxy of Windows") && net(ureq::Error::StatusCode(429)).en.contains("asked to wait"));
+    }
+    /// Real servers made for this, one small request to each.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn bad_certificates_of_the_internet() {
+        for s in ["expired", "wrong.host", "self-signed", "untrusted-root"] {
+            let Err(Stop::Failed(e) | Stop::Offline(e) | Stop::Busy(e, _)) = probe(&format!("https://{s}.badssl.com/"), "") else { panic!("{s} was accepted") };
+            // this site is slow at times: a connection that never opened proves nothing
+            assert!(e.en.starts_with("The certificate of the server is not valid") || e.en.contains("too long to answer"), "{s}: {}", e.en);
+            println!("{s}: {}", e.en);
+        }
     }
 
     /// The link expired in the middle: with a new one only what is missing is asked, and another file starts over.

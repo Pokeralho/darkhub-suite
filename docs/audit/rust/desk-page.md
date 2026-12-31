@@ -110,3 +110,27 @@ Step for the virtual machine, after the ones above:
 10. Desktop on: write half of `desk.json` over the file, open DarkHub, and end every `DarkHubDesk.exe` at once in Task Manager. The bar of Windows comes back within about 10 s.
 
 Step 10 passed on 2026-12-30 in the virtual machine: the bar of Windows came back after 4.2 s.
+
+## Cycle 2, 2026-12-31
+
+**No test of this cycle was run.** The code and its tests compile with no warning (`cargo check --tests`). The run of the four crates on this PC was stopped by a safeguard and was not tried in another way. "Not run" below means that a test is written and waits.
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Desktop on a UPS taken for a laptop (`engine::pc`) | Read; test `a_desktop_on_a_ups_is_not_a_laptop`, not run | changed and not proven | Same check as `fps::laptop`, written here: depending on `dh_hardware` would change `Cargo.lock` |
+| Notice and "Try again" for a wallpaper that fell (`trouble`) | Test `a_wallpaper_that_fell_is_said_and_can_be_tried_again`, not run | changed and not proven | |
+| "It did not fit on the main monitor" on the row of a widget (`mine::widgets`) | Same test, not run | changed and not proven | |
+| No room for a video (`plain`, `no-room`) | Test `a_video_that_does_not_serve_says_why`, not run | changed and not proven | |
+| Preferences brought from a file (`wake`, `app/src/carry.rs`) | Read | ok | They are put in place when DarkHub starts, before any page reads them, and `wake` tells the engine |
+| Page in pictures, both languages, 1366x820 and 960x600 | Not done | open | The new notices were not seen on the page |
+
+## Cycle 3, second look, 2026-12-31
+
+The tests of `desk_model`, `desk_engine`, `dh_files` and `dh_desk` were not run: a safeguard refuses them on this PC. They are only built. "Not run" below means that a test waits for the virtual machine.
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Page in pictures, five tabs, both languages, 1366x820 and 960x600 | 20 pictures, and 8 tall ones (1366x1920) to see below the fold; all looked at | ok | Closes the open item of cycle 2. The last rows of "Bar and widgets" are still below the tall picture and were not seen |
+| "The one of Windows" in Portuguese | Picture | fixed | The text was cut ("Deixa a barra de tarefas como ..."). Now "Deixa a barra como está", seen whole in a new picture |
+| Notices of a scene that fell, no room, widget that did not fit | Read; they only show with the engine alive, and none may be started here | open | Their tests wait for the VM (`page.rs`, `mine.rs`) |
+| Tests of the crate | Each one read | ok | They use `engine::fake` and temporary folders: none reaches the registry, the theme or the sounds |

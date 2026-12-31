@@ -532,7 +532,10 @@ pub fn why(e: String, t: &I18n) -> String {
         "password" => t.tx("Este PDF pede senha.", "This PDF asks for a password.").into(),
         "PDF" | "PDF?" | "bitmap" => t.tx("Este PDF está danificado ou não é um PDF.", "This PDF is damaged, or is not a PDF.").into(),
         "LibreOffice?" => t.tx("Falta uma parte do DarkHub que abre PDF. Reinstale o DarkHub.", "The part of DarkHub that opens PDF files is missing. Reinstall DarkHub.").into(),
-        _ => e,
+        _ => match e.strip_prefix("PDF: ") {
+            Some(n) => t.tx("A página {n} deste PDF está danificada.", "Page {n} of this PDF is damaged.").replace("{n}", n),
+            None => e,
+        },
     }
 }
 

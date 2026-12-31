@@ -421,7 +421,7 @@ impl Ssh {
                 Ok((from, l, more)) => {
                     let mut a = add_config(&mut Vault::clone(&self.env().vault()), l.clone());
                     if more {
-                        a.warn.insert(0, say!("O arquivo usa Include, e o DarkHub não lê os outros arquivos que ele cita. Os servidores de lá não estão nesta lista.", "The file uses Include, and DarkHub does not read the other files that it names. The servers of those are not in this list."));
+                        a.warn.insert(0, say!("Um dos arquivos que a configuração cita com Include não pôde ser lido. Os servidores de lá não estão nesta lista.", "One of the files that the configuration names with Include could not be read. The servers there are not in this list."));
                     }
                     self.open_form(Form::Import(from, l, a));
                 }

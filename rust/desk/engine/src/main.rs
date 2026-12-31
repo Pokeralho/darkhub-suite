@@ -25,6 +25,8 @@ use desk_model::files;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
 use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+use windows::Win32::System::Threading::GetCurrentProcess;
 
 /// Why something was not done, for the page and for who reads the state file.
 pub struct Fail(pub String);
@@ -126,11 +128,15 @@ fn main() {
             Some("live") | None => scene::run(&home, Ok((n(2), n(3)))),
             Some(list) => scene::run(&home, Err(Path::new(list))),
         },
-        "make" => match a.get(1).copied() {
-            Some("stills") => picture::make(&home),
-            Some("video") => bake::theme(&home, [n(2), n(3)]),
-            _ => bake::own(&home),
-        },
+        "make" => {
+            // ended for a game, it takes the ffmpeg that it opened along
+            let _ = win::group().and_then(|g| Ok(unsafe { AssignProcessToJobObject(g, GetCurrentProcess()) }?));
+            match a.get(1).copied() {
+                Some("stills") => picture::make(&home),
+                Some("video") => bake::theme(&home, [n(2), n(3)]),
+                _ => bake::own(&home),
+            }
+        }
         "card" => test::power(&home).and_then(|p| Ok(println!("{}", serde_json::to_string(&p).map_err(|e| e.to_string())?))),
         "shell" => shell::run(home, n(1)),
         "picture" => shell::picture(&home, Path::new(a.get(1).copied().unwrap_or("desk.png")), [n(2).max(640), n(3).max(400)], a.get(4).copied().unwrap_or("code"), a.get(5).copied().unwrap_or("theme"), n(6).max(100) as f32 / 100.0, a.get(7).copied().unwrap_or_default()),

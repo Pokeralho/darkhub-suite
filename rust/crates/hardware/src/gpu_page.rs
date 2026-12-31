@@ -4,6 +4,7 @@ use crate::fps;
 use crate::fps_page::{Agree, ask, best, choose, kind, on_one_line, risk, small};
 use crate::fan_chart::{self, Chart};
 use crate::gpu_oc::{self, Card, HEAT, No, State, TUNER, Tune, View, fan_at, fan_height};
+use crate::undervolt;
 use crate::know::{self, Family, Limits, Setup};
 use dh_core::i18n::I18n;
 use dh_core::sensors::fans::Points;
@@ -11,7 +12,7 @@ use dh_core::sensors::Gpu;
 use dh_core::theme::{self, P, part};
 use dh_core::ui::{self, Job, Metric};
 use dh_core::{Cx, motion, nav, settings};
-use eframe::egui::{self, Align2, Color32, Label, RichText, Role, Sense, Shape, Slider, Stroke, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Color32, Label, RichText, Role, Slider, Ui};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,7 @@ pub struct Page {
     name: String,
     erase: Option<Profile>,
     volts: Option<f32>,
+    aim: undervolt::Aim,
     measuring: Job<Option<f32>>,
     measured: Option<Instant>,
     /// A card that is not of this PC.
@@ -59,7 +61,7 @@ pub struct Page {
 
 /// More than the card was sold to do.
 pub fn is_overclock(t: &Tune, c: &Card) -> bool {
-    t.core > 0 || t.memory > 0 || t.volts > 0 || t.power.zip(c.power).is_some_and(|(w, p)| w > p.normal)
+    t.core > 0 && !undervolt::holds(c, t) || t.memory > 0 || t.volts > 0 || t.power.zip(c.power).is_some_and(|(w, p)| w > p.normal)
 }
 /// The numbers of a family with checked limits, for this card.
 fn offer(l: &Limits, c: &Card, s: Setup) -> Tune {
@@ -73,22 +75,22 @@ fn offer(l: &Limits, c: &Card, s: Setup) -> Tune {
         Setup::Ideal => x(l.core_start, l.memory_start, None, None),
         // half-way to the daily limit: few cards take the limit itself
         Setup::More => x(half(l.core_start, l.core_most), half(l.memory_start, l.memory_most), power, None),
-        // the driver's top is far over the clock of a game: 85% of it is a little under that one, on a step of the control
-        Setup::Less => x(l.core_start, 0, None, (c.top > 0).then(|| c.top / 3 + (c.top * 17 / 20 - c.top / 3) / 15 * 15)),
+        Setup::Less => Tune::default(),
     }
 }
 /// The number in "25 mV less", "+50 MHz" and "19.5 Gbps", with its sign.
-fn number(s: &str) -> Option<f32> {
+pub fn number(s: &str) -> Option<f32> {
     let at = s.find(|c: char| c.is_ascii_digit())?;
     let n: f32 = s[at..].split(|c: char| !c.is_ascii_digit() && c != '.').next()?.parse().ok()?;
     Some(if s[..at].ends_with('-') || s.contains("less") { -n } else { n })
 }
 /// What DarkHub suggests for this card, as numbers that its driver takes; `None`: it has no such suggestion.
 pub fn suggested(f: Option<&'static Family>, c: &Card, s: Setup) -> Option<Tune> {
+    if s == Setup::Less {
+        return undervolt::levels(f, c).map(|l| l[1]).filter(|x| !x.is_normal());
+    }
     let f = f?;
     let x = match &f.tune {
-        // a card with no top to hold gives heat away with less power
-        Some(_) if s == Setup::Less && c.top == 0 => Tune { power: Some(c.power?).map(|p| (p.normal * 4 / 5).max(p.min)), ..Default::default() },
         Some(l) => offer(l, c, s),
         None => {
             let mut x = Tune::default();
@@ -138,73 +140,6 @@ fn for_card(t: &I18n, c: &Card, x: Tune, temp: Option<f32>) -> Agree<Tune> {
         checks.insert(2, t.tx("Sei que mais tensão gasta a placa mais rápido e esquenta mais, mesmo sem travar.", "I know that more voltage wears the card faster and runs hotter, even without a crash.").into());
     }
     Agree { todo: x, values: on_one_line(&values(t, &x, c)), checks: checks.into_iter().map(|c| (c, false)).collect() }
-}
-
-/// What the core asks for at this voltage with `x` on it.
-fn tuned(c: &Card, x: &Tune, mv: f32) -> f32 {
-    let v = base(c, mv) + x.core as f32;
-    x.cap.map_or(v, |m| v.min(m as f32))
-}
-fn base(c: &Card, mv: f32) -> f32 {
-    let l: Vec<(f32, f32)> = c.points.iter().map(|p| (f32::from(p.0), f32::from(p.1))).collect();
-    gpu_oc::reach(&l, mv)
-}
-/// The point of the curve that was dragged there: from this voltage on, the card stays at this clock.
-fn pulled(c: &Card, x: Tune, (mv, mhz): (f32, f32), (least, most): (i32, i32)) -> Tune {
-    let b = base(c, mv);
-    let core = (((mhz - b) / 15.0).round() as i32 * 15).clamp(least, most);
-    let cap = ((b + core as f32) / 15.0).round() as u32 * 15;
-    let last = c.points.last().is_some_and(|p| mv >= f32::from(p.0) - 10.0);
-    Tune { core, cap: (!last && cap < c.top).then_some(cap), ..x }
-}
-/// The voltage of each clock, as the card came and as it will be. A drag is the undervolt that people make in the curve
-/// editor of MSI Afterburner; the numbers of the controls say the same without a mouse.
-fn curve(ui: &mut Ui, t: &I18n, c: &Card, x: &mut Tune, reach: (i32, i32), live: Option<(f32, f32)>, on: bool) {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 230.0), if on { Sense::click_and_drag() } else { Sense::hover() });
-    let (first, last) = (c.points[0], c.points[c.points.len() - 1]);
-    let (x0, x1) = (f32::from(first.0).max(650.0), f32::from(last.0));
-    let (y0, y1) = ((base(c, x0) - 250.0).max(0.0), f32::from(last.1) + reach.1.clamp(100, 400) as f32);
-    let own = *x;
-    resp.widget_info(|| WidgetInfo::labeled(Role::Image, on, t.tx("Curva de tensão e clock. De fábrica, até {n} MHz; com o ajuste, até {m} MHz.", "Curve of voltage and clock. As it came, up to {n} MHz; with the tune, up to {m} MHz.").replace("{n}", &last.1.to_string()).replace("{m}", &format!("{:.0}", tuned(c, &own, x1)))));
-    if !ui.is_rect_visible(r) || x1 <= x0 {
-        return;
-    }
-    let plot = egui::Rect::from_min_max(r.min + vec2(46.0, 8.0), r.max - vec2(8.0, 22.0));
-    let at = |mv: f32, mhz: f32| pos2(egui::remap(mv, x0..=x1, plot.x_range()), egui::remap(mhz, y0..=y1, plot.bottom()..=plot.top()));
-    let say = |p: egui::Pos2, a: Align2, s: String, c: Color32| _ = ui.painter().text(p, a, s, theme::mono(10.5), c);
-    let mut v = (y0 / 500.0).ceil() * 500.0;
-    while v <= y1 {
-        let y = at(x0, v).y;
-        ui.painter().hline(plot.x_range(), y, Stroke::new(1.0, P.line));
-        say(pos2(plot.left() - 6.0, y), Align2::RIGHT_CENTER, format!("{v:.0}"), P.muted);
-        v += 500.0;
-    }
-    let mut v = (x0 / 100.0).ceil() * 100.0;
-    while v <= x1 {
-        let p = at(v, y0).x;
-        ui.painter().vline(p, plot.y_range(), Stroke::new(1.0, P.line.gamma_multiply(0.6)));
-        say(pos2(p, plot.bottom() + 5.0), Align2::CENTER_TOP, format!("{v:.0} mV"), P.muted);
-        v += 100.0;
-    }
-    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-        let p = pos2(p.x.clamp(plot.left(), plot.right()), p.y.clamp(plot.top(), plot.bottom()));
-        *x = pulled(c, *x, (egui::remap(p.x, plot.x_range(), x0..=x1), egui::remap(p.y, plot.bottom()..=plot.top(), y0..=y1)), reach);
-    }
-    let line = |f: &dyn Fn(f32) -> f32| (0..=120).map(|i| x0 + (x1 - x0) * i as f32 / 120.0).map(|mv| at(mv, f(mv).clamp(y0, y1))).collect::<Vec<_>>();
-    ui.painter().add(Shape::line(line(&|mv| base(c, mv)), Stroke::new(1.5, P.faint)));
-    let tint = if x.is_normal() { P.soft } else { part::gpu() };
-    ui.painter().add(Shape::line(line(&|mv| tuned(c, x, mv)), Stroke::new(2.4, tint)));
-    if let Some((mv, mhz)) = live.filter(|l| l.0 >= x0 && l.0 <= x1 && l.1 >= y0 && l.1 <= y1) {
-        ui.painter().circle_filled(at(mv, mhz), 6.5, P.card);
-        ui.painter().circle_filled(at(mv, mhz), 4.5, P.ok);
-    }
-    if on && let Some(p) = resp.hover_pos().filter(|p| plot.contains(*p)) {
-        let mv = egui::remap(p.x, plot.x_range(), x0..=x1);
-        let q = at(mv, tuned(c, x, mv).clamp(y0, y1));
-        ui.painter().circle_stroke(q, 5.0, Stroke::new(1.5, P.strong));
-        let left = q.x > plot.center().x;
-        say(q + vec2(if left { -10.0 } else { 10.0 }, 14.0), if left { Align2::RIGHT_TOP } else { Align2::LEFT_TOP }, format!("{mv:.0} mV  {:.0} MHz", tuned(c, x, mv)), P.strong);
-    }
 }
 
 fn heading(ui: &mut Ui, icon: &'static str, title: &str, line: &str) {
@@ -293,17 +228,19 @@ impl Page {
     }
     fn suggest(&mut self, ui: &mut Ui, cx: &mut Cx, c: &Card, f: Option<&'static Family>, x: &mut Tune) {
         let t = cx.t;
-        if ![Setup::Light, Setup::Ideal, Setup::More, Setup::Most, Setup::Less].iter().any(|s| suggested(f, c, *s).is_some()) {
+        ui::section(ui, "Overclock");
+        // the undervolt has its own card
+        if ![Setup::Light, Setup::Ideal, Setup::More, Setup::Most].iter().any(|s| suggested(f, c, *s).is_some()) {
             return ui::notice(ui, P.soft, t.tx("O DarkHub ainda não tem números conferidos para esta placa. Suba de 15 em 15 MHz e teste a cada passo.", "DarkHub has no checked numbers for this card yet. Go up 15 MHz at a time and test at each step."));
         }
-        let now = choose(ui, t, &mut self.setup, false, |s| suggested(f, c, s).is_some());
+        let now = choose(ui, t, &mut self.setup, false, |s| s != Setup::Less && suggested(f, c, s).is_some());
         let Some(want) = suggested(f, c, now) else { return };
         let note = match now {
             Setup::Light => t.tx("Um primeiro passo, para sentir como é, com quase nada a perder.", "A first step, to see what it is like, with hardly anything to lose."),
             Setup::Ideal => t.tx("O ponto de partida conferido para esta família de placas: ganha FPS com folga até o limite.", "The checked starting point for this family of cards: it gains FPS with room to the limit."),
             Setup::More => t.tx("A meio caminho do limite do dia a dia. Mais FPS, mas nem toda placa aguenta: teste antes de jogar valendo.", "Half-way to the everyday limit. More FPS, but not every card takes it: test before a match that counts."),
             Setup::Most => t.tx("Este é o teto do dia a dia, e poucas placas chegam lá. Parta do Forte e suba aos poucos, com um teste a cada passo.", "This is the everyday ceiling, and few cards get there. Start from Strong and go up little by little, with a test at each step."),
-            Setup::Less => t.tx("Menos tensão para quase o mesmo FPS, com menos calor e barulho. Também pode travar se a placa não aguentar.", "Less voltage for almost the same FPS, with less heat and noise. It can also crash if the card does not take it."),
+            Setup::Less => "",
         };
         best(ui, t, "Rocket", part::gpu(), kind(t, now), fps::short(&c.name), &values(t, &want, c), note, |ui| {
             // the curve of the fans is the person's own
@@ -341,9 +278,10 @@ impl Page {
             next(ui);
             ui::setting(ui, "MemoryStick", t.tx("Memória", "Memory"), t.tx("Ajuda em resolução alta. Demais, o FPS cai sem travar: meça a cada passo.", "Helps at high resolution. Too much, and the FPS drops with no crash: measure at each step."), |ui| slider(ui, &mut x.memory, r, if c.memory_unit == "Mbps" { 50.0 } else { 5.0 }, c.memory_unit));
         }
-        if let Some(v) = c.volts {
+        // with nothing to give, the voltage is in the undervolt
+        if let Some(v) = c.volts.filter(|v| v.max > 0) {
             next(ui);
-            let help = if v.min < 0 && v.max > 0 { t.tx("Menos tensão esfria a placa; mais segura um clock alto, com mais calor e desgaste.", "Less voltage cools the card; more holds a high clock, with more heat and wear.") } else if v.max > 0 { t.tx("Deixa a placa pedir mais tensão no topo. Gasta e esquenta mais; o ganho é pequeno.", "Lets the card ask for more voltage at the top. More wear and heat; the gain is small.") } else { t.tx("Menos tensão: menos calor, e a placa sobe o clock sozinha. Demais, trava.", "Less voltage: less heat, and the card raises the clock by itself. Too much, and it crashes.") };
+            let help = if v.min < 0 && v.max > 0 { t.tx("Menos tensão esfria a placa; mais segura um clock alto, com mais calor e desgaste.", "Less voltage cools the card; more holds a high clock, with more heat and wear.") } else if v.max > 0 { t.tx("Deixa a placa pedir mais tensão no topo. Desgasta e esquenta mais; o ganho é pequeno.", "Lets the card ask for more voltage at the top. More wear and heat; the gain is small.") } else { t.tx("Menos tensão: menos calor, e a placa sobe o clock sozinha. Demais, trava.", "Less voltage: less heat, and the card raises the clock by itself. Too much, and it crashes.") };
             ui::setting(ui, "Zap", t.tx("Tensão", "Voltage"), help, |ui| slider(ui, &mut x.volts, (v.min, v.max), v.step.into(), v.unit));
         }
         if let Some(p) = c.power {
@@ -356,13 +294,13 @@ impl Page {
         if c.top > 0 {
             next(ui);
             let top = c.top;
-            let mut m = x.cap.unwrap_or(top);
-            ui::setting(ui, "Snowflake", t.tx("Clock máximo", "Top clock"), t.tx("Com o núcleo em mais, mantém o FPS com menos tensão, calor e barulho: um undervolt.", "With the core raised, it keeps the FPS with less voltage, heat and noise: an undervolt."), |ui| {
+            let mut m = x.cap.unwrap_or(top) as f32;
+            ui::setting(ui, "Snowflake", t.tx("Clock máximo", "Top clock"), t.tx("A placa não passa deste clock. O undervolt usa este controle.", "The card does not go over this clock. The undervolt uses this control."), |ui| {
                 let none = t.tx("sem limite", "no limit").to_string();
-                ui.add(Slider::new(&mut m, top / 3..=top).step_by(15.0).custom_formatter(move |v, _| if v as u32 >= top { none.clone() } else { format!("{v:.0} MHz") }))
+                undervolt::steps(ui, &mut m, (top / 3) as f32..=top as f32, 15.0, move |v, _| if v as u32 >= top { none.clone() } else { format!("{v:.0} MHz") });
             });
-            // the steps of the control may stop a little before the end
-            x.cap = (m + 15 <= top).then_some(m);
+            // the last step may stop a little before the end
+            x.cap = (m + 15.0 <= top as f32).then_some(m as u32);
         }
         if limits.is_some() {
             next(ui);
@@ -443,16 +381,14 @@ impl Page {
         let mut x = was;
         let reach = self.ends(c, limits, &x);
         ui.add_enabled_ui(!busy, |ui| {
+            let live = self.volts.map(|v| v * 1000.0).zip(g.clock);
+            let everyday = limits.filter(|_| !self.free).map_or(i32::MAX, |l| l.core_most);
+            if undervolt::way(c).is_some() {
+                ui::card(ui, |ui| undervolt::show(ui, t, c, family, &mut x, &mut self.aim, everyday, live, !busy));
+            }
             self.suggest(ui, cx, c, family, &mut x);
             ui::section(ui, t.tx("Controles", "Controls"));
             ui::card(ui, |ui| self.controls(ui, t, c, limits, reach, &mut x));
-            if let Some(core) = reach[0].filter(|_| c.points.len() > 1) {
-                ui::card(ui, |ui| {
-                    heading(ui, "Activity", t.tx("Curva de tensão e clock", "Curve of voltage and clock"), t.tx("Arraste um ponto: a placa passa a fazer esse clock com essa tensão, e não sobe além dele. A linha apagada é a de fábrica.", "Drag a point: the card makes that clock at that voltage and does not go over it. The faint line is how it came."));
-                    ui.add_space(4.0);
-                    curve(ui, t, c, &mut x, core, self.volts.map(|v| v * 1000.0).zip(g.clock), !busy);
-                });
-            }
             if let Some(r) = c.fan {
                 ui::card(ui, |ui| Self::fans(ui, t, c, r, g.temp, &mut x));
             }
@@ -594,6 +530,7 @@ impl dh_core::Page for Page {
         match (v.state, v.card) {
             (State::Asking(..), _) => Some((t.tx("Confirme o ajuste", "Confirm the tune").into(), P.warn)),
             (_, Some(Ok(c))) if is_overclock(&c.now, &c) => Some((t.tx("Overclock ligado", "Overclock on").into(), P.warn)),
+            (_, Some(Ok(c))) if undervolt::is_on(&c, &c.now) => Some((t.tx("Undervolt ligado", "Undervolt on").into(), P.ok)),
             (_, Some(Ok(c))) if !c.now.is_normal() => Some((t.tx("Placa ajustada", "Card tuned").into(), P.ok)),
             _ => None,
         }
@@ -604,7 +541,7 @@ impl dh_core::Page for Page {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::fps::Maker;
     use crate::gpu_oc::{Power, Volts};
@@ -612,17 +549,17 @@ mod tests {
     use dh_core::i18n::Lang;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    fn geforce() -> Card {
+    pub fn geforce() -> Card {
         Card {
             uuid: "a".into(), name: "NVIDIA GeForce RTX 5060".into(), maker: Maker::Nvidia, core: Some((-1000, 1000)), memory: Some((-1000, 3000)), memory_unit: "MHz",
             power: Some(Power { min: 123, normal: 145, max: 145, unit: "W" }), volts: Some(Volts { min: 0, max: 100, step: 5, unit: "%" }), fan: Some((30, 100)), own_fan: true, keeps: false, top: 3090,
             points: (0..20).map(|i| (700 + 25 * i, 1500 + 80 * i)).collect(), now: Tune::default(),
         }
     }
-    fn radeon() -> Card {
+    pub fn radeon() -> Card {
         Card { uuid: "b".into(), name: "AMD Radeon RX 7800 XT".into(), maker: Maker::Amd, core: Some((-500, 1000)), memory: Some((0, 575)), power: Some(Power { min: 90, normal: 100, max: 115, unit: "%" }), volts: Some(Volts { min: -450, max: 0, step: 5, unit: "mV" }), own_fan: false, keeps: true, top: 0, points: vec![], ..geforce() }
     }
-    fn arc() -> Card {
+    pub fn arc() -> Card {
         Card { uuid: "c".into(), name: "Intel(R) Arc(TM) B580 Graphics".into(), maker: Maker::Intel, core: Some((-500, 1000)), memory: Some((0, 2000)), memory_unit: "Mbps", power: Some(Power { min: 50, normal: 100, max: 126, unit: "%" }), own_fan: false, top: 0, points: vec![], ..geforce() }
     }
     fn of(c: &Card, s: Setup) -> Option<Tune> {
@@ -637,7 +574,7 @@ mod tests {
     fn the_choices_of_a_card_stay_inside_its_limits() {
         let x = |core, memory, power, cap| Some(Tune { core, memory, power, cap, ..Default::default() });
         let c = geforce();
-        assert_eq!([Setup::Light, Setup::Ideal, Setup::More, Setup::Most, Setup::Less].map(|s| of(&c, s)), [x(50, 250, None, None), x(100, 500, None, None), x(175, 1250, None, None), x(250, 2000, None, None), x(100, 0, None, Some(2620))]);
+        assert_eq!([Setup::Light, Setup::Ideal, Setup::More, Setup::Most, Setup::Less].map(|s| of(&c, s)), [x(50, 250, None, None), x(100, 500, None, None), x(175, 1250, None, None), x(250, 2000, None, None), x(405, 0, None, Some(2790))]);
         let more = Card { power: Some(Power { min: 123, normal: 145, max: 160, unit: "W" }), ..c.clone() };
         assert_eq!([Setup::Ideal, Setup::More].map(|s| of(&more, s).unwrap().power), [None, Some(160)]);
         assert!(!is_overclock(&Tune { core: -50, power: Some(130), cap: Some(2000), ..Default::default() }, &c) && is_overclock(&Tune { power: Some(150), ..Default::default() }, &more));
@@ -669,18 +606,8 @@ mod tests {
         }
     }
     #[test]
-    fn a_point_of_the_curve_is_a_clock_at_a_voltage() {
-        let c = geforce();
-        // at 900 mV this card makes 2140 MHz: asking for 2440 there raises all of it by 300 and stops it there
-        let x = pulled(&c, Tune::default(), (900.0, 2440.0), (-300, 1000));
-        assert_eq!((x.core, x.cap), (300, Some(2445)));
-        assert!((tuned(&c, &x, 1100.0) - 2445.0).abs() < 1.0 && tuned(&c, &x, 800.0) < 2445.0);
-        assert_eq!(pulled(&c, Tune::default(), (900.0, 9000.0), (-300, 250)).core, 250, "never over the control");
-        assert_eq!(pulled(&c, Tune::default(), (1175.0, 3100.0), (-300, 1000)).cap, None, "the last point has nothing after it");
-    }
-    #[test]
     fn every_maker_has_its_controls() {
-        for (c, l) in [(geforce(), vec!["Curva de tensão e clock. De fábrica, até 3020 MHz", "Clock máximo", "OVERCLOCK"]), (radeon(), vec!["guarda os números mesmo depois de reiniciar", "Menos tensão: menos calor"]), (arc(), vec!["Limite de energia", "+500 Mbps"])] {
+        for (c, l) in [(geforce(), vec!["Curva de tensão e clock. De fábrica, até 3020 MHz", "Arraste um ponto da curva", "Clock máximo", "OVERCLOCK"]), (radeon(), vec!["guarda os números mesmo depois de reiniciar", "Undervolt"]), (arc(), vec!["Limite de energia", "+500 Mbps"])] {
             let mut h = on(Ok(c), State::Rest);
             for what in l.into_iter().chain(["Curva própria das ventoinhas", "tudo no padrão", "Perfis"]) {
                 testkit::wait(&mut h, what);
@@ -729,6 +656,19 @@ mod tests {
                 assert!(r.top() >= 0.0 && r.bottom() <= 600.0, "{what} at {r:?}");
             }
         }
+    }
+    /// Looking at an undervolt does not change it, and one click takes it off.
+    #[test]
+    fn the_undervolt_stays_as_it_was_chosen() {
+        let mut h = on(Ok(geforce()), State::Rest);
+        testkit::wait(&mut h, "tudo no padrão");
+        dh_core::Page::open_tab(h.state_mut(), "less");
+        testkit::wait(&mut h, "De fábrica, 2790 MHz pedem");
+        let want = of(&geforce(), Setup::Less);
+        (0..20).for_each(|_| h.step());
+        assert_eq!(h.state().tune, want);
+        h.get_by_role_and_label(egui::accesskit::Role::Switch, "Undervolt").click();
+        testkit::wait(&mut h, "tudo no padrão");
     }
     /// The card on the screen left (an external one, or one that Windows turned off), and another took its place.
     #[test]

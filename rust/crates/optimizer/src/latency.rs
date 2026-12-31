@@ -1,6 +1,6 @@
 //! Ultra Low Latency: settings that only stay while playing. Everything lasting goes through the shared journal under an
 //! `ultra:` name, so it is given back when it is turned off, when DarkHub closes, and by the next start after a crash.
-use crate::catalog::{LAYERS, Want};
+use crate::catalog::{LAYERS, Want, one_die_rests};
 use crate::engine::{Engine, Setting, Val, engine};
 use crate::{apps, dns, maint, win};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 use windows::Win32::NetworkManagement::IpHelper::{ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho};
 use windows::Win32::System::Threading::{HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, PROCESS_TERMINATE, TerminateProcess};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, MB_ICONWARNING};
+use windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING;
 
 /// Id, part of the stable preset, needs the game chosen.
 pub const TWEAKS: [(&str, bool, bool); 10] = [
@@ -139,6 +139,8 @@ fn owner(id: &str) -> String {
 pub struct Here {
     /// The active plan already belongs to the high performance family (Ultimate, the DarkOS plan...): changing it would be a step down.
     pub fast_plan: bool,
+    /// The processor rests one of its two dies during a game, and a high performance plan would wake it (`one_die_rests`).
+    pub rests: bool,
     pub nic: Option<String>,
     /// The connection has IPv6 DNS servers.
     pub six: bool,
@@ -191,6 +193,8 @@ fn apply(e: &Engine, chosen: &[String], exe: &str, here: &Here) -> Vec<(String, 
         let r = if e.holds(&own) {
             // its original value still waits to be given back: applying again would record the changed one as original
             Err("previous-restore-pending".into())
+        } else if id == "powerPlanHigh" && here.rests {
+            return (id.clone(), Step::Limited("two-dies"));
         } else {
             wants(id, exe, here).and_then(|w| if w.is_empty() { Ok(()) } else { e.apply_as(&own, w).map(drop) })
         };
@@ -425,7 +429,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
         let chosen = c.chosen();
         let exe = if apps::valid_exe(&c.game) { c.game.clone() } else { String::new() };
         let nic = win::primary_nic().map(|n| n.0);
-        let here = Here { fast_plan: win::active_plan().ok().and_then(|p| win::plan_personality(&p)) == Some(1), nic: nic.clone(), six: nic.is_some_and(|n| !win::dns_servers6(&n).is_empty()), cloudflare: chosen.iter().any(|c| c == "dnsCloudflare") && dns::alive(["1.1.1.1", "1.0.0.1"]) };
+        let here = Here { fast_plan: win::active_plan().ok().and_then(|p| win::plan_personality(&p)) == Some(1), rests: win::text(r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").is_some_and(|c| one_die_rests(&c)), nic: nic.clone(), six: nic.is_some_and(|n| !win::dns_servers6(&n).is_empty()), cloudflare: chosen.iter().any(|c| c == "dnsCloudflare") && dns::alive(["1.1.1.1", "1.0.0.1"]) };
         let mut steps = apply(engine(), &chosen, &exe, &here);
         if chosen.iter().any(|t| t == "timerResolution05") {
             let global = win::dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests") == Some(1);
@@ -498,7 +502,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
             Ok(Order::Restore | Order::Recover) => {}
             Ok(Order::Boost) => {
                 let playing = lock(&g.state).game.is_some();
-                let r = (maint::flush_dns().is_ok(), (!playing).then(|| maint::trim_ram(100 << 20, &foreground()).done));
+                let r = (maint::flush_dns().is_ok(), (!playing).then(|| maint::trim_ram(100 << 20, &[]).done));
                 lock(&g.state).boost = Some(r);
             }
             Ok(Order::Close(done)) => {
@@ -552,9 +556,7 @@ fn run(rx: &mpsc::Receiver<Order>) {
         if c.clean_minutes == 0 || !opened {
             cleaned = Instant::now();
         } else if cleaned.elapsed() >= Duration::from_secs(u64::from(c.clean_minutes) * 60) && (game.is_none() || c.clean_in_game) {
-            let mut keep = foreground();
-            keep.extend(game.as_ref().map(|g| g.0));
-            maint::trim_ram(100 << 20, &keep);
+            maint::trim_ram(100 << 20, &game.as_ref().map(|g| g.0).into_iter().collect::<Vec<_>>());
             cleaned = Instant::now();
         }
         let timer = win::timer_ms();
@@ -563,13 +565,6 @@ fn run(rx: &mpsc::Receiver<Order>) {
         s.timer = timer;
         s.busy = false;
     }
-}
-
-/// The program in front is never trimmed.
-fn foreground() -> Vec<u32> {
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    vec![pid]
 }
 
 #[cfg(test)]
@@ -628,7 +623,7 @@ mod tests {
         let dir = Dir::new("ultra");
         let f = Fake::new(26100);
         let exe = r"C:\Games\game.exe";
-        let here = Here { fast_plan: false, nic: Some("{11111111-2222-3333-4444-555555555555}".into()), six: true, cloudflare: true };
+        let here = Here { fast_plan: false, rests: false, nic: Some("{11111111-2222-3333-4444-555555555555}".into()), six: true, cloudflare: true };
         {
             let mut w = f.w.lock().unwrap();
             for (k, v) in [("power", "a1841308-3541-4fab-bc81-f71556f20b4a"), ("dns:{11111111-2222-3333-4444-555555555555}", "auto"), ("tcp:timestamps", "allowed"), ("tcp:ecncapability", "enabled"), ("tcp:rss", "enabled"), ("tcp:rsc", "enabled"), ("tcp:maxsynretransmissions", "4"), ("tcp:fastopen", "disabled")] {
@@ -662,9 +657,12 @@ mod tests {
         assert_eq!(restore(&e), []);
         // the plan is fast already and no game was chosen
         let e = dir.engine(&f);
-        let s = apply(&e, &["powerPlanHigh".into(), "gpuHighPerformance".into()], "", &Here { fast_plan: true, nic: None, six: false, cloudflare: true });
+        let s = apply(&e, &["powerPlanHigh".into(), "gpuHighPerformance".into()], "", &Here { fast_plan: true, rests: false, nic: None, six: false, cloudflare: true });
         assert_eq!((&s[0].1, &s[1].1), (&Step::Ok, &Step::NeedsGame));
         assert!(e.applied().is_empty());
+        // a Ryzen of two dies does better in Balanced: the plan stays, and the page says why
+        let s = apply(&e, &["powerPlanHigh".into()], "", &Here { fast_plan: false, rests: true, nic: None, six: false, cloudflare: true });
+        assert_eq!((&s[0].1, e.applied().len()), (&Step::Limited("two-dies"), 0));
     }
 
     /// What could not be given back stays recorded and works on the next try.
@@ -674,7 +672,7 @@ mod tests {
         let f = Fake::new(26100);
         let before = f.w.lock().unwrap().clone();
         let e = dir.engine(&f);
-        let here = Here { fast_plan: true, nic: None, six: false, cloudflare: true };
+        let here = Here { fast_plan: true, rests: false, nic: None, six: false, cloudflare: true };
         apply(&e, &["disableMouseAcceleration".into()], "", &here);
         *f.writes_left.lock().unwrap() = 1;
         let failed = restore(&e);
@@ -694,7 +692,7 @@ mod tests {
         let exe = std::env::var("DH_GAME").unwrap_or_else(|_| r"C:\Windows\notepad.exe".into());
         let file = Path::new(crate::vm::PLACE).join("ultra-before.json");
         let nic = win::primary_nic().map(|n| n.0);
-        let here = Here { fast_plan: false, six: nic.as_ref().is_some_and(|n| !win::dns_servers6(n).is_empty()), nic, cloudflare: true };
+        let here = Here { fast_plan: false, rests: false, six: nic.as_ref().is_some_and(|n| !win::dns_servers6(n).is_empty()), nic, cloudflare: true };
         let all: Vec<String> = TWEAKS.iter().map(|t| t.0.to_string()).filter(|t| t != "killBackground").collect();
         let look = || -> Vec<String> { all.iter().flat_map(|id| wants(id, &exe, &here).unwrap_or_default()).map(|w| format!("{}: {}", w.on, crate::vm::outside(&w.on))).collect() };
         if step != "back" {

@@ -263,7 +263,10 @@ impl Kg {
             b = b.header("Cookie", format!("kg_sess={t}"));
         }
         let unread = |code, e: serde_json::Error| Refused { code, say: say!("O Kakugan deu uma resposta que não dá para ler: {}", "Kakugan gave an answer that cannot be read: {}", e) };
-        let offline = |_: ureq::Error| Refused { code: 0, say: say!("Sem conexão com o Kakugan. Confira a internet e tente de novo.", "No connection to Kakugan. Check the internet and try again.") };
+        let offline = |e: ureq::Error| {
+            let e = crate::downloads::net(e);
+            Refused { code: 0, say: Say::new(format!("Sem conexão com o Kakugan. {}", e.pt), format!("No connection to Kakugan. {}", e.en)) }
+        };
         let r = match body {
             Some(v) => self.a.run(b.header("Content-Type", "application/json").body(v.to_string()).map_err(|e| Refused { code: 0, say: e.to_string().into() })?),
             None => self.a.run(b.body(()).map_err(|e| Refused { code: 0, say: e.to_string().into() })?),

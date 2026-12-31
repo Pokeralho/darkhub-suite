@@ -462,7 +462,7 @@ pub(super) fn tunnel_path(ui: &Ui, t: &I18n, v: &Vault, x: &Tunnel, r: Rect, col
     let port = |a: &str| if ["127.0.0.1", "localhost", "::1", "[::1]", ""].contains(&a.trim()) { format!(":{}", x.bind_port) } else { format!("{a}:{}", x.bind_port) };
     let all: [(&'static str, String, String); 3] = match x.kind.as_str() {
         "remote" => [("Server", host.into(), port(&x.bind_address)), ("Laptop", pc.into(), String::new()), ("Target", t.tx("Destino", "Target").into(), target("..."))],
-        "dynamic" => [("Laptop", pc.into(), format!("SOCKS5 {}", port(&x.bind_address))), ("Server", host.into(), String::new()), ("Globe", t.tx("Internet", "Internet").into(), t.tx("pela rede do servidor", "through the network of the server").into())],
+        "dynamic" => [("Laptop", pc.into(), format!("SOCKS5 {}", port(&x.bind_address))), ("Server", host.into(), String::new()), ("Globe", t.tx("Internet", "Internet").into(), t.tx("pela rede do servidor", "through the server").into())],
         _ => [("Laptop", pc.into(), port(&x.bind_address)), ("Server", host.into(), String::new()), ("Target", t.tx("Destino", "Target").into(), target("..."))],
     };
     let tint = ui::here(ui.ctx()).tint;

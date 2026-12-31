@@ -3,6 +3,7 @@
 //! copies and deletes is theirs.
 mod app;
 mod disk;
+mod loose;
 mod one;
 mod pack;
 mod shell;

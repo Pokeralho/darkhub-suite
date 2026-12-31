@@ -19,6 +19,8 @@ struct View {
     busy: bool,
     loaded: bool,
     ended: bool,
+    /// Windows did not seal the session: it is not in the file.
+    loose: bool,
     fresh: Option<Instant>,
     qr: Option<Attempt>,
     notify: bool,
@@ -27,7 +29,7 @@ struct View {
 }
 impl View {
     fn of(s: &State) -> Self {
-        Self { status: s.status.clone(), offers: s.offers.clone(), me: s.me.clone(), dash: s.dash.clone(), names: s.names.clone(), hits: s.hits.clone(), msg: s.msg.clone(), busy: s.busy > 0, loaded: s.loaded, ended: s.ended, fresh: s.fresh, qr: s.qr.as_ref().map(|q| q.0.clone()), notify: s.d.notify, auto_pause: s.d.auto_pause, signed: s.token.is_some() }
+        Self { status: s.status.clone(), offers: s.offers.clone(), me: s.me.clone(), dash: s.dash.clone(), names: s.names.clone(), hits: s.hits.clone(), msg: s.msg.clone(), busy: s.busy > 0, loaded: s.loaded, ended: s.ended, fresh: s.fresh, qr: s.qr.as_ref().map(|q| q.0.clone()), notify: s.d.notify, auto_pause: s.d.auto_pause, signed: s.token.is_some(), loose: s.token.is_some() && s.d.session.is_none() }
     }
     fn game(&self, id: u64) -> String {
         self.names.get(&id).cloned().unwrap_or(format!("App {id}"))
@@ -91,13 +93,13 @@ fn eye() -> Option<ColorImage> {
 impl Page {
     /// A name and a password, on the card that says what this is.
     fn welcome(&mut self, ui: &mut Ui, t: &I18n, k: &Arc<Kg>) {
-        const TALL: f32 = 316.0;
+        let tall = if self.v.ended { 364.0 } else { 316.0 }; // the notice takes two lines on a small window
         let tint = ui::here(ui.ctx()).tint;
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), TALL), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
         ui.painter().add(ui::plate(r, P.card, P.line));
         // the picture at the left, going into the card
         let w = (r.width() * 0.46).min(470.0);
-        let art = Rect::from_min_size(r.min, vec2(w, TALL)).shrink(1.0);
+        let art = Rect::from_min_size(r.min, vec2(w, tall)).shrink(1.0);
         let tex = self.eye.get_or_insert_with(|| ui.ctx().load_texture("kakugan", eye().unwrap_or_default(), Default::default()));
         let e = motion::grow(ui.ctx(), Id::unique("kg-eye"), 0.6);
         let zoom = 1.12 - 0.12 * e;
@@ -683,6 +685,9 @@ impl dh_core::Page for Page {
                 k.go(|_| Ok(None));
             }
         }
+        if self.v.loose {
+            ui::notice(ui, P.warn, t.tx("O Windows não deixou guardar a sua sessão com segurança. Ao fechar o DarkHub, será preciso entrar de novo.", "Windows did not let your session be kept safely. After DarkHub closes, you will have to sign in again."));
+        }
         if self.v.me.is_some() {
             self.inside(ui, t, &k);
         } else if self.v.loaded && self.v.signed {
@@ -720,6 +725,37 @@ impl dh_core::Page for Page {
                 }
                 self.remove = None;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn a_session_that_ended_fits_in_the_card() {
+        for (lang, note) in [(Lang::Pt, "A sessão do Kakugan"), (Lang::En, "Your Kakugan session")] {
+            let (dir, t) = (std::env::temp_dir().join(format!("dh-kg-ended-{}", std::process::id())), I18n::new(lang));
+            let k = Arc::new(Kg::open(dir.join("kakugan.json"), &dir, lang == Lang::Pt, || {}));
+            let mut first = true;
+            let mut h = Harness::builder().with_size([826.0, 500.0]).build_ui_state(
+                move |ui, p: &mut Page| {
+                    if std::mem::take(&mut first) {
+                        egui_extras::install_image_loaders(ui.ctx());
+                        dh_core::theme::install(ui.ctx());
+                        return;
+                    }
+                    p.welcome(ui, &t, &k);
+                    ui.label("below");
+                },
+                Page { v: View { ended: true, ..Default::default() }, ..Default::default() },
+            );
+            h.run_steps(4);
+            let (note, below) = (h.get_by_label_contains(note).rect(), h.get_by_label("below").rect());
+            assert!(note.bottom() + 6.0 < below.top(), "{note:?} {below:?}");
+            _ = std::fs::remove_dir_all(dir);
         }
     }
 }

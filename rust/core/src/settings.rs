@@ -12,8 +12,11 @@ pub struct Settings {
     /// Tools the user keeps at hand, in their order.
     pub pins: Vec<String>,
     pub nav_collapsed: bool,
-    /// Closing the window keeps DarkHub in the notification area.
-    pub close_to_tray: bool,
+    /// Closing the window keeps DarkHub in the notification area. Up to 1.2.1 it was `close_to_tray`, off by itself and written so in
+    /// every file, which says nothing about what the person wants: hence the other name.
+    pub stay_in_tray: bool,
+    /// The person was told, the first time, where DarkHub went.
+    pub tray_told: bool,
     /// Where the window was: left, top, right, bottom, in pixels.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
@@ -25,7 +28,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, welcomed: false, close_to_tray: false, window: None, maximized: false, crash_seen: 0 }
+        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, welcomed: false, stay_in_tray: true, tray_told: false, window: None, maximized: false, crash_seen: 0 }
     }
 }
 
@@ -53,6 +56,10 @@ fn of_cargo(exe: &std::path::Path) -> bool {
     exe.file_stem().and_then(|s| s.to_str()?.rsplit_once('-')).is_some_and(|(_, x)| x.len() == 16 && x.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// A test of any part of DarkHub, on the PC of a person.
+pub fn testing() -> bool {
+    TEST.is_some()
+}
 pub fn data_dir() -> PathBuf {
     if let Some(d) = &*TEST {
         return d.clone();
@@ -231,6 +238,12 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use std::os::windows::fs::OpenOptionsExt;
+    #[test]
+    fn the_x_keeps_darkhub_near_the_clock_also_after_an_update() {
+        let old: super::Settings = serde_json::from_str(r#"{"language":"pt-BR","close_to_tray":false}"#).unwrap();
+        assert!(old.stay_in_tray && !old.tray_told);
+        assert!(!serde_json::from_str::<super::Settings>(r#"{"stay_in_tray":false}"#).unwrap().stay_in_tray);
+    }
     #[test]
     fn a_file_in_use_is_not_an_empty_one() {
         let f = std::env::temp_dir().join(format!("dh-settings-{}.json", std::process::id()));

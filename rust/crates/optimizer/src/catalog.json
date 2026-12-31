@@ -131,6 +131,8 @@
   },
   {
    "id": "tweak:disableTelemetry",
+   "dynamic": "telemetry",
+   "desc": ["Põe a política de coleta no menor nível permitido e desliga o programa CEIP. No Windows Home e Pro o mínimo é \"Obrigatório\": só Enterprise e Education chegam a \"Desligado\". O serviço DiagTrack continua existindo. O programa Windows Insider pede os dados opcionais: com isto ele deixa de oferecer versões novas.", "Sets the collection policy to the lowest allowed level and turns off the CEIP program. On Windows Home and Pro the minimum is \"Required\": only Enterprise and Education reach \"Off\". The DiagTrack service still exists. The Windows Insider program asks for optional data: with this it stops offering new builds."],
    "category": "privacy",
    "risk": "moderate",
    "admin": true,
@@ -216,6 +218,7 @@
   },
   {
    "id": "tweak:mmcssGames",
+   "desc": ["Tira o limite de rede do agendador de multimídia, diminui a reserva de processador dos programas de fundo e sobe a tarefa \"Games\". Segundo a Microsoft, a prioridade só vale para quem se registra nesse serviço (MMCSS), e poucos jogos fazem isso. Efeito pequeno. Não muda a rota da internet nem o ping.", "Removes the network throttle of the multimedia scheduler, lowers the processor reserve of background programs and raises the \"Games\" task. According to Microsoft the priority only counts for programs that register with this service (MMCSS), and few games do. Small effect. It does not change the network route or ping."],
    "reboot": true,
    "category": "gaming",
    "risk": "safe",
@@ -356,6 +359,7 @@
   },
   {
    "id": "tweak:s3Sleep",
+   "dynamic": "standby",
    "category": "power",
    "risk": "moderate",
    "admin": true,
@@ -523,6 +527,7 @@
   },
   {
    "id": "tweak:hideSettingsHome",
+   "dynamic": "settings",
    "min_build": 22621,
    "category": "customization",
    "risk": "safe",
@@ -718,6 +723,7 @@
   },
   {
    "id": "tweak:disablePowerThrottling",
+   "desc": ["O Windows segura o processador dos programas em segundo plano para poupar energia (EcoQoS). Desligar ajuda quem grava, renderiza ou transmite com o jogo na frente. Em processador Intel com núcleos de eficiência, os programas de fundo podem passar a ocupar os núcleos rápidos: se não grava nem transmite, deixe como está. Notebooks perdem um pouco de bateria.", "Windows holds back the processor for background programs to save power (EcoQoS). Turning it off helps when recording, rendering or streaming with the game in front. On Intel processors with efficiency cores, background programs may then take the fast cores: if you neither record nor stream, leave it as it is. Laptops lose some battery life."],
    "category": "power",
    "risk": "safe",
    "admin": true,
@@ -739,6 +745,7 @@
   },
   {
    "id": "tweak:amdDisableUlps",
+   "desc": ["Tira a placa AMD do modo de energia ultrabaixa. Corrige tela preta, travamento ao acordar e variação de clock com CrossFire ou vários monitores. Gasta um pouco mais parada. Vale depois de reiniciar. Em notebook com dois vídeos, a placa não descansa e a bateria dura menos.", "Keeps the AMD card out of the ultra-low power state. Fixes black screens, hangs on wake and clock swings with CrossFire or several monitors. It draws a little more at idle. Takes effect after a restart. On a laptop with two graphics chips the card does not rest and the battery lasts less."],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -768,6 +775,7 @@
   },
   {
    "id": "tweak:amdDisableAspm",
+   "desc": ["Desliga a economia de energia do barramento PCIe da placa AMD (estados L0s e L1), para ela não esperar o barramento acordar. São valores do driver sem documentação da AMD: placas e drivers novos podem ignorar. Vale depois de reiniciar. Em notebook com dois vídeos, a placa não descansa e a bateria dura menos.", "Turns off power saving on the PCIe link of the AMD card (L0s and L1 states), so it does not wait for the bus to wake. These are driver values AMD does not document: new cards and drivers may ignore them. Takes effect after a restart. On a laptop with two graphics chips the card does not rest and the battery lasts less."],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -777,6 +785,7 @@
   },
   {
    "id": "tweak:nvidiaDisableDynamicPstate",
+   "desc": ["Deixa a placa NVIDIA no estado de desempenho máximo em vez de baixar o clock entre as cenas. Menos quedas de quadro quando a carga muda. A placa esquenta e gasta mais parada. Vale depois de reiniciar. Em notebook com dois vídeos, a placa não descansa e a bateria dura menos.", "Keeps the NVIDIA card in its maximum performance state instead of lowering clocks between scenes. Fewer frame dips when the load changes. The card runs hotter and draws more at idle. Takes effect after a restart. On a laptop with two graphics chips the card does not rest and the battery lasts less."],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -786,6 +795,7 @@
   },
   {
    "id": "tweak:nvidiaDisableAsyncPstates",
+   "desc": ["Pede ao driver que núcleo e memória da placa mudem de ritmo juntos, para evitar pequenos engasgos. É um valor que a NVIDIA não documenta: drivers novos podem ignorar. Se não notar diferença, desfaça. Vale depois de reiniciar.", "Asks the driver to change core and memory speeds together, to avoid small stutters. NVIDIA does not document this value: new drivers may ignore it. If you notice no difference, undo it. Takes effect after a restart."],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -795,6 +805,7 @@
   },
   {
    "id": "tweak:intelDisableAsyncFlips",
+   "desc": ["Desliga a troca assíncrona de quadros no driver de vídeo da Intel, que corta ou cintila a imagem em alguns jogos. Cada quadro passa a esperar a tela, o que atrasa um pouco a resposta. A Intel não documenta este valor: drivers novos podem ignorar. Vale depois de reiniciar.", "Turns off asynchronous frame flips in the Intel graphics driver, which cause tearing or flicker in some games. Each frame then waits for the screen, which delays the reply a little. Intel does not document this value: new drivers may ignore it. Takes effect after a restart."],
    "category": "gaming",
    "risk": "moderate",
    "admin": true,
@@ -813,6 +824,7 @@
   },
   {
    "id": "group:kernelCore",
+   "dynamic": "kernel",
    "category": "system",
    "risk": "safe",
    "admin": true,
@@ -964,6 +976,7 @@
   },
   {
    "id": "optimizer:optimizeGameRoute",
+   "desc": ["Tira o limite de rede do agendador de multimídia, diminui a reserva de processador dos programas de fundo e sobe a tarefa \"Games\". Segundo a Microsoft, a prioridade só vale para quem se registra nesse serviço (MMCSS), e poucos jogos fazem isso. Efeito pequeno. Não muda a rota da internet nem o ping.", "Removes the network throttle of the multimedia scheduler, lowers the processor reserve of background programs and raises the \"Games\" task. According to Microsoft the priority only counts for programs that register with this service (MMCSS), and few games do. Small effect. It does not change the network route or ping."],
    "reboot": true,
    "category": "gaming",
    "risk": "moderate",
@@ -1062,6 +1075,8 @@
    "category": "storage",
    "risk": "moderate",
    "admin": true,
+   "warning": [ "Em notebook, quando a bateria acaba com o PC suspenso, o que estava aberto se perde: é a hibernação que guarda. A inicialização rápida também para.", "On a laptop, when the battery runs out while asleep, what was open is lost: hibernation is what saves it. Fast startup stops too."
+   ],
    "uses": [ "tweak:disableHibernation"
    ]
   },
@@ -1084,6 +1099,7 @@
   },
   {
    "id": "optimizer:kernelExtreme",
+   "desc": ["Junta: tarefa de jogos do MMCSS, \"último acesso\" do NTFS e dynamic tick desligados, núcleo do Windows sempre na memória (só com 16 GB ou mais) e Win32PrioritySeparation=0x26, que é o que o Windows 10 e 11 já fazem com o valor padrão. Ganho pequeno, e em muitos PCs nenhum. Todos os valores de antes ficam guardados.", "Puts together: the games task of MMCSS, NTFS \"last access\" and dynamic tick off, the Windows kernel always in memory (only with 16 GB or more) and Win32PrioritySeparation=0x26, which is what Windows 10 and 11 already do with the default value. Small gain, and none on many PCs. All previous values are saved."],
    "warning": [ "Altera o agendador, o gerenciamento de memória e o relógio do Windows. O processador descansa menos: gasta mais parado, e a bateria do notebook dura menos. A Microsoft indica o dynamic tick desligado só para depuração. Reinicie para concluir.", "Changes the scheduler, memory management and clock of Windows. The processor rests less: it draws more at idle, and a laptop battery lasts less. Microsoft recommends dynamic tick off only for debugging. Restart to finish." ],
    "category": "gaming",
    "risk": "moderate",
@@ -1420,7 +1436,7 @@
    true
   ],
   [
-   "Verisign",
+   "UltraDNS Public",
    "64.6.64.6",
    "64.6.65.6",
    true

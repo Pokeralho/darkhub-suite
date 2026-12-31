@@ -19,6 +19,8 @@ pub const LOOK: u32 = 4;
 pub const ORDER: &str = "--desk";
 /// Written by DarkHub: what works in the background now.
 pub const HUB: &str = "hub.json";
+/// The set of widgets on the desktop, and the ones of it that had no place. Written by the shell.
+pub const OUT: &str = "out.json";
 /// The name of the engine, beside DarkHub.exe.
 pub const EXE: &str = "DarkHubDesk.exe";
 /// Its line in the Run list of the person.
@@ -318,8 +320,9 @@ pub struct State {
     pub show: Show,
     /// 0..1 while a video is made.
     pub baking: Option<f32>,
-    /// It fell three times in a minute and was turned off, until the person turns it on again.
-    pub fell: bool,
+    /// The scene that fell three times in a minute, and why: only the still picture in its place, with the rest as it is, until
+    /// something is changed on the page or another version comes.
+    pub scene_fell: Option<(String, String)>,
     /// The desktop had the daily pictures of Windows (Spotlight), which only the person can turn on again.
     pub spotlight: bool,
     pub error: String,

@@ -16,10 +16,19 @@ pub struct Section {
     pub items: &'static [Item],
 }
 impl Section {
+    /// What opens from the menu: the tool itself when the section is only that one.
+    pub fn front(&self) -> &'static str {
+        match self.items {
+            [one] => one.id,
+            _ if self.id == "overview" => "home",
+            _ => self.id,
+        }
+    }
     /// Short: it goes under the icon in the menu.
     pub fn name<'a>(&self, t: &'a I18n) -> &'a str {
         match self.id {
             "overview" => t.tx("Início", "Home"),
+            "eclipse" => "DarkOS",
             "boost" => t.tx("Otimização", "Boost"),
             "gaming" => t.tx("Jogos", "Games"),
             "hardware" => t.tx("Hardware", "Hardware"),
@@ -30,6 +39,7 @@ impl Section {
     }
     pub fn about<'a>(&self, t: &'a I18n) -> &'a str {
         match self.id {
+            "eclipse" => about(t, "darkos"),
             "boost" => t.tx("Tudo o que dá mais FPS e menos atraso", "Everything for more FPS and less lag"),
             "gaming" => t.tx("Biblioteca, overlay, clipes e saves", "Library, overlay, clips and saves"),
             "hardware" => t.tx("Sensores, discos, tela, som, controles", "Sensors, drives, display, sound, input"),
@@ -60,6 +70,9 @@ pub static SECTIONS: &[Section] = &[
         i("home", "nav.home", "Home", "dashboard painel resumo status saude lixo health summary junk"),
         i("guide", "nav.guide", "Grimoire", "ajuda como usar funcoes manual tutorial help how to functions"),
         i("presets", "nav.presets", "Puzzle", "extensoes plugins tema extensions"),
+    ] },
+    Section { id: "eclipse", icon: "Lily", items: &[
+        i("darkos", "nav.darkos", "Lily", "recuperacao recovery mods iso pendrive perfil profile eclipse sistema system"),
     ] },
     Section { id: "boost", icon: "Zap", items: &[
         i("optimizer", "nav.optimizer", "Zap", "otimizar tweaks ajustes privacidade telemetria telemetry debloat registro registry privacy windows defender desinstalar uninstall ponto de restauracao restore point energia power plan plano"),
@@ -101,7 +114,6 @@ pub static SECTIONS: &[Section] = &[
         i("maintenance", "nav.maintenance", "Clock", "agendar limpeza automatica schedule"),
         i("powershell", "nav.powershell", "Terminal", "terminal script comandos commands reparar repair"),
         i("desk", "nav.desk", "Palette", "barra de tarefas dock widgets taskbar tray relogio player letra lyrics visualizer papel de parede animado video gif wallpaper engine tema theme cursor ponteiro som cor de destaque modo escuro personalizar area de trabalho janela borda cantos titulo estilo macos gnome kde anel transparencia cor da luz style colour ring window border corners explorador de arquivos pasta file explorer folder desktop animated live accent dark mode sounds botao direito menu de contexto right click context menu"),
-        i("darkos", "nav.darkos", "LifeBuoy", "recuperacao recovery mods"),
     ] },
     Section { id: "utilities", icon: "Wrench", items: &[
         i("converter", "nav.converter", "ArrowRightLeft", "converter imagem video audio pdf convert"),
@@ -141,7 +153,7 @@ pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
         "maxfps" => t.tx("FPS máximo", "Max FPS"),
         "fans" => t.tx("Ventoinhas", "Fans"),
         "rgb" => t.tx("Iluminação RGB", "RGB lighting"),
-        "gpuoc" => t.tx("Overclock da GPU", "GPU overclock"),
+        "gpuoc" => t.tx("Overclock e undervolt", "Overclock & undervolt"),
         "tuning" => t.tx("Ajuste fino", "Fine tuning"),
         "ultra-latency" => "Ultra Low Latency",
         "benchmark" => t.tx("Antes e depois", "Before and after"),
@@ -178,6 +190,15 @@ pub fn name<'a>(t: &'a I18n, id: &str) -> &'a str {
 
 /// Asked once: this text is drawn on every frame, and the answer is on the disk.
 static DARKOS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(crate::sys::is_darkos);
+/// `sys::is_darkos` for what is drawn.
+pub fn on_darkos() -> bool {
+    pretend().map_or(*DARKOS, |p| p != "invite")
+}
+/// Development builds only: `DARKHUB_DARKOS=fine|lost|update|invite` draws DarkOS as if it were so, without asking this PC.
+pub fn pretend() -> Option<&'static str> {
+    static P: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| std::env::var("DARKHUB_DARKOS").ok());
+    if cfg!(debug_assertions) { P.as_deref() } else { None }
+}
 
 /// What a tool is for, in a few words: its tile in the section and the line under its name.
 pub fn about<'a>(t: &'a I18n, id: &str) -> &'a str {
@@ -484,6 +505,13 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn darkos_has_its_own_place() {
+        let s = section("darkos").unwrap();
+        assert_eq!((s.id, s.front(), s.items.len()), ("eclipse", "darkos", 1));
+        assert!(SECTIONS.iter().all(|s| s.front() == "home" || find(s.front()).is_some() || section(s.front()).is_some()));
+        assert_eq!(SECTIONS[0].front(), "home");
     }
     #[test]
     fn notes_are_replaced_and_the_urgent_ones_come_first() {

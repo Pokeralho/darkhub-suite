@@ -32,6 +32,11 @@ impl Answer {
     }
 }
 
+/// A PC whose network has no driver cannot download the one it needs; Windows brings the driver for this.
+pub fn by_phone(t: &I18n) -> &str {
+    t.tx("Se falta o driver da rede, ligue um celular Android por cabo USB e ative nele a opção Ancoragem USB (ou Tethering USB): o PC usa a internet dele.", "If the network driver is what is missing, connect an Android phone by USB cable and turn on USB tethering on it: the PC uses its internet.")
+}
+
 impl Page {
     pub(super) fn updates(&mut self, ui: &mut Ui, t: &I18n) -> Option<Act> {
         if self.installing || self.outcome.is_some() {
@@ -192,7 +197,7 @@ impl Page {
         let free = !self.busy() && !self.look.running();
         let (title, text, unlock) = match self.s.wu.as_ref().filter(|_| !self.look.running()) {
             None | Some(Wu::Ok | Wu::Stopped) => return,
-            Some(Wu::Offline) => (t.tx("Sem conexão com o Windows Update", "No connection to Windows Update"), t.tx("Confira a internet. Em um Windows recém-instalado, pode ser o driver de rede que falta.", "Check the internet. On a freshly installed Windows the network driver may be what is missing.").to_string(), false),
+            Some(Wu::Offline) => (t.tx("Sem conexão com o Windows Update", "No connection to Windows Update"), format!("{} {}", t.tx("Confira a internet.", "Check the internet."), by_phone(t)), false),
             Some(Wu::Failed(e)) => (t.tx("O Windows Update não respondeu", "Windows Update did not answer"), why(t, e), false),
             Some(Wu::Blocked(b)) => {
                 let l: Vec<&str> = b.iter().map(|b| t.t(match b {

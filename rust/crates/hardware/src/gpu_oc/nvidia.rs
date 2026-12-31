@@ -59,6 +59,15 @@ fn set_shift(d: &mut Device, k: Clock, mhz: i32) -> Result<(), No> {
     // the old drivers say yes also to what they leave as it was
     if volts::shift(bus, by == TWICE).is_some_and(|o| (o.0 - mhz).abs() > 13) { Err(No::Ignored) } else { Ok(()) }
 }
+/// The driver holds the clock of a card under a top only from the GTX 16 and the RTX 20 on.
+fn locks(d: &Device) -> bool {
+    let made = d.architecture();
+    !matches!(made, Ok(DeviceArchitecture::Kepler | DeviceArchitecture::Maxwell | DeviceArchitecture::Pascal)) && (made.is_ok() || d.clock_offset(Clock::Graphics, PerformanceState::Zero).is_ok())
+}
+/// The GTX 10, held by the points of its curve. Never a newer card: there the same table also has the offset of the core.
+fn bends(d: &Device) -> Option<u32> {
+    matches!(d.architecture(), Ok(DeviceArchitecture::Pascal)).then(|| bus(d)).flatten()
+}
 fn refused(e: i32) -> No {
     No::Refused(format!("NVAPI {e}"))
 }
@@ -76,9 +85,8 @@ impl Nvidia {
             _ => (limit, power),
         };
         let boost = bus.and_then(volts::boost);
-        let made = d.architecture();
-        let kepler = matches!(made, Ok(DeviceArchitecture::Kepler));
-        let locks = !matches!(made, Ok(DeviceArchitecture::Kepler | DeviceArchitecture::Maxwell | DeviceArchitecture::Pascal)) && (made.is_ok() || d.clock_offset(Clock::Graphics, PerformanceState::Zero).is_ok());
+        let kepler = matches!(d.architecture(), Ok(DeviceArchitecture::Kepler));
+        let points = bus.map(|b| volts::curve(b, core.map_or(0, |o| o.0), d.max_clock_info(Clock::Graphics).unwrap_or(0), bends(d).is_some())).unwrap_or_default();
         let fan = d.num_fans().ok().filter(|n| *n > 0 && !kepler).and_then(|_| d.min_max_fan_speed().ok()).map(|(a, b)| (a.min(100) as u8, b.min(100) as u8));
         Ok(Card {
             uuid: d.uuid().map_err(no)?,
@@ -101,9 +109,8 @@ impl Nvidia {
             fan: fan.or_else(|| bus.and_then(volts::fan)).filter(|r| r.0 < r.1),
             own_fan: true,
             keeps: false,
-            // the driver holds the clock of a card under a top only from the GTX 16 and the RTX 20 on
-            top: if locks { d.max_clock_info(Clock::Graphics).unwrap_or(0) } else { 0 },
-            points: bus.map(|b| volts::curve(b, core.map_or(0, |o| o.0))).unwrap_or_default(),
+            top: if locks(d) { d.max_clock_info(Clock::Graphics).unwrap_or(0) } else { bends(d).filter(|b| volts::bends(*b)).and(points.last()).map_or(0, |p| p.1.into()) },
+            points,
         })
     }
 }
@@ -135,12 +142,13 @@ impl Driver for Nvidia {
                 let w = t.power.unwrap_or(p.normal);
                 l.push(if p.unit == "%" { bus(d).ok_or(No::NotThere).and_then(|b| volts::set_power(b, w).map_err(refused)) } else { d.set_power_management_limit(w * 1000).map_err(no) });
             }
-            if let Some(m) = t.cap {
+            let old = bends(d).filter(|_| c.top > 0);
+            if let Some(m) = t.cap.filter(|_| old.is_none()) {
                 l.push(d.set_gpu_locked_clocks(GpuLockedClocksSetting::Numeric { min_clock_mhz: 0, max_clock_mhz: m }).map_err(no));
             }
             l.into_iter().collect::<Result<(), _>>()?;
             // and only with all of that in place the cap leaves and the clocks rise
-            if t.cap.is_none() {
+            if t.cap.is_none() && old.is_none() {
                 // never asked for: a card without this control is not an error
                 let _ = d.reset_gpu_locked_clocks();
             }
@@ -150,7 +158,8 @@ impl Driver for Nvidia {
             if c.memory.is_some() && !memory {
                 set_shift(d, Clock::Memory, t.memory)?;
             }
-            Ok(())
+            // the last one: on some drivers the clocks clear what the curve had
+            old.map_or(Ok(()), |b| volts::hold(b, t.cap, d.max_clock_info(Clock::Graphics).unwrap_or(0)).map_err(refused))
         })
     }
     fn heat(&self, c: &Card) -> Option<f32> {
@@ -190,6 +199,8 @@ mod volts {
     const SET_BOOST: u32 = 0xb930_6d9b;
     const POINTS: u32 = 0x507b_4b59;
     const CURVE: u32 = 0x2153_7ad4;
+    const GET_BENDS: u32 = 0x23f1_b133;
+    const SET_BENDS: u32 = 0x0733_e009;
     const GET_STATES: u32 = 0x6ff8_1213;
     const SET_STATES: u32 = 0x0f4d_ae6b;
     const POWER_INFO: u32 = 0x3420_6d86;
@@ -344,6 +355,21 @@ mod volts {
         assert_eq!(fan(BUS), Some((30, 95)));
         spin(BUS, Some(60)).unwrap();
         spin(BUS, None).unwrap();
+        assert!(!bends(BUS) && curve(BUS, 0, 1200, true).is_empty());
+        // a GTX 1080 there too: clocks counted twice, a curve that ends at 1974 MHz, a point that cannot be changed and the memory
+        const NEW: u32 = 8;
+        let last = |own| curve(NEW, 0, 1911, own).last().copied();
+        assert!(bends(NEW));
+        assert_eq!((curve(NEW, 0, 1911, true).len(), last(true)), (80, Some((1245, 1974))));
+        hold(NEW, Some(1800), 1911).unwrap();
+        assert_eq!((last(false), last(true)), (Some((1245, 1800)), Some((1245, 1974))), "held, and the curve of the factory is still known");
+        hold(NEW, Some(1900), 1911).unwrap();
+        assert_eq!(last(false), Some((1245, 1900)), "from the factory again, not from the last one");
+        hold(NEW, Some(1000), 1911).unwrap();
+        assert_eq!((last(false), last(true)), (Some((1245, 1000)), Some((1245, 1974))), "far under it, the unit is still known");
+        hold(NEW, None, 1911).unwrap();
+        assert_eq!(last(false), Some((1245, 1974)));
+        assert_eq!((hold(BUS, Some(900), 1200), hold(9, None, 0)), (Err(-3), Err(-3)));
         assert_eq!((boost(BUS), shift(9, false)), (None, None), "a voltage that this card does not have, a card that is not there");
     }
 
@@ -364,17 +390,79 @@ mod volts {
         b[1] = percent.clamp(0, 100) as u32;
         unsafe { a.call(SET_BOOST, a.card(bus).ok_or(-3)?, b.as_ptr() as usize) }
     }
-    /// The clock that the card asks for at each voltage, as it left the factory: (mV, MHz). `shift`: the offset in use.
-    pub fn curve(bus: u32, shift: i32) -> Vec<(u16, u16)> {
+    /// Which points there are (six words for each), and what each one is now: seven words, of which the first three are the
+    /// kind, kHz and uV. Kind 1 is the memory.
+    type Now = (Box<[u32; 1547]>, Box<[u32; 1802]>);
+    fn table(a: Api, card: usize) -> Result<Now, i32> {
+        let about = a.get::<1547>(POINTS, card, &[])?;
+        let now = a.get::<1802>(CURVE, card, &about[1..9])?;
+        Ok((about, now))
+    }
+    /// What was put on each point of a GTX 10, in the unit of `table`: nine words for each, and the sixth is it.
+    fn bent(a: Api, card: usize, about: &[u32]) -> Result<Box<[u32; 2312]>, i32> {
+        a.get::<2312>(GET_BENDS, card, &about[1..9])
+    }
+    const fn by(point: usize) -> usize {
+        17 + 9 * point + 5
+    }
+    /// The clock of a point as it left the factory, in the unit of the driver.
+    fn made(now: &[u32], bent: Option<&[u32; 2312]>, i: usize) -> i32 {
+        now[18 + 7 * i] as i32 - bent.map_or(0, |b| b[by(i)] as i32)
+    }
+    /// A GTX 10 counts these clocks twice: a curve that ends near half of its `top` (MHz) is the sign of it.
+    fn halved(now: &[u32], bent: Option<&[u32; 2312]>, top: u32) -> bool {
+        (0..127).filter(|i| now[17 + 7 * i] == 0).map(|i| made(now, bent, i)).max().is_some_and(|k| k > 0 && (k as u32) < top * 700)
+    }
+    /// The clock that the card asks for at each voltage, as it left the factory: (mV, MHz). `shift`: the offset in use;
+    /// `top`: the most that the card says it does, in MHz; `own`: its points may have been changed one by one.
+    pub fn curve(bus: u32, shift: i32, top: u32, own: bool) -> Vec<(u16, u16)> {
         let read = || {
             let a = Api::load()?;
             let c = a.card(bus)?;
-            let mask = a.get::<1547>(POINTS, c, &[]).ok()?;
-            let s = a.get::<1802>(CURVE, c, &mask[1..5]).ok()?;
-            // seven words for each point: kind, kHz, uV and four more. Kind 1 is the memory
-            Some(points((0..127).map(|i| [s[17 + 7 * i], s[18 + 7 * i], s[19 + 7 * i]]), shift))
+            let (about, s) = table(a, c).ok()?;
+            let bent = own.then(|| bent(a, c, &about[..]).ok()).flatten();
+            let twice = if halved(&s[..], bent.as_deref(), top) { 2 } else { 1 };
+            let khz = |i: usize| made(&s[..], bent.as_deref(), i).max(0) as u32 * twice;
+            Some(points((0..127).map(|i| [s[17 + 7 * i], khz(i), s[19 + 7 * i]]), shift))
         };
         read().unwrap_or_default()
+    }
+    /// The driver lets the points of this card be changed.
+    pub fn bends(bus: u32) -> bool {
+        let read = || {
+            let a = Api::load()?;
+            let c = a.card(bus)?;
+            bent(a, c, &table(a, c).ok()?.0[..]).ok()
+        };
+        read().is_some()
+    }
+    /// No point of the curve goes over `cap` MHz; `None`: as they left the factory. It only ever takes clock away, and what
+    /// the card did not keep is undone.
+    pub fn hold(bus: u32, cap: Option<u32>, top: u32) -> Result<(), i32> {
+        let a = Api::load().ok_or(-3)?;
+        let card = a.card(bus).ok_or(-3)?;
+        let (about, now) = table(a, card)?;
+        let was = bent(a, card, &about[..])?;
+        let cap = cap.map(|m| (m * 1000 / if halved(&now[..], Some(&was), top) { 2 } else { 1 }) as i32);
+        let mut new = was.clone();
+        for i in 0..127 {
+            let (kind, khz) = (now[17 + 7 * i], now[18 + 7 * i] as i32);
+            if kind == 0 && khz > 0 && about[17 + 6 * i] == 0 && about[18 + 6 * i] & 0xff == 1 {
+                new[by(i)] = cap.map_or(0, |m| (m - made(&now[..], Some(&was), i)).min(0)) as u32;
+            }
+        }
+        if new == was {
+            return Ok(());
+        }
+        let put = |b: &[u32; 2312]| unsafe { a.call(SET_BENDS, card, b.as_ptr() as usize) };
+        put(&new)?;
+        let most = |s: &[u32]| (0..127).filter(|i| s[17 + 7 * i] == 0).map(|i| s[18 + 7 * i] as i32).max().unwrap_or(0);
+        // two steps of the clock
+        if cap.is_none_or(|m| table(a, card).is_ok_and(|s| most(&s.1[..]) <= m + 26_000)) {
+            return Ok(());
+        }
+        put(&was)?;
+        Err(-1)
     }
     fn points(l: impl Iterator<Item = [u32; 3]>, shift: i32) -> Vec<(u16, u16)> {
         let mut v: Vec<(u16, u16)> = l.filter(|p| p[0] == 0 && p[1] > 0 && p[2] > 0).map(|p| ((p[2] / 1000) as u16, (p[1] as i32 / 1000 - shift).max(0) as u16)).collect();
@@ -403,6 +491,8 @@ fn reads_the_card() {
         println!("{} core {:?} memory {:?} power {:?} volts {:?} fan {:?} top {} now {:?}", c.name, c.core, c.memory, c.power, c.volts, c.fan, c.top, c.now);
         let old = nvml().and_then(|n| n.device_by_uuid(c.uuid.as_str()).ok()).and_then(|d| bus(&d)).map(|b| (volts::shift(b, false), volts::shift(b, true), volts::power(b), volts::fan(b)));
         println!("the old way: {old:?}");
+        println!("undervolts {:?}", crate::undervolt::levels(crate::know::card(&c.name, false), &c));
+        println!("curve {:?}", c.points);
         println!("{} points, {:?} to {:?}; {:?} V at {:?} C", c.points.len(), c.points.first(), c.points.last(), Nvidia.volts(&c), Nvidia.heat(&c));
     }
 }

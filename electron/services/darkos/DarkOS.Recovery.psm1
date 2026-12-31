@@ -1,5 +1,5 @@
 # DarkOS.Recovery.psm1 - DarkOS change catalog / manifest / recovery engine
-# ModuleVersion: 11  (bump on every behaviour change: DarkHub runs the newest of installed vs bundled)
+# ModuleVersion: 14  (bump on every behaviour change: DarkHub runs the newest of installed vs bundled)
 # Windows PowerShell 5.1, ASCII only. Shared by first-boot provisioning and DarkHub Suite.
 # Every system interaction goes through a backend table ($script:DK.Backend). The "Real" backend
 # touches the system; the "Fake" backend (DryRun) keeps an in-memory state persisted to
@@ -9,7 +9,7 @@
 # ordered dictionaries that were re-hydrated from JSON (missing keys return $null, not an error).
 Set-StrictMode -Version 1.0
 
-# Read cache, active only while Get-DarkOSStatus runs (see Invoke-Dk). Declared here because of StrictMode.
+# Read cache, active only while Get-DarkOSStatus or Get-DarkOSRemovedApps runs (see Invoke-Dk). Declared here because of StrictMode.
 $script:DkReadCache = $null
 $script:DK = @{
     Root            = (Join-Path $env:ProgramData 'DarkOS')
@@ -22,11 +22,14 @@ $script:DK = @{
     Mutex           = $null
     HiveMount       = $null
     HiveDepth       = 0
+    SaveEvery       = 5000
     ProgressHandler = $null
     ProgressRange   = @(0, 100)
     Mode            = 'DarkOS'
     CatalogPath     = $null
     Catalog         = $null
+    Shared          = $null
+    Person          = $null
     UltimateGuid    = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
     HighPerfGuid    = '8c5e7fda-e8bf-4a96-9a85-cf2db1f4b5a0'
     DarkOSPlanGuid  = '3f0c4c5e-6d8b-4a3a-9f2e-0da7c0de0001'
@@ -58,7 +61,7 @@ function Set-DarkOSEnvironment {
     <# Configures root / dry-run / progress callback. -DryRun selects the fake backend (no system access). #>
     [CmdletBinding()]
     param([string]$Root, [switch]$DryRun, [scriptblock]$ProgressHandler, [hashtable]$FakeState,
-        [ValidateSet('DarkOS', 'Windows')][string]$Mode, [string]$CatalogPath)
+        [ValidateSet('DarkOS', 'Windows')][string]$Mode, [string]$CatalogPath, [string]$Person)
     if ($Root) { $script:DK.Root = $Root }
     # Windows mode: DarkOS tweaks applied one by one on a stock Windows, with their own state folder and the
     # catalog shipped with DarkHub. "defaultUser" items target the current user instead of the Default hive.
@@ -72,7 +75,12 @@ function Set-DarkOSEnvironment {
         $script:DK.Backend = New-DkFakeBackend
         if ($FakeState) { Save-DkFakeState $FakeState }
     }
-    $script:DK.Catalog = $null
+    $script:DK.Catalog = $null; $script:DK.Shared = $null
+    # the SID of a person (local, domain or Entra), signed in now. Windows mode already works in the account in use.
+    if ($PSBoundParameters.ContainsKey('Person')) {
+        $script:DK.Person = $null
+        if ($script:DK.Mode -eq 'DarkOS' -and $Person -match '^S-1-(5-21|12-1)(-\d+)+$' -and (Invoke-Dk 'AccountHere' @($Person))) { $script:DK.Person = $Person }
+    }
     return [pscustomobject]@{ root = $script:DK.Root; dryRun = $script:DK.DryRun; backend = $script:DK.BackendName }
 }
 
@@ -172,10 +180,28 @@ function ConvertTo-DkHashtable {
     return $InputObject
 }
 
+function Test-DkFileBusy {
+    param($ErrorRecord)
+    $e = $ErrorRecord.Exception.GetBaseException()
+    return ($e -is [System.IO.IOException] -or $e -is [System.UnauthorizedAccessException])
+}
+
+# An antivirus, a backup or another DarkHub holds a file for a moment: worth waiting for. Any other error goes up at once.
+function Invoke-DkFile {
+    param([scriptblock]$Do)
+    for ($i = 1; ; $i++) {
+        try { return (& $Do) }
+        catch { if ($i -ge 30 -or -not (Test-DkFileBusy $_)) { throw }; Start-Sleep -Milliseconds 100 }
+    }
+}
+
 function Read-DkJsonFile {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    $text = [System.IO.File]::ReadAllText($Path)
+    $text = Invoke-DkFile {
+        $f = New-Object System.IO.FileStream($Path, 'Open', 'Read', ([System.IO.FileShare]'ReadWrite, Delete'))
+        try { (New-Object System.IO.StreamReader($f, $true)).ReadToEnd() } finally { $f.Dispose() }
+    }
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
     $obj = ConvertFrom-Json -InputObject $text
     return (ConvertTo-DkHashtable $obj)
@@ -187,14 +213,17 @@ function Write-DkJsonFileAtomic {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = ConvertTo-Json -InputObject $Object -Depth 25
     $tmp = $Path + '.tmp'
-    $enc = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($tmp, $json, $enc)
+    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($json)
+    # on the disk itself before it takes the place of the good one: a power cut left an empty file under the final name
+    Invoke-DkFile {
+        $f = [System.IO.File]::Create($tmp)
+        try { $f.Write($bytes, 0, $bytes.Length); $f.Flush($true) } finally { $f.Dispose() }
+    }
     # validate before replace
     $null = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($tmp))
-    if (Test-Path -LiteralPath $Path) {
-        [System.IO.File]::Replace($tmp, $Path, ($Path + '.bak'))
-    } else {
-        [System.IO.File]::Move($tmp, $Path)
+    Invoke-DkFile {
+        if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($tmp, $Path, ($Path + '.bak')) }
+        else { [System.IO.File]::Move($tmp, $Path) }
     }
 }
 
@@ -234,8 +263,24 @@ function New-DkManifest {
 }
 
 function Read-DkManifest {
-    $m = Read-DkJsonFile (Get-DkPath Manifest)
-    if (-not $m) { return $null }
+    # Without the record nothing can be undone. A power cut can leave it empty or cut in half: the one from before the last
+    # change, which every save keeps, is worth much more than a new empty one. Only for damage: a file that is there and
+    # cannot be opened goes up as an error, or the next save would put the older one over it.
+    $path = Get-DkPath Manifest
+    $m = $null; $bad = $null
+    foreach ($f in $path, ($path + '.bak')) {
+        try { $m = Read-DkJsonFile $f } catch { if (Test-DkFileBusy $_) { throw }; $m = $null; $bad = $_.Exception.Message }
+        if ($m -is [System.Collections.IDictionary] -and $m.Contains('changes')) { break }
+        if ($null -ne $m) { $bad = 'sem a lista de alteracoes' }
+        $m = $null
+    }
+    if (-not $m) {
+        # empty and with no copy: saved only once, so there was nothing in it yet
+        if (-not $bad -and (Test-Path -LiteralPath $path) -and (Test-Path -LiteralPath ($path + '.bak'))) { $bad = 'vazio' }
+        if ($bad) { throw ('Registro do DarkOS danificado: ' + $path + '. ' + $bad) }
+        return $null
+    }
+    if ($f -ne $path) { Write-DkLog 'manifest.json ausente ou danificado: usando manifest.json.bak' 'WARN' }
     foreach ($k in 'changes', 'snapshots', 'history') { if (-not $m.Contains($k) -or $null -eq $m[$k]) { $m[$k] = @() } else { $m[$k] = @($m[$k]) } }
     return $m
 }
@@ -244,7 +289,13 @@ function Save-DkManifest { param($Manifest) Write-DkJsonFileAtomic -Path (Get-Dk
 
 function Get-DkManifestOrInit {
     $m = Read-DkManifest
-    if (-not $m) { $m = New-DkManifest; Save-DkManifest $m }
+    if ($m) { return $m }
+    # DarkHub asks several things at once on the first visit: only one of them makes the record
+    Enter-DkLock
+    try {
+        $m = Read-DkManifest
+        if (-not $m) { $m = New-DkManifest; Save-DkManifest $m }
+    } finally { Exit-DkLock }
     return $m
 }
 
@@ -289,8 +340,11 @@ function Get-DkCatalogRaw {
         $list += , $e
     }
     if ($script:DK.Mode -eq 'Windows') {
-        # Not offered on a stock Windows: retired items (no profile), image-only steps and DarkOS-branded pins.
-        $list = @($list | Where-Object { @($_.profiles).Count -gt 0 -and $_.component -ne 'defaultassoc' -and $script:DkWindowsExcluded -notcontains $_.id })
+        # Not offered on a stock Windows: retired items (no profile), image-only steps and DarkOS-branded pins. What an older
+        # version applied stays until it is undone.
+        $on = @()
+        try { $m = Read-DkManifest; if ($m) { $on = @($m.changes | Where-Object { @('applied', 'pending-reboot', 'failed') -contains $_.status } | ForEach-Object { $_.id }) } } catch { }
+        $list = @($list | Where-Object { (@($_.profiles).Count -gt 0 -or $on -contains $_.id) -and $_.component -ne 'defaultassoc' -and $script:DkWindowsExcluded -notcontains $_.id })
     }
     $script:DK.Catalog = $list
     return $list
@@ -321,6 +375,7 @@ function New-DkFakeBackend {
     $b['OsBuild'] = { '26100.9457' }
     $b['IsAdmin'] = { $true }
     $b['RebootPending'] = { $false }
+    $b['AccountHere'] = { param($Sid) return (@((Load-DkFakeState).users) -contains $Sid) }
 
     $b['RegGet'] = {
         param($Hive, $Path, $Name)
@@ -467,6 +522,12 @@ function New-DkFakeBackend {
 }
 
 # ---- REAL backend (executes only inside the target OS / VM, never on the Claude host)
+# Users = HKEY_USERS: the account at the desktop, also when DarkHub runs with the password of another one.
+function Get-DkRegPath {
+    param([string]$Hive, [string]$Path)
+    switch ($Hive) { 'CurrentUser' { return "HKCU:\$Path" } 'Users' { return "Registry::HKEY_USERS\$Path" } default { return "HKLM:\$Path" } }
+}
+
 function New-DkRealBackend {
     $b = @{}
     # What the first logon and the update need to know about the PC (the image was made in a virtual machine).
@@ -540,12 +601,12 @@ function New-DkRealBackend {
         if ($pfro -and $pfro.PendingFileRenameOperations) { return $true }
         return $false
     }
-    # Hive token (LocalMachine|CurrentUser) -> PS drive; DWord values > Int32.MaxValue are written as
+    $b['AccountHere'] = { param($Sid) return (Test-Path -LiteralPath (Get-DkRegPath 'Users' $Sid)) }
+    # Hive token (LocalMachine|CurrentUser|Users) -> PS path; DWord values > Int32.MaxValue are written as
     # their signed two's-complement equivalent (registry stores the same 32 bits).
     $b['RegGet'] = {
         param($Hive, $Path, $Name)
-        $drive = if ($Hive -eq 'CurrentUser') { 'HKCU' } else { 'HKLM' }
-        $full = "$drive`:\$Path"
+        $full = Get-DkRegPath $Hive $Path
         if (-not (Test-Path -LiteralPath $full)) { return $null }
         $item = Get-ItemProperty -LiteralPath $full -Name $Name -ErrorAction SilentlyContinue
         if ($null -eq $item) { return $null }
@@ -568,20 +629,18 @@ function New-DkRealBackend {
     }
     $b['RegSet'] = {
         param($Hive, $Path, $Name, $Type, $Value)
-        $drive = if ($Hive -eq 'CurrentUser') { 'HKCU' } else { 'HKLM' }
-        $full = "$drive`:\$Path"
+        $full = Get-DkRegPath $Hive $Path
         if (-not (Test-Path -LiteralPath $full)) { New-Item -Path $full -Force | Out-Null }
         if ($Type -eq 'DWord') { $Value = ConvertTo-DkSignedDword $Value }
         New-ItemProperty -LiteralPath $full -Name $Name -PropertyType $Type -Value $Value -Force | Out-Null
     }
     $b['RegRemove'] = {
         param($Hive, $Path, $Name)
-        $drive = if ($Hive -eq 'CurrentUser') { 'HKCU' } else { 'HKLM' }
-        $full = "$drive`:\$Path"
+        $full = Get-DkRegPath $Hive $Path
         if (-not (Test-Path -LiteralPath $full)) { return }
         if ($Name -ne '(default)') { Remove-ItemProperty -LiteralPath $full -Name $Name -ErrorAction SilentlyContinue; return }
         # Remove-ItemProperty never finds the value without a name
-        $root = if ($Hive -eq 'CurrentUser') { [Microsoft.Win32.Registry]::CurrentUser } else { [Microsoft.Win32.Registry]::LocalMachine }
+        $root = switch ($Hive) { 'CurrentUser' { [Microsoft.Win32.Registry]::CurrentUser } 'Users' { [Microsoft.Win32.Registry]::Users } default { [Microsoft.Win32.Registry]::LocalMachine } }
         $rk = $root.OpenSubKey($Path, $true)
         if ($rk) { try { $rk.DeleteValue('', $false) } finally { $rk.Dispose() } }
     }
@@ -652,9 +711,11 @@ function New-DkRealBackend {
     }
     $b['TaskGet'] = {
         param($Path, $Name)
-        $t = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction SilentlyContinue
-        if (-not $t) { return @{ state = 'Missing'; exists = $false } }
-        return @{ state = [string]$t.State; exists = $true }
+        # the service itself: Get-ScheduledTask takes almost a second each time, and a change asks up to four times
+        $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+        $dir = $Path.TrimEnd('\'); if (-not $dir) { $dir = '\' }
+        try { $t = $svc.GetFolder($dir).GetTask($Name) } catch { return @{ state = 'Missing'; exists = $false } }
+        return @{ state = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')[[int]$t.State]; exists = $true }
     }
     $b['TaskSet'] = {
         param($Path, $Name, $State)
@@ -841,7 +902,8 @@ function Enter-DkDefaultUser {
     if ($script:DK.HiveDepth -gt 0) { $script:DK.HiveDepth++; return $script:DK.HiveMount }
     $keyName = 'DARKOS_DEFUSER_' + ([guid]::NewGuid().ToString('N'))
     $hive = Join-Path $env:SystemDrive 'Users\Default\NTUSER.DAT'
-    if ($script:DK.DryRun) { $hive = '(dryrun)\Users\Default\NTUSER.DAT' }
+    # one name in a dry run, which keeps what was written there for the next command
+    if ($script:DK.DryRun) { $keyName = 'DARKOS_DEFUSER_DRYRUN'; $hive = '(dryrun)\Users\Default\NTUSER.DAT' }
     if (-not (Invoke-Dk 'HiveLoad' @($keyName, $hive))) { throw 'Falha ao carregar NTUSER.DAT do usuario Default.' }
     $script:DK.HiveMount = $keyName
     $script:DK.HiveDepth = 1
@@ -865,6 +927,10 @@ function Resolve-DkRegTarget {
     $p = $RawPath -replace '^Registry::', ''
     $p = $p -replace '^HKEY_LOCAL_MACHINE\\', 'HKLM:\' -replace '^HKEY_CURRENT_USER\\', 'HKCU:\'
     if ($Scope -eq 'defaultUser' -and $script:DK.Mode -eq 'Windows') { $p = $p -replace '^HKLM:\\', 'HKCU:\' }
+    elseif ($Scope -eq 'account') {
+        $sub = $script:DK.Person + '\' + ($p -replace '^HKCU:\\', '')
+        return @{ Hive = 'Users'; Full = "Registry::HKEY_USERS\$sub"; HiveToken = 'Users'; Sub = $sub }
+    }
     elseif ($Scope -eq 'defaultUser') {
         $mount = $script:DK.HiveMount
         $sub = $p -replace '^HKCU:\\', '' -replace '^HKLM:\\', ''
@@ -936,9 +1002,10 @@ function Invoke-DkRegistryVerify {
 
 # The image was recorded with some changes already in it: going back to that would do nothing. For those the catalog
 # says what "off" is (entry.off), used only when every value on record is the one the change writes.
+# Only on DarkOS: on another Windows whoever had it that way before gets it back that way.
 function Get-DkRevertState {
     param($Change, $Original)
-    if ($Change.component -ne 'registry' -or -not $Original) { return $Original }
+    if ($Change.component -ne 'registry' -or -not $Original -or $script:DK.Mode -eq 'Windows') { return $Original }
     $new = @()
     foreach ($e in (Get-DkRegEntries $Change)) {
         $o = @($Original.entries | Where-Object { $_.path -eq $e.path -and $_.name -eq $e.name })[0]
@@ -956,6 +1023,153 @@ function Invoke-DkRegistryRevert {
         if ($e.existed) { Invoke-Dk 'RegSet' @($t.HiveToken, $t.Sub, $e.name, $e.type, $e.value) }
         else { Invoke-Dk 'RegRemove' @($t.HiveToken, $t.Sub, $e.name) }
     }
+}
+
+# ---------------------------------------------------------------- values that two changes write
+function Find-DkValue { param($List, $E) foreach ($x in @($List)) { if ($x -and $x.path -eq $E.path -and $x.name -eq $E.name) { return $x } } }
+
+# Is this state exactly what the entry of the catalog writes?
+function Test-DkSame {
+    param($E, $State)
+    if ($E.Contains('delete') -and $E.delete) { return (-not $State.existed) }
+    return ([bool]$State.existed -and [string]$State.type -eq [string]$E.type -and (Test-DkRegValueEqual $E.type $State.value $E.value))
+}
+
+# The other changes that write the same value (the Start menu and the web search policy, for example).
+function Get-DkOthers {
+    param($Change, $E)
+    $key = { param($Scope, $V) ("{0}|{1}|{2}" -f $Scope, $V.path, $V.name).ToLowerInvariant() }
+    if ($null -eq $script:DK.Shared) {
+        $all = @{}
+        foreach ($c in (Get-DkCatalogRaw)) {
+            if ($c.component -ne 'registry') { continue }
+            foreach ($v in (Get-DkRegEntries $c)) {
+                $k = & $key $c.scope $v
+                if (-not $all.ContainsKey($k)) { $all[$k] = New-Object System.Collections.ArrayList }
+                [void]$all[$k].Add(@{ change = $c; entry = $v })
+            }
+        }
+        $script:DK.Shared = $all
+    }
+    $scope = if ($Change.scope -eq 'account') { 'defaultUser' } else { $Change.scope }
+    foreach ($o in @($script:DK.Shared[(& $key $scope $E)])) { if ($o -and $o.change.id -ne $Change.id) { $o } }
+}
+
+function Test-DkOn { param($Entry) return ($Entry -and ($Entry.status -eq 'applied' -or $Entry.status -eq 'pending-reboot')) }
+
+# Where an undo leaves each value: as it was, or as another change that is still in use needs it.
+function Get-DkWayBack {
+    param($Change, $Manifest, $Original)
+    if ($Change.component -ne 'registry' -or -not $Original) { return $Original }
+    $new = @()
+    foreach ($o in @($Original.entries)) {
+        if (-not $o) { continue }
+        $to = $o
+        foreach ($x in (Get-DkOthers $Change $o)) {
+            $rec = Get-DkEntry $Manifest $x.change.id
+            if (-not (Test-DkOn $rec)) { continue }
+            if ($Change.scope -eq 'account') {
+                # the person had another value here with that change in use already: it never got to this account
+                $mine = Find-DkValue (Get-DkAccountRecord (Get-DkEntry $Manifest $Change.id) $script:DK.Person) $o
+                if ($mine -and -not (Test-DkSame $x.entry $mine) -and -not (Find-DkValue (Get-DkAccountRecord $rec $script:DK.Person) $o)) { continue }
+            }
+            $to = @{ path = $o.path; name = $o.name; existed = (-not ($x.entry.Contains('delete') -and $x.entry.delete)); value = $x.entry.value; type = $x.entry.type }
+        }
+        $new += $to
+    }
+    return @{ entries = $new }
+}
+
+# The second of two changes recorded what the first one wrote. When the first is undone, what it had recorded goes on to the
+# other: the last to be undone finds what was there before both.
+function Move-DkBefore {
+    param($Change, $Entry, $Manifest)
+    if ($Change.component -ne 'registry') { return }
+    $copy = { param($From, $To) foreach ($k in 'existed', 'value', 'type') { $To[$k] = $From[$k] } }
+    foreach ($e in (Get-DkRegEntries $Change)) {
+        foreach ($x in (Get-DkOthers $Change $e)) {
+            $rec = Get-DkEntry $Manifest $x.change.id
+            if (-not $rec -or -not $rec.originalState) { continue }
+            $my = Find-DkValue $Entry.originalState.entries $e
+            $his = Find-DkValue $rec.originalState.entries $e
+            if (-not $my -or -not $his) { continue }
+            if ((Test-DkSame $e $his) -and -not (Test-DkSame $x.entry $my)) { & $copy $my $his }
+            # the first one was undone by a module up to version 13, which did not pass it on
+            elseif ((Test-DkSame $x.entry $my) -and -not (Test-DkSame $e $his) -and $rec.status -eq 'reverted' -and [string]$rec.lastResult.ts -ge [string]$Entry.lastResult.ts) { & $copy $his $my }
+            foreach ($sid in @(@($Entry.accounts.Keys) + @($rec.accounts.Keys) | Where-Object { $_ } | Select-Object -Unique)) {
+                $ma = Find-DkValue (Get-DkAccountRecord $Entry $sid) $e
+                $ha = Find-DkValue (Get-DkAccountRecord $rec $sid) $e
+                $from = if ($ma) { $ma } else { $my }
+                if (Test-DkSame $x.entry $from) { continue }
+                if ($ha -and (Test-DkSame $e $ha)) { & $copy $from $ha }
+            }
+        }
+    }
+}
+
+# ---------------------------------------------------------------- the account at the desktop
+# What is kept in the profile of new accounts reaches this one too. DarkHub says which it is (-Person); the module never looks
+# for one, and never opens the hive of who is not signed in. entry.accounts[SID].entries: what was there before our own apply;
+# empty once undone there. The image wrote the same values in the first account and recorded nothing, so without a record the
+# value goes back to what the profile had.
+function Get-DkAccount {
+    param($Change)
+    if (-not $script:DK.Person -or -not (Test-DkNeedsHive $Change)) { return $null }
+    return @{ id = $Change.id; component = 'registry'; scope = 'account'; apply = $Change.apply }
+}
+
+function Get-DkAccountRecord {
+    param($Entry, [string]$Sid)
+    if ($Entry.accounts -and $Entry.accounts.Contains($Sid)) { return @($Entry.accounts[$Sid].entries) }
+}
+
+function Set-DkAccountRecord {
+    param($Entry, [string]$Sid, $List)
+    if (-not $Entry.accounts) { $Entry.accounts = @{} }
+    $Entry.accounts[$Sid] = @{ entries = @(@($List) | Where-Object { $_ }) }
+}
+
+# Undone on this PC and never in this account: before version 14 nothing was, and who undid it may have been someone else.
+function Test-DkLeft {
+    param($Change, $Entry)
+    if (-not (Get-DkAccount $Change) -or -not $Entry -or $Entry.status -ne 'reverted' -or -not $Entry.originalState) { return $false }
+    $rec = @(Get-DkAccountRecord $Entry $script:DK.Person)
+    if ($rec.Count -gt 0) { return $true }
+    # what is only deleted has nothing to give back
+    return (-not ($Entry.accounts -and $Entry.accounts.Contains($script:DK.Person)) -and @(Get-DkRegEntries $Change | Where-Object { -not ($_.Contains('delete') -and $_.delete) }).Count -gt 0)
+}
+
+# What to record before writing in the account. $Now: how it is.
+function Get-DkAccountBefore {
+    param($Account, $Entry, $Now, [bool]$New)
+    $old = Get-DkAccountRecord $Entry $script:DK.Person
+    $known = $New -or ($Entry.accounts -and $Entry.accounts.Contains($script:DK.Person))
+    foreach ($e in (Get-DkRegEntries $Account)) {
+        $n = Find-DkValue $Now.entries $e
+        if (-not (Test-DkSame $e $n)) { $n; continue }
+        # already ours: written by us before, by the image (nothing to record), or the choice of the person all along
+        $o = Find-DkValue $old $e
+        if ($o) { $o } elseif ($known -and -not (Test-DkOn $Entry)) { $n }
+    }
+}
+
+# Only what is exactly as DarkOS writes it goes back: anything else is a choice of the person.
+function Invoke-DkAccountRevert {
+    param($Account, $Entry, $Manifest)
+    $before = Get-DkAccountRecord $Entry $script:DK.Person
+    $from = @()
+    foreach ($e in (Get-DkRegEntries $Account)) {
+        $o = Find-DkValue $before $e
+        # a value that is not there says nothing about who deleted it
+        if (-not $o -and -not ($e.Contains('delete') -and $e.delete)) { $o = Find-DkValue $Entry.originalState.entries $e }
+        if ($o) { $from += $o }
+    }
+    $now = Invoke-DkRegistryCapture $Account
+    $back = Get-DkWayBack $Account $Manifest (Get-DkRevertState $Account @{ entries = $from })
+    $back = @{ entries = @(@($back.entries) | Where-Object { $_ -and (Test-DkSame (Find-DkValue (Get-DkRegEntries $Account) $_) (Find-DkValue $now.entries $_)) }) }
+    Invoke-DkRegistryRevert $Account $back
+    if (-not (Test-DkOriginal $Account $back)) { throw 'A conta em uso nao voltou ao valor anterior.' }
+    Set-DkAccountRecord $Entry $script:DK.Person @()
 }
 
 function Invoke-DkServiceCapture {
@@ -1417,7 +1631,7 @@ function Set-DkHibernation {
 }
 
 function Invoke-DkChangeApplyOne {
-    param($Change, $Manifest, [string]$Source)
+    param($Change, $Manifest, [string]$Source, [bool]$KeepChoices)
     $id = $Change.id
     $entry = Get-DkEntry $Manifest $id
     if (-not $entry) {
@@ -1446,9 +1660,12 @@ function Invoke-DkChangeApplyOne {
         Set-DkEntry $Manifest $entry
         return @{ id = $id; ok = $true; verified = $true; rebootRequired = $false; error = $null; skipped = $true; reason = 'notPresent' }
     }
+    # in use, and the account has another value: only who asks for this very change wants it back there
+    $account = Get-DkAccount $Change
+    if ($KeepChoices -and (Test-DkOn $entry)) { $account = $null }
     # idempotency: already applied and verified?
     try {
-        if ((Test-DkApplied $Change) -and (Test-DkEffect $Change) -and $entry.status -eq 'applied') {
+        if ((Test-DkApplied $Change) -and (-not $account -or (Test-DkApplied $account)) -and (Test-DkEffect $Change) -and $entry.status -eq 'applied') {
             $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'apply'; ok = $true; verified = $true; error = $null; source = $Source }
             Set-DkEntry $Manifest $entry
             return @{ id = $id; ok = $true; verified = $true; rebootRequired = [bool]$Change.rebootRequired; error = $null; noop = $true }
@@ -1465,8 +1682,24 @@ function Invoke-DkChangeApplyOne {
     }
 
     # capture original (only first time, never overwrite)
-    if ($null -eq $entry.originalState) {
-        try { $entry.originalState = Invoke-DkCapture $Change }
+    $new = ($null -eq $entry.originalState); $was = $null
+    # undone before: what is here now is of the person, who may have changed it since. On DarkOS the record of the image stays.
+    if ($script:DK.Mode -eq 'Windows' -and $entry.status -eq 'reverted') { $new = $true }
+    # a change that did not work leaves no trace
+    $undo = {
+        Invoke-DkRevert $Change (Get-DkWayBack $Change $Manifest $entry.originalState)
+        if ($was) { Invoke-DkRegistryRevert $account $was }
+    }
+    if ($new -or $account) {
+        try {
+            if ($new) { $entry.originalState = Invoke-DkCapture $Change }
+            if ($account) {
+                $was = Invoke-DkRegistryCapture $account
+                $before = @(Get-DkAccountBefore $account $entry $was $new)
+                # an empty record means undone here, and that is not what happened
+                if ($before.Count -gt 0) { Set-DkAccountRecord $entry $script:DK.Person $before }
+            }
+        }
         catch {
             $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'apply'; ok = $false; verified = $false; error = ("Falha na captura: {0}" -f $_.Exception.Message); source = $Source }
             Set-DkEntry $Manifest $entry
@@ -1476,11 +1709,12 @@ function Invoke-DkChangeApplyOne {
 
     try {
         Invoke-DkApply $Change $entry.originalState
+        if ($account) { Invoke-DkRegistryApply $account }
     } catch {
         $applyErr = $_.Exception.Message
         # attempt rollback to original
         $rolled = $true
-        try { Invoke-DkRevert $Change $entry.originalState } catch { $rolled = $false }
+        try { & $undo } catch { $rolled = $false }
         $entry.status = 'failed'
         $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'apply'; ok = $false; verified = $false; error = ("Falha ao aplicar: {0} (rollback={1})" -f $applyErr, $rolled); source = $Source }
         Set-DkEntry $Manifest $entry
@@ -1489,7 +1723,7 @@ function Invoke-DkChangeApplyOne {
 
     # verify by read-back
     $verified = $false
-    try { $verified = [bool](Test-DkApplied $Change) } catch { $verified = $false }
+    try { $verified = [bool](Test-DkApplied $Change) -and (-not $account -or [bool](Test-DkApplied $account)) } catch { $verified = $false }
     if (-not $verified -and $Change.rebootRequired) {
         $entry.status = 'pending-reboot'
         $entry.appliedState = $Change.apply
@@ -1499,7 +1733,7 @@ function Invoke-DkChangeApplyOne {
     }
     if (-not $verified) {
         $rolled = $true
-        try { Invoke-DkRevert $Change $entry.originalState } catch { $rolled = $false }
+        try { & $undo } catch { $rolled = $false }
         $entry.status = 'failed'
         $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'apply'; ok = $false; verified = $false; error = ("Verificacao falhou apos aplicar (rollback={0})" -f $rolled); source = $Source }
         Set-DkEntry $Manifest $entry
@@ -1510,7 +1744,7 @@ function Invoke-DkChangeApplyOne {
     try { $effect = [bool](Invoke-DkEffectApply $Change) } catch { $effect = $false }
     if (-not $effect) {
         $rolled = $true
-        try { Invoke-DkRevert $Change $entry.originalState; Invoke-DkEffectRevert $Change } catch { $rolled = $false }
+        try { & $undo; Invoke-DkEffectRevert $Change } catch { $rolled = $false }
         $pre = $null; try { $pre = Test-DkEffectPrecheck $Change } catch { $pre = $null }
         $reason = 'noEffect'; $msg = $script:DkDefenderOnHelp
         if ($pre) { $reason = $pre.reason; $msg = $pre.error }
@@ -1531,7 +1765,9 @@ function Invoke-DkChangeRevertOne {
     param($Change, $Manifest, [string]$Source)
     $id = $Change.id
     $entry = Get-DkEntry $Manifest $id
-    if (-not $entry -or $entry.status -eq 'reverted' -or $entry.status -eq 'notApplied' -or $null -eq $entry.originalState) {
+    $account = Get-DkAccount $Change
+    $left = Test-DkLeft $Change $entry
+    if (-not $left -and (-not $entry -or $entry.status -eq 'reverted' -or $entry.status -eq 'notApplied' -or $null -eq $entry.originalState)) {
         # nothing applied to revert (idempotent)
         if ($entry) { $entry.status = 'reverted'; Set-DkEntry $Manifest $entry }
         return @{ id = $id; ok = $true; verified = $true; rebootRequired = $false; error = $null; noop = $true }
@@ -1539,10 +1775,15 @@ function Invoke-DkChangeRevertOne {
     if (-not (Invoke-Dk 'IsAdmin' @())) {
         return @{ id = $id; ok = $false; verified = $false; rebootRequired = $false; error = 'Requer privilegios de administrador.' }
     }
-    $back = Get-DkRevertState $Change $entry.originalState
+    $back = $null
     try {
-        Invoke-DkRevert $Change $back
-        Invoke-DkEffectRevert $Change
+        Move-DkBefore $Change $entry $Manifest
+        if (-not $left) {
+            $back = Get-DkWayBack $Change $Manifest (Get-DkRevertState $Change $entry.originalState)
+            Invoke-DkRevert $Change $back
+            Invoke-DkEffectRevert $Change
+        }
+        if ($account) { Invoke-DkAccountRevert $account $entry $Manifest }
     } catch {
         $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'revert'; ok = $false; verified = $false; error = ("Falha ao reverter: {0}" -f $_.Exception.Message); source = $Source }
         Set-DkEntry $Manifest $entry
@@ -1550,7 +1791,7 @@ function Invoke-DkChangeRevertOne {
     }
     # verify revert by read-back: live state must equal what was asked for
     $verified = $false
-    try { $verified = [bool](Test-DkOriginal $Change $back) } catch { $verified = $false }
+    try { $verified = $left -or [bool](Test-DkOriginal $Change $back) } catch { $verified = $false }
     if ($verified) { Set-DkHibernation $Change $true }
     $entry.status = if ($verified) { 'reverted' } else { 'failed' }
     $entry.lastResult = @{ ts = (Get-DkTimestamp); action = 'revert'; ok = $verified; verified = $verified; error = $(if ($verified) { $null } else { 'Verificacao de reversao falhou.' }); source = $Source }
@@ -1574,6 +1815,7 @@ function Get-DarkOSStatus {
     $cat = Get-DkCatalogRaw
     if ($Id) { $cat = @($cat | Where-Object { $Id -contains $_.id }) }
     $rebootPending = [bool](Invoke-Dk 'RebootPending' @())
+    $unfit = @((Get-DkUnfit (Invoke-Dk 'Hardware' @())).ids)
     $out = @()
     $hive = (@($cat | Where-Object { Test-DkNeedsHive $_ }).Count -gt 0) -and [bool](Invoke-Dk 'IsAdmin' @())
     if ($hive) { [void](Enter-DkDefaultUser) }
@@ -1584,6 +1826,10 @@ function Get-DarkOSStatus {
         $status = if ($entry) { $entry.status } else { 'notApplied' }
         $live = $false
         try { $live = [bool](Test-DkApplied $c) -and [bool](Test-DkEffect $c) } catch { $live = $false }
+        # the same change in the account at the desktop; $null = not of that kind, or nobody there
+        $mine = $null; $account = Get-DkAccount $c
+        if ($account) { try { $mine = [bool](Test-DkApplied $account) } catch { $mine = $false } }
+        if ($live -and $status -eq 'pending-reboot') { $status = 'applied' }   # the restart it waited for has happened
         $appliedStatus = ($status -eq 'applied')
         # Services/tasks missing on this build are skipped by Apply; report it so the UI does not offer them.
         $present = $true
@@ -1596,6 +1842,9 @@ function Get-DarkOSStatus {
             status         = $status
             live           = $live
             present        = $present
+            unfit          = ($unfit -contains $c.id)
+            account        = $mine
+            left           = ($mine -and -not $live -and (Test-DkLeft $c $entry))
             matchesApplied = ($live -eq $appliedStatus)
             rebootPending  = ($rebootPending -or $status -eq 'pending-reboot')
         }
@@ -1610,7 +1859,9 @@ function Invoke-DarkOSChange {
         [Parameter(Mandatory)][string[]]$Id,
         [Parameter(Mandatory)][ValidateSet('Apply', 'Revert')][string]$Action,
         [ValidateSet('provisioning', 'darkhub')][string]$Source = 'darkhub',
-        [switch]$ConfirmSecurity
+        [switch]$ConfirmSecurity,
+        # what is in use already is not written again in the account at the desktop, where the person may have another choice
+        [switch]$KeepChoices
     )
     $cat = Get-DkCatalogRaw
     $found = @()
@@ -1627,9 +1878,11 @@ function Invoke-DarkOSChange {
     $results = @()
     Enter-DkLock
     $hiveNeeded = @($ordered | Where-Object { Test-DkNeedsHive $_ }).Count -gt 0
+    $manifest = $null; $whole = $false
     try {
         $manifest = Get-DkManifestOrInit
         if ($hiveNeeded) { [void](Enter-DkDefaultUser) }
+        $saved = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             # report missing first
             foreach ($mid in $missing) {
@@ -1644,13 +1897,22 @@ function Invoke-DarkOSChange {
                     $results += @{ id = $c.id; ok = $false; verified = $false; rebootRequired = $false; error = 'Alteracao de seguranca requer confirmacao explicita (ConfirmSecurity).' }
                     continue
                 }
-                if ($Action -eq 'Apply') { $results += (Invoke-DkChangeApplyOne $c $manifest $Source) }
+                if ($Action -eq 'Apply') { $results += (Invoke-DkChangeApplyOne $c $manifest $Source ([bool]$KeepChoices)) }
                 else { $results += (Invoke-DkChangeRevertOne $c $manifest $Source) }
+                # a whole profile takes minutes: a power cut in the middle must not forget what the first ones were like
+                if ($saved.ElapsedMilliseconds -gt $script:DK.SaveEvery) { Save-DkManifest $manifest; $saved.Restart() }
             }
+            $whole = $true
         } finally { if ($hiveNeeded) { Exit-DkDefaultUser } }
-        Add-DkHistory $manifest $Action @($Id) (@($results | Where-Object { -not $_.ok }).Count -eq 0)
-        Save-DkManifest $manifest
-    } finally { Exit-DkLock }
+    } finally {
+        # also when it stopped halfway: what was changed until there has to be on record
+        try {
+            if ($manifest) {
+                Add-DkHistory $manifest $Action @($Id) ($whole -and @($results | Where-Object { -not $_.ok }).Count -eq 0)
+                Save-DkManifest $manifest
+            }
+        } finally { Exit-DkLock }
+    }
     return @($results)
 }
 
@@ -1682,18 +1944,25 @@ function Sort-DkByDependency {
     return , @($order.ToArray())
 }
 
+# What is in use, also when it only counts from the next restart on.
+function Get-DkOnIds { param($Record) return @($Record.changes | Where-Object { Test-DkOn $_ } | ForEach-Object { $_.id }) }
+
 function Set-DarkOSProfile {
     [CmdletBinding()] param(
         [Parameter(Mandatory)][ValidateSet('darkosDefault', 'competitive', 'maxPerformance')][string]$Profile,
         [switch]$ConfirmSecurity
     )
     $cat = Get-DkCatalogRaw
-    $target = @($cat | Where-Object { $_.profiles -contains $Profile })
+    # what the first logon took out of a laptop does not come back with a profile
+    $unfit = @((Get-DkUnfit (Invoke-Dk 'Hardware' @())).ids)
+    $target = @($cat | Where-Object { $_.profiles -contains $Profile -and $unfit -notcontains $_.id })
     $targetIds = @($target | ForEach-Object { $_.id })
     # Items to apply = in target profile. Items to revert = currently applied but NOT in target.
     $manifest = Get-DkManifestOrInit
-    $appliedIds = @($manifest.changes | Where-Object { $_.status -eq 'applied' } | ForEach-Object { $_.id })
-    $toRevert = @($appliedIds | Where-Object { $targetIds -notcontains $_ })
+    $appliedIds = @(Get-DkOnIds $manifest)
+    # what is of no profile is a choice of its own (light look, default browser) and stays, as DarkHub says before the change
+    $free = @($cat | Where-Object { @($_.profiles).Count -eq 0 } | ForEach-Object { $_.id })
+    $toRevert = @($appliedIds | Where-Object { $targetIds -notcontains $_ -and $free -notcontains $_ })
 
     # Security items without confirmation are SKIPPED (not failures, never recorded in the manifest).
     $results = New-Object System.Collections.ArrayList
@@ -1704,7 +1973,7 @@ function Set-DarkOSProfile {
         } else { $applyable += $c.id }
     }
     if ($toRevert.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $toRevert -Action Revert -Source darkhub) }
-    if ($applyable.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $applyable -Action Apply -Source darkhub -ConfirmSecurity:$ConfirmSecurity) }
+    if ($applyable.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $applyable -Action Apply -Source darkhub -ConfirmSecurity:$ConfirmSecurity -KeepChoices) }
 
     # read-modify-write under the lock so a concurrent writer is never overwritten with a stale copy
     Enter-DkLock; try { $manifest = Get-DkManifestOrInit; $manifest.activeProfile = $Profile; Save-DkManifest $manifest } finally { Exit-DkLock }
@@ -1717,6 +1986,7 @@ function Restore-DarkOSProfile {
     [CmdletBinding()] param([switch]$ConfirmSecurity)
     $manifest = Get-DkManifestOrInit
     $appliedIds = @($manifest.changes | Where-Object { $_.status -eq 'applied' -or $_.status -eq 'pending-reboot' -or $_.status -eq 'failed' } | ForEach-Object { $_.id })
+    $appliedIds += @(Get-DkCatalogRaw | Where-Object { Test-DkLeft $_ (Get-DkEntry $manifest $_.id) } | ForEach-Object { $_.id })
     $results = New-Object System.Collections.ArrayList
     if ($appliedIds.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $appliedIds -Action Revert -Source darkhub -ConfirmSecurity:$ConfirmSecurity) }
     Enter-DkLock; try { $manifest = Get-DkManifestOrInit; $manifest.activeProfile = 'none'; Save-DkManifest $manifest } finally { Exit-DkLock }
@@ -1728,6 +1998,8 @@ function Get-DarkOSRemovedApps {
     [CmdletBinding()] param()
     $idx = Read-DkJsonFile (Get-DkPath AppIndex)
     $out = @()
+    $script:DkReadCache = @{}
+    try {
     if ($idx -and $idx.packages) {
         $seen = @{}
         foreach ($p in @($idx.packages)) {
@@ -1738,6 +2010,17 @@ function Get-DarkOSRemovedApps {
             $out += [ordered]@{ packageName = $dn; preserved = $true; restorable = $true; currentlyInstalled = ($installed.Count -gt 0); preservedPath = $p.preservedPath }
         }
     }
+    # the image keeps no copy of what the Microsoft Store gives back, and those left the PC all the same
+    $manifest = Get-DkManifestOrInit
+    foreach ($c in @(Get-DkCatalogRaw | Where-Object { $_.component -eq 'appx' -and $_.apply.storeId })) {
+        $dn = [string]$c.apply.packageName
+        $e = Get-DkEntry $manifest $c.id
+        if (-not $e -or $e.status -eq 'notApplied' -or @($out | Where-Object { $_.packageName -eq $dn }).Count) { continue }
+        if (-not $e.originalState -or -not (Test-DkAppxOriginallyPresent $e.originalState)) { continue }
+        $installed = @(Invoke-Dk 'AppxInstalledList' @("$dn"))
+        $out += [ordered]@{ packageName = $dn; preserved = $false; restorable = $true; currentlyInstalled = ($installed.Count -gt 0); preservedPath = $null; storeId = [string]$c.apply.storeId }
+    }
+    } finally { $script:DkReadCache = $null }
     return @($out)
 }
 
@@ -1799,14 +2082,15 @@ function Restore-DarkOSSnapshot {
     $snap = Read-DkJsonFile (Join-Path (Get-DkPath Recovery) $meta.path)
     if (-not $snap) { return [ordered]@{ ok = $false; error = 'Arquivo de snapshot ausente ou invalido.' } }
     $cat = Get-DkCatalogRaw
-    # desired = ids 'applied' in snapshot
-    $desiredApplied = @($snap.changes | Where-Object { $_.status -eq 'applied' } | ForEach-Object { $_.id })
-    $nowApplied = @($manifest.changes | Where-Object { $_.status -eq 'applied' } | ForEach-Object { $_.id })
+    # desired = what was in use in the snapshot
+    $desiredApplied = @(Get-DkOnIds $snap)
+    $nowApplied = @(Get-DkOnIds $manifest)
     $toApply = @($desiredApplied | Where-Object { $nowApplied -notcontains $_ })
     $toRevert = @($nowApplied | Where-Object { $desiredApplied -notcontains $_ })
     $results = New-Object System.Collections.ArrayList
     if ($toRevert.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $toRevert -Action Revert -Source darkhub -ConfirmSecurity:$ConfirmSecurity) }
     if ($toApply.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $toApply -Action Apply -Source darkhub -ConfirmSecurity:$ConfirmSecurity) }
+    if ($snap.activeProfile) { Enter-DkLock; try { $manifest = Get-DkManifestOrInit; $manifest.activeProfile = [string]$snap.activeProfile; Save-DkManifest $manifest } finally { Exit-DkLock } }
     $flat = @($results.ToArray())
     return [ordered]@{ ok = (@($flat | Where-Object { -not $_.ok -and -not $_.skipped }).Count -eq 0); id = $Id; results = $flat }
 }
@@ -1826,7 +2110,10 @@ function Get-DarkOSFailures {
 function Get-DarkOSRebootPending {
     [CmdletBinding()] param()
     $manifest = Get-DkManifestOrInit
-    $pendingIds = @($manifest.changes | Where-Object { $_.status -eq 'pending-reboot' } | ForEach-Object { $_.id })
+    # what waited for a restart and is in effect now waits no more
+    $waiting = @($manifest.changes | Where-Object { $_.status -eq 'pending-reboot' } | ForEach-Object { $_.id })
+    if ($waiting.Count -gt 0) { $waiting = @(Get-DarkOSStatus -Id $waiting | Where-Object { $_.status -eq 'pending-reboot' } | ForEach-Object { $_.id }) }
+    $pendingIds = @($waiting)
     return [ordered]@{ rebootPending = ([bool](Invoke-Dk 'RebootPending' @()) -or $pendingIds.Count -gt 0); pendingChanges = @($pendingIds) }
 }
 
@@ -1883,15 +2170,23 @@ function Initialize-DarkOSRecovery {
 # ---------------------------------------------------------------- hardware and updates
 # The image is the same for every PC. This is what depends on the one it is running on. Only undoes DarkOS changes, and
 # only while they are applied, so running it again changes nothing.
+# What does not fit this PC, and why.
+function Get-DkUnfit {
+    param($Hw)
+    $undo = @(); $why = @()
+    # two dies, one of them resting during a game (3D cache, and all of the 9000 series): Windows only does that in Balanced
+    if ([string]$Hw.cpu -match '\b(7900X3D|7950X3D|7945HX3D|9900X|9950X|9900X3D|9950X3D|9950X3D2|9850HX|9955HX|9955HX3D)\b') { $undo += 'power.ultimate.active'; $why += 'x3d' }
+    if ($Hw.battery) { $undo += @('power.ultimate.active', 'perf.powerThrottling.off', 'power.hibernate.off'); $why += 'battery' }
+    return @{ ids = @($undo | Select-Object -Unique); why = $why }
+}
+
 function Optimize-DarkOSHardware {
     [CmdletBinding()] param()
     $hw = Invoke-Dk 'Hardware' @()
-    $undo = @(); $why = @()
-    # two CCDs, only one with the 3D cache: Windows only parks the other one (and keeps games on the cache) in Balanced
-    if ([string]$hw.cpu -match '\b(7900X3D|7950X3D|9900X3D|9950X3D)\b') { $undo += 'power.ultimate.active'; $why += 'x3d' }
-    if ($hw.battery) { $undo += @('power.ultimate.active', 'perf.powerThrottling.off', 'power.hibernate.off'); $why += 'battery' }
+    $unfit = Get-DkUnfit $hw
+    $undo = $unfit.ids; $why = $unfit.why
     $manifest = Get-DkManifestOrInit
-    $ids = @($undo | Select-Object -Unique | Where-Object { $e = Get-DkEntry $manifest $_; $e -and $e.status -eq 'applied' })
+    $ids = @($undo | Select-Object -Unique | Where-Object { (Get-DkOnIds $manifest) -contains $_ })
     $results = @()
     # little memory or a modest processor: the look costs what the programs need. Who already chose in DarkHub keeps the choice.
     # part of the memory of a 6 GB PC goes to the graphics, so it reads as less
@@ -1922,11 +2217,12 @@ function Get-DkUpdatePlan {
     $u = Read-DkJsonFile (Join-Path $Package 'update.json')
     if (-not $u) { throw "Pacote de atualizacao ausente: $Package" }
     $manifest = Get-DkManifestOrInit
+    $on = @(Get-DkOnIds $manifest)
     # what the person switched on one by one in DarkHub is a choice of theirs. A profile writes its name in activeProfile.
     $mine = {
         param($Id)
         $e = Get-DkEntry $manifest $Id
-        if (-not $e -or $e.status -ne 'applied') { return $false }
+        if ($on -notcontains $Id) { return $false }
         return ([string]$manifest.activeProfile -ne 'none' -or -not $e.lastResult -or [string]$e.lastResult.source -ne 'darkhub')
     }
     return @{
@@ -1935,7 +2231,7 @@ function Get-DkUpdatePlan {
         newer = (Test-DkOlder ([string]$manifest.darkosVersion) ([string]$u.version))
         undo  = @(@($u.retire) | Where-Object { & $mine $_ })
         add   = @(@($u.add) | Where-Object { $e = Get-DkEntry $manifest $_; -not $e -or $e.status -ne 'applied' }) + @(@($u.reapply) | Where-Object { & $mine $_ })
-        theme = @{ undo = @(@($u.theme.retire) | Where-Object { $e = Get-DkEntry $manifest $_; $e -and $e.status -eq 'applied' }); add = @($u.theme.add) }
+        theme = @{ undo = @(@($u.theme.retire) | Where-Object { $on -contains $_ }); add = @($u.theme.add) }
     }
 }
 
@@ -1984,7 +2280,7 @@ function Update-DarkOS {
     foreach ($d in $dirs) {
         foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $Package $d) -File -ErrorAction SilentlyContinue)) { Copy-DkUpdateFile $f.FullName ($d + '\' + $f.Name) $keep }
     }
-    $script:DK.Catalog = $null
+    $script:DK.Catalog = $null; $script:DK.Shared = $null
 
     $undo = @($p.undo); $add = @($p.add)
     if ($Theme) { $undo += @($p.theme.undo); $add += @($p.theme.add) }
@@ -1992,7 +2288,7 @@ function Update-DarkOS {
         $script:DK.ProgressRange = @(10, 70)
         if ($undo.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $undo -Action Revert -Source provisioning) }
         $script:DK.ProgressRange = @(70, 80)
-        if ($add.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $add -Action Apply -Source provisioning) }
+        if ($add.Count -gt 0) { Add-DkResults $results (Invoke-DarkOSChange -Id $add -Action Apply -Source provisioning -KeepChoices) }
         $script:DK.ProgressRange = @(80, 84)
         Add-DkResults $results (Optimize-DarkOSHardware).results
     } finally { $script:DK.ProgressRange = @(0, 100) }

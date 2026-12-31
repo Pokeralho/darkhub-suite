@@ -194,3 +194,54 @@ Steps 11, 12 and 13 passed. 11: with Explorer and the shell ended for 60 s, one 
 Explorer was back. 12: from the empty bar to the clock and to a dock icon nothing opens. 13: the panel grew to two lines with 6 icons and
 went back to one. New: files over the dock bring a window to the front (`carry.rs`), see `files.md`. A restart with a busy processor at
 sign-in was not tried.
+
+## Cycle 2, 2026-12-31
+
+**No test of this cycle was run.** The code and its tests compile with no warning (`cargo check --tests`). The run of the four crates on this PC was stopped by a safeguard and was not tried in another way. "Not run" below means that a test is written and waits.
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Theme that falls 3 times (`keep_scene`, `decide`) | Read; test `a_scene_that_falls_takes_nothing_along`, not run | changed and not proven | It ended guard, bar and dock. Now only the moving wallpaper stops; another choice, "Try again" or another version tries it again |
+| Test above | Read | fixed before any run | Its first form called `changed()`, which writes dark mode, colour, pointers and sounds in the registry of who runs it. The part that reads the choices is apart now (`choices`), and the test calls only that. A test must never call `changed` nor `tick` |
+| `programs` that stay behind | Read; test `tests/programs.rs`, not run | changed and not proven | It only noticed that nobody waited after reading the menus of other programs |
+| Huge video (`bake`) | Read; test `a_huge_video_has_a_limit_and_says_how_far_it_is`, not run | changed and not proven | 10 minutes, 4 GB, 1 GB left free, tells how far it is, stops for a game and takes ffmpeg along |
+| Copy of a video whose disk is unplugged (`tidy`) | Read only | changed and not proven | The copy was deleted and made again |
+| Widgets that do not fit (`place`, `out`) | Pictures: 1080x1920 at 125 % and 1366x768, widgets at 140 % | fixed | All four are there, smaller. What still has no place goes to `out.json`, for the page. Test `widgets_that_do_not_fit_are_smaller_or_said`, not run |
+| Memory of the graphics card | Picture | fixed | "memória 2,2 de 8 GB" over its bar |
+| Network address in the Start menu (`command`, `far`) | Picture with an address that nobody has; test, not run | fixed in the picture | Each letter asked the other computer; one that is off could hold the bars until the guard ended them |
+| Lines that follow the sound (`ear::hear`) | Read only | changed and not proven | They fell to the ground once a minute. Now it only starts again when the sound goes to another device |
+| `look`, `picture`, `dress`, `tray`, `swap`, `carry`, `start` | Read | read only | Nothing else found |
+| Guard every 60 ms while there is no `Progman` (`tick`) | Read only | open | A limit of time would save work on a PC without Explorer |
+| Bar of Windows with guard and shell ended and DarkHub closed | Read only | open | It comes back at the next start, or with `give-back` |
+| Copied text with `CanIncludeInClipboardHistory` = 1 (`copied`) | Read only | open | It is skipped as if it were 0 |
+| Pause on battery with a UPS (`win::on_battery`) | Read | kept | It asks what feeds the PC now: in a power cut the still picture is right for a UPS too |
+
+VM (Windows 11 only):
+
+14. Theme with a shader that ends the scene: after 3 falls the bar and dock are still there, the page says why, and "Try again" tries.
+15. Right button on the desktop 20 times, closing at once: no `DarkHubDesk.exe programs` stays after 10 s.
+16. Video of 2 hours in MKV: the page shows how far it is, open a game in the middle: no ffmpeg stays, and it is made again later.
+17. Song of 3 minutes: the lines do not fall each minute; change to another sound device in the middle: they follow it.
+
+## Cycle 3, second look, 2026-12-31
+
+The tests of `desk_model`, `desk_engine`, `dh_files` and `dh_desk` were not run: a safeguard refuses them on this PC. They are only built. "Not run" below means that a test waits for the virtual machine.
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Why the shell or the scene ended (`guard::note`) | Test `a_scene_that_falls_takes_nothing_along` (extended), not run | changed and not proven | `fell.log` in the folder of the desktop: date, version, ended by the guard or by itself, code, last words. The last 200 lines stay |
+| Copied text with `CanIncludeInClipboardHistory` (`shell::copied`) | Test `what_asks_for_the_history_is_kept_and_what_refuses_it_is_not` (no real clipboard), not run | changed and not proven | Only 0 refuses it. The value 1 was read as if it were 0. The open item of cycle 2 is closed |
+| Bar of Windows (`taskbar.rs`, `guard.rs`, `swap`) | Whole file and diff read | read only | What is owed is written to the disk before anything is hidden, and `give_bar` keeps the debt while Explorer is not there |
+| State kept by 1.2.1 (`State`) | Read: `serde(default)` on the whole record | ok | The old field `fell` is ignored, and the new one begins empty |
+| Handles, windows and COM objects in the diff | Read | read only | No leak found |
+| Test `vm_what_is_written_comes_back_and_what_the_person_changed_stays` (`look.rs`) | Read | fixed | It wrote a key of its own in the real registry: now only in the VM |
+| Test `vm_what_explorer_wrote_down_follows_what_was_given_back` (`taskbar.rs`) | Read | fixed | The same |
+| The other tests of the crate | Each one read | ok | Hidden windows off the screen, temporary folders and looks that write nothing |
+| Guard every 60 ms while there is no `Progman` | Read | open | As in cycle 2 |
+| Bar of Windows with guard and shell ended and DarkHub closed | Read | open | It comes back at the next start of DarkHub or with `give-back` |
+
+VM (Windows 11 only):
+
+18. `cargo test -p desk_model -p desk_engine -p dh_desk`, then `-p desk_engine -- --ignored vm_what`: all pass, and the bar, the pointers and the colours are as before.
+19. Suspend the threads of `DarkHubDesk.exe` of the bars for 10 s: the guard ends it and starts another one. `%APPDATA%\DarkHub Native\desk\fell.log` has a line "ended by the guard".
+20. Copy a text with the flag 1 (`Clipboard.SetDataObject` with a `CanIncludeInClipboardHistory` of 4 bytes): it is in the copied texts. With 0 it is not.

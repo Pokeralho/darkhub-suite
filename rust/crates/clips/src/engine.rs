@@ -110,9 +110,12 @@ pub struct How {
     pub whole: bool,
     /// The PC could not keep up.
     pub slow: bool,
+    /// And for that the video is smaller than what was asked for.
+    pub less: bool,
     pub gdi: bool,
     pub hdr: bool,
     pub size: (u32, u32),
+    pub fps: u32,
 }
 /// A video being finished, cut or made smaller.
 #[derive(Clone, Debug)]
@@ -331,7 +334,7 @@ impl Engine {
         let clock = Clock::start();
         let pieces = Pieces::new(&self.temp)?;
         let (tx, rx) = channel();
-        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, dup: false, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, tick: 0.0, still: 0, patience: STILL, pictures: 0, glance: 0.0, slow: false, on: String::new(), better: None, known: false };
+        let mut w = Session { me: self, clock, dir: &pieces.dir, tx, rx, run: None, quit: None, next: 1, fails: 0, retry: 0.0, dup: false, gdi: false, began: 0.0, got: 0, all: 0, last: 0.0, part: 0, sig: None, ring: Ring::default(), rec: None, ears: [None, None], rate: 0, disk: 0.0, moved: 0.0, awake: 0.0, still: 0, patience: STILL, pictures: 0, glance: 0.0, slow: 0, on: String::new(), better: None, known: false };
         let r = w.run();
         w.leave();
         r
@@ -527,8 +530,8 @@ struct Session<'a> {
     /// Not in the best way of Windows, or in the oldest one.
     dup: bool,
     gdi: bool,
-    /// The PC could not keep up with this size and quality.
-    slow: bool,
+    /// How many times in a row the PC could not keep up with this size and quality.
+    slow: u32,
     /// The monitor that is recorded: another one while the chosen one is not there.
     on: String,
     began: f64,
@@ -546,7 +549,8 @@ struct Session<'a> {
     rate: u64,
     disk: f64,
     moved: f64,
-    tick: f64,
+    /// The last time that this thread was seen at work.
+    awake: f64,
     /// Pieces in a row with the same picture in full screen, and how many are too many.
     still: u32,
     patience: u32,
@@ -561,6 +565,16 @@ const STILL: u32 = 3;
 /// By then a PC that was starting has started.
 const SETTLED: f64 = 120.0;
 const HEARD: f64 = 0.25;
+/// A capture that could not keep up for longer than this was not too much for the PC.
+const AGAIN: f64 = 120.0;
+/// Frames and lines of the video after the PC could not keep up `slow` times. The first time is forgiven.
+fn lighter(fps: u32, lines: u32, slow: u32) -> (u32, u32) {
+    match slow {
+        0 | 1 => (fps, lines),
+        2 if fps > 30 => (fps / 2, lines),
+        _ => (30, 720),
+    }
+}
 fn sample(at: f64) -> i64 {
     (at * RATE as f64).round() as i64
 }
@@ -572,11 +586,8 @@ impl Session<'_> {
             let closing = self.me.closing.load(Relaxed);
             // what was asked for is saved before the end
             let replay = c.replay && !closing || saving;
-            // the PC slept: nobody wants hours of the same picture
-            if now - self.tick > 5.0 && self.tick > 0.0 && let Some((r, _)) = &self.run {
-                r.kill();
-            }
-            self.tick = now;
+            // it may also have slept in the middle of something else; a disk that stopped takes less than this
+            self.slept(60.0);
 
             match (&want, &mut self.rec) {
                 (Some(name), None) if !closing => {
@@ -597,7 +608,10 @@ impl Session<'_> {
             }
             self.hear(&c, replay);
             self.capture(&c, replay || taping, now)?;
-            match self.rx.recv_timeout(Duration::from_millis(40)) {
+            self.awake = self.clock.now(); // trying the encoders took its seconds
+            let news = self.rx.recv_timeout(Duration::from_millis(40));
+            self.slept(5.0);
+            match news {
                 Ok(e) => {
                     self.event(e)?;
                     while let Ok(e) = self.rx.try_recv() {
@@ -631,6 +645,13 @@ impl Session<'_> {
                 }
             }
             self.show(replay);
+        }
+    }
+    /// Nobody wants hours of the same picture: after the PC slept, the capture begins again from now.
+    fn slept(&mut self, most: f64) {
+        let was = std::mem::replace(&mut self.awake, self.clock.now());
+        if self.awake - was > most && was > 0.0 && let Some((r, _)) = &self.run {
+            r.kill();
         }
     }
     /// The recording cannot be made. Alone, everything ends; the last seconds go on without it.
@@ -677,7 +698,7 @@ impl Session<'_> {
         if let Some((r, with)) = &mut self.run {
             if self.quit.is_none() && (!wanted || *with != c.video() && self.me.lab.is_none()) {
                 r.quit();
-                (self.quit, self.slow) = (Some(now), false);
+                (self.quit, self.slow) = (Some(now), 0);
             }
             let silent = now - self.last.max(self.began) > if self.all == 0 { 20.0 } else { 8.0 };
             if self.quit.is_some_and(|q| now - q > 3.0) || silent {
@@ -724,8 +745,9 @@ impl Session<'_> {
             };
             self.gdi |= t.card.is_none();
             self.on.clone_from(&t.key);
-            let p = capture::plan(t, self.dup, self.gdi, c.fps, c.lines, c.quality);
-            lock(&self.me.s).how = Some(How { label: p.way.label(), on_card: p.way.on_card(), whole: p.way.card, slow: self.slow, gdi: self.gdi, hdr: t.hdr, size: p.out() });
+            let (fps, lines) = lighter(c.fps, c.lines, self.slow);
+            let p = capture::plan(t, self.dup, self.gdi, fps, lines, c.quality);
+            lock(&self.me.s).how = Some(How { label: p.way.label(), on_card: p.way.on_card(), whole: p.way.card, slow: self.slow > 0, less: (fps, lines) != (c.fps, c.lines), gdi: self.gdi, hdr: t.hdr, size: p.out(), fps });
             p
         };
         self.rate = plan.rate();
@@ -779,7 +801,10 @@ impl Session<'_> {
                     return Ok(());
                 }
                 let slow = words == slow().1;
-                self.slow |= slow;
+                // one time may be a game that was opening; two together are a PC that never will
+                if slow {
+                    self.slow = if now - self.began < AGAIN { self.slow + 1 } else { self.slow.max(1) };
+                }
                 self.fails = if self.got > 0 && (slow || now - self.began > 10.0) { 1 } else { self.fails + 1 };
                 // a game going in or out of full screen takes the screen away for some seconds, and may keep it while it is there
                 let full = self.full();
@@ -1098,6 +1123,11 @@ mod tests {
         l
     }
 
+    #[test]
+    fn a_pc_that_cannot_keep_up_gets_less_to_do() {
+        assert_eq!([0, 1, 2, 3, 9].map(|n| lighter(120, 0, n)), [(120, 0), (120, 0), (60, 0), (30, 720), (30, 720)]);
+        assert_eq!((lighter(60, 1080, 2), lighter(30, 0, 2), lighter(30, 720, 5)), ((30, 1080), (30, 720), (30, 720)));
+    }
     #[test]
     fn settings_from_a_file() {
         let c: Config = serde_json::from_str(r#"{"replay":true,"seconds":7,"fps":60,"lines":5000,"quality":9,"mic":7,"folder":"x","record_key":"A","replay_key":""}"#).unwrap();

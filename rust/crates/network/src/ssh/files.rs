@@ -145,7 +145,7 @@ const REMOTE: usize = 1;
 impl Files {
     /// `link`: a connection that is open already.
     pub fn new(env: Env, host: Host, link: Option<Arc<Link>>, ctx: &egui::Context) -> Self {
-        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        let home = crate::home().display().to_string();
         let mut me = Self {
             env,
             host,
@@ -547,7 +547,7 @@ impl Files {
                     to = Some(self.side[i].path.clone());
                 }
                 if ui::icon_button(ui, "Home", t.t("ssh.sftp.home")).clicked() {
-                    to = Some(if i == LOCAL { std::env::var("USERPROFILE").unwrap_or_default() } else { self.remote.as_ref().map(|r| r.home.clone()).unwrap_or_default() });
+                    to = Some(if i == LOCAL { crate::home().display().to_string() } else { self.remote.as_ref().map(|r| r.home.clone()).unwrap_or_default() });
                 }
                 if ui::icon_button(ui, "ChevronUp", t.t("ssh.sftp.up")).clicked() {
                     to = Some(self.up(i));

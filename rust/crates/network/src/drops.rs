@@ -8,7 +8,7 @@ use dh_core::theme::{self, P, part};
 use dh_core::{proc, settings, ui};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 use serde::{Deserialize, Serialize};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -163,7 +163,8 @@ struct Gate {
 fn answers(ip: IpAddr, tcp: bool) -> bool {
     net::probe(ip, tcp).ok().flatten().is_some()
 }
-const FAR: [IpAddr; 2] = [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))];
+/// The last one is for a network that only has IPv6.
+const FAR: [IpAddr; 3] = [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111))];
 fn look(g: &mut Gate) -> Look {
     // the PC may have changed from cable to Wi-Fi
     if g.looks % 12 == 0 {
@@ -177,7 +178,7 @@ fn look(g: &mut Gate) -> Look {
     }
     // another server and another way of asking, all at once: one of them silent is not a drop
     let (any, router) = std::thread::scope(|s| {
-        let far: Vec<_> = [(FAR[1], false), (FAR[0], true), (FAR[1], true)].map(|(ip, tcp)| s.spawn(move || answers(ip, tcp))).into_iter().collect();
+        let far: Vec<_> = [(FAR[1], false), (FAR[0], true), (FAR[1], true), (FAR[2], false)].map(|(ip, tcp)| s.spawn(move || answers(ip, tcp))).into_iter().collect();
         let near = g.ip.map(|ip| s.spawn(move || answers(ip, false)));
         (far.into_iter().fold(false, |a, h| h.join().unwrap_or(false) || a), near.is_some_and(|h| h.join().unwrap_or(false)))
     });

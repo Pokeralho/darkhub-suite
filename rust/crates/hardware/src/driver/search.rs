@@ -33,11 +33,10 @@ pub struct Pc {
 }
 impl Pc {
     fn read() -> Self {
-        use windows::Win32::System::Power::{POWER_PLATFORM_ROLE_V2, PlatformRoleMobile, PowerDeterminePlatformRoleEx};
         Self {
             build: reg::<String>(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|b| b.parse().ok()).unwrap_or(0),
             arch: reg::<String>(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "PROCESSOR_ARCHITECTURE").unwrap_or("AMD64".into()).to_uppercase(),
-            laptop: unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) } == PlatformRoleMobile,
+            laptop: crate::fps::laptop(),
             cpu: reg(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").unwrap_or_default(),
             board: reg(r"HARDWARE\DESCRIPTION\System\BIOS", "BaseBoardManufacturer").unwrap_or_default(),
         }

@@ -442,6 +442,16 @@ pub fn programs() -> R<()> {
     r
 }
 fn chosen() -> R<()> {
+    // before any piece of another program: one that never answers would keep this one here after the menu, and the bars, are gone
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut l = String::new();
+        let _ = BufReader::new(std::io::stdin().take(32)).read_line(&mut l);
+        match l.trim().parse::<u32>() {
+            Ok(id) => _ = tx.send(id),
+            Err(_) => _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) }, // closed with nothing chosen
+        }
+    });
     unsafe {
         OleInitialize(None)?;
         let h = win::window(w!("DarkHubDeskMenu"), WS_EX_TOOLWINDOW, WS_POPUP, [0; 4], Some(owner))?;
@@ -452,12 +462,6 @@ fn chosen() -> R<()> {
         println!("{}", serde_json::to_string(&read(&c, m, 0)).map_err(|e| e.to_string())?);
         std::io::stdout().flush()?;
         // chosen, or closed. Meanwhile what the programs started here goes on
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut l = String::new();
-            let _ = BufReader::new(std::io::stdin().take(32)).read_line(&mut l);
-            let _ = tx.send(l.trim().parse::<u32>().ok());
-        });
         let id = loop {
             if let Ok(id) = rx.try_recv() {
                 break id;
@@ -465,9 +469,12 @@ fn chosen() -> R<()> {
             MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             win::pump();
         };
-        let Some(id) = id.filter(|n| (1..0x7FFF).contains(n)) else { return Ok(()) };
+        if !(1..0x7FFF).contains(&id) {
+            return Ok(());
+        }
         let dir = folder();
         let was = dir.as_deref().map(names).unwrap_or_default();
+        let before = windows_of_mine();
         let i = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: h, lpVerb: PCSTR((id - 1) as usize as *const u8), nShow: SW_SHOWNORMAL.0, ..Default::default() };
         let _ = c.InvokeCommand(&i);
         let (start, mut quiet, mut told) = (Instant::now(), Instant::now(), false);
@@ -480,7 +487,7 @@ fn chosen() -> R<()> {
                 println!("{}", new.display());
                 std::io::stdout().flush()?;
             }
-            if windows_of_mine() {
+            if windows_of_mine().iter().any(|w| !before.contains(w)) {
                 quiet = Instant::now();
             }
         }
@@ -488,19 +495,21 @@ fn chosen() -> R<()> {
     }
     Ok(())
 }
-fn windows_of_mine() -> bool {
+/// The ones that a person can see: some pieces of programs keep one without a size for as long as they live.
+fn windows_of_mine() -> Vec<isize> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         unsafe {
-            let mut pid = 0;
+            let (mut pid, mut r) = (0, RECT::default());
             GetWindowThreadProcessId(h, Some(&mut pid));
-            let mine = pid == GetCurrentProcessId() && IsWindowVisible(h).as_bool();
-            *(l.0 as *mut bool) |= mine;
-            (!mine).into()
+            if pid == GetCurrentProcessId() && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+                (*(l.0 as *mut Vec<isize>)).push(h.0 as isize);
+            }
         }
+        true.into()
     }
-    let mut any = false;
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut any as isize)) };
-    any
+    let mut all: Vec<isize> = vec![];
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    all
 }
 
 /// The person chose it here: it stays, and the page of DarkHub sees it.

@@ -160,3 +160,96 @@ For the VM, as in the list above:
 | `vm_services_are_told_at_once` | ok | 148 services, 7 changed, none waits for a restart, on and on the way back |
 | `vm_all_together`: apply, restart, check, undo, restart | ok | 25 recorded, 0 left |
 | `vm_every_item` | 118 ok, 13 not on this PC, 1 guarded | `tweak:disableWidgets`: Windows refuses the write (5) and nothing is left half done. The page says that Windows protects the setting. The test now counts it apart |
+
+## Cycle 2, 2026-12-31
+
+Over the tree after 1.2.1. Nothing was applied to a real Windows. The state of all 141 items was read on this PC (DarkOS, build 26300, without administrator) with `win::tests::reads_this_pc`. Only lines with news are here: the other items were read again and nothing was found (`read only`).
+
+### Engine
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Any mix, undone in any order | `any_mix_undone_in_any_order_goes_back` (new): 120 seeds of tweaks, ready profiles over each other and Ultra Low Latency on top, undone in another order, on the pretend Windows | ok | No fault found. The test stays |
+| DarkHub opened with the password of another account (was `open`) | `each_account_keeps_its_own`, `the_keys_of_the_person_at_the_desktop` (a private key), `another_account_is_told` | fixed, real one `VM` | Taskbar, theme, mouse and the rest of an account are now written to the person at the desktop (`HKEY_USERS\<SID>`), with the Store apps and folders of that person (from the list of profiles, where only administrators write). The record says whose each value is; the ones of a third account are kept and only shown when that person is at the desktop. The notice says who the changes are for |
+| Undo when the service, card or device is gone (update, new card) | `what_is_gone_leaves_no_shell_behind` | fixed | Undo wrote the old value into a key that no longer existed and left an empty shell of a service or driver. Now it is taken as done |
+
+### Detection
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Scheduler (`Win32PrioritySeparation`) | `the_same_result_written_another_way_counts`; [Microsoft](https://learn.microsoft.com/en-us/archive/blogs/embedded/master-your-quantum) | fixed | The default, 2, already gives on a desktop what 0x26 gives. It showed as off |
+| Kernel always in memory | same test | fixed | Not asked for below 16 GB: Microsoft documents it for debugging, and it takes memory from who has little |
+| Telemetry | same test; [Policy](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-system) | fixed | 0 counts only on Enterprise, Education and Server; Home and Pro treat it as 1. A PC with 1 there showed as off |
+| Grouping of services (svchost) | same test, this PC | fixed | Any value of the memory of the PC or more groups them all. The number of another program showed as off |
+| Settings without Home | `hiding_the_home_of_settings_keeps_the_other_pages` | fixed | It wrote over the list of pages that the person or the company had hidden. Now it joins it |
+| S3 sleep | `reads_this_pc` | fixed | Offered on PCs without Modern Standby, where it does nothing |
+| HAGS | `win::hags`, d3dkmthk.h of the Windows SDK (`KMTQAITYPE_WDDM_2_7_CAPS`), read on this PC | improved | Without a value in the registry the page said "Default" and not what happens. Now it says whether HAGS is really on since the start, or that the card does not have it |
+
+### Who it suits
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Ultra Low Latency on a Ryzen with two dies | `everything_comes_back` (new part) | fixed | "Full power" put the high performance plan on, which wakes the die that has to rest in a game ([Notebookcheck](https://www.notebookcheck.net/AMD-Ryzen-9-9950X3D-Review-Ryzen-7-9800X3D-levels-of-gaming-performance-and-power-efficiency-for-50-markup-over-the-Ryzen-9-9950X.976049.0.html) quotes the advice of AMD; the page of AMD was not found). The Optimizer already knew it. Now the plan stays and the line says why |
+| Hibernation off, in the Advanced profile | `only_what_is_good_for_any_pc_goes_in_bulk` | fixed | It was marked beforehand, also on a laptop, where a battery that runs out asleep would lose the open work. Now it asks, says it, and starts without a mark |
+| Razer and Logitech installers, WPBT | same test | improved | Out of the essentials: who has such a mouse, or the anti-theft of a laptop, may want them |
+| Priority for games and MMCSS | [Microsoft](https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service) | improved | Only counts for programs that ask Windows for it, and the text says so |
+| Program in use first | sources above | improved | "A small gain, and none on many PCs" |
+| Quick TCP answer | [KB328890](https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/registry-entry-control-tcp-acknowledgment-behavior) | improved | "Only for games on TCP; most use UDP" |
+| NVIDIA async P-states, AMD power gating, ULPS, ASPM, Intel async flips | No document of the makers was found | improved | The texts promised less stutter. Now: "Undocumented; undo if nothing changes" |
+| NVIDIA always at full speed, no power throttling | Read | improved | A word for laptops and for processors with efficient cores |
+
+### Rest
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Restore point stopped at its time (was `open`) | Read | fixed, not run | The limit of one point a day goes back from DarkHub when PowerShell did not reach its end |
+| Reset of Windows Update (was `open`) | `a_reset_turns_the_services_on_for_windows_and_not_only_in_the_registry` | fixed, real one `VM` | `usosvc` and `dosvc` go back as delayed automatic |
+| "Already on" on DarkOS | Read | improved | The tip says that turning it off puts the Windows default, and not the choice of DarkOS |
+| Fine tuning: cores, interrupts, power plan, NVIDIA, priority | Read (the views only by picture), all tests | ok | Nothing found |
+| Pages Optimizer, Graphics card, Advanced profile, Ultra Low Latency, Fine tuning (7950X3D and laptop) | Pictures, Portuguese 1366x820 and English 960x600; click tests over the pretend Windows (`apply_and_undo_through_the_screen` and the others) | ok | Nothing cut. The new notice of the other account and the line of a Ryzen with two dies were not seen in a picture |
+
+Tests at the end: `dh_optimizer` 111 and 1, `dh_tuning` 44, all passed; the 12 of the VM were not run.
+
+### Open
+
+- Whether VBS is really running is read only from the registry here. The page of FPS asks the kernel.
+- `HideRecommendedSection`, the Copilot button and the old Start menu depend on the edition and build; the texts already say that they may do nothing.
+- Undocumented values of graphics cards were not measured on a card of AMD or Intel.
+
+### VM
+
+1. `vm::vm_every_item` (must end with `bad 0`), `vm::vm_all_together` (`DH_STEP=apply`, restart, `check`, `undo`, restart), `latency::tests::vm_ultra_killed_and_back`, `vm::vm_services_are_told_at_once`.
+2. `vm::vm_action` with `DH_STEP=tool:resetWindowsUpdate` after `sc config usosvc start= disabled`: `sc qc usosvc` says `AUTO_START (DELAYED)`.
+3. Two accounts, by hand: sign in with a standard account, open DarkHub with the password of the administrator. The notice names the case. Turn on "taskbar to the left", dark mode and mouse without acceleration: they change for the person at the desktop, and `HKCU` of the administrator stays. Close, open again, undo all: as before. Then sign in as the administrator and open DarkHub: nothing of the other person is listed.
+
+### Ideas for the owner
+
+- The power mode of Settings ("Best performance") is another way to more speed on laptops without another plan. Microsoft documents no function for programs to change it, so it was left out.
+
+## Cycle 3, second look, 2026-12-31
+
+By somebody who did not write cycle 2. The whole difference since 1.2.1 of `optimizer`, `tuning` and `core/src/user.rs` was read line by line; the checks marked "broken on purpose" were run in a copy of the sources, so nobody else saw the broken code.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| `Engine::import`, `import_ultra`: what the Electron edition left, with DarkHub open with the password of another account | `an_old_edition_does_not_speak_for_another_person` (failed before) | fixed | Those records are of the account that has the file, and were taken for the ones of the person at the desktop: an undo would have written there. They now wait for their owner, like the ones of 1.2.1 |
+| Fine tuning, interrupts: a desktop on a UPS | `a_ups_changes_nothing_in_the_interrupts` (failed before) | fixed | It was taken for a laptop and lost the suggestion of cores. `laptop` lives now in `dh_optimizer::win`, one copy for the optimizer, fine tuning and the hardware pages |
+| Fine tuning, power plan: a desktop on a UPS | Read | ok | Here any battery counts, on purpose: on the UPS the plan keeps what the person had |
+| `maint::trim_ram` (Free up memory, Ultra Low Latency, the phone) with a game behind DarkHub or minimized | `what_fills_the_screen_is_in_use` | fixed | It emptied the game. It asks `dh_system::memory::covering` through a hook set beside `SPARED`, so no crate depends on another in a circle, and the program in front is always spared |
+| The CCD notices of the power plan | Read | improved | "CCD" said nothing to a player; it now says "blocks of cores" |
+| Journal of 1.2.1 read by this version | `each_account_keeps_its_own`, `records_of_dropped_settings_are_undone`, `a_tweak_that_grew_is_completed_and_undone`; read | ok | Same format: a record with `HKCU` is of the account of the file |
+| `Win32PrioritySeparation`, HAGS, OneDrive, reset of Windows Update, services told at once | Read against the documents of Microsoft named in cycle 2 | ok | |
+| DNS list: 64.6.64.6 | Read: `Act::Dns`, the mark of the one in use, the journal and the import of the Electron edition all go by address, never by name | fixed | "Verisign" is called "UltraDNS Public" today, as on the network page. Who had chosen it still sees it as chosen and can undo it |
+| Names and lines of the 122 tweaks in both languages, as a player | Read | ok | Short, true, with the cost where there is one; everything has a way back but the ones that clean, and those say so |
+
+Open:
+- `hideSettingsHome` on a PC where a school or company already set `showonly:home` would leave an empty Settings. Never seen, and undo brings it back.
+
+Broken on purpose, in a copy: the records of the Electron edition, the way back of 1.2.1 records, the program that fills the screen, the UPS in the check of laptops and in the interrupts. The test of each one failed.
+
+Pictures looked at: the notice of another account in both languages (forced on in a copy), power plan of a Ryzen 9 9950X (two dies) in Portuguese and English and of a 7950X3D, cores of a 9950X, the DNS list in English.
+
+VM:
+- `vm::vm_every_item`, `vm::vm_all_together`, `latency::tests::vm_ultra_killed_and_back` (dh_optimizer); `vm::vm_interrupts_there_and_back`, `vm::vm_plan_there_and_back` (dh_tuning).
+- By hand: a full screen game open and DarkHub in front, "Free up memory": the game keeps its memory in the Task Manager.
+- By hand, two accounts: a standard account opens DarkHub with the password of an administrator who used the Electron edition; what that one had turned on does not show as on, and an undo writes nothing in the standard account.

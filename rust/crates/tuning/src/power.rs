@@ -93,7 +93,10 @@ pub trait Plans: Send + Sync {
     fn copy(&self, from: &GUID, to: &GUID, name: &str) -> Result<(), String>;
     fn activate(&self, plan: &GUID) -> Result<(), String>;
     fn delete(&self, plan: &GUID) -> Result<(), String>;
+    /// Any battery, also the one of a UPS: what the plan says for it is copied and never changed.
     fn battery(&self) -> bool;
+    /// A laptop has one to save; a desktop on a UPS does not.
+    fn laptop(&self) -> bool;
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -264,6 +267,9 @@ impl Plans for Windows {
     fn battery(&self) -> bool {
         battery()
     }
+    fn laptop(&self) -> bool {
+        dh_optimizer::win::laptop()
+    }
 }
 /// Only the plan made here is ever changed or deleted.
 fn writable(plan: &GUID) -> Result<(), String> {
@@ -290,6 +296,7 @@ pub mod fake {
         pub plans: Mutex<BTreeMap<u128, (String, Values)>>,
         pub active: Mutex<u128>,
         pub battery: bool,
+        pub laptop: bool,
         /// Refuses to write this setting.
         pub refuse: Mutex<Option<u128>>,
     }
@@ -323,7 +330,7 @@ pub mod fake {
                 v
             };
             let plans = [(BALANCED.to_u128(), ("Balanced".into(), all(0, 10, 1, 2, 1800))), (HIGH.to_u128(), ("High performance".into(), all(100, 100, 0, 1, 0)))].into();
-            Self { plans: Mutex::new(plans), active: Mutex::new(BALANCED.to_u128()), battery, refuse: Mutex::default() }
+            Self { plans: Mutex::new(plans), active: Mutex::new(BALANCED.to_u128()), battery, laptop: battery, refuse: Mutex::default() }
         }
     }
     impl Plans for Fake {
@@ -378,6 +385,9 @@ pub mod fake {
         }
         fn battery(&self) -> bool {
             self.battery
+        }
+        fn laptop(&self) -> bool {
+            self.laptop
         }
     }
 }

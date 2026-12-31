@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -356,7 +356,7 @@ pub fn service(port: u16) -> &'static str {
 const CF: &str = "https://speed.cloudflare.com";
 
 /// Keeps `n` transfers going until `stop`, counting bytes. The service refuses single downloads over 25 MB, so they are chained.
-fn load(up: bool, n: usize, stop: &Arc<AtomicBool>, bytes: &Arc<AtomicU64>) -> Arc<Mutex<Option<String>>> {
+fn load(up: bool, n: usize, stop: &Arc<AtomicBool>, bytes: &Arc<AtomicU64>) -> Arc<Mutex<Option<Say>>> {
     struct Zeros(u64, Arc<AtomicBool>, Arc<AtomicU64>);
     impl Read for Zeros {
         fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
@@ -394,7 +394,7 @@ fn load(up: bool, n: usize, stop: &Arc<AtomicBool>, bytes: &Arc<AtomicU64>) -> A
                 };
                 if let Err(e) = r {
                     if !stop.load(Relaxed) {
-                        *lock(&err) = Some(e.to_string());
+                        *lock(&err) = Some(crate::downloads::net(e));
                     }
                     return;
                 }
@@ -434,7 +434,7 @@ fn rate(up: bool, cancel: &AtomicBool, mut live: impl FnMut(f64)) -> Result<f64,
         // one stream less and the number would be lower than the connection
         if let Some(e) = lock(&err).clone() {
             stop.store(true, Relaxed);
-            return Err(say!("speed.cloudflare.com interrompeu o teste; o resultado não seria válido. Tente de novo em alguns minutos. {}", "speed.cloudflare.com broke off the test; the result would not be valid. Try again in a few minutes. {}", e));
+            return Err(Say::new(format!("speed.cloudflare.com interrompeu o teste; o resultado não seria válido. Tente de novo em alguns minutos. {}", e.pt), format!("speed.cloudflare.com broke off the test; the result would not be valid. Try again in a few minutes. {}", e.en)));
         }
     }
     stop.store(true, Relaxed);
@@ -536,8 +536,8 @@ pub fn bloat(host: &str, cancel: &AtomicBool, live: impl Fn(u8, Option<f64>)) ->
         let r = stats(&r?);
         let e = lock(&err).clone();
         if e.is_some() || mbps < 0.1 {
-            let e = e.unwrap_or_default();
-            return Err(say!("Não foi possível gerar carga: speed.cloudflare.com interrompeu a transferência. O resultado não seria válido. {}", "Could not create load: speed.cloudflare.com broke off the transfer. The result would not be valid. {}", e));
+            let e = e.unwrap_or_else(|| String::new().into());
+            return Err(Say::new(format!("Não foi possível gerar carga: speed.cloudflare.com interrompeu a transferência. O resultado não seria válido. {}", e.pt), format!("Could not create load: speed.cloudflare.com broke off the transfer. The result would not be valid. {}", e.en)));
         }
         if r.median.is_none() {
             return Err(say!("Sob carga, {} parou de responder ao ping.", "Under load, {} stopped answering the ping.", host));
@@ -572,10 +572,9 @@ pub const DNS: &[Dns] = &[
     dns("Quad9", "9.9.9.9", "149.112.112.112"),
     dns("AdGuard DNS", "94.140.14.14", "94.140.15.15"),
     dns("Level3", "209.244.0.3", "209.244.0.4"),
-    dns("Verisign", "64.6.64.6", "64.6.65.6"),
+    dns("UltraDNS Public", "64.6.64.6", "64.6.65.6"), // of Verisign until 2020, now DigiCert
     dns("DNS.Watch", "84.200.69.80", "84.200.70.40"),
     dns("Comodo Secure DNS", "8.26.56.26", "8.20.247.20"),
-    dns("Hurricane Electric", "74.82.42.42", "204.9.214.118"),
 ];
 
 fn dns_query(id: u16, name: &str) -> Vec<u8> {
@@ -678,6 +677,20 @@ unsafe fn address(p: *const SOCKADDR) -> Option<IpAddr> {
     }
 }
 
+/// The interface that Windows would use to reach an address; `None` without a route to it.
+fn best(to: IpAddr) -> Option<u32> {
+    let mut n = 0;
+    let r = match to {
+        IpAddr::V4(ip) => unsafe { GetBestInterface(u32::from_ne_bytes(ip.octets()), &mut n) },
+        IpAddr::V6(ip) => {
+            let mut a = SOCKADDR_IN6 { sin6_family: AF_INET6, ..Default::default() };
+            a.sin6_addr.u.Byte = ip.octets();
+            unsafe { GetBestInterfaceEx((&raw const a).cast(), &mut n) }
+        }
+    };
+    (r == 0).then_some(n)
+}
+
 pub fn adapters() -> Result<Vec<Adapter>, Say> {
     let mut size = 32 * 1024u32;
     let mut buf: Vec<u64>;
@@ -692,8 +705,9 @@ pub fn adapters() -> Result<Vec<Adapter>, Say> {
         }
     }
     // asks the routes, so a VPN that takes over the traffic is the one shown
-    let mut best = 0;
-    let routed = unsafe { GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &mut best) } == 0;
+    let four = best(Ipv4Addr::new(1, 1, 1, 1).into());
+    // some networks only have IPv6
+    let six = if four.is_none() { best(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111).into()) } else { None };
     let mut out = vec![];
     let mut p = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     macro_rules! each {
@@ -720,7 +734,7 @@ pub fn adapters() -> Result<Vec<Adapter>, Say> {
             name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
             description: unsafe { a.Description.to_string() }.unwrap_or_default(),
             up,
-            main: up && routed && unsafe { a.Anonymous1.Anonymous.IfIndex } == best,
+            main: up && (four == Some(unsafe { a.Anonymous1.Anonymous.IfIndex }) || six == Some(a.Ipv6IfIndex)),
             wifi: a.IfType == 71,
             mac: a.PhysicalAddress[..(a.PhysicalAddressLength as usize).min(8)].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join("-"),
             ips: each!(a.FirstUnicastAddress, |x: &IP_ADAPTER_UNICAST_ADDRESS_LH, ip| format!("{ip}/{}", x.OnLinkPrefixLength)),
@@ -1418,12 +1432,20 @@ mod tests {
     }
     #[test]
     fn the_dns_in_use_is_found_in_the_list() {
-        assert!(!DNS.iter().any(|d| d.name == "UncensoredDNS"));
+        // neither answers on both addresses: UncensoredDNS on none, Hurricane Electric only on the first
+        assert!(!DNS.iter().any(|d| ["UncensoredDNS", "Hurricane Electric"].contains(&d.name)));
         assert!(told("the server does not answer".into()).en.contains("nothing changed"));
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!((dns_in_use(&l(&["8.8.4.4", "8.8.8.8"])), dns_in_use(&l(&["192.168.0.1", "1.1.1.1"])), dns_in_use(&[])), (Some(1), None, None));
         assert!(DNS.iter().all(|d| d.ip.iter().all(|i| dns::usable(i))));
         assert_eq!((service(443), service(4)), ("HTTPS", ""));
+    }
+    /// Without an IPv4 route the IPv6 one is asked, and both speak of the same interfaces.
+    #[test]
+    fn the_way_out_is_found_by_ipv6_too() {
+        let (four, six) = (best(HERE), best("::1".parse().unwrap()));
+        assert!(four.is_some() && four == six, "{four:?} {six:?}");
+        assert_eq!(best("203.0.113.1".parse().unwrap()).is_some(), best("1.1.1.1".parse().unwrap()).is_some());
     }
     #[test]
     fn local_echo_and_ports() {

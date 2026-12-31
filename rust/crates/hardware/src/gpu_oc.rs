@@ -851,10 +851,88 @@ impl Tuner {
     }
 }
 
+/// The same "random" numbers at every run, from `a` to `b`.
+#[cfg(test)]
+fn dice(mut x: u64) -> impl FnMut(i32, i32) -> i32 {
+    move |a, b| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        a + (x % (i64::from(b) - i64::from(a) + 1) as u64) as i32
+    }
+}
+/// Anything that a person, a file or another program could ask for.
+#[cfg(test)]
+fn any_tune(r: &mut impl FnMut(i32, i32) -> i32) -> Tune {
+    Tune {
+        core: r(-4000, 4000), memory: r(-4000, 4000), volts: r(-600, 600), power: (r(0, 2) > 0).then(|| r(0, 700) as u32),
+        cap: (r(0, 2) == 0).then(|| r(0, 5000) as u32), fan: (r(0, 1) == 0).then(|| std::array::from_fn(|_| r(0, 255) as u8)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+    /// Whatever is asked for, by whom, and whatever the driver does in the middle: nothing over the limits of the card, no
+    /// clock that nobody said yes to, and no fan in the hands of a DarkHub that closed.
+    #[test]
+    fn nothing_that_happens_leaves_the_card_in_danger() {
+        let mut r = dice(0x9e37_79b9_7f4a_7c15);
+        for n in 0..60 {
+            let p = Paper(Arc::new(Mutex::new(Sheet { heat: Some(50.0), clever: n % 2 == 0, ..Default::default() })));
+            let t = Arc::new(Tuner::new(Box::new(p.clone()), Duration::from_millis(if n % 5 == 0 { 40 } else { 5 }), false));
+            t.read();
+            let (mut last, mut lost, mut agreed) = (vec![], 0, vec![Tune::default()]);
+            for _ in 0..25 {
+                match r(0, 9) {
+                    0..=3 => {
+                        let (x, keep, t2) = (any_tune(&mut r), r(0, 1) == 1, t.clone());
+                        let c = t.view().card.unwrap().unwrap();
+                        t.attempt(x, move || if matches!(t2.view().state, State::Asking(..)) { t2.answer(keep) });
+                        if keep || !x.within(&c).risky() {
+                            agreed.push(Tune { fan: None, cap: None, ..x.within(&c) });
+                        }
+                    }
+                    4 => p.on().down = r(0, 7) as u32,
+                    5 => p.on().heat = (r(0, 3) > 0).then(|| r(20, 105) as f32),
+                    6 => p.on().fans_down = r(0, 3) as u32,
+                    7 => t.check(&mut lost),
+                    8 => t.choose(if r(0, 1) == 0 { "a" } else { "b" }),
+                    _ => t.start(),
+                }
+                t.turn(&mut last, r(0, 1) == 0);
+                assert_eq!(t.view().state, State::Rest);
+                for x in &p.on().put {
+                    assert!((-1000..=1000).contains(&x.core) && (-1000..=3000).contains(&x.memory) && (0..=100).contains(&x.volts), "{x:?}");
+                    assert!(x.power.is_none_or(|w| (123..=160).contains(&w)) && x.cap.is_none_or(|m| (1030..3090).contains(&m)), "{x:?}");
+                    assert!(x.fan.is_none_or(|f| f[4] >= 80 && f[0] >= 30 && f.windows(2).all(|w| w[0] <= w[1])), "{x:?}");
+                }
+                let on = p.on().put.last().copied().unwrap_or_default();
+                let bare = Tune { fan: None, cap: None, ..on };
+                assert!(agreed.contains(&bare) || t.lock().saved.trying, "nobody said yes to {on:?}");
+                assert!(p.on().spin.iter().flatten().all(|v| (30..=100).contains(v)));
+            }
+            (p.on().down, p.on().fans_down) = (0, 0);
+            t.close();
+            assert!(t.lock().fans.is_empty() && t.lock().loose.is_empty() && t.lock().saved.turning.is_empty());
+            assert!(p.on().spin.last().is_none_or(Option::is_none), "the fans are at a fixed speed");
+        }
+    }
+    /// The card that had the tune was taken out, or its driver was not back yet.
+    #[test]
+    fn a_card_that_is_gone_does_not_give_its_numbers_to_another() {
+        let (t, p) = tuner(Sheet::default());
+        let tune = Tune { core: 120, fan: Some(FAN), ..Default::default() };
+        t.lock().saved = Saved { uuid: "gone".into(), tune, always: true, turning: vec!["gone".into()], ..Default::default() };
+        t.start();
+        let s = t.lock().saved.clone();
+        assert!(p.on().put.is_empty() && p.on().spin.is_empty() && s.always && s.tune == tune && s.turning.is_empty(), "it comes back with its card");
+        assert!(!t.view().always && t.view().error.is_none());
+        t.lock().saved = Saved { trying: true, on: "gone".into(), ..Default::default() };
+        t.start();
+        assert!(p.on().put.is_empty() && !t.lock().saved.trying);
+    }
     /// What happened to a card of paper.
     #[derive(Default)]
     struct Sheet {

@@ -533,6 +533,21 @@ fn paper_arc() {
     Intel.put(&c, tb).unwrap();
     unsafe { how(4) };
     assert_eq!(Intel.put(&c, Tune::default()), Err(No::Later));
+    // anything at all, held to what the card says that it takes
+    let mut r = super::dice(7);
+    for kind in 0..2 {
+        unsafe { be(kind, 0) };
+        for n in 0..300 {
+            let c = card();
+            let t = super::any_tune(&mut r).within(&c);
+            Intel.put(&c, t).unwrap_or_else(|e| panic!("{kind} {n} {t:?}: {e:?}"));
+            let now = card().now;
+            // the memory of this one goes in steps of 200 Mbps
+            assert!(now.near(&Tune { memory: now.memory, ..t }) && (now.memory - t.memory).abs() < 200, "{kind} {n}: {t:?} and the card has {now:?}");
+        }
+        Intel.put(&card(), Tune::default()).unwrap();
+        assert!(card().now.is_normal(), "{kind}");
+    }
     // a driver of the first version: the card is there, with nothing to change
     unsafe { be(0, 128) };
     *open().unwrap() = None;

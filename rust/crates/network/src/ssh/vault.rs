@@ -403,17 +403,73 @@ pub fn parse_config(text: &str) -> Vec<Host> {
     list.filter(|h| host_ok(&h.hostname)).collect()
 }
 
-/// The file sends to others, which are not read.
-fn includes(text: &str) -> bool {
-    text.lines().any(|l| l.trim().split(|c: char| c.is_whitespace() || c == '=').next().is_some_and(|k| k.eq_ignore_ascii_case("include")))
+/// The files that an `Include` names, in order: `None` when it is written in a way that is not understood here.
+fn named(what: &str, home: &Path) -> Option<Vec<PathBuf>> {
+    let p = what.replace('/', "\\");
+    let p = p.strip_prefix("~\\").map_or_else(|| home.join(".ssh").join(&p), |p| home.join(p));
+    let (dir, name) = (p.parent()?, p.file_name()?.to_str()?);
+    if !name.contains(['*', '?']) && !dir.to_str()?.contains(['*', '?']) {
+        return Some(vec![p]);
+    }
+    let r = regex::Regex::new(&format!("(?i)^{}$", regex::escape(name).replace(r"\*", ".*").replace(r"\?", "."))).ok()?;
+    let mut l: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name().to_str().is_some_and(|n| r.is_match(n))).map(|e| e.path()).collect();
+    l.sort();
+    Some(l)
 }
-/// Hosts of `%USERPROFILE%\.ssh\config`, and whether it has more in other files; nothing when there is no such file.
+/// The text with what its `Include` lines name in their place, and whether something of that could not be read.
+/// `open` are the files that led here: one that names itself, alone or through another, is not read again.
+fn whole(text: &str, home: &Path, open: &mut Vec<PathBuf>) -> (String, bool) {
+    let (mut out, mut lost, mut at) = (String::new(), false, "Host *");
+    for l in text.lines() {
+        let (k, v) = l.trim().split_once(|c: char| c.is_whitespace() || c == '=').unwrap_or((l.trim(), ""));
+        if k.eq_ignore_ascii_case("include") {
+            let v = v.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+            // a folder with a space comes between quotes
+            let names: Vec<&str> = if v.contains('"') { v.split('"').map(str::trim).filter(|w| !w.is_empty()).collect() } else { v.split_whitespace().collect() };
+            for w in names {
+                // what is inside a `Match` only counts sometimes, as the `Match` itself
+                let files = named(w, home).filter(|_| open.len() < 16 && !at.trim_start().get(..5).is_some_and(|m| m.eq_ignore_ascii_case("match")));
+                lost |= files.is_none();
+                for f in files.into_iter().flatten() {
+                    // `*` also finds the keys and the file that has the line
+                    if open.contains(&f) || f.metadata().is_ok_and(|m| m.is_dir() || m.len() > 1 << 20) {
+                        continue;
+                    }
+                    match std::fs::read_to_string(&f) {
+                        Ok(s) => {
+                            open.push(f);
+                            let (s, bad) = whole(&s, home, open);
+                            open.pop();
+                            lost |= bad;
+                            out += &s;
+                            out += at; // the block that was open goes on after it
+                            out.push('\n');
+                        }
+                        Err(e) => lost |= e.kind() != std::io::ErrorKind::NotFound,
+                    }
+                }
+            }
+            continue;
+        }
+        if k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("match") {
+            at = l;
+        }
+        out += l;
+        out.push('\n');
+    }
+    (out, lost)
+}
+/// Hosts of `%USERPROFILE%\.ssh\config`, and whether something that it includes could not be read; nothing when there is no such file.
 pub fn ssh_config() -> Result<(Vec<Host>, bool), Say> {
-    let f = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r".ssh\config");
+    let home = crate::home();
+    let f = home.join(r".ssh\config");
     match std::fs::read_to_string(&f) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((vec![], false)),
         Err(e) => Err(say!("Não foi possível ler {}: {}", "Could not read {}: {}", f.display(), e)),
-        Ok(s) => Ok((parse_config(&s), includes(&s))),
+        Ok(s) => {
+            let (s, lost) = whole(&s, &home, &mut vec![f]);
+            Ok((parse_config(&s), lost))
+        }
     }
 }
 
@@ -656,6 +712,33 @@ mod tests {
     }
 
     #[test]
+    fn ssh_config_in_several_files() {
+        let d = std::env::temp_dir().join(format!("dh-ssh-inc-{}", std::process::id()));
+        std::fs::create_dir_all(d.join(r".ssh\work")).unwrap();
+        let put = |n: &str, s: &str| std::fs::write(d.join(".ssh").join(n), s).unwrap();
+        put(r"work\1.conf", "Host web\n HostName web.lan\n");
+        put(r"work\2.conf", "Host db\n HostName db.lan\n Include deeper\n Port 2200\n");
+        put(r"work\notes.txt", "Host no\n HostName no.lan\n");
+        put("deeper", "User maria\n");
+        let read = |t: &str| {
+            let (t, lost) = whole(t, &d, &mut vec![d.join(r".ssh\config")]);
+            (parse_config(&t).into_iter().map(|h| format!("{}={}@{}:{}", h.label, h.username, h.hostname, h.port)).collect::<Vec<_>>().join(" "), lost)
+        };
+        // the block that was open before the line goes on after it
+        assert_eq!(read("Host a\n HostName a.lan\n Include work/*.conf ~/.ssh/not-there\n User me\n"), ("a=me@a.lan:22 web=@web.lan:22 db=maria@db.lan:2200".into(), false));
+        assert_eq!(read("# Include x\nHost include\n HostName i.lan"), ("include=@i.lan:22".into(), false));
+        assert!(read("Include */x\n").1 && read("Match host z\n Include work/1.conf\n").1);
+        // two that name everything, themselves too: each is read once in a line, and it ends
+        put(r"work\3.conf", "Host r3\nInclude work/*.conf\n");
+        put(r"work\4.conf", "Host r4\nInclude work/*.conf\n");
+        let (l, lost) = read("Include work/*.conf\nHost end\n");
+        assert!(!lost && l.ends_with("end=@end:22") && l.len() < 2000, "{l}");
+        std::fs::create_dir_all(d.join("of Ana Maria")).unwrap();
+        std::fs::write(d.join(r"of Ana Maria\c"), "Host ana\n").unwrap();
+        assert_eq!(read("Include \"~/of Ana Maria/c\"\n"), ("ana=@ana:22".into(), false));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
     fn ssh_config() {
         let t = "User geral\nHost web prod-*\n  HostName 10.0.0.%h\n  Port=2222\n  Port 1\nHost db\n HostName db.lan\n User pg\n ProxyJump me@web:22\nMatch host x\n User no\nHost *\n Port 2022\n";
         let l = parse_config(t);
@@ -672,7 +755,6 @@ mod tests {
         let t = "Host a\n HostName a.lan\n User x\nHost b\n User x\n ProxyJump a\nHost ok\n User x\n ProxyJump a,b\nHost cut\n User x\n ProxyJump b,a\nHost lost\n User x\n ProxyJump gone\nHost me\n HostName me.lan\n";
         let a = add_config(&mut Vault::default(), parse_config(t));
         let w: Vec<_> = a.warn.iter().map(|w| w.en.split(':').next().unwrap()).collect();
-        assert!(includes("Host a\n\tinclude work/*\n") && includes("Include=x") && !includes(t) && !includes("# Include x\nHost include\n"));
         assert_eq!((w, a.new[5].username.as_str(), a.new[2].jump_host_id == a.new[1].id), (vec!["lost", "me", "cut"], "root", true));
     }
 

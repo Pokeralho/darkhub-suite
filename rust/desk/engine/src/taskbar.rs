@@ -287,7 +287,9 @@ mod tests {
         assert!(!until(Duration::from_millis(30), || false));
     }
     #[test]
-    fn what_explorer_wrote_down_follows_what_was_given_back() {
+    #[ignore = "writes the registry: only in the VM"]
+    fn vm_what_explorer_wrote_down_follows_what_was_given_back() {
+        crate::win::only_in_vm();
         let base = format!(r"Software\DarkHubNativeTest{}bar", std::process::id());
         let root = Root(format!(r"{base}\"));
         let (one, all) = (r"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3", r"Software\Microsoft\Windows\CurrentVersion\Explorer\MMStuckRects3");

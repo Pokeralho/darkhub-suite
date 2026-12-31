@@ -161,7 +161,7 @@ pub fn hub() -> &'static Arc<Hub> {
         let dir = settings::data_dir().join("hub");
         // of this account: records also undo what is only of the person
         let own = || Some(sys::admin_dir("Hub").ok()?.join(dh_core::user::me()?)).filter(|d| std::fs::create_dir_all(d).is_ok());
-        let safe = if sys::elevated() { own() } else { None }; // only a test build runs without it
+        let safe = if sys::elevated() && !settings::testing() { own() } else { None }; // only a test build runs without it
         let h = Hub::open(dir.clone(), safe.unwrap_or(dir), Box::new(dh_optimizer::win::Win), dh_optimizer::engine::engine);
         Arc::new(h)
     });

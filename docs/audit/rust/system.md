@@ -129,3 +129,51 @@ For the VM, as in the list above:
 1. `vm::vm_firewall_and_dns` again: after two updates in a row there is one set of rules in the group, and none after turning it off.
 2. `vm::vm_maintenance_and_power`, then by hand: choose High performance on the page, `powercfg /delete` on the plan of before, go back: Balanced, with no error.
 3. Items 5, 6, 9 and 10 of the list above were not run in round 1 nor in this one.
+
+## Cycle 2, 2026-12-31
+
+Base 1.2.1. "Read" means the code only. The pictures and the suites were of a debug build without administrator rights.
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Scheduled tasks during a game | `late_tasks_wait_but_not_forever`; not seen with a real game | fixed, real one `VM` | A task that was late started in the middle of a full-screen game after 4 hours of waiting (30 minutes when it was 3 days late). Now it always waits for the game to end |
+| Freeing memory by hand | `a_window_of_the_size_of_the_screen_is_a_game`, `leaves_windows_and_the_program_in_use_alone` | fixed, real one `VM` | A full-screen game behind DarkHub, or minimized, lost its memory too. Programs with a window as large as the monitor are left alone |
+| Checking files that arrive: weight | `what_it_costs` (by hand) | improved | The thread that reads files works at low priority |
+| ClamAV scan: weight | Read | improved, real one `VM` | `clamscan` runs at low priority. Not run here: this PC has no signatures |
+| Scheduled shutdown: the line in the history | Read, picture of the page | fixed | It said "If you set it, the PC turns off..." of something already set. Now "The PC turns off today at" |
+| Scheduled shutdown after Fast Startup | `a_count_of_before_the_start_of_windows_is_gone` | fixed, real one `VM` | The count went on being shown after the PC had been shut down by hand. It also looks at when Windows was last shut down. Fast Startup is off on this PC, so the real thing was not seen |
+| Parts of Windows: the history | `the_history_tells_taking_out_from_bringing_back` | fixed | Taking a part out was written as "Restore removed Windows components", with internal names such as `wmp-legacy`. Now it says which was done, with the names of the page |
+| Real time: cost | `what_it_costs`, 10 s each, processor full of other work | ok | Milliseconds of processor per second: all off 0.0; optimizer looking 1.6; with files too 3.1; its page open 1.6. The clock of Windows counts in steps of 1.6 here. Nothing acted on other programs, so holding back and freeing are not in the number |
+| Reading every process | `reads_every_process_cheaply` | ok | 3.3 ms each time, with the processor full |
+| DarkHub at rest | The installed **1.2.0** (not 1.2.1), near the clock, only its counters read, 90 s and 50 s | ok | Milliseconds of processor per second: DarkHub 3.1 and 3.7, `HotkeyWatch` 2.8, `HwSensors` 7.8. Together about 14, or 0.09% of 16 threads. Private memory 124, 15 and 59 MB. DarkHub and `HotkeyWatch` wrote nothing. `HwSensors` wrote 146 KB in 50 s, which seems to be the readings it hands to DarkHub and not the disk (not checked) |
+| 1.2.1 at rest | Not measured | open | `--shot` cannot tell: it draws without stopping (`take_shot`), so its 600 ms per second is not the cost of the window. Measure an installed 1.2.1 in the VM, or here once it is updated |
+| Security: first view, sites, addresses, files, hardening, links, programs, connections, trackers, own rules | Read; pictures pt and en, 1366x820 and 960x600 (one language and size for most) | ok | Nothing cut. The programs were not checked by the button |
+| Quarantine, activity | Read, tests, pictures of both empty | ok | Files in quarantine only in the tests |
+| Optimizer page of real time | Picture; `what_it_costs` checks that the page gets its numbers | ok | In a picture the free memory and "What weighs the most" stay empty: `--shot` starts no work behind the pages |
+| Maintenance, crashes, PowerShell (home, own script, open ports), post-install (three tabs) | Read, tests, pictures | ok | The dates in English are "12-24": the item of `app.md` is closed. As a plain user some parts of Windows are "Unknown": only the administrator can read them |
+| Hosts, cleaning, winget, restore points, Wi-Fi, power, DNS filter, link check, crashes | Read, tests | ok | Nothing to change |
+| Whole suite | `cargo test -p dh_system` | ok | 191 passed, 0 failed, 17 ignored (VM or by hand) |
+
+For the VM, none of it run in this cycle:
+
+1. `turnoff::tests::vm_a_shutdown_is_scheduled_and_cancelled`, then item 9 of the first list with Fast Startup on: after the start, Maintenance no longer counts.
+2. A program in full screen in front, a task made late (its last time put 4 days back in the settings of the VM): it does not start. Close the program: it starts.
+3. A full-screen program behind DarkHub, "Free memory now": its working set in the Task Manager stays; that of a closed-to-tray program falls.
+4. ClamAV with signatures, check a large file: `clamscan.exe` is Below normal or Low in the Task Manager, Details.
+5. Post-install, Parts of Windows: take out one, bring it back: the history of the home page says each one with its name.
+6. Items 5, 6, 9 and 10 of the first list are still not run.
+
+## Cycle 3, second look, 2026-12-31
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Signatures of ClamAV that come with DarkOS (`clam::bring`, `take`) | `the_signatures_of_darkos_come_whole_or_not_at_all`, with folders of the test | improved | With none of its own, DarkHub copies `C:\ProgramData\DarkHub\ClamAV\db` (some 110 MB) before the update. Whole set or nothing, only when nobody but administrators can change the folder, the two above it and each file, never over what the person has. They keep their dates, so the update still follows |
+| Who can change a file (`sys::only_admins_change`) | `admin_only` test extended: temporary folder, `ProgramData`, one that does not exist, `System32` and `kernel32.dll` | ok | Same rights as the check of the DarkOS module, without PowerShell |
+| Maintenance over a game (`may_start`), memory (`covering`, `plan`), history of the parts, turning off, real time | Diff read line by line, tests | ok | Nothing to change. With the bar of Windows hidden by the desktop of DarkHub a maximized window counts as full screen: less memory is freed, nothing is lost |
+| Settings of 1.2.1 | Read | ok | No field changed its name or its type; the new ones have a default |
+| Whole suite | `cargo test -p dh_system` | open | 198 passed, 1 failed, 17 ignored. The one is `darkos::tests::the_real_module_answers_read_commands` (another area): it reads the catalogue of the DarkOS installed on the PC, and the one here is older and has no `ui.light` |
+
+VM:
+
+7. DarkOS with ClamAV and no `%APPDATA%\DarkHub Native\clamav`, network cut: turn real time on with ClamAV. The three files are there and a check works. With the network back, the update runs and `daily` gets a new date.
+8. The same, after `icacls C:\ProgramData\DarkHub\ClamAV\db /grant Users:M`: nothing is copied, and they are downloaded.

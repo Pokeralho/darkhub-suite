@@ -43,6 +43,13 @@ pub fn board_links(maker: &str) -> &'static [Link] {
         ("hp", &[("HP", "https://support.hp.com/drivers")]),
         ("hewlett", &[("HP", "https://support.hp.com/drivers")]),
         ("acer", &[("Acer", "https://www.acer.com/support/drivers-and-manuals")]),
+        ("samsung", &[("Samsung", "https://www.samsung.com/us/support/downloads/")]),
+        ("avell", &[("Avell", "https://avell.com.br/drivers")]),
+        ("vaio", &[("VAIO", "https://www.br.vaio.com/suporte")]),
+        ("huawei", &[("Huawei", "https://consumer.huawei.com/en/support/")]),
+        ("microsoft", &[("Surface", "https://support.microsoft.com/surface")]),
+        ("toshiba", &[("Dynabook (Toshiba)", "https://support.dynabook.com/")]),
+        ("dynabook", &[("Dynabook (Toshiba)", "https://support.dynabook.com/")]),
     ] {
         if m.contains(word) {
             return l;
@@ -85,6 +92,7 @@ mod tests {
     fn each_part_has_its_maker() {
         assert_eq!((gpu_links("NVIDIA GeForce RTX 5060").len(), gpu_links("AMD Radeon RX 7600").len(), gpu_links("Intel(R) UHD Graphics 630").len(), gpu_links("Microsoft Basic Display Adapter").len()), (3, 1, 2, 0));
         assert_eq!((board_links("Micro-Star International Co., Ltd.")[0].0, board_links("BIOSTAR Group")[0].0, board_links("x").len()), ("MSI", "BIOSTAR", 0));
+        assert_eq!((board_links("SAMSUNG ELECTRONICS CO., LTD.")[0].0, board_links("Avell High Performance")[0].0), ("Samsung", "Avell"));
         assert_eq!((net_links("Intel(R) Dual Band Wireless-AC 7265")[0].0, net_links("Realtek PCIe GbE")[0].0, sound_links("Realtek Audio")[0].0), ("Intel Wi-Fi", "Realtek LAN", "Realtek Audio"));
         let all = [gpu_links("nvidia"), gpu_links("amd"), gpu_links("intel"), cpu_links("ryzen"), cpu_links("intel"), net_links("intel"), net_links("realtek"), &RUNTIMES, &[DDU]].concat();
         assert!(all.iter().all(|l| l.1.starts_with("https://")));

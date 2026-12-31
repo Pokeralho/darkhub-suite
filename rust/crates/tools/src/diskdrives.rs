@@ -201,7 +201,9 @@ pub fn drives(s: &Snapshot, more: &More, network: &[Drive], t: &I18n) -> Vec<Dri
 /// The network drives of the person. DarkHub is administrator and Windows gives it no letters for them, so they are read by their
 /// address. One that does not answer takes many seconds, and has no total.
 pub fn network() -> Vec<Drive> {
-    let Ok(all) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey("Network") else { return vec![] };
+    // of who is at the desktop, not of the account that lent DarkHub its password
+    let (root, key) = dh_core::user::at_desktop().map_or((winreg::enums::HKEY_CURRENT_USER, "Network".into()), |p| (winreg::enums::HKEY_USERS, format!(r"{p}\Network")));
+    let Ok(all) = winreg::RegKey::predef(root).open_subkey(key) else { return vec![] };
     all.enum_keys().flatten().filter_map(|l| {
         let to: String = all.open_subkey(&l).ok()?.get_value("RemotePath").ok()?;
         let (total, free) = room(Path::new(&to)).unwrap_or_default();

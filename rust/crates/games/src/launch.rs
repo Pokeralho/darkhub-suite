@@ -24,7 +24,14 @@ use winreg::enums::*;
 pub enum Undo {
     Plan(u128),
     /// A value of HKCU: what it was, None when it did not exist.
-    Reg { path: String, name: String, was: Option<String> },
+    Reg {
+        path: String,
+        name: String,
+        was: Option<String>,
+        /// What it was changed to. None in a record of an earlier version.
+        #[serde(default)]
+        to: Option<String>,
+    },
     Mouse([i32; 3]),
 }
 
@@ -115,7 +122,7 @@ pub fn plan(p: &Profile, exe: &str) -> Vec<(Undo, Option<String>)> {
             let was = reg_get(path, exe);
             let to = f(was.as_deref());
             if was.as_deref() != Some(&to) {
-                v.push((Undo::Reg { path: path.into(), name: exe.into(), was }, Some(to)));
+                v.push((Undo::Reg { path: path.into(), name: exe.into(), was, to: Some(to.clone()) }, Some(to)));
             }
         }
     }
@@ -134,10 +141,21 @@ fn apply(step: &(Undo, Option<String>)) -> Res<()> {
         (Undo::Mouse(_), _) => set_mouse([0, 0, 0]),
     }
 }
+/// Is it still as the game's profile left it? What the person, or another program, changed since then is not to be undone.
+fn is_ours(u: &Undo) -> bool {
+    match u {
+        Undo::Plan(_) => active_plan().is_ok_and(|g| g == HIGH),
+        Undo::Reg { path, name, to, .. } => to.is_none() || reg_get(path, name) == *to,
+        Undo::Mouse(_) => mouse() == Some([0; 3]),
+    }
+}
 fn undo(u: &Undo) -> Res<()> {
+    if !is_ours(u) {
+        return Ok(());
+    }
     match u {
         Undo::Plan(g) => set_plan(&GUID::from_u128(*g)),
-        Undo::Reg { path, name, was } => Ok(reg_put(path, name, was.as_deref())?),
+        Undo::Reg { path, name, was, .. } => Ok(reg_put(path, name, was.as_deref())?),
         Undo::Mouse(m) => set_mouse(*m),
     }
 }
@@ -533,12 +551,19 @@ mod tests {
     #[test]
     fn registry_round_trip_in_a_test_key() {
         let k = format!(r"Software\DarkHubNativeTest{}", std::process::id());
-        let u = Undo::Reg { path: k.clone(), name: r"C:\a b\g.exe".into(), was: None };
+        let u = Undo::Reg { path: k.clone(), name: r"C:\a b\g.exe".into(), was: None, to: Some("~ X".into()) };
         apply(&(u.clone(), Some("~ X".into()))).unwrap();
         assert_eq!(reg_get(&k, r"C:\a b\g.exe").as_deref(), Some("~ X"));
         undo(&u).unwrap();
         assert_eq!(reg_get(&k, r"C:\a b\g.exe"), None);
         undo(&u).unwrap(); // already gone is fine
+        // changed by the person while the game was open: it stays as they left it
+        reg_put(&k, r"C:\a b\g.exe", Some("~ RUNASADMIN")).unwrap();
+        undo(&u).unwrap();
+        assert_eq!(reg_get(&k, r"C:\a b\g.exe").as_deref(), Some("~ RUNASADMIN"));
+        // a record of an earlier version does not say what it was changed to
+        undo(&serde_json::from_str(&format!(r#"{{"Reg":{{"path":{},"name":"C:\\a b\\g.exe","was":null}}}}"#, serde_json::to_string(&k).unwrap())).unwrap()).unwrap();
+        assert_eq!(reg_get(&k, r"C:\a b\g.exe"), None);
         RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&k).unwrap();
     }
     #[test]

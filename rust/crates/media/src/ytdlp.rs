@@ -370,7 +370,7 @@ pub fn classify(stderr: &str) -> Fail {
         ("age", r"(?i)confirm your age|age.restricted|inappropriate for some users"),
         ("bot", r"(?i)not a bot|sign in to confirm"),
         ("rate-limit", r"(?i)HTTP Error 429|too many requests|rate.?limit"),
-        ("private", r"(?i)private video|video is private|members.only|join this channel|login required|requires? (purchase|payment)|premium"),
+        ("private", r"(?i)private video|video is private|members.only|join this channel|login required|requires? (purchase|payment)|premium|HTTP Error 401"),
         ("geo", r"(?i)not (made this video )?available in your (country|location)|geo.?restrict"),
         ("live", r"(?i)live event will begin|premieres in|is not currently live"),
         ("unavailable", r"(?i)video (is )?(unavailable|not available)|has been removed|no longer available|does not exist|HTTP Error 404|HTTP Error 410|account .* terminated"),
@@ -380,7 +380,12 @@ pub fn classify(stderr: &str) -> Fail {
         ("folder", r"(?i)unable to (create directory|open for writing)|WinError (3|5|21)\b"),
         ("disk", r"(?i)no space left|errno 28"),
         ("refused", r"(?i)HTTP Error 403"),
-        ("network", r"(?i)getaddrinfo|timed out|connection (reset|refused|aborted)|unable to connect|network is unreachable|failed to resolve"),
+        // the network asks for a sign-in: the proxy of a company, or the Wi-Fi of a hotel
+        ("gate", r"HTTP Error (407|511)"),
+        ("certificate", r"CERTIFICATE_VERIFY_FAILED"),
+        ("server", r"HTTP Error 5\d\d"),
+        // the text of Windows after the number comes in its own language
+        ("network", r"(?i)getaddrinfo|timed out|connection (reset|refused|aborted)|unable to connect|network is unreachable|failed to resolve|WinError 100\d\d\b|bytes read, \d+ more expected"),
     ];
     let code = rules.iter().find(|(_, r)| regex::Regex::new(r).unwrap().is_match(&text)).map_or("unknown", |r| r.0);
     Fail { code, detail }
@@ -653,6 +658,18 @@ mod tests {
         assert!(downloads().is_dir());
         for (s, code) in [("This video is unavailable", "unavailable"), ("Video unavailable. This video is private", "private"), ("This video is not available", "unavailable"), ("The uploader has not made this video available in your country", "geo"), ("Requested format is not available. Use --list-formats", "format")] {
             assert_eq!(classify(&format!("ERROR: [youtube] a: {s}")).code, code, "{s}");
+        }
+        // what yt-dlp 2026.12.12 said of a local server that fails in each of these ways
+        for (s, code) in [
+            ("[generic] Unable to download webpage: HTTP Error 503: Service Unavailable (caused by <HTTPError 503: Service Unavailable>)", "server"),
+            ("[generic] Unable to download webpage: HTTP Error 401: Unauthorized (caused by <HTTPError 401: Unauthorized>)", "private"),
+            ("[generic] Unable to download webpage: HTTP Error 407: Proxy Authentication Required", "gate"),
+            ("[generic] Unable to download webpage: HTTP Error 511: Network Authentication Required", "gate"),
+            ("[download] Got error: 300000 bytes read, 2700000 more expected. Giving up after 1 retries", "network"),
+            ("[generic] Unable to download webpage: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)", "certificate"),
+            ("[generic] Unable to download webpage: Failed to establish a new connection: [WinError 10061] Nenhuma conexão pôde ser feita", "network"),
+        ] {
+            assert_eq!(classify(&format!("ERROR: {s}")).code, code, "{s}");
         }
         let h = "a".repeat(64);
         assert_eq!(parse_sums(&format!("{h}  yt-dlp\n{h} *yt-dlp.exe"), "yt-dlp.exe"), Some(h));

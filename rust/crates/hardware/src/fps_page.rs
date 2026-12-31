@@ -120,8 +120,12 @@ fn says(t: &I18n, s: &Scan, i: Id) -> String {
     let good = s.is(i) == Is::Good;
     match i {
         Id::Memory => {
-            let (now, sold) = s.memory().unwrap_or_default();
-            if good {
+            let (now, sold) = s.reach().unwrap_or_default();
+            if good && s.memory().is_some_and(|m| m.1 > sold + 50) {
+                t.tx("Está a {n} MT/s, o máximo que esta placa-mãe aceita com este processador.", "It runs at {n} MT/s, the most that this motherboard takes with this processor.").replace("{n}", &now.to_string())
+            } else if good && now > sold + 50 {
+                t.tx("Está a {n} MT/s, acima dos {m} MT/s do kit.", "It runs at {n} MT/s, over the {m} MT/s of the kit.").replace("{n}", &now.to_string()).replace("{m}", &sold.to_string())
+            } else if good {
                 t.tx("Está a {n} MT/s, tudo o que o kit promete.", "It runs at {n} MT/s, all that the kit promises.").replace("{n}", &now.to_string())
             } else {
                 t.tx("Está a {n} MT/s e foi vendida para {m} MT/s. Ligue o perfil XMP ou EXPO na BIOS: é o maior ganho de graça em jogos.", "It runs at {n} MT/s and was sold for {m} MT/s. Turn the XMP or EXPO profile on in the BIOS: it is the largest free gain in games.").replace("{n}", &now.to_string()).replace("{m}", &sold.to_string())
@@ -324,14 +328,23 @@ fn for_bios(t: &I18n, setting: &'static str, l: &[(String, String)], what: &str,
 /// What to do with the memory that is in this PC, and in which speed.
 fn memory_goal(s: &Scan) -> Option<(know::Goal, String)> {
     let m: Vec<_> = s.modules().collect();
-    let (now, sold) = s.memory()?;
+    let (now, sold) = s.reach()?;
     let kind = m.first()?.kind.split_whitespace().next()?.to_string();
     let goal = match know::goal(know::memory(&kind, &s.cpu)?, now, sold, m.len(), m.windows(2).any(|w| w[0].part != w[1].part)) {
-        // hardly any laptop lets the memory go over its kit
-        know::Goal::Beyond(_) if s.laptop => know::Goal::Done,
+        // hardly any laptop lets the memory go over its kit, and some boards do not either
+        know::Goal::Beyond(_) if s.laptop || s.held().is_some() => know::Goal::Done,
         g => g,
     };
     Some((goal, kind))
+}
+
+/// What to change on the processor of this PC: `know::setup` without what its board or its model does not have.
+fn offered(s: &Scan, f: &'static know::Family, x: Setup) -> Vec<(know::Say, know::Say)> {
+    let small = ["9600", "9700", "9500"].iter().any(|n| s.cpu.contains(n));
+    let locked = s.cpu.contains("Intel") && bios::locked(&s.facts.firmware.board, &s.cpu).is_some();
+    let mut l = know::setup(f, x);
+    l.retain(|l| match l.0[1] { "Power of the 65 W models" => small, "All-core clock" => !locked, _ => true });
+    l
 }
 
 impl Page {
@@ -388,7 +401,7 @@ impl Page {
                     ui.set_width(wide);
                     ui.add_space(12.0);
                     let title = match could.len() {
-                        0 => t.tx("Este PC já dá tudo o que pode", "This PC already gives all it can").to_string(),
+                        0 => t.tx("Não falta ligar nada neste PC", "Nothing is left to turn on in this PC").to_string(),
                         1 => t.tx("Uma coisa ainda segura o FPS", "One thing still holds the FPS back").into(),
                         n => t.tx("{n} coisas ainda seguram o FPS", "{n} things still hold the FPS back").replace("{n}", &n.to_string()),
                     };
@@ -535,10 +548,10 @@ impl Page {
         if let Some(f) = family {
             let now = choose(ui, t, &mut self.setup, false, |s| own(s).is_some() || !know::setup(f, s).is_empty());
             let l = own(now).unwrap_or_else(|| said(t, &know::setup(f, now)));
-            best(ui, t, "Rocket", part::gpu(), kind(t, now), fps::short(&v.name), &l, tx(t, RISK), |ui| if ui::go(ui, "GpuTune", t.tx("Ajustar no Overclock da GPU", "Tune it in GPU overclock"), true).clicked() {
+            best(ui, t, "Rocket", part::gpu(), kind(t, now), fps::short(&v.name), &l, tx(t, RISK), |ui| if ui::go(ui, "GpuTune", t.tx("Ajustar em Overclock e undervolt", "Tune it in Overclock & undervolt"), true).clicked() {
                 nav::go_to(cx, "gpuoc", gpu_page::key(now));
             });
-        } else if ui::go(ui, "GpuTune", t.tx("Abrir o Overclock da GPU", "Open GPU overclock"), true).clicked() {
+        } else if ui::go(ui, "GpuTune", t.tx("Abrir Overclock e undervolt", "Open Overclock & undervolt"), true).clicked() {
             nav::go_to(cx, "gpuoc", "");
         }
         ui::section(ui, &t.tx("Números da {n}", "Numbers of the {n}").replace("{n}", family.map_or(fps::short(&v.name), |f| tx(t, f.name))));
@@ -577,17 +590,18 @@ impl Page {
         };
         let goal = memory_goal(s);
         let faster = matches!(goal, Some((know::Goal::Profile(_) | know::Goal::Beyond(_), _)));
-        let now = choose(ui, t, &mut self.setup, false, |x| !know::setup(f, x).is_empty() || (faster && matches!(x, Setup::Light | Setup::Ideal)));
+        let now = choose(ui, t, &mut self.setup, false, |x| !offered(s, f, x).is_empty() || (faster && matches!(x, Setup::Light | Setup::Ideal)));
         let mut l = vec![];
         if let Some((know::Goal::Profile(v) | know::Goal::Beyond(v), kind)) = &goal && now != Setup::Less {
             l.push((t.tx("Memória", "Memory").to_string(), format!("{kind}-{v}")));
         }
-        l.extend(said(t, &know::setup(f, now)));
+        let own = offered(s, f, now);
+        l.extend(said(t, &own));
         if l.is_empty() {
             ui::notice(ui, P.ok, if s.laptop { t.tx("Nada a mudar neste processador para jogos.", "Nothing to change on this processor for games.") } else { t.tx("Nada a mudar neste processador para jogos: o que mais rende nele é a memória, e ela já está no ponto.", "Nothing to change on this processor for games: what gives the most on it is the memory, and it is already right.") });
         } else {
             let memory = matches!(goal, Some((know::Goal::Profile(_) | know::Goal::Beyond(_), _))) && now != Setup::Less;
-            let setting = setting_of(s, &know::setup(f, now), memory);
+            let setting = setting_of(s, &own, memory);
             let by_hand = if setting.is_some() { tx(t, BY_HAND) } else { t.tx("O DarkHub não tem o caminho para este PC. Procure o ajuste pelo nome na BIOS: muitos notebooks não o mostram.", "DarkHub does not have the path for this PC. Look for the setting by its name in the BIOS: many laptops do not show it.") };
             let note = match now {
                 Setup::Light => t.tx("O primeiro passo: quase nada a perder, e já dá para medir a diferença.", "The first step: hardly anything to lose, and the difference can already be measured."),
@@ -599,6 +613,10 @@ impl Page {
             best(ui, t, "Rocket", part::cpu(), kind(t, now), fps::short(&s.cpu), &l, &format!("{note} {by_hand}"), |ui| if let Some(x) = setting && ui::go(ui, "Check", t.tx("Conferir e fazer na BIOS", "Check and do it in the BIOS"), true).clicked() {
                 self.agree = Some(for_bios(t, x, &l, &s.cpu, false));
             });
+        }
+        if !s.laptop && let Some(c) = bios::locked(&s.facts.firmware.board, &s.cpu) {
+            let text = if s.cpu.contains("Intel") { t.tx("A sua placa-mãe usa o chipset {n}, e só as Z mudam o clock do processador. O undervolt pode não aparecer na BIOS dela.", "Your motherboard has the {n} chipset, and only Z boards change the clock of the processor. The undervolt may not show up in its BIOS.") } else { t.tx("A sua placa-mãe usa o chipset {n}, e a AMD deixa o overclock do processador de fora dele: Curve Optimizer e PBO podem não aparecer na BIOS dela.", "Your motherboard has the {n} chipset, and AMD leaves processor overclocking out of it: Curve Optimizer and PBO may not show up in its BIOS.") };
+            ui::notice(ui, P.warn, &text.replace("{n}", &c));
         }
         if !f.can.is_empty() {
             for x in f.can {
@@ -628,7 +646,9 @@ impl Page {
                 let (icon, label, value, detail) = &l[n];
                 ui::metric(ui, Metric { icon, tint: part::ram(), label, value, detail, level: None, alarm: false, link: false });
             });
-            let (tone, text) = if now + 50 < sold {
+            let (tone, text) = if s.held().is_some_and(|h| h + 50 < sold && now + 50 >= h && now <= sold) {
+                (P.soft, t.tx("O kit é mais rápido, mas a sua placa-mãe não passa da velocidade oficial do processador, e ela já está nela.", "The kit is faster, but your motherboard does not go past the official speed of the processor, and it is already there."))
+            } else if now + 50 < sold {
                 (P.warn, t.tx("O kit não está na velocidade dele. Antes de qualquer ajuste à mão, ligue o perfil pronto (XMP, DOCP ou EXPO) na BIOS.", "The kit is not at its own speed. Before any tweak by hand, turn the ready profile (XMP, DOCP or EXPO) on in the BIOS."))
             } else if now > sold + 50 {
                 (P.soft, t.tx("A memória já passa da velocidade do kit: alguém fez overclock ou a placa-mãe subiu sozinha. Teste a estabilidade.", "The memory already runs over the speed of the kit: somebody overclocked it or the board raised it. Test the stability."))
@@ -665,7 +685,7 @@ impl Page {
         let chip = list[self.chip.unwrap_or(self.found(s, five)).min(list.len() - 1)];
         let light = !s.laptop && ddr == "DDR4" && !matches!(goal, Some((know::Goal::Profile(_), _)));
         // four modules of DDR5 have nowhere to go
-        let top = know::aim(f).filter(|a| !s.laptop && s.memory().is_some_and(|n| n.0 + 50 < *a) && first.as_ref().is_none_or(|x| x.3 + 50 < *a) && !(ddr == "DDR5" && m.len() > 2));
+        let top = know::aim(f).filter(|a| !s.laptop && s.held().is_none() && s.memory().is_some_and(|n| n.0 + 50 < *a) && first.as_ref().is_none_or(|x| x.3 + 50 < *a) && !(ddr == "DDR5" && m.len() > 2));
         let now = choose(ui, t, &mut self.setup, true, |x| match x { Setup::Light => light, Setup::Ideal => first.is_some(), Setup::More => top.is_some(), Setup::Most => !s.laptop && (five || ddr == "DDR4"), Setup::Less => false });
         let suggestion = match now {
             Setup::Light => s.memory().map(|n| (t.tx("Mais rápida na mesma velocidade", "Faster at the same speed"), vec![(t.tx("Velocidade", "Speed").to_string(), format!("{ddr}-{}", n.0)), ("tRRDS / tRRDL / tFAW".into(), "4 / 6 / 16".into()), ("tWR / tRTP".into(), "16 / 8".into())], t.tx("Só timings secundários, sem mais tensão nem velocidade: ganho bom e quase sem risco.", "Only secondary timings, with no more voltage or speed: a good gain with hardly any risk."))),
@@ -931,7 +951,9 @@ impl Page {
                             ui.label(RichText::new(p.value).font(theme::mono(12.5)).color(P.strong));
                         });
                     }
-                    if !p.sure {
+                    if p.sure {
+                        small(ui, t.tx("Os nomes podem variar com o modelo e a versão da BIOS.", "The names may vary with the model and the BIOS version."), P.muted);
+                    } else {
                         small(ui, t.tx("O caminho muda um pouco entre modelos e versões. Se não achar, use a busca da BIOS com o nome da opção.", "The path changes a little between models and versions. If you do not find it, search in the BIOS for the name of the option."), P.muted);
                     }
                 }
@@ -1131,6 +1153,31 @@ mod tests {
         assert_eq!(of("13th Gen Intel(R) Core(TM) i7-13700K", "LGA1700", Setup::Less, false), Some("intel_undervolt"));
         assert_eq!(of("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz", "LGA1151", Setup::Ideal, true), Some("xmp_expo"));
         assert_eq!(of("AMD Ryzen 7 7745HX with Radeon Graphics", "FL1", Setup::Ideal, false), None);
+    }
+    #[test]
+    fn nothing_that_the_board_or_the_model_does_not_have() {
+        let of = |cpu: &str, board: &str, x| {
+            let mut s = page(Tab::Processor, false).scan.unwrap();
+            (s.cpu, s.facts.firmware.board) = (cpu.into(), board.into());
+            offered(&s, know::processor(cpu).unwrap(), x).iter().map(|l| l.0[1]).collect::<Vec<_>>()
+        };
+        let watts = "Power of the 65 W models";
+        assert!(of("AMD Ryzen 7 9700X 8-Core Processor", "", Setup::More).contains(&watts) && !of("AMD Ryzen 9 9950X 16-Core Processor", "", Setup::More).contains(&watts));
+        let k = "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz";
+        assert!(of(k, "PRIME Z390-A", Setup::Most).contains(&"All-core clock") && !of(k, "PRIME B360M-A", Setup::Most).contains(&"All-core clock"));
+        assert!(!of("AMD Ryzen 5 8400F 6-Core Processor", "", Setup::Ideal).contains(&"Integrated graphics clock"));
+        // a kit of 3200 on a board that stops at 2666
+        let mut p = page(Tab::Memory, false);
+        let s = p.scan.as_mut().unwrap();
+        (s.cpu, s.facts.firmware.board) = ("Intel(R) Core(TM) i5-10400F CPU @ 2.90GHz".into(), "PRIME B460M-A".into());
+        for m in &mut s.facts.firmware.modules {
+            (m.kind, m.part, m.rated, m.running) = ("DDR4".into(), "F4-3200C16-8GVKB".into(), Some(2666), Some(2666));
+        }
+        assert_eq!(memory_goal(s).unwrap().0, know::Goal::Done);
+        testkit::wait(&mut testkit::screen(p, Lang::En), "does not go past the official speed");
+        let mut p = page(Tab::Processor, false);
+        p.scan.as_mut().unwrap().facts.firmware.board = "A620M-HDV/M.2".into();
+        testkit::wait(&mut testkit::screen(p, Lang::Pt), "A sua placa-mãe usa o chipset A620");
     }
     #[test]
     fn the_opening_page_says_what_holds_the_fps_back() {

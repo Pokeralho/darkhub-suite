@@ -79,6 +79,21 @@ fn ulid_time(id: &str) -> Option<i64> {
     (d.len() == 26).then(|| d[..10].iter().fold(0, |n, x| n * 32 + x))
 }
 
+/// Where the mistake is and what it is: serde only says it in English.
+fn json_mistake(t: &I18n, e: &str) -> String {
+    let Some((what, (line, column))) = e.rsplit_once(" at line ").and_then(|(w, at)| Some((w, at.split_once(" column ")?))) else { return e.into() };
+    let known = [
+        ("expected value", "falta um valor, ou sobra uma vírgula"),
+        ("EOF", "o texto acaba antes de fechar"),
+        ("expected `,`", "falta uma vírgula, ou fechar"),
+        ("expected `:`", "faltam os dois-pontos"),
+        ("key must be a string", "falta um nome entre aspas duplas, ou sobra uma vírgula"),
+        ("trailing characters", "há texto depois do fim"),
+    ];
+    let pt = known.iter().find(|k| what.starts_with(k.0)).map_or(what, |k| k.1);
+    format!("{} {line}, {} {column}: {}", t.tx("Linha", "Line"), t.tx("coluna", "column"), if t.lang == dh_core::i18n::Lang::Pt { pt } else { what })
+}
+
 /// Indents (or, with 0, minifies) without rewriting the values: big numbers and repeated keys stay as they were.
 fn reindent(s: &str, by: usize) -> Result<String, serde_json::Error> {
     serde_json::from_str::<serde::de::IgnoredAny>(s)?;
@@ -1006,7 +1021,7 @@ impl Page {
             let empty = self.input.trim().is_empty();
             match self.tidy.get((self.input.clone(), self.compact), |(s, c)| if s.trim().is_empty() { Ok(String::new()) } else { reindent(s, if *c { 0 } else { 2 }).map_err(|e| e.to_string()) }) {
                 Ok(s) => out(&mut ui[1], t, if empty { t.t("devx.result") } else { t.t("devx.jsonValid") }, s, tall, modes),
-                Err(e) => pane(&mut ui[1], t.tx("JSON com erro", "JSON with a mistake"), modes, |ui| ui::notice(ui, P.bad, e)),
+                Err(e) => pane(&mut ui[1], t.tx("JSON com erro", "JSON with a mistake"), modes, |ui| ui::notice(ui, P.bad, &json_mistake(t, e))),
             }
             self.compact = compact;
         });
@@ -1478,6 +1493,18 @@ mod tests {
         assert!(reindent("{\"a\":}", 2).is_err() && reindent("", 2).is_err() && reindent(&"[".repeat(100_000), 2).is_err());
         let deep = |n| "[".repeat(n) + "1" + &"]".repeat(n);
         assert!(reindent(&deep(400), 2).is_ok() && reindent(&deep(100_000), 2).is_err() && reindent(&deep(100_000), 0).unwrap() == deep(100_000));
+    }
+    #[test]
+    fn a_mistake_in_json_is_told_in_words() {
+        let say = |lang, s: &str| json_mistake(&I18n::new(lang), &reindent(s, 2).unwrap_err().to_string());
+        use dh_core::i18n::Lang::{En, Pt};
+        for (s, pt) in [
+            ("a@b", "Linha 1, coluna 1: falta um valor, ou sobra uma vírgula"), ("{\"a\": 1", "Linha 1, coluna 7: o texto acaba antes de fechar"), ("[1,\n]", "Linha 2, coluna 1: falta um valor, ou sobra uma vírgula"),
+            ("[1 2]", "Linha 1, coluna 4: falta uma vírgula, ou fechar"), ("{\"a\" 1}", "Linha 1, coluna 6: faltam os dois-pontos"), ("{a: 1}", "Linha 1, coluna 2: falta um nome entre aspas duplas, ou sobra uma vírgula"), ("1 2", "Linha 1, coluna 3: há texto depois do fim"),
+        ] {
+            assert_eq!(say(Pt, s), pt);
+        }
+        assert_eq!(say(En, "a@b"), "Line 1, column 1: expected value");
     }
     #[test]
     fn ids() {

@@ -419,6 +419,14 @@ pub fn anticheat_dir(name: &str) -> bool {
     ["easyanticheat", "easyanticheat_eos", "battleye", "eac", "vanguard", "xigncode", "xigncode3", "nprotect", "gameguard", "anticheatexpert", "ricochet", "faceit", "punkbuster", "equ8"].contains(&n.as_str()) || n.contains("anticheat") || n.contains("anti-cheat")
 }
 
+/// `*`: any ending. The limiter has the same list.
+const AC_FILES: [&str; 6] = ["start_protected_game.exe", "easyanticheat*", "eaanticheat*", "randgrid.sys", "mhyprot*", "hoyokprotect.sys"];
+/// Files of an anti-cheat that sit beside the game, with no folder of their own: Easy Anti-Cheat, EA's, Call of Duty's and HoYoverse's.
+fn anticheat_file(name: &str) -> bool {
+    let n = name.to_lowercase();
+    AC_FILES.iter().any(|f| f.strip_suffix('*').map_or(n == *f, |f| n.starts_with(f)))
+}
+
 /// Folders that hold many games or programs: what is beside them says nothing about one game.
 pub fn shelf(p: &Path) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -439,7 +447,7 @@ pub fn anticheat_near(dir: &Path) -> Option<String> {
                     return Some(n);
                 }
                 sub.push(e.path());
-            } else if n.to_lowercase().starts_with("easyanticheat") || n.eq_ignore_ascii_case("start_protected_game.exe") {
+            } else if anticheat_file(&n) {
                 return Some(n);
             }
         }
@@ -566,7 +574,17 @@ mod tests {
         let vac = d.join(r"common\dota 2 beta\game\bin\win64");
         std::fs::create_dir_all(&vac).unwrap();
         assert_eq!(anticheat_near(&vac).as_deref(), Some("VAC"));
+        for f in ["EAAntiCheat.GameServiceLauncher.exe", "randgrid.sys", "mhyprot3.sys", "HoYoKProtect.sys"] {
+            let game = d.join("common").join(f.replace('.', ""));
+            std::fs::create_dir_all(&game).unwrap();
+            assert_eq!(anticheat_near(&game), None);
+            std::fs::write(game.join(f), "").unwrap();
+            assert_eq!(anticheat_near(&game).as_deref(), Some(f));
+        }
         std::fs::remove_dir_all(d).unwrap();
+        // the program that goes into the game knows them too
+        let limiter = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../electron/services/DarkHub.FrameLimiter.cs")).unwrap();
+        assert!(limiter.contains(&format!("AntiCheatFiles = {{ {} }}", AC_FILES.map(|f| format!("\"{f}\"")).join(", "))));
     }
     #[test]
     fn a_release_needs_a_published_hash() {

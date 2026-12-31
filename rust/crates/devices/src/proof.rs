@@ -329,10 +329,13 @@ impl Proof {
             let mut g = lock(&me);
             let Some(o) = g.as_mut() else { return };
             o.input(ui);
-            o.draw(ui, &t);
             if o.close {
-                ui.ctx().request_repaint_of(ViewportId::ROOT);
+                // it is DarkHub that takes the window away, and Windows gives it no frame while the one of the motion asks for
+                // more: out of sight and still, it lets go
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                return ui.ctx().request_repaint_of(ViewportId::ROOT);
             }
+            o.draw(ui, &t);
         });
         // also when no frame of its own comes: a driver that hangs, a monitor that was unplugged
         ctx.request_repaint_after(Duration::from_secs(1));

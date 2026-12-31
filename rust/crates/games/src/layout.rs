@@ -1476,7 +1476,7 @@ pub fn sample() -> Now {
     let all: Vec<Frame> = (0..3000).map(|i| {
         let x = f64::from(i);
         let ms = 6.9 + (x / 47.0).sin() * 0.35 + (x / 6.0).sin() * 0.3 + (x * 1.7).sin() * 0.15 + if i % 470 == 200 { 11.0 } else { 0.0 };
-        Frame { pid: 1, mode: "Hardware: Independent Flip".into(), ms, gpu: Some(6.6), latency: Some(18.4), render: Some(2.1) }
+        Frame { pid: 1, mode: "Hardware: Independent Flip".into(), ms, gpu: Some(6.6), latency: Some(18.4), render: Some(2.1), chain: 0 }
     }).collect();
     all.iter().for_each(|f| s.push(f));
     w.add(0.0, &all);

@@ -6,6 +6,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-31
+
+### Added
+
+- **Undervolt of the graphics card**: its own switch at the top of the page, now called Overclock & undervolt, with three levels made for
+  your card and your own numbers: on GeForce from the GTX 10 on you choose the clock and its voltage, or drag the curve; on Radeon, how
+  many mV to take; on the others, less power. It says how much voltage and power it saves, and goes back by itself in 20 seconds.
+- **DarkOS has its own place**: an entry in the menu under Home, a card on the home page with the version, its areas and one click to
+  bring back what Windows undid, and a new top of the page. On another Windows there is only one line about it, which can be hidden.
+- **DarkOS, removed apps**: the recovery lists all of them, and those that come back from the Microsoft Store.
+- **Overclock**: numbers for the Ryzen 5500GT, 5600GT and 5600T and for the Intel Core of the 6th and 7th generation.
+- **File explorer**: takes files from mail (also Outlook messages), remote desktop and open archives, and keeps the warning of Windows
+  on what came from the internet.
+- **Text editor** says when another program changed or removed the open file. **SSH** imports settings split into several files.
+- **Support pages** of Samsung, Avell, VAIO, Surface, Huawei and Dynabook in the drivers.
+
+### Changed
+
+- **The X keeps DarkHub open near the clock**, as it was before the edition in Rust, and the first time it says so. To really quit,
+  right-click the icon. It can be turned off in Settings.
+- **DarkOS**: three tweaks that did nothing left the profiles, and the changes have shorter texts. ClamAV starts with the signatures that
+  come with the system.
+- **Before and after**: the quick test repeats five times, and far fewer differences that are not there are shown.
+- **Clips** record lighter when the PC cannot keep up, and carry on when the graphics driver hangs.
+  On a busy PC the driver of NVIDIA could close DarkHub when clips began or ended. Not any more.
+- **Desktop**: widgets shrink to fit small or upright monitors. A long video as wallpaper shows its progress and does not fill the disk.
+- **Converter** warns when the original file is incomplete. The **text editor** stays smooth with a file that is all in one long line.
+- **Startup** says how to go back before something important is turned off.
+- **Clearer texts** for tweaks with little or no proven gain, and for the steps in the BIOS.
+
+### Fixed
+
+- **Monitor tests in full screen** did not close with Esc or a click.
+- **DarkOS**: the way back is safe when an antivirus holds its record or the PC turns off halfway. A change of profile no longer brings
+  the maximum power plan and no hibernation back to laptops. "Restore everything" also brings Windows Defender back.
+  Undoing or applying a change also reaches the account in use, without touching what you chose yourself.
+- **DarkOS changes on another Windows**: undoing one gives back what you had, also when you already had it that way.
+- **DarkPacer** entered games of Riot, EA, Call of Duty and HoYoverse, whose anti-cheat could punish the account. Now it refuses them.
+- **DarkHub opened with the password of another account** changed the taskbar, theme, mouse and startup of the administrator. Now it
+  changes those of who is using the PC, and the disk map shows their network drives.
+- **Overclock**: wrong suggestions for the Ryzen 8400F, 8700F, 8000G, 9900X and 9950X, for the Core Ultra 5, for boards that do not let
+  the memory run faster, for some laptop graphics cards and for a desktop connected to a UPS.
+- **Ultra Low Latency** keeps the right power plan on Ryzen processors with two dies.
+- **Overlay**: the FPS was wrong in games that draw a second picture, and the 1% lows at very high FPS.
+- **Free up memory** and scheduled maintenance leave a full-screen game alone, also behind DarkHub or minimized.
+- **Closing a game** no longer undoes settings that you changed while playing.
+- **Settings brought from another PC** could turn on the recording of the screen, the microphone and installs by themselves.
+- **Downloads and updates** work behind a proxy of Windows, and also when a closed VPN left its proxy on. Certificates, busy servers and
+  hotel networks are told in plain words.
+- **Drivers**: an older driver is no longer offered for a device that works.
+- **Converter**: a broken document became a PDF full of symbols. Very small videos, very long names and CSV with a decimal comma work.
+- **Cleaner**: an entry of Windows 11 itself was listed as left by a removed program.
+- **Ciphers** open what current versions of OpenSSL made. **File recovery** knows AVIF photos and more videos of phones.
+- **File explorer**: Ctrl+Z during a long copy or an extraction undid something older. A path too long for Windows is told as such, with
+  the setting that allows it.
+- **Desktop**: when the moving wallpaper fails, the bar and the dock stay.
+
 ## [1.2.1] - 2026-12-30
 
 ### Added

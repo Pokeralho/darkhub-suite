@@ -384,6 +384,18 @@ mod tests {
         wait(&mut h, "Restart the PC"); // the parts still work as changed
         root.delete();
     }
+    /// A battery that is not of a laptop: the cores of the parts are chosen as on any desktop.
+    #[test]
+    fn a_ups_changes_nothing_in_the_interrupts() {
+        let _one = crate::testkit::alone();
+        let root = Root::test("irq-ups");
+        let mut h = screen(page(Tab::Irq, "9950X", &root, Arc::new(Fake { laptop: false, ..Fake::new(true) })), Lang::En);
+        wait(&mut h, "Suggestions for 2 parts");
+        assert!(h.query_by_label_contains("On a laptop").is_none());
+        press(&mut h, "Apply the recommended");
+        wait(&mut h, "interrupt by message (MSI), high priority, always on core 8");
+        root.delete();
+    }
     #[test]
     fn the_plan_and_the_way_back() {
         let _one = crate::testkit::alone();

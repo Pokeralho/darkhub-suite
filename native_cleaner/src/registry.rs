@@ -343,6 +343,13 @@ pub(crate) fn wow_path(path: &str) -> String {
     out
 }
 
+/// Inside a package of Windows or of the Store. Windows writes and removes those entries itself, and ships some
+/// for a file that is not there (ShellMcpServers.Packaging.exe in Windows 11): not left by a removed program.
+fn of_a_package(p: &Path) -> bool {
+    let s = p.to_string_lossy().to_ascii_lowercase();
+    s.contains("\\systemapps\\") || s.contains("\\windowsapps\\")
+}
+
 /// The program a Run/App Paths command line points to, when it is an absolute path we can judge.
 pub fn command_target(cmd: &str) -> Option<PathBuf> {
     let c = expand_env(cmd.trim());
@@ -388,7 +395,7 @@ pub fn scan(src: &Sources) -> Vec<Finding> {
                 let Some(text) = sk.value("").and_then(|v| v.text()) else { continue };
                 if let Some(p) = absolute(&expand_env(text.trim().trim_matches('"'))) {
                     // it may also be a command line: the program is there, and what follows its name is not a file
-                    if missing(&p, wow) && command_target(&text).is_none_or(|p| missing(&p, wow)) {
+                    if !of_a_package(&p) && missing(&p, wow) && command_target(&text).is_none_or(|p| missing(&p, wow)) {
                         out.push(Finding { kind: "app_path", hive: h.clone(), key: format!("{k}\\{sub}"), value: None, data: text.clone(), missing: p.to_string_lossy().into() });
                     }
                 }

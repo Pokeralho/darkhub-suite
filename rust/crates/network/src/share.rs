@@ -48,9 +48,8 @@ struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
         let s = String::from;
-        Self { watch: true, replace: false, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: home.join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
+        Self { watch: true, replace: false, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: crate::home().join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
     }
 }
 
@@ -634,6 +633,9 @@ impl Share {
         };
         (self.wake)();
         let Some(i) = i? else { return Ok(()) };
+        if !region && shot::black(&i) {
+            return Err(say!("O print saiu todo preto e não foi salvo. Alguns jogos em tela cheia exclusiva e vídeos protegidos não deixam copiar a tela. No jogo, use a tela cheia sem bordas.", "The screenshot came out all black and was not saved. Some games in exclusive full screen and protected videos do not let the screen be copied. In the game, use borderless full screen."));
+        }
         let ai = upscaler().is_some() && (c.ai_enhance == "all" || c.ai_enhance == "region" && region);
         if c.sound {
             std::thread::spawn(shot::shutter);

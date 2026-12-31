@@ -588,6 +588,22 @@ fn paper_radeon() {
     // the numbers of AMD Software give place to the ones of DarkHub, whole
     Amd.put(&card(), t).unwrap();
     assert_eq!(card().now, t);
+    // anything at all, held to what the card says that it takes
+    let mut r = super::dice(7);
+    for kind in 0..3 {
+        be(kind, 0);
+        for n in 0..300 {
+            let c = card();
+            let t = super::any_tune(&mut r).within(&c);
+            Amd.put(&c, t).unwrap_or_else(|e| panic!("{kind} {n} {t:?}: {e:?}"));
+            let now = card().now;
+            // the points of the card are at other temperatures: the curve comes back between them, never colder at the end
+            let cool = now.fan.zip(t.fan).is_none_or(|(a, b)| a[4] >= super::HOT.min(b[4]) && a.windows(2).all(|w| w[0] <= w[1]));
+            assert!(now.near(&Tune { fan: now.fan, ..t }) && now.fan.is_some() == t.fan.is_some() && cool, "{kind} {n}: {t:?} and the card has {now:?}");
+        }
+        Amd.put(&card(), Tune::default()).unwrap();
+        assert!(card().now.is_normal(), "{kind}");
+    }
     be(0, 0);
     assert_eq!(is(6), 0, "every object was given back");
 }

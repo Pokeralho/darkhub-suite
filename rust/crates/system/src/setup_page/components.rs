@@ -100,6 +100,11 @@ fn why(t: &I18n, e: &str) -> String {
         _ => explain(t, e),
     }
 }
+/// What the history says of a round.
+fn history<'a>(t: &'a I18n, out: bool, good: &[&str]) -> (&'a str, String) {
+    let names: Vec<String> = restore::parts().iter().filter(|p| good.contains(&p.id.as_str())).map(|p| name(t, p)).collect();
+    (if out { t.tx("Partes tiradas do Windows", "Parts taken out of Windows") } else { t.tx("Partes do Windows trazidas de volta", "Parts of Windows brought back") }, names.join(", "))
+}
 fn lost(s: Option<&State>) -> bool {
     matches!(s, Some(State::Missing | State::Gone))
 }
@@ -141,7 +146,8 @@ impl Components {
             }
             let good: Vec<&str> = self.round.iter().filter(|i| matches!(self.done.get(*i), Some(Ok(_)))).copied().collect();
             if !good.is_empty() {
-                activity::add("setuphub", t.t("rstx.title"), &good.join(", "));
+                let (title, names) = history(t, self.out, &good);
+                activity::add("setuphub", title, &names);
             }
             self.stale = true;
             return good.contains(&"winget");
@@ -332,6 +338,13 @@ mod tests {
         let mut l = ["photos", "store", "netfx3", "winget"];
         order(&mut l);
         assert_eq!(l, ["winget", "store", "photos", "netfx3"]);
+    }
+    #[test]
+    fn the_history_tells_taking_out_from_bringing_back() {
+        let t = I18n::new(Lang::En);
+        let calculator = restore::parts().iter().find(|p| p.id == "calculator").unwrap();
+        assert_eq!(history(&t, true, &["calculator"]), ("Parts taken out of Windows", name(&t, calculator)));
+        assert_eq!(history(&t, false, &["calculator"]).0, "Parts of Windows brought back");
     }
     #[test]
     fn a_card_says_the_last_thing_that_happened() {

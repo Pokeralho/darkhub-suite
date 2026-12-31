@@ -90,7 +90,7 @@ fn maker(id: &str, name: &str) -> String {
 }
 
 static CODES: LazyLock<[Regex; 9]> = LazyLock::new(|| [
-    r"^M\d{3}A([1248])([KG])4\d([A-Z])[A-Z]",   // Samsung DDR4: M378A1K43CB2-CTD
+    r"^M\d{3}A([1248])([KG])4(\d)([A-Z])[A-Z]", // Samsung DDR4: M378A1K43CB2-CTD
     r"^M\d{3}R\dG\w\d([A-Z])[A-Z]",             // Samsung DDR5: M323R2GA3BB0-CQK
     r"^HMA(\w)\w+?([A-Z][JF]R)",                // Hynix DDR4: HMA81GU6CJR8N-VK
     r"^HMCG(\w)\w([MA])",                       // Hynix DDR5: HMCG78AGBUA081N
@@ -117,7 +117,9 @@ pub fn of_part(part: &str, size: u64, five: bool) -> Option<Die> {
         }
     } else {
         if let Some(c) = get(0) {
-            return Some(Die::new("Samsung", if &c[2] == "K" { 8.0 } else { 16.0 }, format!("{}-die", &c[3]), Sure::Code));
+            // 1G43 is 8 GB in sixteen chips of 8 bits: 4 Gb each. The other G are of 16 Gb
+            let gb = match (&c[1], &c[2], &c[3]) { (_, "K", _) => 8.0, ("1", _, "3") => 4.0, _ => 16.0 };
+            return Some(Die::new("Samsung", gb, format!("{}-die", &c[4]), Sure::Code));
         }
         if let Some(c) = get(2) {
             let gb = match &c[1] { "4" => Some(4.0), "8" => Some(8.0), "A" => Some(16.0), _ => None };
@@ -207,8 +209,8 @@ pub fn profile(d: Option<&Die>, five: bool) -> usize {
         (false, "Micron", "Rev. E", 8 | 0) | (false, "Micron", "Rev. B", 16) => 4,
         // a 16 Gb chip needs a much longer tRFC
         (false, "Samsung", _, 8) => 5,
-        (true, "SK Hynix", _, 24) => 2,
-        (true, "SK Hynix", _, 16 | 0) => 1,
+        (true, "SK Hynix", "M-die" | "", 24) => 2,
+        (true, "SK Hynix", "A-die" | "M-die" | "", 16 | 0) => 1,
         _ => 0,
     }
 }
@@ -218,6 +220,25 @@ mod tests {
     use super::*;
     use crate::timings::chips;
 
+    /// Every line of the table has a chip that leads to it, and a revision nobody checked gets the careful one.
+    #[test]
+    fn each_line_of_the_table_is_reached() {
+        for five in [false, true] {
+            let mut seen = std::collections::BTreeSet::new();
+            for maker in ["Samsung", "SK Hynix", "Micron", "Nanya", ""] {
+                for rev in ["", "A-die", "B-die", "C-die", "M-die", "AFR", "CJR", "DJR", "Rev. B", "Rev. E", "Rev. A"] {
+                    for gb in [None, Some(4.0), Some(8.0), Some(16.0), Some(24.0), Some(32.0)] {
+                        let p = profile(Some(&Die::new(maker, gb, rev, Sure::Read)), five);
+                        assert!(p < chips(five).len(), "{maker} {rev} {gb:?}");
+                        seen.insert(p);
+                    }
+                }
+            }
+            assert_eq!(seen.len(), chips(five).len());
+        }
+        assert_eq!(profile(Some(&Die::new("SK Hynix", 16.0, "B-die", Sure::Read)), true), 0);
+    }
+
     #[test]
     fn the_part_number_tells_when_it_has_it() {
         const G: u64 = 1 << 30;
@@ -225,6 +246,7 @@ mod tests {
         for (part, size, five, want) in [
             ("M378A1K43CB2-CTD", 8, false, Some("Samsung C-die 8.0 Code")),
             ("M471A2K43BB1-CRC ", 16, false, Some("Samsung B-die 8.0 Code")),
+            ("M378A1G43EB1-CRC", 8, false, Some("Samsung E-die 4.0 Code")),
             ("M378A2G43AB3-CWE", 16, false, Some("Samsung A-die 16.0 Code")),
             ("HMA81GU6CJR8N-VK", 8, false, Some("SK Hynix CJR 8.0 Code")),
             ("HMAA1GU6CJR6N-XN", 8, false, Some("SK Hynix CJR 16.0 Code")),

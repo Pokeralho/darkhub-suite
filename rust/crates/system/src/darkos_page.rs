@@ -10,8 +10,8 @@ use dh_core::nav::{self, plain};
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job, Metric};
 use dh_core::work::{Out, Stream};
-use dh_core::{Cx, sys, web};
-use eframe::egui::{self, Color32, Context, RichText, Ui, Vec2};
+use dh_core::{Cx, eclipse, motion, sys, web};
+use eframe::egui::{self, Align, Color32, Context, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -79,6 +79,8 @@ fn here() -> Here {
 enum News {
     Here(Here),
     Env(Result<Env, String>),
+    /// For the home page: nothing else was asked.
+    Home(Env),
     Answer(usize, Result<Value, String>),
 }
 
@@ -93,8 +95,80 @@ fn file(env: &Env, n: usize) -> Option<Value> {
     (env.darkos && (v.is_array() || v["changes"].is_array())).then_some(v)
 }
 
+/// The answers of a DarkOS that is not this PC (`nav::pretend`), to draw what needs an administrator or another state to be seen.
+fn pretend(how: &str, out: &Out<News>) {
+    let Some(cat) = package().and_then(|p| std::fs::read_to_string(p.with_file_name("policy").join("catalog.json")).ok()).and_then(|s| serde_json::from_str::<Value>(s.trim_start_matches('\u{feff}')).ok()) else { return };
+    let l = crate::list(if cat.is_array() { &cat } else { &cat["changes"] });
+    let mine = |c: &Value| crate::list(&c["profiles"]).contains(&json!("competitive"));
+    let changes: Vec<_> = l.iter().filter(|c| mine(c)).map(|c| json!({ "id": c["id"], "status": "applied" })).collect();
+    let mut left = if how == "lost" { 3u8 } else { 0 };
+    let live: Vec<_> = l.iter().map(|c| {
+        let gone = left > 0 && mine(c) && c["component"] == "service";
+        left -= u8::from(gone);
+        let account = (c["scope"] == "defaultUser").then_some(mine(c));
+        json!({ "id": c["id"], "live": mine(c) && !gone, "present": true, "account": account })
+    }).collect();
+    let version = if how == "update" { "1.0.0" } else { "1.1.0" };
+    let point = |id: &str, name: &str| json!({ "id": id, "label": name, "ts": "2026-12-30T21:10:00Z" });
+    let apps: Vec<_> = l.iter().filter(|c| mine(c) && c["component"] == "appx").map(|c| json!({ "packageName": c["apply"]["packageName"], "restorable": true, "currentlyInstalled": false, "preserved": false })).collect();
+    let folder = PathBuf::from(r"C:\pretend");
+    let env = Env { darkos: true, cli: folder.join(r"bin\DarkOS.Cli.ps1"), root: folder, version: 14 };
+    out.send(News::Here(Here { build: "26300.9457".into(), plan: "Ultimate Performance".into(), active: Some(power::ULTIMATE), ..Default::default() }));
+    out.send(News::Env(Ok(env)));
+    for (n, v) in [
+        (CATALOG, cat.clone()),
+        (RECORD, json!({ "darkosVersion": version, "activeProfile": "competitive", "changes": changes })),
+        (LIVE, json!(live)),
+        (APPS, json!(apps)),
+        (SNAPS, json!([point("1", "Antes do DarkOS 1.1.0"), point("2", "Tudo certo")])),
+        (FAILS, json!([])),
+        (BOOT, json!({ "rebootPending": false })),
+        (UPDATE, json!({ "available": how == "update", "from": version, "to": "1.1.0" })),
+    ] {
+        out.send(News::Answer(n, Ok(v)));
+    }
+}
+
+/// For the card of the home page, once: the files, and one question to the module (what is really in effect).
+fn glance(out: &Out<News>) {
+    if let Some(how) = nav::pretend() {
+        return pretend(how, out);
+    }
+    let Ok(env) = darkos::env() else { return };
+    for n in [CATALOG, RECORD] {
+        match file(&env, n) {
+            Some(v) => _ = out.send(News::Answer(n, Ok(v))),
+            None => return, // a damaged one: the page reads it through the module and says what is wrong
+        }
+    }
+    out.send(News::Home(env.clone()));
+    out.send(News::Answer(LIVE, darkos::call(&env, ASKS[LIVE].0, &json!({}), ASKS[LIVE].1, |_, _| {})));
+}
+/// The version of the package that comes with DarkHub, when it is newer than the one of this record.
+fn newer(record: &Value) -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(package()?.join("update.json")).ok()?).ok()?;
+    let (now, new) = (crate::text(record, "darkosVersion"), crate::text(&v, "version"));
+    (!now.is_empty() && older(now, new)).then(|| new.to_string())
+}
+fn older(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.split('.').map(|x| x.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    matches!((n(a), n(b)), (Some(a), Some(b)) if a < b)
+}
+
+/// The invitation of the home page on another Windows.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct Invite {
+    closed: bool,
+}
+const INVITE: &str = "darkos-invite";
+const SITE: &str = "https://darkos.darkhub.ink/";
+
 /// Each answer is sent when it comes: the slowest one takes minutes on a cold PC, and the others do not wait for it.
 fn read(out: &Out<News>) {
+    if let Some(how) = nav::pretend().filter(|h| *h != "invite") {
+        return pretend(how, out);
+    }
     out.send(News::Here(here()));
     let env = darkos::env();
     out.send(News::Env(env.clone()));
@@ -147,6 +221,7 @@ impl State {
                 self.open = [e.is_ok(); 8];
                 self.env = Some(e);
             }
+            News::Home(e) => self.env = self.env.take().or(Some(Ok(e))),
             News::Answer(n, r) => {
                 self.open[n] = false;
                 self.errors[n] = r.map(|v| self.said[n] = v).err();
@@ -200,9 +275,10 @@ impl State {
         let u = &self.said[UPDATE];
         (u["available"] == true).then(|| crate::text(u, "to")).filter(|v| !v.is_empty())
     }
-    /// Applied by us, but the system says otherwise: an update or another program put it back.
+    /// Applied by us, but the system says otherwise: an update or another program put it back. An app that is here again is no
+    /// loss: the person installed it.
     fn lost(&self) -> Vec<String> {
-        self.rows().iter().filter(|r| r.undone() && !r.security).map(|r| r.id.clone()).collect()
+        self.rows().iter().filter(|r| r.undone() && !r.security && r.category != "appx").map(|r| r.id.clone()).collect()
     }
 }
 
@@ -256,6 +332,12 @@ pub struct Page {
     /// Something changed: read again, with the old answer still on screen.
     stale: bool,
     job: Stream<News>,
+    /// The card of the home page read what it shows.
+    glanced: bool,
+    glance: Stream<News>,
+    /// The version that the card offers.
+    newer: Option<String>,
+    invite: Option<Invite>,
     work: Task<Done>,
     ask: Option<Ask>,
     pick: ui::Ask<Pick>,
@@ -395,7 +477,7 @@ fn status(r: &Row) -> (&str, Color32) {
         ("absent", P.faint)
     } else if r.on() {
         (&r.status, if r.status == "applied" { P.ok } else { P.warn })
-    } else if r.live == Some(true) {
+    } else if r.mine.or(r.live) == Some(true) {
         ("live", P.ok)
     } else {
         (&r.status, if r.status == "failed" { P.bad } else { P.muted })
@@ -422,6 +504,8 @@ impl Page {
         }
         if of.iter().any(|r| r.reboot) {
             text += &format!("\n\n{}", t.tx("Parte disso só vale depois de reiniciar.", "Some of this only takes effect after a restart."));
+        } else if of.iter().any(|r| r.fresh) {
+            text += &format!("\n\n{}", t.tx("Parte disso aparece quando você sair da sua conta do Windows e entrar de novo.", "Some of this shows after you sign out of Windows and in again."));
         }
         let button = if apply { t.tx("Aplicar", "Apply") } else { t.t("darkos.change.undo") };
         self.ask = Some(Ask { risky, ..Ask::new(&format!("{button} ({})", of.len()), text, button, Act::Change(ids, apply)) });
@@ -446,6 +530,7 @@ impl Page {
         self.tamper = false;
         self.writing = matches!(act, Act::Usb(..));
         let known: Vec<(String, String)> = self.state.rows().iter().map(|r| (r.id.clone(), r.text.clone())).collect();
+        let defender = self.state.rows().iter().any(|r| r.id == DEFENDER && r.on());
         let (lang, wrote) = (t.lang, t.tx("Pronto: o pendrive {d} tem o instalador do DarkOS.", "Done: the USB drive {d} has the DarkOS installer.").to_string());
         let steps = steps(t);
         let env = self.state.env().cloned();
@@ -472,6 +557,8 @@ impl Page {
                     if !apply && ids.iter().any(|i| i == DEFENDER) { with_defender(v, dh_optimizer::defender::restore()) } else { darkos::summary(&v) }
                 })),
                 Act::Profile(p) => call("Set-DarkOSProfile", json!({ "Profile": p, "ConfirmSecurity": security })),
+                // "everything" has Defender in it too
+                Act::Original if defender => Done::Changes(darkos::call(&env, "Restore-DarkOSProfile", &json!({}), 30, say).map(|v| with_defender(v, dh_optimizer::defender::restore()))),
                 Act::Original => call("Restore-DarkOSProfile", json!({})),
                 Act::Apps(a) => call("Restore-DarkOSAppx", json!({ "PackageName": a })),
                 Act::Snapshot(id) => call("Restore-DarkOSSnapshot", json!({ "Id": id })),
@@ -493,7 +580,7 @@ impl Page {
     fn plain(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         let mut to = None;
-        pieces::hero(ui, P.corona, "Lily", None, t.tx("O Windows 11 Pro, leve e pronto para jogar", "Windows 11 Pro, light and ready to play"), t.tx("O DarkOS já vem ajustado e sem o que pesa, e tudo o que saiu pode voltar.", "DarkOS comes tuned and without the dead weight, and all that was taken out can come back."), |ui| {
+        stage(ui, None, "", t.tx("O Windows 11 Pro, leve e pronto para jogar", "Windows 11 Pro, light and ready to play"), t.tx("O DarkOS já vem ajustado e sem o que pesa, e tudo o que saiu pode voltar.", "DarkOS comes tuned and without the dead weight, and all that was taken out can come back."), |ui| {
             if ui::go(ui, "Disc", t.tx("Instalar o DarkOS", "Install DarkOS"), true).clicked() {
                 to = Some(Tab::Install);
             }
@@ -544,7 +631,7 @@ impl Page {
         let on_darkos = s.env().is_some_and(|e| e.darkos);
         let (total, on) = (s.rows().iter().filter(|r| !r.absent || r.on()).count(), s.rows().iter().filter(|r| r.in_use()).count());
         if s.rows.is_none() {
-            ui::skeleton(ui, Vec2::new(ui.available_width(), 128.0));
+            ui::skeleton(ui, Vec2::new(ui.available_width(), 204.0));
         } else {
             let custom = on > 0 && !PROFILES.contains(&s.profile());
             let profile = if custom { t.tx("Personalizado", "Custom").into() } else { profile_name(t, on_darkos, s.profile()) };
@@ -557,7 +644,7 @@ impl Page {
             } else {
                 format!("{}: {profile}. {}", t.t("darkos.ov.profile"), t.tx("{a} de {b} ajustes em uso.", "{a} of {b} changes in use.").replace("{a}", &on.to_string()).replace("{b}", &total.to_string()))
             };
-            pieces::hero(ui, P.corona, "Lily", Some((share, &words)), &title, &line, |ui| {
+            stage(ui, Some((share, &words)), t.tx("em uso", "in use"), &title, &line, |ui| {
                 if ui::go(ui, "Layers", t.tx("Escolher um perfil", "Choose a profile"), true).clicked() {
                     to = Some(Tab::Profiles);
                 }
@@ -567,7 +654,7 @@ impl Page {
         let fails = s.failures().len();
         let news = self.release.as_ref().and_then(|r| r.as_ref().ok()).filter(|r| on_darkos && media::newer(&r.build, &s.here.build)).is_some();
         let gone = s.apps.iter().filter(|a| !a.installed).count();
-        let saved = if gone == 0 { t.tx("Nenhum saiu daqui", "None left").into() } else { many(s.apps.iter().filter(|a| a.restorable && !a.installed).count(), t.tx("1 com cópia guardada", "1 with a saved copy"), t.tx("{n} com cópia guardada", "{n} with a saved copy")) };
+        let saved = if gone == 0 { t.tx("Nenhum saiu daqui", "None left").into() } else { many(s.apps.iter().filter(|a| a.restorable && !a.installed).count(), t.tx("1 pode voltar", "1 can come back"), t.tx("{n} podem voltar", "{n} can come back")) };
         let snaps = crate::list(&s.said[SNAPS]).len();
         let (n_snaps, l_snaps) = s.tile(t, SNAPS, snaps, t.tx("Pontos para voltar", "Points to go back to").into());
         let (n_apps, l_apps) = s.tile(t, APPS, gone, saved);
@@ -786,17 +873,20 @@ impl Page {
         } else {
             pieces::group(ui, |ui| for a in &self.state.apps {
                 let mut hit = false;
-                ui::row(ui, &a.name, &a.name, false, 40.0, |ui| {
+                ui::row(ui, &a.name, app_name(t, &a.name), false, 40.0, |ui| {
                     ui::at_right(ui, |ui| if a.installed {
                         ui::badge(ui, t.t("darkos.recovery.installed"), P.ok);
                     } else if a.restorable {
                         hit = ui::act(ui, "Restore", t.t("darkos.recovery.restore"), free).clicked();
+                        if a.store {
+                            ui.label(RichText::new("Microsoft Store").size(12.0).color(P.muted));
+                        }
                     } else {
                         ui.label(RichText::new(t.t("darkos.recovery.noPayload")).size(12.0).color(P.muted));
                     });
                     ui::icon(ui, "Package", 16.0, P.peach);
                     ui.add_space(4.0);
-                    ui::lines(ui, &a.name, "");
+                    ui::lines(ui, app_name(t, &a.name), "");
                 });
                 if hit {
                     ask = back(vec![a.name.clone()]);
@@ -1088,6 +1178,9 @@ impl Page {
                 if s.ok + s.pending > 0 {
                     activity::add("darkos", "DarkOS", &l.join(" "));
                 }
+                if s.same {
+                    l.push(t.tx("Nada precisou mudar: já estava assim.", "Nothing had to change: it was like that already.").into());
+                }
                 (s.failed.is_empty() && !l.is_empty(), if l.is_empty() { t.t("darkos.result.fail").into() } else { l.join(" ") })
             }
             Done::Text(Ok(s)) => {
@@ -1201,6 +1294,115 @@ impl Page {
     }
 }
 
+/// The names the Microsoft Store shows for what the catalogue removes.
+fn app_name<'a>(t: &I18n, package: &'a str) -> &'a str {
+    match package {
+        "Clipchamp.Clipchamp" => "Clipchamp",
+        "Microsoft.BingNews" => t.tx("Notícias", "News"),
+        "Microsoft.BingSearch" => "Microsoft Bing",
+        "Microsoft.BingWeather" => t.tx("Clima", "Weather"),
+        "Microsoft.MicrosoftOfficeHub" => "Microsoft 365 Copilot",
+        "Microsoft.MicrosoftSolitaireCollection" => "Solitaire Collection",
+        "Microsoft.OutlookForWindows" => "Outlook",
+        "Microsoft.PowerAutomateDesktop" => "Power Automate",
+        "Microsoft.Todos" => "Microsoft To Do",
+        "Microsoft.Windows.DevHome" => "Dev Home",
+        "Microsoft.WindowsAlarms" => t.tx("Relógio", "Clock"),
+        "Microsoft.WindowsFeedbackHub" => t.tx("Hub de Comentários", "Feedback Hub"),
+        "Microsoft.WindowsSoundRecorder" => t.tx("Gravador de Som", "Sound Recorder"),
+        "Microsoft.YourPhone" => t.tx("Vincular ao Celular", "Phone Link"),
+        "Microsoft.ZuneMusic" => "Media Player",
+        "MicrosoftCorporationII.QuickAssist" => t.tx("Assistência Rápida", "Quick Assist"),
+        "MSTeams" => "Microsoft Teams",
+        "Microsoft.GetHelp" => t.tx("Obter Ajuda", "Get Help"),
+        "MicrosoftWindows.CrossDevice" => t.tx("Experiência entre dispositivos", "Cross Device Experience"),
+        "MicrosoftWindows.Client.WebExperience" => "Widgets",
+        "Microsoft.MicrosoftStickyNotes" => t.tx("Notas Autoadesivas", "Sticky Notes"),
+        "Microsoft.Windows.Photos" => t.tx("Fotos", "Photos"),
+        "Microsoft.WindowsCamera" => t.tx("Câmera", "Camera"),
+        "Microsoft.GamingApp" => "Xbox",
+        "Microsoft.XboxGamingOverlay" => "Xbox Game Bar",
+        "Microsoft.XboxSpeechToTextOverlay" => t.tx("Voz para texto do Xbox", "Xbox speech to text"),
+        "Microsoft.XboxIdentityProvider" => t.tx("Entrar com o Xbox", "Xbox sign-in"),
+        "Microsoft.Xbox.TCUI" => t.tx("Convites do Xbox", "Xbox invitations"),
+        x => x,
+    }
+}
+
+/// An area of the changes, small: its name comes to the mouse and to the screen reader.
+fn spot(ui: &mut Ui, c: &str, name: &str) -> egui::Response {
+    let (icon, tint) = area_look(c);
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let hot = motion::on(ui.ctx(), resp.id.with("hot"), resp.hovered() || resp.has_focus(), motion::BASE);
+    ui::glyph_at(ui, icon, tint, r.shrink(1.0 - hot), hot);
+    resp.on_hover_text(name)
+}
+
+/// The card of DarkOS on the home page: its lily in a ring, its name, how it is, and the buttons, from the right.
+fn banner(ui: &mut Ui, share: f32, name: &str, tone: Option<Color32>, line: &str, actions: impl FnOnce(&mut Ui)) {
+    motion::staged(ui, |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
+        ui.painter().add(ui::plate(r, P.card, P.line));
+        let c = r.left_center() + vec2(48.0, 0.0);
+        ui::glow(ui, r.shrink(1.0), c, 300.0, P.corona, 0.13);
+        let dial = Rect::from_center_size(c, Vec2::splat(58.0));
+        ui::ring(&mut ui.new_child(UiBuilder::new().id_salt("ring").max_rect(dial)), 58.0, Some(share), P.corona, name, "");
+        ui::icon_lit(ui, "Lily", c, 27.0, P.corona, 1.0);
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("words").max_rect(r.with_min_x(dial.right() + 16.0).shrink2(vec2(14.0, 6.0))).layout(Layout::left_to_right(Align::Center)));
+        ui::at_right(&mut ui, |ui| actions(ui));
+        let (at, wide) = (ui.cursor().min.x, ui.available_width());
+        let title = ui::text_in(&ui, name, theme::display(20.0), P.strong, wide, 1);
+        let line = ui::text_in(&ui, line, FontId::proportional(12.5), P.soft, wide - 14.0, 2);
+        let y = r.center().y - (title.size().y + 2.0 + line.size().y) / 2.0;
+        let below = y + title.size().y + 2.0;
+        let mut x = at;
+        if let Some(tone) = tone {
+            ui.painter().circle_filled(pos2(at + 4.0, below + 8.5), 3.5, tone);
+            x += 14.0;
+        }
+        ui.painter().galley(pos2(at, y), title, P.strong);
+        ui.painter().galley(pos2(x, below), line, P.soft);
+    });
+}
+
+/// The top of the page: the eclipse of the wallpaper of DarkOS, and what is in effect as its light going round. `share`: how
+/// much and the words inside.
+fn stage(ui: &mut Ui, share: Option<(f32, &str)>, small: &str, title: &str, line: &str, actions: impl FnOnce(&mut Ui)) {
+    motion::staged(ui, |ui| {
+        let all = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(all, 204.0), Sense::hover());
+        ui.painter().add(ui::plate(r, P.card, P.line));
+        let side = if all < 620.0 { 104.0 } else { 150.0 };
+        let c = pos2(r.right() - side, r.center().y);
+        let pupil = if all < 620.0 { 46.0 } else { 60.0 };
+        let id = egui::Id::unique("darkos-eye");
+        let open = motion::grow(ui.ctx(), id, motion::SLOW);
+        let turn = ui::calm(ui, id.with("turn"), share.map_or(0.62, |s| s.0)) * open;
+        let left = Rect::from_min_max(r.min + vec2(26.0, 0.0), pos2(c.x - pupil - 24.0, r.bottom()));
+        let title = ui::text_in(ui, title, theme::display(if all < 620.0 { 23.0 } else { 30.0 }), P.strong, left.width(), 2);
+        let line = ui::text_in(ui, line, FontId::proportional(13.0), P.soft, left.width(), 2);
+        // the needles end before the words
+        let words = left.left() + title.size().x.max(line.size().x) + 12.0;
+        let edge = |v: f32| (v / 34.0).clamp(0.0, 1.0);
+        let light = |q: Pos2| ((q.x - words.min(c.x - pupil - 40.0)) / (all * 0.3).min(260.0)).clamp(0.0, 1.0).powi(2) * edge(r.right() - q.x) * edge(q.y - r.top()) * edge(r.bottom() - q.y);
+        let p = eclipse::eye(ui, r.shrink(1.0), c, &eclipse::Eye { pupil, turn, open, woke: 0.0, alive: 0.0 }, light);
+        match share {
+            Some((_, words)) => {
+                p.text(c - vec2(0.0, 5.0), egui::Align2::CENTER_CENTER, words, theme::display(pupil * 0.46), P.strong);
+                p.text(c + vec2(0.0, pupil * 0.34), egui::Align2::CENTER_CENTER, small, FontId::proportional(11.0), P.soft);
+            }
+            None => _ = ui::icon_lit(ui, "Lily", c, pupil * 1.05, P.corona, 1.0),
+        }
+        let y = r.center().y - (title.size().y + 6.0 + line.size().y + 14.0 + 34.0) / 2.0;
+        let (below, end) = (y + title.size().y + 6.0, y + title.size().y + line.size().y + 20.0);
+        ui.painter().galley(pos2(left.left(), y), title, P.strong);
+        ui.painter().galley(pos2(left.left(), below), line, P.soft);
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("actions").max_rect(Rect::from_min_max(pos2(left.left(), end), left.max)));
+        ui.horizontal(actions);
+    });
+}
+
 /// One step of the installer: what to do, how it stands, and what does it.
 fn step(ui: &mut Ui, icon: &'static str, tint: Color32, title: &str, line: &str, add: impl FnOnce(&mut Ui)) {
     ui::card(ui, |ui| ui.horizontal_top(|ui| {
@@ -1219,6 +1421,23 @@ fn hit(r: &Row, q: &str) -> bool {
     r.id.to_lowercase().contains(q) || plain(&r.text).contains(q)
 }
 
+/// Where a change is in effect, when that is not simply "here": what belongs to an account is in the one at the desktop and in
+/// the profile of new ones, and each can differ.
+fn place(r: &Row) -> Option<(&'static str, &'static str)> {
+    if r.absent && !r.on() {
+        return None;
+    }
+    match (r.on(), r.live, r.mine) {
+        (true, Some(true), Some(false)) => Some(("sua conta tem outra escolha; vale para contas novas", "your account has another choice; in effect for new accounts")),
+        (true, Some(false), Some(true)) => Some(("vale na sua conta, não em contas novas", "in effect in your account, not in new ones")),
+        (true, Some(false), _) if !r.absent => Some(("não está valendo agora", "not in effect now")),
+        (false, _, Some(true)) if r.left => Some(("ainda vale na sua conta", "still in effect in your account")),
+        // nobody at the desktop, or a module from before that
+        (true, Some(true), None) if r.fresh && nav::on_darkos() => Some(("para contas novas deste PC", "for new accounts on this PC")),
+        _ => None,
+    }
+}
+
 /// Changes, one per line, each with its way in or back.
 fn list<'a>(ui: &mut Ui, t: &I18n, rows: impl Iterator<Item = &'a Row>, ready: bool, ask: &mut Option<(Vec<String>, bool)>) {
     pieces::group(ui, |ui| for r in rows {
@@ -1227,9 +1446,7 @@ fn list<'a>(ui: &mut Ui, t: &I18n, rows: impl Iterator<Item = &'a Row>, ready: b
         if !r.error.is_empty() {
             d.push(&r.error);
         }
-        if r.on() && r.live == Some(false) && !r.absent {
-            d.push(t.tx("não está valendo agora", "not in effect now"));
-        }
+        d.extend(place(r).map(|(pt, en)| t.tx(pt, en)));
         if r.security {
             d.push(t.tx("reduz a segurança", "weakens security"));
         }
@@ -1237,10 +1454,11 @@ fn list<'a>(ui: &mut Ui, t: &I18n, rows: impl Iterator<Item = &'a Row>, ready: b
             d.push(t.t("darkos.change.reboot"));
         }
         let mut hit = false;
-        let can = if r.on() { r.reversible } else { !r.absent };
+        let back = r.on() || r.left;
+        let can = if back { r.reversible } else { !r.absent };
         ui::row(ui, &r.id, &r.text, false, if d.is_empty() { 42.0 } else { 52.0 }, |ui| {
             ui::at_right(ui, |ui| {
-                if r.on() {
+                if back {
                     hit = ui::act(ui, "Undo2", t.t("darkos.change.undo"), ready && can).on_disabled_hover_text(if can { t.tx("Espere o que está em andamento.", "Wait for what is running.") } else { t.tx("Este ajuste não pode ser desfeito.", "This change cannot be undone.") }).clicked();
                 } else if can {
                     hit = ui::act(ui, "Check", if r.status == "reverted" { t.t("darkos.change.reapply") } else { t.tx("Aplicar", "Apply") }, ready).clicked();
@@ -1253,7 +1471,7 @@ fn list<'a>(ui: &mut Ui, t: &I18n, rows: impl Iterator<Item = &'a Row>, ready: b
             ui::lines(ui, &r.text, &d.join(" · ")).on_hover_text(format!("{}\n{}", r.text, r.id));
         });
         if hit {
-            *ask = Some((vec![r.id.clone()], !r.on()));
+            *ask = Some((vec![r.id.clone()], !back));
         }
     });
 }
@@ -1277,8 +1495,15 @@ impl dh_core::Page for Page {
         };
     }
 
+    fn widget(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        if nav::on_darkos() { self.card(ui, cx) } else { self.invite(ui, cx) }
+    }
+
     fn hidden(&mut self, cx: &mut Cx) {
         cx.sensors.want_procs.store(false, Relaxed);
+        if !self.work.running() {
+            self.msg = None; // read here already: the card of the home page only tells what ended later
+        }
     }
 
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
@@ -1351,19 +1576,131 @@ impl dh_core::Page for Page {
 }
 
 impl Page {
-    /// What the threads and the windows of Windows answered.
-    fn listen(&mut self, ctx: &Context, t: &I18n) {
+    /// The part of `listen` that the card of the home page needs too.
+    fn hear(&mut self, t: &I18n) {
         if let Some(r) = self.work.poll() {
             self.finished(t, r.unwrap_or_else(|()| Done::Text(Err(String::new()))));
+            self.glanced = false;
         }
         let english = t.lang == dh_core::i18n::Lang::En;
-        self.state.blind = !sys::elevated();
+        self.state.blind = !sys::elevated() && nav::pretend().is_none();
         if self.state.english != english {
             self.state.english = english;
             self.state.look();
         }
+        for n in self.glance.poll() {
+            if matches!(n, News::Answer(RECORD, _)) && let News::Answer(_, Ok(v)) = &n {
+                self.newer = newer(v);
+            }
+            self.state.hear(n);
+        }
+    }
+
+    /// The card of the home page on DarkOS: the version, what is in effect, and one click for what is not any more.
+    fn card(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let t = cx.t;
+        self.hear(t);
+        if !self.glanced && !self.glance.running() && !self.work.running() {
+            self.glanced = true;
+            self.glance.start(ui.ctx(), glance);
+        }
+        if self.work.running() {
+            ui::card(ui, |ui| self.work.progress(ui, t.t("darkos.busy")));
+            return ui.add_space(6.0);
+        }
+        let s = &self.state;
+        if s.rows.is_none() {
+            return; // the module could not be read, or not yet: the page says what happened
+        }
+        let version = crate::text(&s.said[RECORD], "darkosVersion");
+        let on = s.rows().iter().filter(|r| r.in_use()).count();
+        let lost = s.lost();
+        // the areas with something in use, from the first
+        let areas: Vec<(&str, String)> = CATEGORIES[..6].iter().filter_map(|c| {
+            let n = s.rows().iter().filter(|r| category(r) == *c && r.in_use()).count();
+            (n > 0).then(|| (*c, format!("{}: {n} {}", t.t(&format!("darkos.cat.{c}")), t.tx("em uso", "in use"))))
+        }).collect();
+        let read = !s.said[LIVE].is_null() && !s.blind;
+        let line = if !lost.is_empty() {
+            many(lost.len(), t.tx("1 ajuste deixou de valer: o Windows ou um programa desfez", "1 change is no longer in effect: Windows or a program undid it"), t.tx("{n} ajustes deixaram de valer: o Windows ou um programa desfez", "{n} changes are no longer in effect: Windows or a program undid them"))
+        } else if read {
+            t.tx("{n} ajustes em uso, todos valendo", "{n} changes in use, all of them in effect").replace("{n}", &on.to_string())
+        } else {
+            t.tx("{n} ajustes em uso", "{n} changes in use").replace("{n}", &on.to_string())
+        };
+        let (mut back, mut open, mut area) = (false, false, "");
+        let new = self.newer.as_ref().map(|v| format!("{} {v}", t.tx("Atualizar para o", "Update to")));
+        let tone = if lost.is_empty() { P.ok } else { P.warn };
+        // whole when nothing of it was lost
+        banner(ui, on as f32 / (on + lost.len()).max(1) as f32, &format!("DarkOS {version}"), Some(tone).filter(|_| read || !lost.is_empty()), &line, |ui| {
+            // what is wrong first; the other way in stays quiet
+            if !lost.is_empty() {
+                back = ui::go(ui, "Undo2", t.tx("Trazer de volta", "Bring back"), true).clicked();
+            }
+            if let Some(v) = &new {
+                open = if lost.is_empty() { ui::go(ui, "Sparkles", v, true) } else { ui::act(ui, "Sparkles", v, true) }.clicked();
+            } else if lost.is_empty() {
+                open = ui::act(ui, "Lily", t.tx("Abrir", "Open"), true).clicked();
+            }
+            // what is wrong has the line for itself
+            if lost.is_empty() && ui.available_width() > 560.0 {
+                ui.add_space(12.0);
+                for (c, name) in areas.iter().rev() {
+                    if spot(ui, c, name).clicked() {
+                        (open, area) = (true, c);
+                    }
+                }
+            }
+        });
+        if let Some((ok, m)) = &self.msg {
+            ui::notice(ui, if *ok { P.ok } else { P.bad }, m);
+        }
+        ui.add_space(6.0);
+        if back {
+            // each of them was applied before, keeps what it had, and none weakens the protection: no question
+            self.run(ui.ctx(), t, Act::Change(lost, true), false);
+        }
+        if open {
+            self.msg = None;
+            nav::go_to(cx, "darkos", area);
+        }
+    }
+
+    /// On another Windows: what DarkOS is, in one line, until the person says no.
+    fn invite(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let t = cx.t;
+        if self.invite.get_or_insert_with(|| dh_core::settings::load(INVITE)).closed {
+            return;
+        }
+        let (mut no, mut site, mut more) = (false, false, false);
+        banner(ui, 1.0, "DarkOS", None, t.tx("O Windows 11 leve de quem faz o DarkHub", "The light Windows 11 by the makers of DarkHub"), |ui| {
+            no = ui::act(ui, "X", t.tx("Não mostrar", "Do not show"), true).clicked();
+            more = ui::act(ui, "Lily", t.tx("Conhecer", "See it"), true).clicked();
+            // the page has it too
+            site = ui.available_width() > 420.0 && ui::act(ui, "Globe", "Site", true).clicked();
+        });
+        ui.add_space(6.0);
+        if site {
+            sys::open_url(SITE);
+        }
+        if more {
+            nav::go_to(cx, "darkos", "");
+        }
+        if no {
+            let i = Invite { closed: true };
+            dh_core::settings::save_later(INVITE, &i);
+            self.invite = Some(i);
+        }
+    }
+
+    /// What the threads and the windows of Windows answered.
+    fn listen(&mut self, ctx: &Context, t: &I18n) {
+        self.hear(t);
         if (!self.asked || self.stale) && !self.job.running() {
             (self.asked, self.stale) = (true, false);
+            if matches!(self.state.env, Some(Ok(_))) {
+                self.state.open = [true; 8]; // the card of the home page only asked for some
+            }
             self.job.start(ctx, read);
         }
         for n in self.job.poll() {
@@ -1452,6 +1789,22 @@ mod tests {
         darkos::doubt(&mut l);
         assert!(l.iter().all(|r| r.in_use() && !r.undone()) && l[1].live == Some(true));
     }
+    /// What belongs to an account is in two places: the one in use, and the profile of new ones.
+    #[test]
+    fn each_change_says_where_it_is_in_effect() {
+        let r = |status: &str, live, mine, left| Row { status: status.into(), live, mine, left, fresh: true, ..Default::default() };
+        let said = |r: &Row| place(r).map_or("", |p| p.1);
+        let here = r("applied", Some(true), Some(true), false);
+        assert!(said(&here).is_empty() && here.in_use(), "both: nothing to explain");
+        let other = r("applied", Some(true), Some(false), false);
+        assert!(said(&other).contains("another choice") && other.in_use() && !other.undone(), "a choice of the person is no loss, and nothing offers to write over it");
+        let only = r("applied", Some(false), Some(true), false);
+        assert!(said(&only).contains("not in new ones") && only.in_use());
+        assert!(r("applied", Some(false), Some(false), false).undone());
+        let left = r("reverted", Some(false), Some(true), true);
+        assert!(said(&left).contains("still in effect") && status(&left).0 == "live");
+        assert!(said(&r("applied", None, None, false)).is_empty(), "not read yet");
+    }
     #[test]
     fn the_overview_says_nothing_that_was_not_read() {
         let t = I18n::new(Lang::Pt);
@@ -1511,6 +1864,17 @@ mod tests {
         // without the module nothing is waited for
         s.hear(News::Env(Err("no-module".into())));
         assert!(!s.open.iter().any(|o| *o));
+    }
+    #[test]
+    fn a_removed_app_has_the_name_people_know() {
+        let cat: Value = serde_json::from_str(std::fs::read_to_string(sys::bundled("electron/services/darkos/policy/catalog.json").unwrap()).unwrap().trim_start_matches('\u{feff}')).unwrap();
+        let t = I18n::new(dh_core::i18n::Lang::Pt);
+        let raw: Vec<_> = crate::list(&cat).iter().filter(|c| c["component"] == "appx").map(|c| crate::text(&c["apply"], "packageName").to_string()).filter(|p| app_name(&t, p) == p).collect();
+        assert!(raw.is_empty(), "{raw:?}");
+    }
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert!(older("1.0.0", "1.1.0") && older("1.9.0", "1.10.0") && !older("1.1.0", "1.1.0") && !older("", "1.1.0"));
     }
     #[test]
     fn an_older_darkos_is_offered_the_update() {

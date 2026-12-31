@@ -96,7 +96,7 @@ fn cabs(dialog: &str) -> Vec<Cab> {
 fn floor(products: &str, build: u32) -> u32 {
     let mut f = vec![];
     for c in re!(r"(?i)Windows 11 Client, version (\d\dH\d) and later").captures_iter(products) {
-        f.extend(match c[1].to_uppercase().as_str() { "21H2" => Some(22000), "22H2" => Some(22621), "23H2" => Some(22631), "24H2" => Some(26100), "25H2" => Some(26200), "26H1" => Some(28000), _ => None });
+        f.extend(match c[1].to_uppercase().as_str() { "21H2" => Some(22000), "22H2" => Some(22621), "23H2" => Some(22631), "24H2" => Some(26100), "25H2" => Some(26200), "26H2" => Some(26300), "26H1" => Some(28000), _ => None });
     }
     for c in re!(r"(?i)Windows 10,? version (\d{4}) and later").captures_iter(products) {
         f.extend(match &c[1] { "1507" => Some(10240), "1511" => Some(10586), "1607" => Some(14393), "1703" => Some(15063), "1709" => Some(16299), "1803" => Some(17134), "1809" => Some(17763), "1903" => Some(18362), "1909" => Some(18363), "2004" => Some(19041), _ => None });
@@ -116,7 +116,7 @@ fn floor(products: &str, build: u32) -> u32 {
 
 /// Never firmware (a failed one can ruin the device), nor extensions, which do not make a device work by themselves.
 fn wanted(r: &Row) -> bool {
-    r.class.to_lowercase().starts_with("drivers") && !format!("{} {}", r.class, r.title).to_lowercase().contains("firmware") && !re!(r"(?i)\s-\s(Extension|SoftwareComponent)\s-\s").is_match(&r.title)
+    r.class.to_lowercase().starts_with("drivers") && !format!("{} {}", r.class, r.title).to_lowercase().contains("firmware") && !re!(r"(?i)\s-\s(Extension|SoftwareComponent)\s-\s|\b(Extension|SoftwareComponent) Driver Update\b").is_match(&r.title)
 }
 fn ranked(rows: &[Row], build: u32, title: &str) -> Vec<Row> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
@@ -338,6 +338,9 @@ mod tests {
             ("Windows 10 Fall Creators Update and Later Servicing Drivers", 15063, 0),
             ("Windows 10 Creators Update and Later Servicing Drivers", 15063, 15063),
             ("Windows 10 version 1803 and Later Servicing Drivers", 19045, 17134),
+            ("Windows 11 Client, version 26H2 and later, Servicing Drivers, Windows 11 Client S, version 26H2 and later, Servicing Drivers", 26300, 26300),
+            ("Windows 11 Client, version 26H2 and later, Servicing Drivers", 26200, 0),
+            ("Windows 11 Client, version 26H1 and later, Servicing Drivers", 26300, 0),
             ("Windows Server 2019 and later, Servicing Drivers", 26100, 0),
             ("Windows 11 Client S, version 24H2 and later, Upgrade & Servicing Drivers", 26100, 0),
             ("Windows 8.1 and later drivers", 26100, 0),
@@ -354,6 +357,10 @@ mod tests {
         assert_eq!(o(26100, ""), [ARM, NEW, OLD]);
         assert_eq!(o(26100, "intel - system - 10.1.1.9")[0], OLD);
         assert!(o(9600, "").is_empty());
+        // the titles since 2026
+        let new = |title: &str| wanted(&Row { title: title.into(), class: "Drivers (Other Hardware)".into(), ..r[0].clone() });
+        assert!(new("Intel net Driver Update (24.40.0.4)"));
+        assert!(!new("Intel SoftwareComponent Driver Update (3.4.1009.0)") && !new("Intel Corporation Extension Driver Update (30.0.1)") && !new("Dell Inc. Firmware Driver Update (1.2.3)"));
         let q = |l: &[&str]| queries(&ids(l));
         assert_eq!(q(&[r"PCI\VEN_8086&DEV_2F29&SUBSYS_00000000&REV_02", r"PCI\VEN_8086&DEV_2F29&SUBSYS_00000000", r"PCI\VEN_8086&DEV_2F29&CC_0880", r"PCI\VEN_8086&DEV_2F29", r"PCI\VEN_8086"]), [r"PCI\VEN_8086&DEV_2F29"]);
         assert_eq!(q(&[r"ACPI\VEN_INT&DEV_33A0", r"ACPI\INT33A0", "*INT33A0"]), [r"ACPI\VEN_INT&DEV_33A0", r"ACPI\INT33A0"]);

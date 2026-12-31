@@ -179,11 +179,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, pages: &mut Pages, tools: &[&'static str])
         asks(ui, cx, &notes);
         ui.add_space(4.0);
     }
-    if let Some(p) = pages.get_mut(nav::host("home")) {
-        p.widget(ui, cx);
+    // on DarkOS, how it is; elsewhere what it is, after what this person came for
+    let mut order = ["darkos", nav::host("home"), "library"];
+    if !nav::on_darkos() {
+        order.rotate_left(1);
     }
-    if let Some(p) = pages.get_mut("library") {
-        p.widget(ui, cx);
+    for id in order {
+        if let Some(p) = pages.get_mut(id) {
+            p.widget(ui, cx);
+        }
     }
     ui.add_space(6.0);
     if let Some(p) = pages.get_mut(nav::host("home")) {

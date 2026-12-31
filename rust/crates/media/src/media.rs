@@ -1,5 +1,6 @@
 //! Audio and video with ffmpeg: copied when only the container changes, else encoded on the GPU, with the CPU as the way out.
 use crate::tool::{self, Live};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -101,6 +102,8 @@ struct Sound {
 #[derive(Debug, Default)]
 pub struct Probe {
     pub seconds: f64,
+    /// The file does not say its length: ffmpeg made it out of the first sounds, and misses by much at times.
+    guessed: bool,
     videos: Vec<Video>,
     audio: Vec<Sound>,
     subs: Vec<(u32, String)>,
@@ -110,6 +113,10 @@ impl Probe {
     fn video(&self) -> Option<&Video> {
         self.videos.iter().find(|v| !v.cover)
     }
+    /// One sound and nothing else, with its length written: ending before it is always a loss. In a film the sound may be the shorter.
+    fn only_sound(&self) -> bool {
+        self.video().is_none() && self.audio.len() == 1 && !self.guessed
+    }
     /// As it is seen.
     pub fn size(&self) -> Option<(u32, u32)> {
         self.video().map(|v| if v.quarter { (v.height, v.width) } else { (v.width, v.height) }).filter(|s| s.0 > 0)
@@ -118,7 +125,7 @@ impl Probe {
 /// The stream list that `ffmpeg -i` prints.
 pub fn parse(text: &str) -> Probe {
     let re = |r: &str| regex::Regex::new(r).unwrap();
-    let mut p = Probe::default();
+    let mut p = Probe { guessed: text.contains("Estimating duration"), ..Default::default() };
     if let Some(c) = re(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)").captures(text) {
         let n = |i: usize| c[i].parse::<f64>().unwrap_or(0.0);
         p.seconds = n(1) * 3600.0 + n(2) * 60.0 + n(3);
@@ -180,6 +187,8 @@ pub enum Lost {
     Frames,
     /// The file ends before its time: the seconds that came, and how many it says it has.
     End(f64, f64),
+    /// The file ends in the middle, and does not say how much there was.
+    Cut,
     /// Links of Linux inside an archive.
     Links,
 }
@@ -225,7 +234,7 @@ fn encoder(codec: &str, enc: &str, preset: &str, threads: usize) -> Vec<String> 
         match enc {
             "libx264" => add(&["-preset", ["veryfast", "fast", "medium"][q], "-crf", &n([23, 22, 19])]),
             "libx265" => add(&["-preset", ["veryfast", "fast", "medium"][q], "-crf", &n([27, 25, 22]), "-x265-params", &if threads > 0 { format!("log-level=error:pools={threads}") } else { "log-level=error".into() }]),
-            "libaom-av1" => add(&["-cpu-used", &n([8, 6, 4]), "-crf", &n([36, 32, 28]), "-b:v", "0", "-row-mt", "1", "-tiles", "2x2"]),
+            "libaom-av1" => add(&["-cpu-used", &n([8, 6, 4]), "-crf", &n([36, 32, 28]), "-b:v", "0", "-row-mt", "1"]),
             "libvpx-vp9" => add(&["-deadline", "good", "-cpu-used", &n([6, 4, 2]), "-crf", &n([34, 32, 28]), "-b:v", "0", "-row-mt", "1", "-tile-columns", "2"]),
             "mpeg4" => add(&["-vtag", "XVID", "-qscale:v", &n([3, 3, 2])]),
             _ => add(&["-qscale:v", &n([4, 4, 2])]),
@@ -473,6 +482,10 @@ pub fn plan(file: &Path, p: &Probe, to: &str, o: &Options, hw: &[&str]) -> R<Pla
             a.extend(["-vf".into(), f.join(",")]);
         }
         a.extend(encoder(codec, enc, &o.preset, if gpu { 0 } else { threads }));
+        // a sticker has no room for tiles, and the encoder refuses it
+        if enc == "libaom-av1" && (if scale > 0 { scale } else { wide.min(tall) }) >= 256 {
+            a.extend(strings(["-tiles", "2x2"]));
+        }
         if !stays {
             a.extend(strings(["-pix_fmt", match (keep_ten, gpu) { (true, true) => "p010le", (true, false) => "yuv420p10le", (false, true) if enc.ends_with("_qsv") => "nv12", _ => "yuv420p" }]));
         }
@@ -551,7 +564,10 @@ pub fn convert(file: &Path, to: &str, o: &Options, hw: &[&str], dir: &Path, canc
             }
             r => r?,
         };
-        let lost = end.map(|at| Lost::End(at, p.seconds)).or(plan.lost.then_some(if AUDIO_OUT.contains(&to) { Lost::Cover } else { Lost::Subtitles }));
+        let (at, said) = end;
+        // it also complains of small things
+        let short = (said || p.only_sound()) && at > 0.0 && at + 1.0 < p.seconds * 0.97;
+        let lost = short.then_some(Lost::End(at, p.seconds)).or_else(|| cut(file).then_some(Lost::Cut)).or(plan.lost.then_some(if AUDIO_OUT.contains(&to) { Lost::Cover } else { Lost::Subtitles }));
         let part = out.metadata().map_or(0.0, |m| m.len() as f64) / (o.limit * 1e6);
         if to != "discord" || part <= 1.0 {
             return Ok((out, how, lost));
@@ -561,9 +577,42 @@ pub fn convert(file: &Path, to: &str, o: &Options, hw: &[&str], dir: &Path, canc
     }
 }
 
-/// Runs the attempts until one works. `tell(how, on the GPU, fraction, speed)`. With the second of the end when the file is cut:
-/// ffmpeg is content with what there is.
-pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<(Attempt, Option<f64>)> {
+/// Whether the file stops in the middle of one of its pieces. ffmpeg is content with what there is, and says nothing of these.
+fn cut(file: &Path) -> bool {
+    let look = || -> std::io::Result<bool> {
+        let mut f = std::fs::File::open(file)?;
+        let len = f.metadata()?.len();
+        let (mut b, mut tail) = (vec![], vec![]);
+        (&mut f).take(1 << 13).read_to_end(&mut b)?;
+        f.seek(SeekFrom::Start(len.saturating_sub(1 << 17)))?; // a piece has 64 KB at most
+        f.read_to_end(&mut tail)?;
+        let last = |is: fn(&[u8]) -> bool| tail.windows(4).rposition(is).map(|i| &tail[i..]);
+        let long = |b: &[u8], at: usize| b.get(at..at + 8).and_then(|b| b.try_into().ok()).map_or(0, u64::from_le_bytes);
+        // some write the size of the whole file, others leave the place for it as it was
+        let less = |said: u64| said > len + 1024;
+        let packets = |start: usize, n: usize| (0..3).all(|i| b.get(start + i * n) == Some(&0x47)).then_some(len % n as u64 != 0);
+        Ok(if b.starts_with(b"RIFF") {
+            // WAV and AVI. A program that did not know the size leaves the largest number, or almost
+            let said = long(&b, 4) & 0xFFFF_FFFF;
+            said & 0x7FFF_F000 != 0x7FFF_F000 && said != 0x8000_0000 && less(said)
+        } else if b.starts_with(b"OggS") {
+            last(|w| w == b"OggS").is_some_and(|p| p.get(26).and_then(|n| p.get(27..27 + usize::from(*n))).is_none_or(|l| p.len() < 27 + l.len() + l.iter().map(|x| usize::from(*x)).sum::<usize>()))
+        } else if b.starts_with(&[0, 0, 1, 0xBA]) {
+            last(|w| w[..3] == [0, 0, 1] && matches!(w[3], 0xBD..=0xEF)).is_some_and(|p| p.get(4..6).is_none_or(|n| p.len() < 6 + usize::from(u16::from_be_bytes([n[0], n[1]]))))
+        } else if b.starts_with(&[0x30, 0x26, 0xB2, 0x75]) {
+            // WMA and WMV, unless it is a recording of a live one
+            const ABOUT: [u8; 8] = [0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11];
+            b.windows(8).position(|w| w == ABOUT).is_some_and(|i| long(&b, i + 88) & 1 == 0 && less(long(&b, i + 40)))
+        } else {
+            packets(0, 188).or_else(|| packets(4, 192)).unwrap_or(false)
+        })
+    };
+    look().unwrap_or(false)
+}
+
+/// Runs the attempts until one works. `tell(how, on the GPU, fraction, speed)`. With the second of its end, and whether ffmpeg
+/// complained of something.
+pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicBool, mut tell: impl FnMut(&Attempt, Option<f32>, f64) + Send) -> R<(Attempt, (f64, bool))> {
     let ff = tool::ffmpeg().ok_or("ffmpeg?")?;
     let mut why = String::new();
     for a in &plan.attempts {
@@ -598,8 +647,7 @@ pub fn run(plan: &Plan, seconds: f64, out: &Path, gentle: bool, cancel: &AtomicB
         });
         why = tool::last_lines(&String::from_utf8_lossy(&live[1].lock().unwrap_or_else(|e| e.into_inner())), 3);
         if r? == Some(0) {
-            // it also complains of small things, and a sound shorter than the film is no damage
-            return Ok((a.clone(), Some(end).filter(|e| !why.is_empty() && *e + 1.0 < seconds * 0.97)));
+            return Ok((a.clone(), (end, !why.is_empty())));
         }
         let _ = std::fs::remove_file(out);
     }
@@ -788,6 +836,21 @@ mod tests {
             let (.., lost) = convert(&t.0.join("half.mp4"), to, &o, &[], &t.0, &no, |_, _, _| {}).unwrap();
             assert!(matches!(lost, Some(Lost::End(at, all)) if at > 2.0 && at < 7.0 && (all - 10.0).abs() < 0.2), "{to}: {lost:?}");
             assert_eq!(convert(&t.0.join("all.mp4"), to, &o, &[], &t.0, &no, |_, _, _| {}).unwrap().2, None, "{to}");
+        }
+        // the ones that say how long they are, or how long each piece is. Whole, or written by a program that did not know the size, nothing is said
+        for (name, args) in [("ts", ""), ("mpg", ""), ("ogv", ""), ("avi", ""), ("wmv", ""), ("mkv", ""), ("flv", ""), ("m2ts", "-c:v libx264"), ("wav", "-vn"), ("mp3", "-vn"), ("aiff", "-vn"), ("flac", "-vn"), ("ogg", "-vn"), ("opus", "-vn"), ("wma", "-vn"), ("wv", "-vn")] {
+            let f = t.0.join(format!("whole.{name}"));
+            make(&t.0, &[&["-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=10", "-f", "lavfi", "-i", "sine=d=10"][..], &args.split_whitespace().collect::<Vec<_>>(), &[&tool::name(&f)]].concat());
+            let b = std::fs::read(&f).unwrap();
+            let to = if args == "-vn" { "m4a" } else { "mp4" };
+            let go = |f: &Path| convert(f, to, &Options { encoder: "cpu".into(), ..Default::default() }, &[], &t.0, &no, |_, _, _| {}).unwrap().2;
+            assert_eq!(go(&f), None, "{name}");
+            std::fs::write(&f, &b[..b.len() / 2 + 37]).unwrap();
+            assert!(matches!(go(&f), Some(Lost::Cut | Lost::End(..))), "{name}: {:?}", go(&f));
+            if name == "wav" {
+                std::fs::write(&f, [&b[..4], &[0xFF; 4], &b[8..]].concat()).unwrap();
+                assert_eq!(go(&f), None, "from a pipe");
+            }
         }
         // the points of a DVD are not square, and the ones of a GIF are
         make(&t.0, &["-f", "lavfi", "-i", "testsrc=s=720x480:r=10:d=1", "-vf", "setsar=32/27", "-c:v", "mpeg2video", "dvd.mpg"]);

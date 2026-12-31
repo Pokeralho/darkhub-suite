@@ -176,6 +176,11 @@ pub fn take(mode: &str, area: bool, without: isize) -> Result<Option<RgbaImage>,
     Ok(r.map(|r| d.cut(r)))
 }
 
+/// Nothing came: what is on the screen does not let itself be copied.
+pub fn black(i: &RgbaImage) -> bool {
+    i.pixels().all(|p| p.0[..3] == [0; 3])
+}
+
 /// The colour of the pixel the user clicks, and where it is on the desktop.
 pub fn color() -> Result<Option<([u8; 3], i32, i32)>, Say> {
     real_pixels();
@@ -549,6 +554,7 @@ mod tests {
     #[test]
     fn files_formats_and_sound() {
         let i = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 9, 255]));
+        assert!(!black(&i) && black(&RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))));
         let b = dib(&i);
         assert_eq!((b.len(), &b[40..44]), (40 + 24, &[9, 1, 0, 255][..]), "the last row comes first");
         assert_eq!(enlarge(i.clone(), 2, false).get_pixel(5, 3), i.get_pixel(2, 1));

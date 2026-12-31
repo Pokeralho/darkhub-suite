@@ -83,7 +83,7 @@ foreach($d in "$env:SystemRoot\SoftwareDistribution","$env:SystemRoot\System32\c
 $usual=@{wuauserv=3;bits=3;cryptsvc=2;dosvc=2;usosvc=2;trustedinstaller=3}
 foreach($n in $usual.Keys){$k="HKLM:\SYSTEM\CurrentControlSet\Services\$n"
   if((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).Start -eq 4){
-    $null=& "$env:SystemRoot\System32\sc.exe" config $n start= $(if($usual[$n] -eq 2){'auto'}else{'demand'})
+    $null=& "$env:SystemRoot\System32\sc.exe" config $n start= $(if($n -eq 'cryptsvc'){'auto'}elseif($usual[$n] -eq 2){'delayed-auto'}else{'demand'})
     if($LASTEXITCODE -ne 0){try{Set-ItemProperty -LiteralPath $k -Name Start -Value $usual[$n] -Type DWord -Force;'DH|restart'}catch{}}}}
 foreach($s in 'cryptsvc','bits','wuauserv','usosvc'){Start-Service $s -ErrorAction SilentlyContinue}}
 Start-Sleep 2
@@ -324,7 +324,7 @@ function FakeSc{Write-Host ('sc '+($args -join ' '));$global:LASTEXITCODE=if($ar
 ";
         let out = proc::ps(&format!("{fake}try{{{}}}catch{{'failed '+$_.Exception.Message}}", ACTIONS[0].1.replace(sc, "FakeSc")), Duration::from_secs(60)).unwrap();
         let l: Vec<&str> = out.lines().map(str::trim).collect();
-        for (s, how) in [("wuauserv", "demand"), ("bits", "demand"), ("cryptsvc", "auto"), ("dosvc", "auto"), ("usosvc", "auto"), ("trustedinstaller", "demand")] {
+        for (s, how) in [("wuauserv", "demand"), ("bits", "demand"), ("cryptsvc", "auto"), ("dosvc", "delayed-auto"), ("usosvc", "delayed-auto"), ("trustedinstaller", "demand")] {
             assert!(l.contains(&&*format!("sc config {s} start= {how}")), "{out}");
         }
         let mut written: Vec<_> = l.iter().filter_map(|x| x.strip_prefix(r"registry HKLM:\SYSTEM\CurrentControlSet\Services\")).collect();

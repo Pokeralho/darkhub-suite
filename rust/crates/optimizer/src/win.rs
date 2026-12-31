@@ -47,18 +47,32 @@ const POWER: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Power";
 
 pub struct Win;
 
-fn path(key: &str) -> Result<RegPath, String> {
-    split_key(key).ok_or_else(|| format!("invalid key {key}"))
+/// Who signed in to Windows, when DarkHub was opened with the password of another account: what belongs to a person (`HKCU`,
+/// their folders) is theirs, not of the account that lent the password.
+pub fn person() -> Option<&'static str> {
+    static PERSON: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| dh_core::user::at_desktop().filter(|p| dh_core::user::me().is_some_and(|m| m != *p)));
+    PERSON.as_deref()
+}
+/// The key as a program of any account reaches the one of `who`.
+pub fn key_of(key: &str, who: Option<&str>) -> String {
+    match (who, key.split_at_checked(5)) {
+        (Some(who), Some((h, rest))) if h.eq_ignore_ascii_case(r"HKCU\") => format!(r"HKU\{who}\{rest}"),
+        _ => key.into(),
+    }
+}
+/// Every key of the Optimizer goes through here on its way to Windows.
+pub fn path(key: &str) -> Result<RegPath, String> {
+    split_key(&key_of(key, person())).ok_or_else(|| format!("invalid key {key}"))
 }
 
 /// A registry value as text or number, `None` when it is not there or not readable.
 pub fn text(key: &str, name: &str) -> Option<String> {
-    let (kind, b) = reg::get_raw(&split_key(key)?, name).ok()??;
+    let (kind, b) = reg::get_raw(&path(key).ok()?, name).ok()??;
     let w: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     matches!(kind, 1 | 2).then(|| String::from_utf16_lossy(&w).trim_end_matches('\0').to_string())
 }
 pub fn dword(key: &str, name: &str) -> Option<u32> {
-    let (kind, b) = reg::get_raw(&split_key(key)?, name).ok()??;
+    let (kind, b) = reg::get_raw(&path(key).ok()?, name).ok()??;
     (kind == 4).then(|| b.try_into().ok().map(u32::from_le_bytes))?
 }
 pub fn set_dword(key: &str, name: &str, v: u32) -> Result<(), String> {
@@ -76,13 +90,19 @@ pub fn tool(exe: &str, args: &[&str]) -> Result<String, String> {
     proc::output(c, LIMIT).map_err(|e| format!("{exe}: {}", e.trim()))
 }
 
+/// A folder of the person, when DarkHub runs as another account. From the list of Windows, where only administrators write: the
+/// variables of the person could point DarkHub at any folder.
+fn folder_of(who: Option<&str>, name: &str) -> Option<String> {
+    let (_, below) = [("LOCALAPPDATA", r"\AppData\Local"), ("APPDATA", r"\AppData\Roaming"), ("USERPROFILE", "")].into_iter().find(|n| n.0.eq_ignore_ascii_case(name))?;
+    Some(expand(&text(&format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{}", who?), "ProfileImagePath")?) + below)
+}
 /// `%NAME%` parts from the environment; an unknown name stays as it is.
 pub fn expand(p: &str) -> String {
     let mut out = String::new();
     let mut rest = p;
     while let Some((before, name, after)) = rest.split_once('%').and_then(|(b, r)| r.split_once('%').map(|(n, a)| (b, n, a))) {
         out += before;
-        match std::env::var(name) {
+        match folder_of(person(), name).map_or_else(|| std::env::var(name), Ok) {
             Ok(v) => out += &v,
             // set only for 32-bit programs in some setups
             Err(_) if name == "ProgramW6432" => out += &std::env::var("ProgramFiles").unwrap_or_default(),
@@ -677,6 +697,9 @@ impl Sys for Win {
     fn elevated(&self) -> bool {
         sys::elevated()
     }
+    fn accounts(&self) -> Option<[String; 2]> {
+        Some([person()?.into(), dh_core::user::me()?])
+    }
     fn plan_gone(&self, plan: &str) -> bool {
         // the copies DarkHub makes are made again
         parse_guid(plan).is_some_and(|g| ![HIGH_COPY, ULTIMATE_COPY].contains(&g) && plan_exists(&BALANCED) && !plan_exists(&g))
@@ -733,8 +756,20 @@ impl Sys for Win {
         let battery = !told || p.SystemBatteriesPresent;
         // with "Classic sleep (S3)" on, Windows no longer says it
         let standby = !told || p.AoAc || dword(r"HKLM\SYSTEM\CurrentControlSet\Control\Power", "PlatformAoAcOverride").is_some();
-        Facts { build: windows_build(), ram_kb, gpus, nics: nics(), plan: active_plan().map_or(String::new(), |g| guid_text(&g)), msi, cpu, meltdown: meltdown(), battery, standby }
+        let silent = text(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "EditionID").is_some_and(|e| ["Enterprise", "Education", "Server"].iter().any(|x| e.contains(x)));
+        Facts { silent, build: windows_build(), ram_kb, gpus, nics: nics(), plan: active_plan().map_or(String::new(), |g| guid_text(&g)), msi, cpu, meltdown: meltdown(), battery, standby }
     }
+}
+
+pub fn laptop() -> bool {
+    use windows::Win32::System::Power::{GetPwrCapabilities, POWER_PLATFORM_ROLE_V2, PowerDeterminePlatformRoleEx, SYSTEM_POWER_CAPABILITIES};
+    let mut p = SYSTEM_POWER_CAPABILITIES::default();
+    let told = unsafe { GetPwrCapabilities(&mut p) };
+    portable(unsafe { PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2) }.0, told && p.SystemBatteriesPresent, p.BatteriesAreShortTerm)
+}
+/// A laptop with its battery out still is one, and a desktop on a UPS (a battery "of short term") is not.
+fn portable(role: i32, battery: bool, short: bool) -> bool {
+    matches!(role, 2 | 8) || (battery && !short)
 }
 
 pub fn windows_build() -> u32 {
@@ -839,12 +874,61 @@ pub fn restart_explorer() -> Result<(), String> {
     }
 }
 
+/// The scheduling by the graphics card (HAGS) as the kernel says it is since the start: can some card do it, and is it on. Without the value
+/// in the registry the driver decides, so only this answers it. `None`: a Windows that does not know it.
+pub fn hags() -> Option<(bool, bool)> {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Adapter {
+        handle: u32,
+        luid: [u32; 2],
+        sources: u32,
+        precise: i32,
+    }
+    #[repr(C)]
+    struct Adapters {
+        count: u32,
+        list: *mut Adapter,
+    }
+    #[repr(C)]
+    struct Question {
+        adapter: u32,
+        kind: u32,
+        data: *mut u32,
+        size: u32,
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn D3DKMTEnumAdapters2(a: *mut Adapters) -> i32;
+        fn D3DKMTQueryAdapterInfo(q: *const Question) -> i32;
+        fn D3DKMTCloseAdapter(handle: *const u32) -> i32;
+    }
+    const WDDM_2_7_CAPS: u32 = 70; // KMTQAITYPE_WDDM_2_7_CAPS of d3dkmthk.h; bit 0: supported, bit 1: enabled
+    let mut l = [Adapter::default(); 34];
+    let mut a = Adapters { count: l.len() as u32, list: l.as_mut_ptr() };
+    if unsafe { D3DKMTEnumAdapters2(&mut a) } < 0 {
+        return None;
+    }
+    let caps: Vec<u32> = l.iter().take(a.count as usize).filter_map(|x| {
+        let mut bits = 0;
+        let q = Question { adapter: x.handle, kind: WDDM_2_7_CAPS, data: &mut bits, size: 4 };
+        let ok = unsafe { D3DKMTQueryAdapterInfo(&q) } >= 0;
+        unsafe { D3DKMTCloseAdapter(&x.handle) };
+        ok.then_some(bits)
+    }).collect();
+    (!caps.is_empty()).then(|| (caps.iter().any(|b| b & 1 != 0), caps.iter().any(|b| b & 2 != 0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalog::catalog;
     use crate::engine::{Engine, State};
 
+    #[test]
+    fn a_ups_does_not_make_a_laptop() {
+        assert_eq!([portable(1, true, true), portable(1, false, false), portable(2, false, false), portable(8, true, false), portable(1, true, false), portable(0, true, false)], [false, false, true, true, true, true]);
+    }
     #[test]
     fn parsers() {
         let pt = "Carregador de Inicialização do Windows\r\n-----\r\nidentifier              {current}\r\ndisabledynamictick      Sim\r\nbootmenupolicy          Standard\r\n";
@@ -880,6 +964,27 @@ mod tests {
         assert!(tell_start("dh-no-such-service", 3).is_err(), "and then the registry says why");
     }
 
+    /// DarkHub opened with the password of another account: the keys of the person are reached by their number. Proved with this
+    /// account, whose hive is both, and a key that goes away.
+    #[test]
+    fn the_keys_of_the_person_at_the_desktop() {
+        assert_eq!(key_of(r"hkcu\Software\X", Some("S-1-5-21-7")), r"HKU\S-1-5-21-7\Software\X");
+        assert_eq!([key_of(r"HKCU\X", None), key_of(r"HKLM\X", Some("S-1")), key_of("HKCU", Some("S-1")), key_of("é", Some("S-1"))], [r"HKCU\X", r"HKLM\X", "HKCU", "é"]);
+        let me = dh_core::user::me().unwrap();
+        let test = format!(r"HKCU\Software\DarkHubNativeTest{}who", std::process::id());
+        let theirs = split_key(&key_of(&test, Some(&me))).unwrap();
+        reg::set_raw(&theirs, "a", 4, &[7, 0, 0, 0]).unwrap();
+        let here = dword(&test, "a");
+        reg::delete_key(&theirs).unwrap();
+        assert_eq!((here, dword(&test, "a")), (Some(7), None));
+        // what programs register for the person is behind a link that both names follow
+        assert_eq!(reg::key_exists(&split_key(&key_of(r"HKCU\Software\Classes", Some(&me))).unwrap()), Ok(true));
+        for name in ["LOCALAPPDATA", "appdata", "USERPROFILE"] {
+            assert_eq!(folder_of(Some(&me), name).map(|p| p.to_lowercase()), std::env::var(name).ok().map(|p| p.to_lowercase()), "{name}");
+        }
+        assert_eq!((folder_of(Some(&me), "SystemRoot"), folder_of(None, "APPDATA")), (None, None));
+    }
+
     #[test]
     fn timer_follows_the_request() {
         timer(true).unwrap();
@@ -905,6 +1010,7 @@ mod tests {
     /// Reads this PC for real (nothing is written) and compares with what Windows' own tools say.
     #[test]
     fn reads_this_pc() {
+        println!("HAGS {:?}", hags());
         let dir = std::env::temp_dir().join(format!("dh-opt-{}", std::process::id()));
         let e = Engine::new(catalog(), Box::new(Win), dir.join("j.json"));
         let s = e.status(false);

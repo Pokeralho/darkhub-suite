@@ -52,6 +52,10 @@ pub trait Sys: Send + Sync {
     fn plan_gone(&self, _plan: &str) -> bool {
         false
     }
+    /// The person at the desktop and the account DarkHub runs as, when they are not the same.
+    fn accounts(&self) -> Option<[String; 2]> {
+        None
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -86,7 +90,35 @@ impl Journal {
         self.entries.iter_mut().rfind(|e| same(&e.on, on))
     }
     pub fn owned<'a>(&'a self, item: &'a str) -> impl Iterator<Item = &'a Entry> {
-        self.entries.iter().filter(move |e| e.owners.iter().any(|o| o == item))
+        self.entries.iter().filter(move |e| !elsewhere(&e.on) && e.owners.iter().any(|o| o == item))
+    }
+    /// `HKCU` in the file is of the account that has the file. In memory it is of the person at the desktop (`here`), whatever
+    /// account DarkHub runs as (`there`), and what belongs to any other one carries its number.
+    fn readdress(&mut self, here: &str, there: &str) {
+        const LOCAL: &str = "deny:%LOCALAPPDATA%\\";
+        let heads = [(r"HKCU\".to_string(), format!(r"HKU\{there}\")), (format!(r"HKU\{here}\"), r"HKCU\".into()), (LOCAL.into(), format!(r"deny:{there}\")), (format!(r"deny:{here}\"), LOCAL.into())];
+        let turn = |s: &mut String| {
+            if let Some((a, b)) = heads.iter().find(|(a, _)| s.get(..a.len()).is_some_and(|h| h.eq_ignore_ascii_case(a))) {
+                s.replace_range(..a.len(), b);
+            }
+        };
+        for e in &mut self.entries {
+            match &mut e.on {
+                Setting::Reg { key, .. } => turn(key),
+                Setting::Piece(p) => turn(p),
+            }
+            if let Some(m) = &mut e.made {
+                turn(m);
+            }
+        }
+    }
+}
+
+/// Of an account that is not the one at the desktop: it waits until that person is.
+fn elsewhere(on: &Setting) -> bool {
+    match on {
+        Setting::Reg { key, .. } => key.get(..8).is_some_and(|h| h.eq_ignore_ascii_case(r"HKU\S-1-")),
+        Setting::Piece(p) => p.starts_with("deny:S-1-"),
     }
 }
 
@@ -181,7 +213,7 @@ pub fn meets(on: &Setting, to: &Val, now: &Val) -> bool {
 impl Engine {
     pub fn new(cat: &'static Catalog, sys: Box<dyn Sys>, file: PathBuf) -> Self {
         let (mut broken, mut unread) = (false, false);
-        let journal = match dh_core::settings::read(&file) {
+        let mut journal = match dh_core::settings::read(&file) {
             Ok(Some(b)) => serde_json::from_slice(&b).unwrap_or_else(|_| {
                 broken = true;
                 let _ = std::fs::rename(&file, file.with_extension("broken"));
@@ -193,6 +225,9 @@ impl Engine {
                 Journal::default()
             }
         };
+        if let Some([here, there]) = sys.accounts() {
+            journal.readdress(&here, &there);
+        }
         Self { cat, sys, file, journal: Mutex::new(journal), turn: Mutex::default(), broken, unread, other_open: false }
     }
 
@@ -213,7 +248,11 @@ impl Engine {
 
     fn save(&self, j: &Journal) -> Result<(), String> {
         self.may_write()?;
-        let b = serde_json::to_vec_pretty(j).map_err(|e| e.to_string())?;
+        let mut j = std::borrow::Cow::Borrowed(j);
+        if let Some([here, there]) = self.sys.accounts() {
+            j.to_mut().readdress(&there, &here);
+        }
+        let b = serde_json::to_vec_pretty(&*j).map_err(|e| e.to_string())?;
         dh_core::settings::write_atomic(&self.file, &b).map_err(|e| format!("{}: {e}", self.file.display()))
     }
 
@@ -223,13 +262,7 @@ impl Engine {
         if j.imported {
             return Ok(0);
         }
-        let mut n = 0;
-        for e in read() {
-            if self.cat.may_touch(&e.on) && !e.owners.is_empty() && j.at(&e.on).is_none() {
-                j.entries.push(e);
-                n += 1;
-            }
-        }
+        let n = self.adopt(&mut j, read());
         j.imported = true;
         self.save(&j).map(|()| n)
     }
@@ -240,24 +273,34 @@ impl Engine {
         if saved == 0 || self.journal().ultra == saved {
             return Ok(0);
         }
-        let new = read();
+        let new = read().into_iter().filter(|e| e.owners.iter().all(|o| o.starts_with(TEMPORARY))).collect();
         let mut j = self.journal();
-        let mut n = 0;
-        for e in new {
-            if self.cat.may_touch(&e.on) && e.owners.iter().all(|o| o.starts_with(TEMPORARY)) && !e.owners.is_empty() && j.at(&e.on).is_none() {
-                j.entries.push(e);
-                n += 1;
-            }
-        }
+        let n = self.adopt(&mut j, new);
         j.ultra = saved;
         self.save(&j).map(|()| n)
+    }
+
+    /// What another edition wrote is, like the file, of the account DarkHub runs as.
+    fn adopt(&self, j: &mut Journal, mut new: Vec<Entry>) -> usize {
+        new.retain(|e| self.cat.may_touch(&e.on) && !e.owners.is_empty());
+        let mut new = Journal { entries: new, ..Default::default() };
+        if let Some([here, there]) = self.sys.accounts() {
+            new.readdress(&here, &there);
+        }
+        let before = j.entries.len();
+        for e in new.entries {
+            if j.at(&e.on).is_none() {
+                j.entries.push(e);
+            }
+        }
+        j.entries.len() - before
     }
 
     /// Items with something to undo, newest first.
     pub fn applied(&self) -> Vec<String> {
         let j = self.journal();
         let mut seen = HashSet::new();
-        j.entries.iter().rev().flat_map(|e| &e.owners).filter(|o| seen.insert(o.as_str())).cloned().collect()
+        j.entries.iter().rev().filter(|e| !elsewhere(&e.on)).flat_map(|e| &e.owners).filter(|o| seen.insert(o.as_str())).cloned().collect()
     }
 
     /// Reads the state of every item. `fast` leaves out what needs PowerShell: those items come back as `Unknown("")`.
@@ -535,6 +578,10 @@ impl Engine {
         if back()? {
             return Ok(());
         }
+        // the service was uninstalled, or the card or its driver is another one: with the value would come back the shell of it
+        if let Setting::Reg { key, .. } = &e.on && of_a_thing(key) && !self.sys.key_exists(key)? {
+            return Ok(());
+        }
         self.sys.write(&e.on, prev.as_ref())?;
         if back()? { Ok(()) } else { Err("Windows did not keep the previous value".into()) }
     }
@@ -642,6 +689,12 @@ pub fn engine() -> &'static Engine {
     &ENGINE
 }
 
+/// Does the key come and go with a service, a driver or a device?
+fn of_a_thing(key: &str) -> bool {
+    use crate::catalog::{DISPLAY_CLASS, SERVICES};
+    [SERVICES, DISPLAY_CLASS, r"HKLM\SYSTEM\CurrentControlSet\Enum"].iter().any(|p| key.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && key.as_bytes().get(p.len()) == Some(&b'\\'))
+}
+
 pub fn needs_admin(on: &Setting) -> bool {
     match on {
         Setting::Reg { key, .. } => !key.get(..5).is_some_and(|h| h.eq_ignore_ascii_case(r"HKCU\")),
@@ -718,6 +771,7 @@ pub mod tests {
         pub facts: Facts,
         pub writes_left: Mutex<usize>,
         pub admin: bool,
+        pub accounts: Mutex<Option<[String; 2]>>,
     }
 
     impl Fake {
@@ -732,9 +786,10 @@ pub mod tests {
                 meltdown: true,
                 battery: true,
                 standby: true,
+                silent: false,
                 msi: vec![r"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\VEN_10DE\3&1\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties".into()],
             };
-            Arc::new(Self { w: Mutex::default(), facts, writes_left: Mutex::new(usize::MAX), admin: true })
+            Arc::new(Self { w: Mutex::default(), facts, writes_left: Mutex::new(usize::MAX), admin: true, accounts: Mutex::default() })
         }
         fn make(w: &mut World, key: &str) {
             let mut k = key.to_lowercase();
@@ -744,10 +799,15 @@ pub mod tests {
                 k = up.into();
             }
         }
+        /// As the real one: `HKCU` is of the person at the desktop.
+        fn key(&self, key: &str) -> String {
+            crate::win::key_of(key, self.accounts.lock().unwrap().as_ref().map(|a| a[0].as_str())).to_lowercase()
+        }
         pub fn put(&self, key: &str, name: &str, v: Val) {
+            let key = self.key(key);
             let mut w = self.w.lock().unwrap();
-            Self::make(&mut w, key);
-            w.values.insert((key.to_lowercase(), name.to_lowercase()), v);
+            Self::make(&mut w, &key);
+            w.values.insert((key, name.to_lowercase()), v);
         }
     }
 
@@ -758,7 +818,7 @@ pub mod tests {
         fn read(&self, on: &[Setting]) -> Vec<Read> {
             let w = self.w.lock().unwrap();
             on.iter().map(|s| Ok(match s {
-                Setting::Reg { key, name } => w.values.get(&(key.to_lowercase(), name.to_lowercase())).cloned(),
+                Setting::Reg { key, name } => w.values.get(&(self.key(key), name.to_lowercase())).cloned(),
                 Setting::Piece(p) => w.pieces.get(p).map(|t| Val::Text(t.clone())),
             })).collect()
         }
@@ -769,7 +829,7 @@ pub mod tests {
             }
             *left -= 1;
             match (on, to) {
-                (Setting::Reg { key, name }, None) => drop(self.w.lock().unwrap().values.remove(&(key.to_lowercase(), name.to_lowercase()))),
+                (Setting::Reg { key, name }, None) => drop(self.w.lock().unwrap().values.remove(&(self.key(key), name.to_lowercase()))),
                 (Setting::Reg { key, name }, Some(v)) => self.put(key, name, v.clone()),
                 (Setting::Piece(p), Some(Val::Text(t))) => {
                     let t = match t.as_str() {
@@ -785,18 +845,21 @@ pub mod tests {
             Ok(())
         }
         fn key_exists(&self, key: &str) -> Result<bool, String> {
-            Ok(!key.contains('\\') || self.w.lock().unwrap().keys.contains(&key.to_lowercase()))
+            Ok(!key.contains('\\') || self.w.lock().unwrap().keys.contains(&self.key(key)))
+        }
+        fn accounts(&self) -> Option<[String; 2]> {
+            self.accounts.lock().unwrap().clone()
         }
         fn drop_empty_key(&self, key: &str) -> Result<(), String> {
             let mut w = self.w.lock().unwrap();
-            let k = key.to_lowercase();
+            let k = self.key(key);
             if !w.values.keys().any(|(x, _)| *x == k) && !w.keys.iter().any(|x| x.starts_with(&format!("{k}\\"))) {
                 w.keys.remove(&k);
             }
             Ok(())
         }
         fn delete_tree(&self, key: &str) -> Result<(), String> {
-            let k = key.to_lowercase();
+            let k = self.key(key);
             let mut w = self.w.lock().unwrap();
             w.keys.retain(|x| *x != k && !x.starts_with(&format!("{k}\\")));
             w.values.retain(|(x, _), _| *x != k && !x.starts_with(&format!("{k}\\")));
@@ -903,6 +966,156 @@ pub mod tests {
         }
         let missed: Vec<_> = catalog().items.iter().filter(|i| !i.action && !done.contains(&i.id)).map(|i| &i.id).collect();
         assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    /// Hundreds of days of somebody who tries everything: tweaks and ready profiles over each other, Ultra Low Latency on top,
+    /// some undone in the middle, DarkHub closed and opened. Undone in any order, Windows is as on the first day.
+    #[test]
+    fn any_mix_undone_in_any_order_goes_back() {
+        let dir = Dir::new("mix");
+        let ids: Vec<&str> = catalog().items.iter().filter(|i| !i.action).map(|i| i.id.as_str()).collect();
+        for seed in 0..120u64 {
+            let mut x = seed * 7919 + 1;
+            let mut dice = |n: usize| {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (x >> 33) as usize % n
+            };
+            let f = Fake::new([19045, 22631, 26100, 26300][dice(4)]);
+            for i in catalog().items.iter().filter(|i| !i.action) {
+                prepare(&f, i, dice(3));
+            }
+            let before = f.w.lock().unwrap().clone();
+            let mut e = dir.engine(&f);
+            let mut did = vec![];
+            for _ in 0..30 {
+                let on = e.applied();
+                match dice(10) {
+                    0..=4 => {
+                        let id = ids[dice(ids.len())];
+                        did.push(format!("+{id}"));
+                        let r = e.apply(id);
+                        assert!(r.is_ok() || r == Err("not on this PC".into()), "{seed} {did:?} {r:?}");
+                    }
+                    5 => {
+                        let p = &catalog().profiles[dice(catalog().profiles.len())];
+                        did.push(format!("+{}", p.id));
+                        for id in p.items.iter().filter(|i| !catalog().get(i).unwrap().action) {
+                            let _ = e.apply(id);
+                        }
+                    }
+                    6 => {
+                        did.push("+ultra".into());
+                        let text = |p: &str, to: &str| Want { on: Setting::Piece(p.into()), to: Val::Text(to.into()), usual: None };
+                        let _ = e.apply_as("ultra:powerPlanHigh", vec![text("power", "high")]);
+                        let zero = |n: &str| Want { on: Setting::Reg { key: crate::win::MOUSE.into(), name: n.into() }, to: crate::latency::sz("0"), usual: None };
+                        let _ = e.apply_as("ultra:disableMouseAcceleration", vec![zero("MouseSpeed"), zero("MouseThreshold1"), zero("MouseThreshold2")]);
+                    }
+                    7 | 8 if !on.is_empty() => {
+                        let id = &on[dice(on.len())];
+                        did.push(format!("-{id}"));
+                        assert_eq!(e.undo(id).unwrap().failed, [], "{seed} {did:?}");
+                    }
+                    _ => {
+                        drop(e);
+                        e = dir.engine(&f);
+                    }
+                }
+            }
+            loop {
+                let on = e.applied();
+                if on.is_empty() {
+                    break;
+                }
+                let id = &on[dice(on.len())];
+                did.push(format!("-{id}"));
+                assert_eq!(e.undo(id).unwrap().failed, [], "{seed} {did:?}");
+            }
+            let after = f.w.lock().unwrap().clone();
+            let odd: Vec<_> = before.values.iter().filter(|v| after.values.get(v.0) != Some(v.1)).map(|v| v.0).chain(after.values.keys().filter(|k| !before.values.contains_key(*k))).collect();
+            assert!(after == before, "{seed}: {odd:?} after {did:?}");
+        }
+    }
+
+    /// The service was uninstalled or the card taken out since then: undoing does not bring back a key that is only a shell.
+    #[test]
+    fn what_is_gone_leaves_no_shell_behind() {
+        let dir = Dir::new("gone");
+        let f = Fake::new(26100);
+        prepare(&f, catalog().get("tweak:servicesManual").unwrap(), 1);
+        prepare(&f, catalog().get("optimizer:msiMode").unwrap(), 1);
+        let e = dir.engine(&f);
+        for id in ["tweak:servicesManual", "optimizer:msiMode"] {
+            let key = e.apply(id).map(|_| e.records(id).into_iter().find_map(|r| match r { (Setting::Reg { key, .. }, Some(_), _) => Some(key), _ => None })).unwrap().unwrap();
+            f.delete_tree(&key).unwrap();
+            assert_eq!(e.undo(id).unwrap().failed, []);
+            assert_eq!(f.key_exists(&key), Ok(false), "{key}");
+        }
+        assert!(e.applied().is_empty());
+        // a key of the tweak itself is made again: what was in it is what the person had
+        let key = r"HKCU\Control Panel\Mouse";
+        f.put(key, "MouseSpeed", crate::latency::sz("1"));
+        e.apply("optimizer:disableMouseAcceleration").unwrap();
+        f.delete_tree(key).unwrap();
+        assert_eq!(e.undo("optimizer:disableMouseAcceleration").unwrap().failed, []);
+        assert_eq!(f.read(&[Setting::Reg { key: key.into(), name: "MouseSpeed".into() }]), [Ok(Some(crate::latency::sz("1")))]);
+    }
+
+    /// DarkHub opened with the password of another account changes the person at the desktop, the record says whose it is, and
+    /// neither account undoes the other.
+    #[test]
+    fn each_account_keeps_its_own() {
+        let dir = Dir::new("who");
+        let f = Fake::new(26100);
+        let (id, store) = ("tweak:taskbarAlignLeft", "tweak:disableStoreSearchResults");
+        prepare(&f, catalog().get(store).unwrap(), 1);
+        f.put(r"HKU\S-1-5-21-2\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarAl", Val::Reg { kind: 4, data: vec![1, 0, 0, 0] });
+        let first = f.w.lock().unwrap().clone();
+        let at = |who: Option<&str>| {
+            *f.accounts.lock().unwrap() = who.map(|w| [w.into(), "S-1-5-21-1".into()]);
+            dir.engine(&f)
+        };
+        let theirs = |name: &str| f.w.lock().unwrap().values.keys().filter(|k| k.0.starts_with(name)).count();
+        let e = at(Some("S-1-5-21-2"));
+        for id in [id, store, "tweak:longPaths"] {
+            e.apply(id).unwrap();
+        }
+        assert_eq!((theirs("hkcu"), e.status_of(id).unwrap().state), (0, State::On));
+        let file = std::fs::read_to_string(dir.0.join("journal.json")).unwrap();
+        assert!(file.contains("HKU\\\\S-1-5-21-2\\\\") && file.contains("deny:S-1-5-21-2") && !file.contains("HKCU") && !file.contains("LOCALAPPDATA"), "{file}");
+        // the owner of the password signs in: only what is of the whole PC shows, and their own choice is another one
+        let e = at(None);
+        assert_eq!(e.applied(), ["tweak:longPaths"]);
+        assert_eq!(e.status_of(id).map(|s| (s.state, s.ours)), Some((State::Off, false)));
+        assert!(e.undo(id).is_err());
+        e.apply(id).unwrap();
+        assert!(theirs("hkcu") > 0);
+        // back at the desk of the person, and of a third one
+        assert_eq!(at(Some("S-1-5-21-3")).applied(), ["tweak:longPaths"]);
+        let e = at(Some("S-1-5-21-2"));
+        assert_eq!(e.applied(), ["tweak:longPaths", store, id]);
+        for id in [store, id] {
+            assert_eq!(e.undo(id).unwrap().failed, []);
+        }
+        assert!(theirs("hkcu") > 0);
+        let e = at(None);
+        for id in ["tweak:longPaths", id] {
+            assert_eq!(e.undo(id).unwrap().failed, []);
+        }
+        assert_eq!(*f.w.lock().unwrap(), first);
+    }
+
+    /// What the Electron edition left is of the account DarkHub runs as, never of another person at the desktop.
+    #[test]
+    fn an_old_edition_does_not_speak_for_another_person() {
+        let (dir, f, id) = (Dir::new("who-old"), Fake::new(26100), "tweak:taskbarAlignLeft");
+        let want = catalog().wants(catalog().get(id).unwrap(), &f.facts, &f).remove(0);
+        let old = |owner: &str| vec![Entry { on: want.on.clone(), prev: None, made: None, want: want.to.clone(), owners: vec![owner.into()] }];
+        *f.accounts.lock().unwrap() = Some(["S-1-5-21-2".into(), "S-1-5-21-1".into()]);
+        let e = dir.engine(&f);
+        assert_eq!((e.import(|| old(id)), e.import_ultra(5, || old("ultra:x"))), (Ok(1), Ok(0)));
+        assert_eq!(e.applied(), Vec::<String>::new());
+        *f.accounts.lock().unwrap() = None;
+        assert_eq!(dir.engine(&f).applied(), [id]);
     }
 
     /// Windows refuses a write in the middle, or DarkHub dies there: nothing stays half done.

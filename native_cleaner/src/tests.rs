@@ -336,6 +336,8 @@ mod reg {
         k("App Paths\\cmd.exe").set("", 1, &sz(&live));
         // a program that is there does not become a dead one for having an argument after its name
         k("App Paths\\args.exe").set("", 1, &sz(&format!("{live} /c exit")));
+        // Windows 11 brings this one with no file behind it
+        k("App Paths\\package.exe").set("", 1, &sz(&format!("{win}\\SystemApps\\DarkHubNoSuch_x\\package.exe")));
         let appr = k("StartupApproved\\Run");
         appr.set("Live", 3, &[2, 0, 0, 0]);
         appr.set("Ghost", 3, &[3, 0, 0, 0]);
@@ -612,5 +614,61 @@ fn cookies_history_and_sessions_are_pointed_out() {
         let r = files::run(&env, &[t], &opts(false, 0));
         assert_eq!((t.personal(), r["targets"][0]["personal"].as_u64()), (by_rule, Some(found)), "{id}");
     }
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// Each rule that comes with DarkHub, one by one, in a made-up Windows: what goes is what the page counted, to the byte, and what a
+/// person needs beside it stays.
+#[cfg(windows)]
+#[test]
+fn every_builtin_rule_in_a_whole_tree() {
+    let base = tmp("whole");
+    let env = Env::rooted(&base);
+    let l = "Users\\me\\AppData\\Local";
+    let mut goes: Vec<(&str, Vec<String>)> = vec![
+        ("user-temp", [r"Temp\a.tmp", r"Temp\ação 日本\b"].iter().map(|f| format!("{l}\\{f}")).collect()),
+        ("windows-temp", vec![r"Windows\Temp\x\y.log".into()]),
+        ("wu-download", vec![r"Windows\SoftwareDistribution\Download\abc\kb.cab".into()]),
+        ("crash-dumps", vec![r"Windows\Minidump\1.dmp".into(), format!("{l}\\CrashDumps\\game.exe.1.dmp"), r"Windows\LiveKernelReports\WATCHDOG\2.dmp".into()]),
+        ("wer", vec![r"ProgramData\Microsoft\Windows\WER\ReportArchive\r\Report.wer".into(), r"ProgramData\Microsoft\Windows\WER\ReportQueue\q\Report.wer".into(), format!("{l}\\Microsoft\\Windows\\WER\\ReportArchive\\u\\Report.wer")]),
+        ("thumbcache", vec![format!("{l}\\Microsoft\\Windows\\Explorer\\thumbcache_256.db"), format!("{l}\\Microsoft\\Windows\\Explorer\\iconcache_16.db")]),
+        ("windows-logs", vec![r"Windows\Logs\CBS\CBS.log".into(), r"Windows\Logs\CBS\old.cab".into(), r"Windows\Logs\DISM\dism.log".into(), r"Windows\Logs\MoSetup\BlueBox.log".into()]),
+        ("firefox-cache", ["cache2\\entries\\A", "startupCache\\s.bin"].iter().map(|f| format!("{l}\\Mozilla\\Firefox\\Profiles\\x.default\\{f}")).collect()),
+        ("zen-cache", vec![format!("{l}\\zen\\Profiles\\x.default\\cache2\\entries\\A"), format!("{l}\\zen\\Profiles\\x.default\\startupCache\\s.bin")]),
+    ];
+    let mut stays: Vec<String> = [
+        r"Windows\Minidump\notes.txt", r"Windows\Logs\CBS\keep.txt", r"Windows\SoftwareDistribution\DataStore\DataStore.edb", r"Windows\System32\drivers\a.sys", r"Users\me\Documents\tcc.docx", r"Users\me\Downloads\a.tmp", r"Users\me\Desktop\thumbcache_1.db",
+    ].map(String::from).into();
+    stays.extend([r"Microsoft\Windows\Explorer\ExplorerStartupLog.etl", r"NVIDIA\DXCache\s.bin", r"D3DSCache\s.val", r"Mozilla\Firefox\Profiles\x.default\places.sqlite", r"Programs\App\a.tmp"].map(|f| format!("{l}\\{f}")));
+    for (id, dir) in [("chrome-cache", r"Google\Chrome"), ("edge-cache", r"Microsoft\Edge"), ("brave-cache", r"BraveSoftware\Brave-Browser")] {
+        let user = |f: &str| format!("{l}\\{dir}\\User Data\\{f}");
+        goes.push((id, vec![user(r"Default\Cache\Cache_Data\f_1"), user(r"Profile 2\Code Cache\js\a"), user(r"Default\GPUCache\data_0")]));
+        stays.extend([r"Default\Login Data", r"Default\History", r"Default\Bookmarks", r"Default\Network\Cookies", r"Default\Local Storage\leveldb\1.ldb", r"Profile 2\Extensions\x\1\a.js", r"Local State"].map(user));
+    }
+    for (n, f) in goes.iter().flat_map(|g| &g.1).chain(&stays).enumerate() {
+        put(&base.join(f), 100 + n);
+        age(&base.join(f), 48);
+    }
+    // a folder made today stays whole in a Temp, and in what Windows Update is bringing
+    for d in [format!("{l}\\Temp\\ação 日本"), r"Windows\Temp\x\y.log".into(), r"Windows\Temp\x".into(), r"Windows\SoftwareDistribution\Download\abc".into()] {
+        age(&base.join(d), 48);
+    }
+    let (targets, _) = winapp2::load_all(&env, None, &no_reg);
+    assert!(targets.iter().all(|t| t.rejected.is_empty()));
+    let known: Vec<&str> = targets.iter().map(|t| t.id.trim_start_matches("dh:")).collect();
+    assert!(known.iter().all(|id| goes.iter().any(|g| g.0 == *id)) && known.len() == goes.len(), "{known:?}");
+    for (id, files) in &goes {
+        let t = targets.iter().find(|t| t.id == format!("dh:{id}")).unwrap();
+        let bytes: u64 = files.iter().map(|f| fs::metadata(base.join(f)).unwrap().len()).sum();
+        for apply in [false, true] {
+            let r = files::run(&env, &[t], &opts(apply, 0));
+            assert_eq!((r["total"]["files"].as_u64(), r["total"]["bytes"].as_u64()), (Some(files.len() as u64), Some(bytes)), "{id} {apply}: {r}");
+            assert!(files.iter().all(|f| base.join(f).exists() != apply), "{id}");
+        }
+        assert_eq!(files::run(&env, &[t], &opts(false, 0))["total"]["files"], 0, "{id}: nothing more to clean");
+        // the others are as they were
+        assert!(goes.iter().skip_while(|g| g.0 != *id).skip(1).flat_map(|g| &g.1).all(|f| base.join(f).exists()), "{id}");
+    }
+    assert!(stays.iter().all(|f| base.join(f).exists()), "{:?}", stays.iter().find(|f| !base.join(f).exists()));
     let _ = fs::remove_dir_all(&base);
 }

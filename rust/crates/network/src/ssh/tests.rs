@@ -369,6 +369,27 @@ async fn host_keys_are_never_accepted_silently() {
     assert!(matches!(&lock(&asked)[0], AskKind::HostKey { old: Some(o), fingerprint, .. } if o == "SHA256:outra" && *fingerprint == first));
 }
 
+/// Another program answers at that port, or the server hangs up at once, as one that blocked this PC does.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_ssh_is_told_in_words() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = lab("notssh", false, None).await;
+    for answer in ["HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<html></html>", ""] {
+        let s = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = s.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut c, _) = s.accept().await.unwrap();
+            _ = c.read(&mut [0; 256]).await;
+            _ = c.write_all(answer.as_bytes()).await;
+            _ = c.shutdown().await;
+        });
+        let e = connect(&l.env, &Host { port, ..l.host() }, None).await.err().unwrap();
+        assert!(e.en.contains("before the login") && e.pt.contains("antes do login"), "{answer:?}: {e:?}");
+    }
+    let e = connect(&l.env, &Host { port: 1, ..l.host() }, None).await.err().unwrap();
+    assert!(e.en.starts_with("Could not reach 127.0.0.1:1: ") && !e.en.contains("os error"), "{e:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn logins() {
     let l = lab("login", false, None).await;

@@ -22,6 +22,19 @@ pub fn text(e: impl std::fmt::Display) -> Say {
     e.to_string().into()
 }
 
+/// Why the two did not get to talk, before any password.
+fn greeting(e: russh::Error) -> Say {
+    use russh::Error::*;
+    match e {
+        // a site or a game server at that port hangs up as soon as it reads something that it does not know
+        Version | Disconnect | HUP | SendError => say!("O servidor fechou a conexão antes do login. Confira a porta. Se ela está certa, ele pode ter bloqueado este PC por um tempo ou estar com conexões demais.", "The server closed the connection before the login. Check the port. If it is right, the server may have blocked this PC for a while or have too many connections."),
+        NoCommonAlgo { theirs, .. } => say!("Este servidor só aceita uma criptografia que o DarkHub não usa: {}. Atualize o SSH do servidor.", "This server only accepts an encryption that DarkHub does not use: {}. Update the SSH of the server.", theirs.join(", ")),
+        ConnectionTimeout | KeepaliveTimeout | InactivityTimeout => say!("O servidor parou de responder.", "The server stopped answering."),
+        IO(e) => say!("A conexão caiu antes do login: {}", "The connection dropped before the login: {}", crate::downloads::words(&e)),
+        e => text(e),
+    }
+}
+
 /// A question for the person, asked by a connection that waits for the answer.
 pub struct Ask {
     pub id: u64,
@@ -257,15 +270,15 @@ pub async fn connect(env: &Env, host: &Host, remote: Option<Arc<Flow>>) -> Resul
         let cfg = Arc::new(config(h, v.known(&h.hostname, h.port)));
         let r = match done.last() {
             None => {
-                let s = env.limited(20, async { TcpStream::connect((bare(&h.hostname), h.port)).await.map_err(|e| say!("Não foi possível alcançar {}:{}: {}", "Could not reach {}:{}: {}", h.hostname, h.port, e)) }).await?;
+                let s = env.limited(20, async { TcpStream::connect((bare(&h.hostname), h.port)).await.map_err(|e| say!("Não foi possível alcançar {}:{}: {}", "Could not reach {}:{}: {}", h.hostname, h.port, crate::downloads::words(&e))) }).await?;
                 let _ = s.set_nodelay(true);
-                env.limited(25, async { client::connect_stream(cfg, s, c).await.map_err(text) }).await
+                env.limited(25, async { client::connect_stream(cfg, s, c).await.map_err(greeting) }).await
             }
             Some(j) => {
                 env.limited(25, async {
                     let s = j.channel_open_direct_tcpip(bare(&h.hostname), h.port.into(), "127.0.0.1", 0).await;
                     let s = s.map_err(|e| say!("O jump host não alcançou {}:{}: {}", "The jump host could not reach {}:{}: {}", h.hostname, h.port, e))?;
-                    client::connect_stream(cfg, s.into_stream(), c).await.map_err(text)
+                    client::connect_stream(cfg, s.into_stream(), c).await.map_err(greeting)
                 })
                 .await
             }

@@ -168,3 +168,37 @@ Not proven, and not changed:
 Only on a real screen or in the virtual machine: a game in full screen of its own that freezes, a full screen that really stands still for
 minutes (it is grabbed again at longer and longer intervals: look for jumps), monitor taken out and put back, sleep and wake, driver reset
 with Win+Ctrl+Shift+B, locked PC, HDR, two monitors with different rates.
+
+## Cycle 2, 2026-12-31
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| FPS of a program that draws more than one picture (a video, a launcher or a tool inside the game) | test `one_picture_is_measured` (failed before) | fixed | The times of all of them were put together: 60 FPS beside something at 2 FPS showed 31. Only the picture that moves the most is counted, and the new one is followed when the game makes it again |
+| 1% and 0.1% low kept of a whole session | test `the_lows_are_exact`, against the plain way over 3,000 frames, 30 to 1000 FPS | fixed | Rounded to a tenth of a millisecond: 0.1 to 0.3% too high at 144 FPS, 0.8 to 0.9% at 500, 1.8 to 1.9% at 1000. Now exact for the 1%, and at most 0.5% away for the 0.1%. The live ones were already exact |
+| 0.1% low with fewer than 1000 frames | read again | ok | It is the worst frame, as in the other programs |
+| Exclusive full screen | read again | ok | The page and one notice of Windows say that nothing can be over it. The measure goes on |
+| Clips: a card that refuses "no B-frames" (AMD, Intel) | test `pictures_in_another_order_are_refused` (the real encoder of this card, asked for B-frames) | fixed | Was `open`. It is asked for low latency, where Microsoft says that there is no other order; and if a picture still comes out of order, that way is left and ffmpeg makes the video. Never seen on a real AMD or Intel |
+| Clips: a driver that never returns | test `a_driver_that_never_returns` | fixed | Was `open`. It held the end of the capture for ever. After 9 s it is left behind, the encoder of the card is not used again until DarkHub opens, and the next way takes its place |
+| Clips: first run ended for nothing when choosing the way takes more than 5 s, or the disk stops | tests of `engine.rs`; the clock is only looked at where the wait should be short | fixed | Was `open` |
+| Clips: PC that cannot keep up | test `a_pc_that_cannot_keep_up_gets_less_to_do`; picture | improved | Began again at the same size, and fell behind again. The second time it goes to half of the FPS, the third to 720p at 30, and the page says which until the settings change |
+| Clips: choice of the card with two in the PC | read only | open | The card that owns the monitor captures and encodes, by its number, so nothing is copied between them; on a laptop it is the Intel or AMD one. No second card here |
+| Cost of the overlay | the time that each layout takes to be drawn, in memory (`layout::tests::pictures`) | ok | 1.5 ms for the one that comes with DarkHub (Compact), 0.06 to 6.7 ms for the others, 4 times a second: 0.6% of one core, and 2.7% for the heaviest (Overclocker), with the PC busy with other builds. What Windows spends to put it over a game was not measured |
+| Cost of the clips, all but the grabbing | `capture::tests::the_work_of_the_card`: drawn pictures, 2560x1440 at 60, encoder of the card (RTX 5060), PC busy with other builds | ok | 5.0% of one core in DarkHub and 2.7% of one in ffmpeg, 149 and 31 MB. The FPS lost in a game was not measured in this cycle |
+| Encoder opened and let go | `grab::tests::an_encoder_is_let_go_in_peace` for a minute, 245 encoders | ok | No crash, none held |
+| Pages overlay and clips | pictures looked at: clips in both languages, with the notice of the PC that cannot keep up; overlay in English at 960x600 | ok | |
+
+### VM
+
+In `dh_games`: `overlay::tests::vm_measures_a_real_window`, `overlay::vm::vm_*`. In `dh_clips`: `engine::tests::vm_records_the_screen`, `engine::tests::vm_the_old_way_of_windows`, `files::tests::vm_a_clip_is_copied_and_recycled`. By hand, while "last seconds" is on: put the PC to sleep and wake it, and restart the graphics driver (Win+Ctrl+Shift+B): it has to go on by itself, and the page has to say the size and FPS in use. A real AMD or Intel card is not in the VM: that line stays on paper.
+
+## The encoder let go, again (2026-12-31)
+
+The whole suite, run beside others, ended with 0xC0000005 once: a thread of `nvEncMFTH264x.dll` over an encoder that no longer existed (dump read). The fix of cycle 2 was not enough: an encoder that ended in good order also brought the program down, because it says so from a thread of its own that is still on its way out.
+
+| What was run (12 processors kept busy, the 44 tests of `dh_clips` again and again) | Runs | Crashes |
+|---|---|---|
+| Before | 27 | 7 |
+| Let go 2 s later (`coder::keep`) | 21 | 0 |
+| The same, and told to end only once | 22 | 0 |
+
+Only an RTX 5060 was tried. In DarkHub this would be at the start of the clips, when the encoder is tried, or at the end of a recording, on a busy PC.

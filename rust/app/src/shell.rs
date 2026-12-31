@@ -488,7 +488,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 pub fn old_settings(s: &mut dh_core::settings::Settings) {
     let old = std::fs::read(dh_core::settings::electron_dir().join("config.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).unwrap_or_default();
     if let Some(on) = old["app"]["closeToTray"].as_bool() {
-        s.close_to_tray = on;
+        s.stay_in_tray = on;
     }
     if let Some(l) = old_language(&dh_core::settings::electron_dir().join(r"Local Storage\leveldb")) {
         s.language = l;

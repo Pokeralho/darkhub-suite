@@ -140,7 +140,8 @@ fn work(o: &Order, cancel: &AtomicBool, set: &(dyn Fn(usize, State) + Sync)) {
                             // a strange picture that breaks a decoder must not take the queue with it
                             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| img::convert(&o.files[f], &tmp.0.join(format!("{f}.{}", o.to)), &o.image, cancel))).unwrap_or_else(|_| Err("panic".into()));
                             let still = r.is_ok() && !["gif", "webp"].contains(&o.to.as_str()) && img::moves(&o.files[f]);
-                            end(f, r.and_then(|made| put(&made, &names[f], &taken)).map(|v| Made { lost: still.then_some(Lost::Frames), ..files(v) }));
+                            let lost = if r.is_ok() && img::cut(&o.files[f], cancel) { Some(Lost::Cut) } else { still.then_some(Lost::Frames) };
+                            end(f, r.and_then(|made| put(&made, &names[f], &taken)).map(|v| Made { lost, ..files(v) }));
                         }
                     });
                 }
@@ -674,6 +675,7 @@ fn lost(t: &I18n, l: Lost) -> String {
         Lost::Cover => t.tx("A capa ficou de fora: este formato não tem lugar para ela. MP3, M4A e FLAC guardam a capa.", "The cover stayed out: this format has no place for it. MP3, M4A and FLAC keep it.").into(),
         Lost::Frames => t.tx("Só a primeira imagem da animação. GIF e WebP guardam todas.", "Only the first picture of the animation. GIF and WebP keep them all.").into(),
         Lost::End(at, all) => t.tx("O arquivo original está incompleto: vieram {a} de {b}.", "The original file is incomplete: {a} of {b} came out.").replace("{a}", &clock(at)).replace("{b}", &clock(all)),
+        Lost::Cut => t.tx("O arquivo original está incompleto: falta o fim dele.", "The original file is incomplete: its end is missing.").into(),
         Lost::Links => t.tx("Os atalhos do Linux (links) ficaram de fora.", "The links of Linux stayed out.").into(),
     }
 }
@@ -686,6 +688,7 @@ fn why(t: &I18n, e: &str) -> String {
         "password-office" => t.tx("Este documento pede senha. Abra no Office ou no LibreOffice, tire a senha e tente de novo.", "This document asks for a password. Open it in Office or LibreOffice, remove the password and try again.").into(),
         "password" => t.tx("Este PDF pede senha.", "This PDF asks for a password.").into(),
         "office-missing" | "LibreOffice?" => t.t("conv.engine.loMissing").into(),
+        "columns" => t.tx("Esta tabela tem colunas de códigos demais para virar planilha sem perder zeros. Divida o arquivo em partes.", "This table has too many columns of codes to become a spreadsheet without losing zeros. Split the file into parts.").into(),
         "office" => t.tx("O LibreOffice não conseguiu abrir ou salvar este arquivo.", "LibreOffice could not open or save this file.").into(),
         "same-name" => format!("{} {}", t.tx("Há dois arquivos com o mesmo nome em unidades diferentes. Compacte separado:", "Two files on different drives have the same name. Compress them apart:"), e.split_once(':').map_or("", |x| x.1)),
         "timeout" => t.tx("Demorou demais e foi interrompido.", "It took too long and was stopped.").into(),
@@ -698,10 +701,15 @@ fn why(t: &I18n, e: &str) -> String {
         _ if tool::full(e) => t.tx("O disco está cheio. Libere espaço ou escolha outra pasta embaixo.", "The disk is full. Free some space or choose another folder below.").into(),
         _ if tool::busy(e) => t.tx("Outro programa está usando este arquivo. Feche-o e tente de novo.", "Another program is using this file. Close it and try again.").into(),
         _ if e.contains("Picture size is too large") => t.tx("A imagem é grande demais para este formato. Escolha outro ou diminua em \"Caber em\".", "The picture is too large for this format. Choose another one or make it smaller in \"Fit in\".").into(),
+        x if x.starts_with("PDF: ") => crate::recognize::why(x.into(), t),
         x if x.starts_with("> ") => format!("{} ({})", t.tx("A imagem é grande demais para este formato.", "The picture is too large for this format."), x.trim_start_matches("> ")),
-        x if ["panic", "PDF?", "PDF", "EPUB", "bitmap", "page", "size"].contains(&x) || ["could not be determined", "Invalid data found", "ormat error"].iter().any(|w| e.contains(w)) => t.tx("Este arquivo está danificado ou usa um recurso que não é lido aqui.", "This file is damaged or uses something that cannot be read here.").into(),
         _ if tool::denied(e) => t.tx("O Windows não deixou ler o arquivo ou gravar nesta pasta. Escolha outra pasta embaixo.", "Windows did not allow reading the file or writing in this folder. Choose another folder below.").into(),
-        _ => e.into(),
+        x if ["panic", "PDF?", "PDF", "EPUB", "bitmap", "page", "size"].contains(&x) || ["could not be determined", "Invalid data found", "ormat error", "Error opening input files", "Nothing was written into output", "whole buffer", "end of file", "file could not be loaded"].iter().any(|w| e.contains(w)) => t.tx("Este arquivo está danificado ou usa um recurso que não é lido aqui.", "This file is damaged or uses something that cannot be read here.").into(),
+        // JSON and YAML
+        _ => match regex::Regex::new(r"at line (\d+) column (\d+)").ok().and_then(|r| r.captures(e)) {
+            Some(c) => t.tx("O arquivo tem um erro na linha {l}, coluna {c}.", "The file has an error in line {l}, column {c}.").replace("{l}", &c[1]).replace("{c}", &c[2]),
+            None => e.into(),
+        },
     }
 }
 
@@ -1569,7 +1577,39 @@ mod tests {
         assert_eq!(go(&order(Archive, vec![gz], &out, "extract")), [State::Failed("archive".into())]);
         assert_eq!((percent(b"  0%\x08\x08 43% 5 - x"), percent(b"100%"), percent(b"x")), (Some(0.43), Some(0.99), None));
     }
-    /// The place of the file is deeper than the 260 letters of the old Windows.
+    /// The same button with documents and archives: what was made before it stays, the rest leaves nothing.
+    #[test]
+    fn a_stopped_queue_of_documents_and_archives() {
+        let t = tool::Temp::new().unwrap();
+        let (big, zip, out) = (t.0.join("grande.bin"), t.0.join("grande.zip"), t.0.join("saída"));
+        std::fs::create_dir(&out).unwrap();
+        let mut x = 1u64;
+        let b: Vec<u8> = (0..150 << 17).flat_map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x.to_le_bytes() }).collect();
+        std::fs::write(&big, b).unwrap();
+        let made = first(&go(&order(Other, vec![big.clone()], &t.0, "zip"))[0]).to_path_buf();
+        assert_eq!(made, zip);
+        std::fs::write(t.0.join("a.txt"), "Olá").unwrap();
+        std::fs::write(t.0.join("b.rtf"), r"{\rtf1 Ol\'e1}").unwrap();
+        let docs = vec![t.0.join("a.txt"), t.0.join("b.rtf")];
+        for (mut o, at) in [(order(Other, vec![big.clone()], &out, "zip"), 0), (order(Other, vec![big], &out, "tar.gz"), 0), (order(Archive, vec![zip], &out, "extract"), 0), (order(Document, docs.clone(), &out, "docx"), 0), (order(Document, docs, &out, "pdf"), 1)] {
+            o.home = t.0.join("home");
+            let (cancel, last) = (AtomicBool::new(false), Mutex::new(vec![State::Waiting; o.files.len()]));
+            let began = Instant::now();
+            work(&o, &cancel, &|i, s| {
+                if i == at && matches!(s, State::Working { .. }) {
+                    cancel.store(true, Relaxed);
+                }
+                last.lock().unwrap()[i] = s;
+            });
+            let last = last.into_inner().unwrap();
+            assert!(cancel.load(Relaxed) && began.elapsed() < Duration::from_secs(30), "{} {:?}", o.to, began.elapsed());
+            assert!(!last.iter().any(|s| matches!(s, State::Failed(_))), "{}: {last:?}", o.to); // `run` calls the rest cancelled
+            let whole = last.iter().filter(|s| matches!(s, State::Done { .. })).count();
+            let left: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).collect();
+            assert_eq!(left.len(), whole, "{}: {left:?} {last:?}", o.to);
+            left.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+        }
+    }
     /// Stopped in the middle: it says so, nothing stays beside, and no program holds the files any more.
     #[test]
     fn a_stopped_video_leaves_nothing() {
@@ -1614,6 +1654,7 @@ mod tests {
             assert_eq!(code(&f), is);
         }
     }
+    /// The place of the file is deeper than the 260 letters of the old Windows.
     #[test]
     fn a_very_long_place() {
         let t = tool::Temp::new().unwrap();
@@ -1629,6 +1670,24 @@ mod tests {
             assert!(first(&go(&order(kind, vec![a.clone()], &deep, to))[0]).is_file(), "{to}");
         }
         assert!(first(&go(&order(Archive, vec![deep.join("foto.zip")], &deep, "extract"))[0]).join("foto.png").is_file());
+        // the same place for the other programs, and a name as long as Windows lets it be
+        let long = "n".repeat(251);
+        for (kind, input, from, to) in [(Audio, "sine=d=1", "wav", "flac"), (Video, "testsrc=d=1:s=64x48", "mkv", "webm"), (Document, "", "txt", "html")] {
+            for name in ["curto", &long] {
+                let f = deep.join(format!("{name}.{from}"));
+                if input.is_empty() {
+                    std::fs::write(&f, "ação").unwrap();
+                } else {
+                    let mut c = proc::hidden(tool::ffmpeg().unwrap());
+                    c.args(["-loglevel", "error", "-f", "lavfi", "-i", input]).arg(t.0.join("x").with_extension(from));
+                    assert!(tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap().ok());
+                    std::fs::rename(t.0.join("x").with_extension(from), &f).unwrap();
+                }
+                let s = go(&order(kind, vec![f], &deep, to)).remove(0);
+                println!("{to} {}: {s:?}", name.len());
+                assert!(matches!(&s, State::Done { .. }), "{to} {}: {s:?}", name.len());
+            }
+        }
     }
     /// What a picture loses is said, and a limit never makes it grow.
     #[test]
@@ -1645,6 +1704,22 @@ mod tests {
             assert!(matches!(&s[0], State::Done { made, .. } if made.lost == said), "{to}: {s:?}");
             assert_eq!(image::image_dimensions(first(&s[0])).unwrap(), (64, 48), "{to}");
         }
+        // half a download: the rest of the picture comes out gray, and it is told
+        for e in ["jpg", "jxl", "qoi"] {
+            let f = t.0.join(format!("noise.{e}"));
+            image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([(x * y) as u8, (x ^ y) as u8, x as u8])).save(t.0.join("noise.png")).unwrap();
+            go(&order(Image, vec![t.0.join("noise.png")], &t.0, e));
+            let b = std::fs::read(&f).unwrap();
+            for (n, said) in [(b.len(), None), (b.len() / 2, Some(Lost::Cut))] {
+                std::fs::write(&f, &b[..n]).unwrap();
+                let s = go(&order(Image, vec![f.clone()], &t.0, "png"));
+                assert!(matches!(&s[0], State::Done { made, .. } if made.lost == said), "{e} {n}: {s:?}");
+            }
+            if e == "jpg" {
+                std::fs::write(&f, &b[..b.len() - 2]).unwrap();
+                assert!(!img::cut(&f, &AtomicBool::new(false)), "whole, and only without the mark of the end");
+            }
+        }
         // names that ffmpeg takes for a series of files
         let f = t.0.join("foto%03d.tga");
         let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 10, 0, 24, 0];
@@ -1655,6 +1730,67 @@ mod tests {
         image::RgbImage::new(17000, 10).save(&wide).unwrap();
         let State::Failed(e) = &go(&order(Image, vec![wide], &t.0, "webp"))[0] else { panic!() };
         assert!(why(&I18n::new(dh_core::i18n::Lang::En), e).contains("too large"), "{e}");
+    }
+    /// Files that are empty, cut, full of something else, or of another kind than their name says.
+    #[test]
+    fn strange_files() {
+        let t = tool::Temp::new().unwrap();
+        let (src, out) = (t.0.join("ação 日本 😀 100% #1 & 'x'"), t.0.join("saída"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        let ff = |args: &[&str], name: &str| {
+            let mut c = proc::hidden(tool::ffmpeg().unwrap());
+            c.args(["-loglevel", "error", "-y"]).args(args).arg(src.join(name));
+            let o = tool::run(c, vec![], Duration::from_secs(60), &AtomicBool::new(false)).unwrap();
+            assert!(o.ok(), "{name}: {}", o.stderr);
+        };
+        let picture = ["-f", "lavfi", "-i", "testsrc2=s=320x200:d=1", "-frames:v", "1"];
+        for e in ["png", "jpg", "webp", "bmp", "tiff", "tga", "exr", "hdr", "jp2", "ppm", "pcx", "avif", "qoi", "dpx"] {
+            ff(&picture, &format!("a.{e}"));
+        }
+        ff(&["-f", "lavfi", "-i", "testsrc2=s=64x48:d=1:r=5"], "a.gif");
+        go(&order(Image, vec![src.join("a.png")], &src, "jxl"));
+        let film = ["-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=4", "-f", "lavfi", "-i", "sine=d=4", "-shortest"];
+        for e in ["mp4", "mkv", "webm", "mov", "avi", "wmv", "flv", "ts", "mpg", "3gp", "ogv"] {
+            ff(&[&film[..], if e == "3gp" { &["-ar", "8000", "-ac", "1", "-s", "352x288"] } else { &[] }].concat(), &format!("v.{e}"));
+        }
+        for e in ["mp3", "wav", "flac", "m4a", "ogg", "opus", "wma", "aiff", "ac3", "wv"] {
+            ff(&["-f", "lavfi", "-i", "sine=d=4"], &format!("s.{e}"));
+        }
+        std::fs::write(src.join("d.txt"), "Olá ação\r\n".repeat(50)).unwrap();
+        std::fs::write(src.join("d.md"), "# Olá\n\nação\n").unwrap();
+        std::fs::write(src.join("d.html"), "<h1>Olá</h1><p>ação").unwrap();
+        std::fs::write(src.join("d.csv"), "a;b\n1,5;2\n").unwrap();
+        std::fs::write(src.join("d.json"), "[{\"a\": 1,\n \"b\": 2}]").unwrap();
+        std::fs::write(src.join("d.yaml"), "a: 1\nb: [1, 2]\n").unwrap();
+        for to in ["docx", "odt", "rtf", "pdf"] {
+            go(&order(Document, vec![src.join("d.txt")], &src, to));
+        }
+        go(&order(Document, vec![src.join("d.csv")], &src, "xlsx"));
+        go(&order(Other, vec![src.join("d.txt"), src.join("a.png")], &src, "zip"));
+        go(&order(Other, vec![src.join("d.txt"), src.join("a.png")], &src, "tar.gz"));
+        let i18n = I18n::new(dh_core::i18n::Lang::Pt);
+        let noise: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        // LibreOffice keeps its profile there
+        for f in std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect::<Vec<_>>() {
+            let (e, b) = (tool::ext(&f), std::fs::read(&f).unwrap());
+            for (how, b) in [("empty", &b[..0]), ("half", &b[..b.len() / 2]), ("noise", &noise)] {
+                let f = src.join(format!("{how}.{e}"));
+                std::fs::write(&f, b).unwrap();
+                let k = kind(&e).unwrap();
+                let to = match k { Image => if e == "png" { "jpg" } else { "png" }, Video => "mp4", Audio => if e == "mp3" { "flac" } else { "mp3" }, Document => match e.as_str() { "json" => "csv", "yaml" => "json", "csv" => "xlsx", "pdf" => "txt", _ => "pdf" }, _ => "extract" };
+                match go(&order(k, vec![f.clone()], &out, to)).remove(0) {
+                    // a browser shows anything
+                    State::Done { .. } => assert!(how != "noise" || e == "html", "{how}.{e}"),
+                    State::Failed(x) => {
+                        let said = why(&i18n, &x);
+                        assert!(["danificado", "tem um erro na linha", "não é de texto", "não conseguiu abrir", "não tem", "Falta um componente"].iter().any(|w| said.contains(w)), "{how}.{e}: {said}");
+                    }
+                    s => panic!("{how}.{e}: {s:?}"),
+                }
+            }
+        }
+        assert!(std::fs::read_dir(&out).unwrap().flatten().all(|e| !tool::name(&e.path()).starts_with('.')), "no leftovers");
     }
     /// The whole screen: a file goes in, the format is chosen, the button is pressed and the result appears.
     #[test]

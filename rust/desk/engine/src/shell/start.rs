@@ -210,7 +210,7 @@ pub fn search(apps: &[App], m: &Memory, query: &str, l: Lang, max: usize) -> Vec
 }
 /// Something that runs as it was typed: a folder, a file, or a program that Windows finds by its name.
 fn command(typed: &str) -> Option<(String, String)> {
-    if typed.contains(['\\', '/']) && std::path::Path::new(typed).is_absolute() && std::path::Path::new(typed).exists() {
+    if typed.contains(['\\', '/']) && std::path::Path::new(typed).is_absolute() && (far(typed) || std::path::Path::new(typed).exists()) {
         return Some((typed.into(), String::new()));
     }
     let (name, args) = typed.split_once(' ').unwrap_or((typed, ""));
@@ -220,6 +220,13 @@ fn command(typed: &str) -> Option<(String, String)> {
     let path = std::env::var_os("PATH")?;
     let there = std::env::split_paths(&path).any(|d| ["", ".exe", ".msc", ".cmd", ".cpl"].iter().any(|x| (x.is_empty() == name.contains('.')) && d.join(format!("{name}{x}")).is_file()));
     there.then(|| (if name.contains('.') { name.into() } else { std::env::split_paths(&path).flat_map(|d| [".exe", ".msc", ".cmd", ".cpl"].map(|x| d.join(format!("{name}{x}")))).find(|f| f.is_file()).map_or(name.into(), |f| f.to_string_lossy().into_owned()) }, args.into()))
+}
+/// In another computer. One that is off takes many seconds to say that it is not there, and this is asked at each letter by who
+/// draws the bars: the guard would end them for not answering.
+fn far(typed: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    // 4: a letter of the network, by what Windows remembers of it
+    typed.starts_with(r"\\") || typed.get(..2).is_some_and(|d| d.ends_with(':') && unsafe { GetDriveTypeW(&HSTRING::from(format!("{d}\\"))) } == 4)
 }
 fn percent(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
@@ -348,6 +355,9 @@ mod tests {
         let c = command("cmd /k dir").unwrap();
         assert!(c.0.to_lowercase().ends_with("cmd.exe") && c.1 == "/k dir");
         assert!(command(r"C:\Windows").is_some() && command(r"C:\nothing at all").is_none() && command("nothing-like-this").is_none() && command("a|b").is_none());
+        // an address that nobody has: it is offered as it was typed, without waiting for it
+        let from = Instant::now();
+        assert!(command(r"\\192.0.2.1\filmes").is_some() && from.elapsed() < Duration::from_millis(300), "{:?}", from.elapsed());
         assert!(!worth("Uninstall Git", "") && !worth("Manual", "C:/a.chm") && !worth("Site", "https://a") && worth("Git", "C:/git.exe"));
     }
     /// Only looks at the programs of this PC.

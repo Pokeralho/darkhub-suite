@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CARVE_TYPES: [&str; 14] = ["jpg", "png", "gif", "bmp", "heic", "pdf", "docx", "xlsx", "pptx", "zip", "7z", "sqlite", "mp4", "mov"];
+pub const CARVE_TYPES: [&str; 17] = ["jpg", "png", "gif", "bmp", "heic", "avif", "pdf", "docx", "xlsx", "pptx", "zip", "7z", "sqlite", "mp4", "mov", "3gp", "m4a"];
 
 /// The long work that is going on.
 #[derive(Clone)]

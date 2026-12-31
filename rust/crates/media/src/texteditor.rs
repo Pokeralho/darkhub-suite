@@ -38,6 +38,9 @@ struct Doc {
     disk: (Encoding, Eol),
     lang: Option<String>,
     modified: Option<SystemTime>,
+    /// What another program did to the file, when the person was already told and it is not in the text.
+    #[serde(skip)]
+    told: Option<Option<SystemTime>>,
     #[serde(skip)]
     id: u64,
     /// What `look` found: a large text is not gone over in every frame.
@@ -47,11 +50,19 @@ struct Doc {
     lines: usize,
     #[serde(skip)]
     chars: usize,
+    /// It has a line too long to be drawn whole.
+    #[serde(skip)]
+    folds: bool,
 }
 impl Doc {
     fn look(&mut self) {
-        self.dirty = self.text != self.saved || (self.path.is_some() && (self.encoding, self.eol) != self.disk);
+        self.dirty = self.gone() || self.text != self.saved || (self.path.is_some() && (self.encoding, self.eol) != self.disk);
         (self.lines, self.chars) = (self.text.matches('\n').count() + 1, self.text.chars().count());
+        self.folds = self.text.split('\n').any(|l| l.len() > 10_000);
+    }
+    /// The file is not there any more: this is the only copy of the text.
+    fn gone(&self) -> bool {
+        self.told == Some(None)
     }
     fn title(&self, t: &I18n) -> String {
         self.path.as_deref().map_or_else(|| t.t("text.untitled").to_string(), name)
@@ -90,6 +101,45 @@ enum Ask {
     Example(usize, u64),
     /// The file changed on the disk after it was opened: the tab, by its `Doc::id`, and where it goes.
     Overwrite(u64, PathBuf),
+}
+
+/// The files of the tabs as they were last seen, and the thread that waits for another program to change one.
+#[derive(Default)]
+struct Look {
+    list: Vec<Seen>,
+    stop: Arc<AtomicBool>,
+    job: Job<Vec<Seen>>,
+}
+type Seen = (PathBuf, Option<SystemTime>);
+impl Look {
+    /// Answers with what is different, and only then: waiting costs no frame.
+    fn wait(&mut self, ctx: &egui::Context, list: Vec<Seen>) {
+        self.stop.store(true, Relaxed);
+        (self.stop, self.list) = (Arc::default(), list.clone());
+        let stop = self.stop.clone();
+        self.job.start(ctx, move || loop {
+            let other = |l: &[Seen]| l.iter().map(|(f, _)| (f.clone(), modified(f))).zip(l).filter(|(now, was)| now.1 != was.1).map(|x| x.0).collect::<Vec<_>>();
+            let mut new = other(&list);
+            // many programs take the old file away and then put the new one in its place
+            if new.iter().any(|x| x.1.is_none()) {
+                std::thread::sleep(Duration::from_millis(400));
+                new = other(&list);
+            }
+            if !new.is_empty() || stop.load(Relaxed) {
+                return new;
+            }
+            for _ in 0..10 {
+                if !stop.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+    }
+}
+impl Drop for Look {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
 }
 
 /// A file that was read.
@@ -146,6 +196,9 @@ pub struct Page {
     choose: ui::Ask<Vec<PathBuf>>,
     /// To open as soon as what is being opened has arrived.
     to_open: Vec<PathBuf>,
+    look: Look,
+    /// The tab whose text goes away for the one of the file.
+    reread: Option<u64>,
     opening: Job<Vec<Opened>>,
     /// Where to save the tab with this id.
     place: (u64, ui::Ask<PathBuf>),
@@ -167,7 +220,7 @@ pub struct Page {
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { docs: vec![Doc { lines: 1, ..Default::default() }], now: 0, next: 1, shown: 0, find: Find::default(), ask: None, said: None, note: None, go_to: None, cursor: 0, paint: Default::default(), stdin: String::new(), limit: 10, feeding: false, exes: None, looking: Job::default(), running: Job::default(), ran: None, live: Live::default(), of: u64::MAX, cancel: Arc::default(), choose: Default::default(), to_open: vec![], opening: Job::default(), place: Default::default(), saving: Job::default(), again: vec![], edits: 0, kept: 0, changed: None, keeping: Job::default(), unkept: None, first: Job::default(), loaded: false, apart: false }
+        Self { docs: vec![Doc { lines: 1, ..Default::default() }], now: 0, next: 1, shown: 0, find: Find::default(), ask: None, said: None, note: None, go_to: None, cursor: 0, paint: Default::default(), stdin: String::new(), limit: 10, feeding: false, exes: None, looking: Job::default(), running: Job::default(), ran: None, live: Live::default(), of: u64::MAX, cancel: Arc::default(), choose: Default::default(), to_open: vec![], look: Look::default(), reread: None, opening: Job::default(), place: Default::default(), saving: Job::default(), again: vec![], edits: 0, kept: 0, changed: None, keeping: Job::default(), unkept: None, first: Job::default(), loaded: false, apart: false }
     }
 }
 
@@ -221,17 +274,67 @@ impl Page {
         }
         self.now = self.docs.len() - 1;
     }
+    /// The tabs of a file: one, or two after a "save as" over what another tab has. Windows does not mind capitals.
+    fn tabs_of(&self, f: &Path) -> Vec<usize> {
+        let low = |f: &Path| f.to_string_lossy().to_lowercase();
+        let f = low(f);
+        (0..self.docs.len()).filter(|i| self.docs[*i].path.as_deref().is_some_and(|p| low(p) == f)).collect()
+    }
+    /// Another program changed, removed or brought back files that are open here.
+    fn changed_outside(&mut self, l: Vec<Seen>, t: &I18n) {
+        for (f, when) in l {
+            for i in self.tabs_of(&f) {
+                let d = &mut self.docs[i];
+                d.told = (when != d.modified).then_some(when);
+                self.touch(i);
+                if when.is_none() {
+                    self.said = Some((P.warn, t.tx("{f} não está mais no disco. O texto continua aqui: salve para gravar de novo.", "{f} is not on the disk any more. The text is still here: save to write it again.").replace("{f}", &name(&f))));
+                } else if self.docs[i].told.is_some() && !self.docs[i].dirty {
+                    self.to_open.push(f.clone()); // nothing written here is lost
+                }
+            }
+        }
+    }
+    fn reread_now(&mut self) {
+        self.reread = Some(self.docs[self.now].id);
+        self.to_open.extend(self.docs[self.now].path.clone());
+    }
     fn open(&mut self, files: Vec<PathBuf>) {
         self.said = None;
         for f in files {
-            match self.docs.iter().position(|d| d.path.as_deref() == Some(&f)) {
+            match self.tabs_of(&f).first().copied() {
                 Some(i) => self.now = i,
                 None => self.to_open.push(f),
             }
         }
     }
-    fn opened(&mut self, o: Opened, t: &I18n) {
+    fn opened(&mut self, ctx: &egui::Context, o: Opened, t: &I18n) {
         let f = &o.path;
+        let tabs = self.tabs_of(f);
+        if let Some(first) = tabs.first() {
+            let new = |d: &Doc| d.told.is_some_and(|w| w.is_some());
+            if !tabs.iter().any(|i| new(&self.docs[*i])) {
+                self.now = *first; // it was asked for twice
+                return;
+            }
+            for i in tabs {
+                let d = &mut self.docs[i];
+                if !new(d) || d.dirty && self.reread != Some(d.id) {
+                    continue;
+                }
+                let Ok(Some(x)) = &o.got else {
+                    self.said = Some((P.warn, t.tx("{f} mudou no disco e não pôde ser lido de novo. O texto daqui é o de antes.", "{f} changed on the disk and could not be read again. The text here is the one from before.").replace("{f}", &name(f))));
+                    continue;
+                };
+                undo_point(ctx, d);
+                (d.text, d.saved, d.encoding, d.eol, d.disk) = (x.text.clone(), x.text.clone(), x.encoding, x.eol, (x.encoding, x.eol));
+                (d.modified, d.told) = (o.modified, None);
+                self.touch(i);
+                self.note = Some((t.tx("{f} mudou no disco e foi lido de novo", "{f} changed on the disk and was read again").replace("{f}", &name(f)), ctx.input(|i| i.time)));
+            }
+            self.reread = None;
+            return;
+        }
         self.said = match o.got {
             Ok(Some(x)) => {
                 let said = x.mixed.then(|| {
@@ -296,7 +399,7 @@ impl Page {
             Wrote::Done(when) => {
                 if let Some(i) = i {
                     let d = &mut self.docs[i];
-                    (d.saved, d.disk, d.modified) = (s.text, s.form, when);
+                    (d.saved, d.disk, d.modified, d.told) = (s.text, s.form, when, None);
                     if d.lang.is_none() {
                         d.lang = coderun::for_file(&s.path).map(|i| LANGUAGES[i].id.into());
                     }
@@ -448,7 +551,7 @@ impl Page {
             self.open(new);
         }
         match self.opening.poll() {
-            Some(Ok(l)) => l.into_iter().for_each(|o| self.opened(o, t)),
+            Some(Ok(l)) => l.into_iter().for_each(|o| self.opened(ctx, o, t)),
             Some(Err(())) => self.said = Some((P.bad, t.tx("A leitura do arquivo parou por um erro interno.", "Reading the file stopped on an internal error.").into())),
             None => {}
         }
@@ -464,6 +567,16 @@ impl Page {
             Some(Ok(s)) => self.saved(s, ctx.input(|i| i.time), t),
             Some(Err(())) => self.said = Some((P.bad, t.tx("O arquivo não foi salvo por um erro interno.", "The file was not saved: internal error.").into())),
             None => {}
+        }
+        if !self.saving.running() && !self.opening.running() {
+            if let Some(Ok(l)) = self.look.job.poll() {
+                self.changed_outside(l, t);
+                self.look.list.clear();
+            }
+            let list: Vec<Seen> = self.docs.iter().filter_map(|d| Some((d.path.clone()?, d.told.unwrap_or(d.modified)))).collect();
+            if self.loaded && list != self.look.list {
+                self.look.wait(ctx, list);
+            }
         }
         while !self.saving.running() && let Some((id, p, force)) = self.again.pop() {
             if self.docs.iter().any(|d| d.id == id && (d.dirty || d.path.as_ref() != Some(&p))) {
@@ -610,7 +723,8 @@ impl Page {
             ui.input_mut(|i| {
                 for e in &mut i.events {
                     if matches!(e, egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none()) {
-                        *e = egui::Event::Text("  ".into());
+                        // a Makefile, or a Python file with tabs, breaks with both kinds
+                        *e = egui::Event::Text(if d.text.starts_with('\t') || d.text.contains("\n\t") { "\t" } else { "  " }.into());
                     }
                 }
             });
@@ -618,13 +732,17 @@ impl Page {
         let font = theme::mono(13.5);
         let tint = ui::here(ui.ctx()).tint;
         let (lang, paint) = (d.lang.clone().unwrap_or_default(), &mut self.paint);
+        let side = 8.5 * d.lines.to_string().len().max(2) as f32 + 4.0;
+        // a file with everything in one line is folded, and only for the eyes: every letter of a line on the screen is drawn, also
+        // the ones far to the side
+        let wrap = if d.folds { (ui.available_width() - side - 48.0).max(80.0) } else { f32::INFINITY };
         let mut layout = |ui: &Ui, s: &dyn egui::TextBuffer, _: f32| {
             let s = s.as_str();
             if paint.0 != s || paint.1 != lang {
                 *paint = (s.into(), lang.clone(), colours::of(s, &lang, tint));
             }
             let mut j = LayoutJob::default();
-            j.wrap.max_width = f32::INFINITY;
+            (j.wrap.max_width, j.wrap.break_anywhere) = (wrap, wrap.is_finite());
             let mut add = |r: Range<usize>, color, back| if !r.is_empty() {
                 j.append(&s[r], 0.0, TextFormat { font_id: font.clone(), color, background: back, line_height: Some(LINE), ..Default::default() });
             };
@@ -661,8 +779,7 @@ impl Page {
         ScrollArea::both().id_salt(("scroll", d.id)).max_height(tall).min_scrolled_height(tall).auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let w = 8.5 * d.lines.to_string().len().max(2) as f32 + 4.0;
-                let (gutter, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                let (gutter, _) = ui.allocate_exact_size(vec2(side, 1.0), Sense::hover());
                 let light = ui.painter().add(egui::Shape::Noop);
                 let hint = RichText::new(t.tx("Escreva ou cole aqui", "Write or paste here")).font(font.clone()).color(P.muted);
                 let frame = egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 12, top: 10, bottom: 12 });
@@ -677,13 +794,20 @@ impl Page {
                 let mine = o.response.has_focus().then(|| (o.galley.pos_from_cursor(CCursor::new(self.cursor)).top() / LINE).round() as usize);
                 let first = ((clip.top() - o.galley_pos.y) / LINE).floor().max(0.0) as usize;
                 let last = (((clip.bottom() - o.galley_pos.y) / LINE).ceil().max(0.0) as usize).min(o.galley.rows.len().max(1));
+                let rows = &o.galley.rows;
+                let begins = |n: usize| !d.folds || n == 0 || rows.get(n - 1).is_none_or(|r| r.ends_with_newline);
+                let mut number = if d.folds { (0..first).filter(|n| begins(*n)).count() } else { first };
                 for n in first..last {
+                    let begins = begins(n);
+                    number += usize::from(begins);
                     let y = o.galley_pos.y + LINE * n as f32;
                     let on = mine == Some(n);
                     if on {
                         ui.painter().set(light, egui::Shape::rect_filled(Rect::from_min_max(pos2(gutter.left() - 14.0, y), pos2(clip.right(), y + LINE)), 0.0, P.raised.gamma_multiply(0.45)));
                     }
-                    ui.painter().text(pos2(gutter.right(), y + LINE / 2.0), egui::Align2::RIGHT_CENTER, n + 1, theme::mono(11.5), if on { P.text } else { P.faint });
+                    if begins {
+                        ui.painter().text(pos2(gutter.right(), y + LINE / 2.0), egui::Align2::RIGHT_CENTER, number, theme::mono(11.5), if on { P.text } else { P.faint });
+                    }
                 }
                 if let Some(r) = self.go_to.take() {
                     let mut s = o.state;
@@ -1024,6 +1148,13 @@ impl dh_core::Page for Page {
         if let Some((c, s)) = &self.said {
             ui::notice(ui, *c, s);
         }
+        let d = &self.docs[self.now];
+        if d.dirty && d.told.is_some_and(|w| w.is_some()) {
+            ui::notice(ui, P.warn, t.tx("Outro programa mudou este arquivo, e aqui há alterações não salvas.", "Another program changed this file, and there are unsaved changes here."));
+            if ui::act(ui, "RefreshCw", t.tx("Ler de novo", "Read again"), true).on_hover_text(t.tx("O que você escreveu aqui sai. Ctrl+Z traz de volta.", "What you wrote here goes away. Ctrl+Z brings it back.")).clicked() {
+                self.reread_now();
+            }
+        }
 
         let all = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), desk::room(ui, 0.0)));
         let lang = self.docs[self.now].lang();
@@ -1070,6 +1201,7 @@ impl dh_core::Page for Page {
         self.keep(&ctx);
     }
     fn hidden(&mut self, _cx: &mut Cx) {
+        self.look = Look::default();
         self.keep_now();
     }
     /// A path, alone or as `file:<path>`, opens in a tab.
@@ -1145,8 +1277,153 @@ mod tests {
         p.write(&ctx, id, to, true);
         settle(&mut p, &t);
         assert!(std::fs::read(&f).unwrap() == b"x" && !p.docs[0].dirty);
+        // read-only, then in use by another program: said, the file and the text stay
+        edit(&mut p, "y");
+        let lock = |on: bool| {
+            let mut a = std::fs::metadata(&f).unwrap().permissions();
+            a.set_readonly(on);
+            std::fs::set_permissions(&f, a).unwrap();
+        };
+        lock(true);
+        p.save(&ctx, &t, false);
+        settle(&mut p, &t);
+        lock(false);
+        assert!(p.said.take().is_some_and(|s| s.1.contains("Salvar como")) && p.docs[0].dirty);
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&f).unwrap();
+        p.save(&ctx, &t, false);
+        settle(&mut p, &t);
+        drop(held);
+        assert!(p.said.take().is_some_and(|s| s.1.contains("Salvar como")) && p.docs[0].text == "y" && std::fs::read(&f).unwrap() == b"x");
+        p.open(vec![d.0.clone()]);
+        settle(&mut p, &t);
+        assert!(p.docs.len() == 1 && p.said.take().is_some_and(|s| s.1.contains("é uma pasta")));
         p.close_tab(0);
         assert!(p.docs.len() == 1 && p.docs[0].text.is_empty());
+    }
+    /// Another program writes in a file that is open here, takes it away and brings it back.
+    #[test]
+    fn a_file_that_changes_outside() {
+        let (t, ctx) = (I18n::new(Lang::Pt), egui::Context::default());
+        let d = Temp::new().unwrap();
+        let (f, other) = (d.0.join("Ação.txt"), d.0.join("b.txt"));
+        std::fs::write(&f, "um").unwrap();
+        std::fs::write(&other, "dois").unwrap();
+        let mut p = page();
+        // twice before it was read, and with other capitals: one tab
+        p.open(vec![f.clone(), d.0.join("AÇÃO.TXT"), other.clone()]);
+        settle(&mut p, &t);
+        assert_eq!((p.docs.len(), p.now), (2, 1));
+        let until = |p: &mut Page, what: &dyn Fn(&Page) -> bool| {
+            for _ in 0..4000 {
+                p.arrive(&ctx, &t);
+                if what(p) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("it never came");
+        };
+        std::fs::write(&f, "um novo").unwrap();
+        until(&mut p, &|p| p.docs[0].text == "um novo");
+        assert!(!p.docs[0].dirty && p.now == 1 && p.docs[0].told.is_none());
+        // with something written here nothing is thrown away until the person says
+        p.docs[0].text = "meu".into();
+        p.touch(0);
+        std::fs::write(&f, "outro").unwrap();
+        until(&mut p, &|p| p.docs[0].told.is_some());
+        assert_eq!(p.docs[0].text, "meu");
+        // also when the letters came while the file was being read again
+        let (got, when) = (textfile::read(&f, MAX), modified(&f));
+        p.opened(&ctx, Opened { path: f.clone(), modified: when, got }, &t);
+        assert!(p.docs[0].text == "meu" && p.docs[0].told.is_some());
+        p.now = 0;
+        p.save(&ctx, &t, false);
+        until(&mut p, &|p| p.ask.is_some());
+        assert!(matches!(p.ask.take(), Some(Ask::Overwrite(..))) && std::fs::read(&f).unwrap() == b"outro");
+        p.reread_now();
+        until(&mut p, &|p| p.docs[0].text == "outro" && !p.docs[0].dirty);
+        // gone: the only copy counts as not saved, and saving writes it again
+        std::fs::remove_file(&f).unwrap();
+        until(&mut p, &|p| p.docs[0].dirty);
+        assert!(p.said.as_ref().unwrap().1.contains("Ação.txt") && p.unsaved().len() == 1);
+        p.save(&ctx, &t, false);
+        until(&mut p, &|p| !p.docs[0].dirty);
+        assert_eq!(std::fs::read(&f).unwrap(), b"outro");
+        // what DarkHub itself writes is not somebody else's
+        p.docs[0].text = "mais".into();
+        p.touch(0);
+        p.save(&ctx, &t, false);
+        until(&mut p, &|p| !p.saving.running() && !p.docs[0].dirty);
+        std::thread::sleep(Duration::from_millis(1500));
+        p.arrive(&ctx, &t);
+        assert!(p.docs[0].told.is_none() && !p.opening.running());
+        let mut h = crate::harness(p, I18n::new(Lang::Pt));
+        h.run_steps(2);
+        h.state_mut().docs[0].text = "eu".into();
+        h.state_mut().touch(0);
+        std::fs::write(&f, "eles").unwrap();
+        use egui_kittest::kittest::Queryable;
+        for _ in 0..4000 {
+            h.run_steps(1);
+            if h.query_by_label("Ler de novo").is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.get_by_label("Ler de novo").click();
+        for _ in 0..400 {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(h.state().docs[0].text, "eles");
+    }
+    /// Everything in one line of a hundred thousand letters: it is folded for the eyes, the text and the numbers of the lines stay.
+    #[test]
+    fn a_very_long_line_is_folded() {
+        let mut p = page();
+        p.docs[0].text = format!("{}\nfim", "x1, ".repeat(25_000));
+        p.touch(0);
+        assert!(p.docs[0].folds && p.docs[0].lines == 2);
+        let text = p.docs[0].text.clone();
+        let mut h = crate::harness(p, I18n::new(Lang::Pt));
+        h.run_steps(3);
+        let shapes = &h.output().shapes;
+        let of = |s: &str| shapes.iter().filter(|x| matches!(&x.shape, egui::Shape::Text(t) if t.galley.text() == s)).count();
+        let galley = shapes.iter().find_map(|x| match &x.shape { egui::Shape::Text(t) if t.galley.text().len() > 50_000 => Some(t.galley.clone()), _ => None }).unwrap();
+        assert!(galley.rows.len() > 500 && galley.rect.width() < 1100.0, "{} {}", galley.rows.len(), galley.rect.width());
+        assert_eq!((of("1"), of("3"), &h.state().docs[0].text), (1, 0, &text));
+        h.state_mut().docs[0].text = "curto\nfim".into();
+        h.state_mut().touch(0);
+        h.run_steps(2);
+        assert!(!h.state().docs[0].folds);
+    }
+    /// Only to measure.
+    #[test]
+    #[ignore = "prints how long a frame takes"]
+    fn how_long_a_large_text_takes() {
+        for (name, text) in [("lines", "uma linha de um registro com umas palavras 12345\n".repeat(100_000)), ("one line", "x1, ".repeat(1_200_000)), ("small", "abc\n".repeat(50))] {
+            let mut p = page();
+            p.docs[0].text = text;
+            p.touch(0);
+            // without the harness: it asks for the words of a screen reader in every frame
+            let (ctx, t, sensors) = (egui::Context::default(), I18n::new(Lang::Pt), dh_core::sensors::Sensors::start(|| {}));
+            dh_core::theme::install(&ctx);
+            let time = |what: &str, p: &mut Page| {
+                let from = std::time::Instant::now();
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 900.0))), ..Default::default() };
+                let mut o = ctx.run_ui(raw, |ui| dh_core::Page::show(p, ui, &mut dh_core::Cx { t: &t, sensors: &sensors, go: &mut None }));
+                let shown = from.elapsed();
+                o.textures_delta.clear();
+                let n = ctx.tessellate(o.shapes, o.pixels_per_point).len();
+                println!("{name}: {what} {:.0} ms, and {:.0} ms to draw ({n})", shown.as_secs_f64() * 1000.0, (from.elapsed() - shown).as_secs_f64() * 1000.0);
+            };
+            for what in ["first", "second", "still"] {
+                time(what, &mut p);
+            }
+            p.docs[0].text.insert(4, 'z');
+            time("a letter", &mut p);
+            time("still", &mut p);
+        }
     }
     #[test]
     fn save_takes_letters_typed_in_the_same_frame() {

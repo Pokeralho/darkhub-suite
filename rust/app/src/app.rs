@@ -254,6 +254,10 @@ impl App {
         let mut page = if let Some(p) = asked { p } else if link.is_some() { "presets" } else if drivers { "driver" } else { "home" };
         if let Some(s) = &shot {
             page = known(&s.page).unwrap_or("home");
+            // `DARKHUB_ZOOM=1.5`: everything larger, as with a larger scale in Windows
+            if let Some(z) = std::env::var("DARKHUB_ZOOM").ok().and_then(|z| z.parse().ok()) {
+                cc.egui_ctx.set_zoom_factor(z);
+            }
             if std::env::var_os("DARKHUB_EN").is_some() {
                 settings.language = "en-US".into();
             }
@@ -520,7 +524,7 @@ impl App {
         let light = ui.painter().add(egui::Shape::Noop);
         let mut here = None;
         // in the smallest window all of them fit too: under them come the search, the button of the list and the settings
-        let tall = ((ui.available_height() - 64.0) / (nav::SECTIONS.len() + 1) as f32 - 4.0).clamp(46.0, 54.0).floor();
+        let tall = ((ui.available_height() - 72.0) / (nav::SECTIONS.len() + 1) as f32 - 4.0).clamp(42.0, 54.0).floor();
         for s in nav::SECTIONS {
             let on = self.page != "settings" && self.section.id == s.id;
             let r = rail_item(ui, tall, s.name(&self.t), s.icon, s.tint(), on, if s.id == "overview" { "" } else { s.about(&self.t) });
@@ -528,7 +532,7 @@ impl App {
                 here = Some(r.rect);
             }
             if r.clicked() {
-                go = Some(if s.id == "overview" { "home" } else { s.id });
+                go = Some(s.front());
             }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -630,7 +634,8 @@ impl App {
                     }
                 }
             }
-            let home = !searching && self.section.id == "overview";
+            // the section of one tool has room for the ones of the person too
+            let home = !searching && (self.section.id == "overview" || self.section.items.len() == 1);
             let extra = if searching || home { nav::extra(&self.t, &self.query) } else { vec![] };
             if !extra.is_empty() {
                 any = true;
@@ -649,7 +654,7 @@ impl App {
             }
             if home {
                 // the ones of this section are right above
-                let other = |id: &String| nav::find(id).filter(|i| nav::section(i.id).is_some_and(|s| s.id != "overview"));
+                let other = |id: &String| nav::find(id).filter(|i| nav::section(i.id).is_some_and(|s| s.id != "overview" && s.id != self.section.id));
                 let pins: Vec<_> = self.settings.pins.iter().filter_map(other).collect();
                 let mut lately: Vec<_> = vec![];
                 for i in self.settings.opened.iter().filter_map(other) {
@@ -803,7 +808,7 @@ impl App {
 
 /// The id of a page, of a section or of the settings.
 fn known(p: &str) -> Option<&'static str> {
-    if p == "settings" { Some("settings") } else { nav::id(p).or_else(|| nav::section(p).filter(|s| s.id != "overview").map(|s| s.id)) }
+    if p == "settings" { Some("settings") } else { nav::id(p).or_else(|| nav::section(p).filter(|s| s.id != "overview").map(nav::Section::front)) }
 }
 
 /// The chosen item of the menu: light behind it and the bead of the brand on the edge.
@@ -1039,12 +1044,16 @@ impl eframe::App for App {
             }
             return;
         }
-        if self.settings.close_to_tray && self.tray.as_ref().is_some_and(shell::Tray::there) && !ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.settings.stay_in_tray && self.tray.as_ref().is_some_and(shell::Tray::there) && !ui::QUIT.load(std::sync::atomic::Ordering::Relaxed) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
                 // a film: the page that made the window full closes with it and would not give it back
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
                 return ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            if !std::mem::replace(&mut self.settings.tray_told, true) {
+                let t = &self.t;
+                dh_core::sys::notify(t.tx("O DarkHub continua aberto", "DarkHub is still open"), t.tx("Ele está perto do relógio. Para sair de vez, clique com o botão direito no ícone. Dá para mudar isso em Opções.", "It is near the clock. To really quit, right-click the icon. You can change this in Settings."), false);
             }
             self.keep_place(); // Windows may shut down from here, and that does not go through `on_exit`
             if let Some(w) = self.window {
@@ -1244,7 +1253,13 @@ impl eframe::App for App {
 impl App {
     fn take_shot(&mut self, ctx: &egui::Context) {
         let Some(s) = &mut self.shot else { return };
-        ctx.request_repaint();
+        // `DARKHUB_REST=1`, in a test build: draws only when the page asks for it, to measure what an open DarkHub costs at rest
+        let left = s.after - ctx.input(|i| i.time);
+        if cfg!(debug_assertions) && left > 0.0 && std::env::var_os("DARKHUB_REST").is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else {
+            ctx.request_repaint();
+        }
         if s.asked || ctx.input(|i| i.time) < s.after {
             return;
         }

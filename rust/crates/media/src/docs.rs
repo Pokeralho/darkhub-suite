@@ -320,19 +320,66 @@ fn separator(text: &str) -> u8 {
     }
     n.iter().rev().max_by_key(|x| x.1).filter(|x| x.1 > 0).map_or(b',', |x| x.0)
 }
-/// The columns that a sheet must keep as they are written: a postal code loses its first zero as a number, the number of a
-/// card or of an invoice its last digits, a phone its plus. In the words of the filter of LibreOffice: "column/2".
-fn as_text(s: &str, sep: u8) -> String {
+/// The text of a table and its separator. A first line "sep=;" is an order for Excel, and not data.
+fn table(file: &Path, ext: &str) -> R<(String, u8)> {
+    let s = text_of(file)?;
+    if let Some((order, rest)) = s.split_once('\n') && let [b's' | b'S', b'e' | b'E', b'p' | b'P', b'=', sep] = order.trim_matches(['\r', ' ', '"']).as_bytes() {
+        return Ok((rest.into(), *sep));
+    }
+    let sep = if ext == "tsv" { b'\t' } else { separator(&s) };
+    Ok((s, sep))
+}
+/// The decimal mark that a value can only have, when it is written as a number: "1.50" and "1,234.56", but not "1.234".
+fn mark(x: &str) -> Option<char> {
+    let x = x.trim().trim_start_matches(['+', '-']).trim_end_matches('%');
+    let (last, n) = (x.rfind(['.', ','])?, x.chars().filter(|c| ".,".contains(*c)).count());
+    let (whole, part) = (&x[..last], &x[last + 1..]);
+    let (this, other) = if x[last..].starts_with('.') { ('.', ',') } else { (',', '.') };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let groups = |s: &str| s.split(other).enumerate().all(|(i, g)| digits(g) && if i == 0 { g.len() < 4 } else { g.len() == 3 });
+    (digits(part) && if n == 1 { digits(whole) && (part.len() != 3 || whole.starts_with('0') || whole.len() > 3) } else { groups(whole) }).then_some(this)
+}
+/// How a sheet reads the columns, in the words of the filter of LibreOffice: "column/2,language". `dot`: this Windows writes 1.5.
+/// Codes stay as they are written: a postal code loses its first zero as a number, the number of a card or of an invoice its last
+/// digits, a phone its plus. And a table with the other decimal mark says its language, or its numbers would become text, or others.
+fn reading(s: &str, sep: u8, dot: bool) -> String {
     let code = |x: &str| {
         let x = x.trim();
         let digits = x.strip_prefix('+').unwrap_or(x);
         !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && (x.starts_with('+') || digits.len() > 1 && digits.starts_with('0') || digits.len() > 15)
     };
-    let mut found = std::collections::BTreeSet::new();
+    let (mut codes, mut money) = (std::collections::BTreeSet::new(), vec![]);
+    let (mut dots, mut commas, mut month_first) = (false, false, false);
     for row in csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(sep).from_reader(s.as_bytes()).records().map_while(Result::ok) {
-        found.extend(row.iter().enumerate().filter(|(_, x)| code(x)).map(|(i, _)| i + 1));
+        for (i, x) in row.iter().enumerate() {
+            if code(x) {
+                codes.insert(i + 1);
+            } else if x.contains(['$', '\u{20ac}', '\u{a3}']) {
+                money.push(i + 1);
+            } else if let Some(m) = mark(x) {
+                (dots, commas) = (dots || m == '.', commas || m == ',');
+            } else if let Some((_, rest)) = x.split_once('/') {
+                month_first |= rest.split('/').next().and_then(|d| d.parse::<u8>().ok()).is_some_and(|d| (13..=31).contains(&d));
+            }
+        }
     }
-    found.iter().map(|i| format!("{i}/2")).collect::<Vec<_>>().join("/")
+    let language = match (dots, commas) {
+        (true, false) if !dot => if month_first { ",1033" } else { ",2057" },
+        (false, true) if dot => ",1046",
+        _ => "",
+    };
+    // the dollars of the file would come out in the currency of this Windows
+    if !language.is_empty() {
+        codes.extend(money);
+    }
+    codes.iter().map(|i| format!("{i}/2")).collect::<Vec<_>>().join("/") + language
+}
+/// Whether this Windows writes 1.5, and not 1,5.
+fn dots_here() -> bool {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_NOUSEROVERRIDE, LOCALE_SDECIMAL};
+    let mut b = [0; 8];
+    unsafe { GetLocaleInfoEx(windows::core::PCWSTR::null(), LOCALE_SDECIMAL | LOCALE_NOUSEROVERRIDE, Some(&mut b)) };
+    b[0] != u16::from(b',')
 }
 fn csv_to_json(s: &str, sep: u8) -> R<Value> {
     let mut r = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(sep).from_reader(s.as_bytes());
@@ -437,9 +484,12 @@ fn own(file: &Path, from: &str, to: &str) -> R<Vec<u8>> {
     if from == "epub" {
         return html(epub(file));
     }
+    if TABLE.contains(&from) {
+        let (s, sep) = table(file, from)?;
+        return json(&csv_to_json(&s, sep)?);
+    }
     let s = text_of(file)?;
     match (from, to) {
-        ("csv" | "tsv", _) => json(&csv_to_json(&s, if from == "tsv" { b'\t' } else { separator(&s) })?),
         ("yaml" | "yml", _) => {
             let mut y: serde_yaml_ng::Value = serde_yaml_ng::from_str(&s).map_err(|e| e.to_string())?;
             y.apply_merge().map_err(|e| e.to_string())?;
@@ -509,16 +559,18 @@ pub fn convert(files: &[PathBuf], to: &str, names: &[PathBuf], home: &Path, canc
             Engine::Office(family, open) => {
                 let (mut src, mut filter) = (Ok(f.clone()), open.to_string());
                 if open == "csv" {
-                    src = text_of(f).and_then(|s| {
-                        let sep = if ext == "tsv" { b'\t' } else { separator(&s) };
-                        filter = format!("Text - txt - csv (StarCalc):{sep},34,76,1,{}", as_text(&s, sep));
-                        copy(format!("{}.csv", tool::stem(f)), s)
+                    src = table(f, &ext).and_then(|(s, sep)| {
+                        filter = format!("Text - txt - csv (StarCalc):{sep},34,76,1,{}", reading(&s, sep, dots_here()));
+                        // the whole order to a program of Windows has 32,767 characters at most
+                        if filter.len() > 30_000 { Err("columns".into()) } else { copy(format!("{}.csv", tool::stem(f)), s) }
                     });
                 } else if MARKDOWN.contains(&ext.as_str()) || HTML.contains(&ext.as_str()) {
                     let here = f.parent().unwrap_or(dir);
                     src = if MARKDOWN.contains(&ext.as_str()) { markdown(f) } else { html_of(f) }.and_then(|h| copy(format!("{}.html", tool::stem(f)), offline(&h, here)));
                 } else if TEXT.contains(&ext.as_str()) {
                     src = text_of(f).and_then(|s| copy(format!("{}.txt", tool::stem(f)), s));
+                } else if garbage(f, &ext) {
+                    src = Err("office".into());
                 }
                 match src {
                     Ok(src) => {
@@ -621,6 +673,12 @@ fn collect(list: &[PathBuf], i: &Item, to: &str, name: &Path) -> R<Vec<PathBuf>>
     if v.is_empty() { Err(String::new()) } else { Ok(v) }
 }
 
+/// Whether what is inside cannot be a document of this kind: LibreOffice would print the bytes as if they were a text, page after page.
+fn garbage(f: &Path, ext: &str) -> bool {
+    let mut b = vec![];
+    let zipped = ext == "rtf" || ["doc", "dot", "xls", "xlt", "ppt", "pps", "pot"].iter().any(|k| ext.strip_prefix(k).is_some_and(|r| r == "x" || r == "m")) || ["odt", "ott", "ods", "ots", "odp", "otp"].contains(&ext);
+    zipped && std::fs::File::open(f).is_ok_and(|f| f.take(4096).read_to_end(&mut b).is_ok()) && b.contains(&0) && ![&b"PK"[..], b"\xd0\xcf", b"\xff\xfe", b"\xfe\xff"].iter().any(|k| b.starts_with(k))
+}
 /// Whether a document is closed by a password: Office puts it whole inside another file, and OpenDocument says it in its list.
 fn secret(f: &Path) -> bool {
     let Ok(mut z) = std::fs::File::open(f) else { return false };
@@ -762,7 +820,15 @@ mod tests {
     #[test]
     fn data_goes_and_comes_back() {
         assert_eq!((separator("a;b;\"c,d,e,f\"\n"), separator("a\tb"), separator("abc")), (b';', b'\t', b','));
-        assert_eq!(as_text("a;b;c;d;e\r\n0,5;01310;10;+5511999998888;0\r\n1;2;4111111111111111;x;-3\r\n", b';'), "2/2/3/2/4/2");
+        assert_eq!(reading("a;b;c;d;e\r\n0,5;01310;10;+5511999998888;0\r\n1;2;4111111111111111;x;-3\r\n", b';', false), "2/2/3/2/4/2");
+        for (x, m) in [("1.50", Some('.')), ("-1,234.56", Some('.')), ("0.125", Some('.')), ("5,5%", Some(',')), ("1.234,56", Some(',')), ("1.234", None), ("1,234", None), ("1.2.3", None), ("192.168.0.10", None), ("a.5", None), ("12", None), (".", None)] {
+            assert_eq!(mark(x), m, "{x}");
+        }
+        // the table of a program read in a Windows of Brazil, and the other way round
+        let us = "a,b,c,d\n1.5,\"1,234\",$10.00,2/12/2026\n";
+        assert_eq!((reading(us, b',', false), reading(us, b',', true)), ("3/2,2057".into(), String::new()));
+        assert_eq!(reading(&us.replace("2/12", "2/22"), b',', false), "3/2,1033");
+        assert_eq!((reading("a;b\n1,50;R$ 3,00", b';', true), reading("a;b\n1,50;R$ 3,00", b';', false)), ("2/2,1046".into(), String::new()));
         let v = csv_to_json("nome;idade;nome\r\n\"Zé \"\"X\"\"; Silva\";30;b\r\nAna;\"1\n2\"\r\n", b';').unwrap();
         assert_eq!(v, serde_json::json!([{"nome": "Zé \"X\"; Silva", "idade": "30", "nome_2": "b"}, {"nome": "Ana", "idade": "1\n2", "nome_2": ""}]));
         let c = String::from_utf8(json_to_csv(&serde_json::json!([{"a": 1, "b": [1, 2]}, {"a": "x,y", "c": null}, 5])).unwrap()).unwrap();
@@ -933,6 +999,21 @@ mod tests {
         std::fs::write(src.join("two.fods"), r#"<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2" office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet><table:table table:name="Um"><table:table-row><table:table-cell office:value-type="string"><text:p>one</text:p></table:table-cell></table:table-row></table:table><table:table table:name="Dois"><table:table-row><table:table-cell office:value-type="string"><text:p>two</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document>"#).unwrap();
         let r = run(&[src.join("two.fods")], "csv").remove(0).unwrap();
         assert_eq!(r.len(), 2, "{r:?}");
+        // numbers with either decimal mark are numbers in any Windows, and the order for Excel is not a line of the table
+        std::fs::write(src.join("us.csv"), "a,b,c\n1.5,\"1,234.56\",12/31/2026\n").unwrap();
+        std::fs::write(src.join("br.csv"), "sep=;\r\na;b;c\r\n1,5;1.234,56;31/12/2026\r\n").unwrap();
+        for r in run(&[src.join("us.csv"), src.join("br.csv")], "xlsx") {
+            let w = words(&r.unwrap()[0]);
+            assert!(["<v>1.5</v>", "<v>1234.56</v>", "<v>46387</v>"].iter().all(|v| w.contains(v)) && !w.contains("sep="), "{w}");
+        }
+        assert_eq!(std::fs::read_to_string(&run(&[src.join("br.csv")], "json").remove(0).unwrap()[0]).unwrap().split_whitespace().collect::<String>(), r#"[{"a":"1,5","b":"1.234,56","c":"31/12/2026"}]"#);
+        // a sheet as Excel 2 made it, which programs of shops still write
+        let row = |id: u16, b: &[u8]| [&id.to_le_bytes()[..], &(b.len() as u16).to_le_bytes(), b].concat();
+        std::fs::write(src.join("loja.xls"), [row(9, &[2, 0, 16, 0]), row(4, b"\0\0\0\0\0\0\0\x04Nome"), row(3, &[&[1, 0, 0, 0, 0, 0, 0][..], &10.5f64.to_le_bytes()].concat()), row(10, &[])].concat()).unwrap();
+        let r = std::fs::read_to_string(&run(&[src.join("loja.xls")], "csv").remove(0).unwrap()[0]).unwrap();
+        assert!(r.contains("Nome") && r.contains("10"), "{r}");
+        std::fs::write(src.join("wide.csv"), vec!["007"; 6000].join(",")).unwrap();
+        assert_eq!(run(&[src.join("wide.csv")], "xlsx").remove(0).unwrap_err(), "columns");
         assert!(std::fs::read_dir(t.0.join("out")).unwrap().flatten().all(|e| !tool::name(&e.path()).starts_with('.')), "no leftovers");
     }
 }

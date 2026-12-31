@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
-use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
 use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
@@ -69,6 +69,21 @@ impl Kid {
         }
         format!("{:#x}", code.code().unwrap_or(-1))
     }
+}
+/// The last falls of the scene and of the shell, with their hour: the notice on the page goes away, and who helps later still
+/// has something to read. Each start adds nothing; only a fall does.
+const FELL: &str = "fell.log";
+fn note(home: &Home, what: &str) {
+    const MOST: usize = 200;
+    let f = home.dir().join(FELL);
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let old = std::fs::read_to_string(&f).unwrap_or_default();
+    let what: String = what.chars().filter(|c| !c.is_control()).take(400).collect();
+    let mut l: Vec<&str> = old.lines().collect();
+    let new = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} {} {what}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, env!("CARGO_PKG_VERSION"));
+    l.push(&new);
+    let _ = std::fs::create_dir_all(home.dir());
+    let _ = std::fs::write(f, l[l.len().saturating_sub(MOST)..].join("\n") + "\n");
 }
 struct Guard {
     window: HWND,
@@ -143,7 +158,7 @@ pub fn run(home: Home, logon: bool) -> R<()> {
     let config = home.config();
     let mut state: State = files::load(&home.state()).unwrap_or_default();
     // Shift held while Windows starts: the way out when something here makes the desktop unusable
-    if logon && (state.fell || unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0) {
+    if logon && unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0 {
         // the bar of Windows may have been left out of the way for us
         if taskbar::owes(&home) && taskbar::wait(Duration::from_secs(90)) {
             taskbar::give(&home);
@@ -153,15 +168,9 @@ pub fn run(home: Home, logon: bool) -> R<()> {
     if !config.on {
         return undo(&home);
     }
-    state = State { guard: std::process::id(), report: state.report, power: state.power, ..Default::default() };
+    state = State { guard: std::process::id(), report: state.report, power: state.power, scene_fell: state.scene_fell, ..Default::default() };
     let theme = home.themed(&config);
-    let group = unsafe {
-        let j = CreateJobObjectW(None, None)?;
-        let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(j, JobObjectExtendedLimitInformation, (&raw const i).cast(), size_of_val(&i) as u32)?;
-        j
-    };
+    let group = win::group()?;
     let h = win::window(w!("DarkHubDeskGuard"), WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_POPUP, [0; 4], Some(heard))?;
     debug_assert_eq!(win::class_of(h), files::GUARD);
     let g = Guard {
@@ -191,11 +200,11 @@ pub fn run(home: Home, logon: bool) -> R<()> {
         g.state.guard = 0;
         g.state.show = Show::Off;
         g.write();
-        if !g.config.on || g.state.fell {
+        if !g.config.on {
             undo(&g.home)?;
         }
         // turned off and on again before the end of it: the page found this one still here and opened no other
-        if !g.config.on && !g.state.fell && g.home.read().is_some_and(|c| c.on) {
+        if !g.config.on && g.home.read().is_some_and(|c| c.on) {
             let _ = unsafe { CloseHandle(one) };
             Command::new(std::env::current_exe()?).arg("--data").arg(&g.home.data).creation_flags(CREATE_NO_WINDOW.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         }
@@ -280,7 +289,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             return LRESULT(isize::from(stays));
         }
         _ if m == WM_APP + files::TEST => with(|g| {
-            g.state.report = Report::default();
+            (g.state.report, g.state.scene_fell) = (Report::default(), None);
             g.bad.clear();
             g.tick();
         }),
@@ -298,9 +307,7 @@ impl Guard {
         if self.ending {
             return;
         }
-        if let Some(c) = self.home.read() {
-            self.config = c;
-        }
+        self.choices();
         if !self.config.on {
             self.ending = true;
             return unsafe { PostQuitMessage(0) };
@@ -315,10 +322,21 @@ impl Guard {
                 if !win::high_contrast() && let Err(e) = look::sync(&self.home, &Root(String::new()), t, &self.config.look) {
                     self.state.error = e.0;
                 }
-                let own = self.config.video.as_deref().and_then(|v| bake::own_key(v).ok()).unwrap_or_default();
+                // on a disk that is not plugged in now: the copy that was made of it is not made again when it comes back
+                let own = self.config.video.as_deref().map(|v| bake::own_key(v).unwrap_or_else(|_| "own-".into())).unwrap_or_default();
                 bake::tidy(&self.home, &[t.key.as_str(), own.as_str()].into_iter().filter(|k| !k.is_empty()).collect::<Vec<_>>());
             }
             Err(e) => self.state.error = e.0.clone(),
+        }
+    }
+    /// What the person chose, from the disk. Apart from `changed`, which writes in the Windows of who runs it: a test calls only this.
+    fn choices(&mut self) {
+        if let Some(c) = self.home.read() {
+            // only something new: DarkHub calls here each time it opens
+            if c != self.config {
+                self.state.scene_fell = None;
+            }
+            self.config = c;
         }
     }
     /// The bar of Windows comes back, and stays until the person chooses ours again.
@@ -366,6 +384,7 @@ impl Guard {
             }
             if let Ok(Some(code)) = k.0.try_wait() {
                 let why = k.why(code);
+                note(&self.home, &format!("shell {}, code {:#x}: {why}", if stuck { "ended by the guard, it did not answer for 8 s" } else { "ended by itself" }, code.code().unwrap_or(-1)));
                 (self.shell, self.hung, self.state.shell) = (None, None, 0);
                 taskbar::give(&self.home); // before anything else: nobody stays without a bar
                 self.state.error = why;
@@ -481,6 +500,12 @@ impl Guard {
             self.screens = (sizes, since);
         }
         let settled = !game && !away && self.screens.1.elapsed() > Duration::from_secs(5);
+        // the game may have come after it began: it is made again later
+        if game && self.work.as_ref().is_some_and(|w| w.args[0] == "make") && let Some(mut w) = self.work.take() {
+            let _ = w.kid.kill();
+            let _ = w.kid.wait();
+            self.state.baking = None;
+        }
         // one thing at a time, and nothing while a game is open
         if self.work.is_none() && settled {
             self.start_work(theme, monitors, &files);
@@ -515,32 +540,37 @@ impl Guard {
         if show == Show::Still(Why::Baking) && !testing && files.as_ref().err().is_some_and(|a| self.bad.contains(&make(a))) {
             show = Show::Still(Why::Failed);
         }
-        self.state.show = show;
-        let want = match (show, files) {
+        let mut want = match (show, files) {
             (Show::Live, _) => format!("live {} {} {:?} {pace:?} {}", theme.key, self.config.music, self.config.pace, self.config.custom.lines),
             (Show::Video, Ok(f)) => f.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join("\n"),
             _ => String::new(),
         };
+        // tried enough: the rest of the desktop goes on without it
+        if self.state.scene_fell.as_ref().is_some_and(|f| f.0 == scene_name(&want)) {
+            (show, want) = (Show::Still(Why::Failed), String::new());
+        }
+        self.state.show = show;
         let sleeps = matches!(show, Show::Still(Why::Game | Why::Away)) && !self.config.free;
         self.keep_scene(want, (show != Show::Video).then_some(pace), sleeps);
     }
     /// `sleeps`: the one that is there stays, with its last picture, and none begins.
     fn keep_scene(&mut self, want: String, live: Option<(u32, u32)>, sleeps: bool) {
         let _ = unsafe { if sleeps { ResetEvent(self.awake) } else { SetEvent(self.awake) } };
-        if let Some((kid, _)) = &mut self.scene && let Ok(Some(code)) = kid.0.try_wait() {
-            let why = kid.why(code);
+        if let Some((kid, was)) = &mut self.scene && let Ok(Some(code)) = kid.0.try_wait() {
+            let (why, was) = (kid.why(code), scene_name(was));
             self.scene = None;
             self.state.scene = 0;
             let gone = code.code() == Some(DESK_GONE);
             let often = gone && self.gone.add(self.born.elapsed().as_secs_f64());
             self.wait = Some(Instant::now() + Duration::from_millis(if often { 20_000 } else if gone { 400 } else { 2000 }));
             if !gone {
-                self.state.error = why;
+                note(&self.home, &format!("scene ended by itself, code {:#x}: {why}", code.code().unwrap_or(-1)));
                 if self.falls.add(self.born.elapsed().as_secs_f64()) {
-                    (self.state.fell, self.ending) = (true, true);
-                    unsafe { PostQuitMessage(0) };
-                    return;
+                    self.state.error.clear();
+                    (self.state.scene_fell, self.falls) = (Some((was, why)), Falls::default());
+                    return self.stop_scene();
                 }
+                self.state.error = why;
             }
         }
         if let Some((k, _)) = self.past.as_mut().filter(|p| p.1.elapsed() > Duration::from_millis(900)) {
@@ -652,6 +682,10 @@ impl Guard {
         }
     }
 }
+/// Of a scene that fell. Another version may have it right.
+fn scene_name(want: &str) -> String {
+    format!("{} {} {want}", env!("CARGO_PKG_VERSION"), win::build())
+}
 fn make(args: &[String]) -> Vec<String> {
     ["make".to_string()].into_iter().chain(args.iter().cloned()).collect()
 }
@@ -659,6 +693,46 @@ fn make(args: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The scene falls three times: the bars stay, and only another choice, or another version, tries it again.
+    #[test]
+    fn a_scene_that_falls_takes_nothing_along() {
+        let home = Home { data: std::env::temp_dir().join(format!("desk-fell-{}", std::process::id())) };
+        // an event without a name: the one of the desktop of this PC is not touched
+        let awake = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, true, None).unwrap() };
+        let mut g = Guard {
+            window: HWND::default(), card_at: None, gone: Falls::default(), config: Config { on: true, ..Default::default() }, theme: Err("none".into()), written: State::default(), state: State::default(), games: Games::default(), steady: Steady::default(), falls: Falls::default(), born: Instant::now(), scene: None, past: None, work: None, shell: None, shell_falls: Falls::default(), shell_wait: None, hung: None, dress: Default::default(),
+            bad: HashSet::new(), locked: false, dark: false, put: vec![], look_at: None, looked: 0, screens: (vec![], Instant::now()), awake, wait: None, group: win::group().unwrap(), ending: false, home,
+        };
+        for n in 1..=3 {
+            assert!(g.state.scene_fell.is_none() && !g.ending, "{n}");
+            let mut c = Command::new("cmd").args(["/d", "/c", "echo device removed>&2 & exit 1"]).creation_flags(CREATE_NO_WINDOW.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+            c.wait().unwrap();
+            g.scene = Some((Kid::new(c), "live a".into()));
+            g.keep_scene("live a".into(), Some((60, 30)), false);
+            assert!(g.scene.is_none(), "another one waits a little");
+        }
+        assert!(!g.ending && g.config.on && g.state.error.is_empty());
+        assert_eq!(g.state.scene_fell, Some((scene_name("live a"), "device removed".into())));
+        assert!(scene_name("live a") != scene_name("live b"));
+        // each one is written down, and the oldest ones leave
+        let log = || std::fs::read_to_string(g.home.dir().join(FELL)).unwrap();
+        assert!(log().lines().count() == 3 && log().lines().all(|l| l.starts_with("20") && l.ends_with("scene ended by itself, code 0x1: device removed")), "{}", log());
+        (0..250).for_each(|n| note(&g.home, &format!("shell {n}\nx")));
+        assert!(log().lines().count() == 200 && log().ends_with(" shell 249x\n") && !log().contains("removed"));
+        // DarkHub opens and asks for a look at the choices: nothing new, nothing is tried
+        std::fs::create_dir_all(&g.home.data).unwrap();
+        let f = g.home.data.join(files::CONFIG);
+        files::save(&f, &g.config).unwrap();
+        g.choices();
+        assert!(g.state.scene_fell.is_some());
+        files::save(&f, &Config { tone: "ivory".into(), ..g.config.clone() }).unwrap();
+        g.choices();
+        assert!(g.state.scene_fell.is_none());
+        // the state of 1.2.1, that had been turned off by itself
+        std::fs::write(&f, r#"{"fell":true,"guard":7}"#).unwrap();
+        assert_eq!(files::load::<State>(&f).map(|s| (s.guard, s.scene_fell)), Some((7, None)));
+        std::fs::remove_dir_all(&g.home.data).unwrap();
+    }
     /// What the shell opened (the menu of Windows, a program) goes on after it, with the same way out.
     #[test]
     fn the_end_of_one_is_heard_while_what_it_opened_lives() {

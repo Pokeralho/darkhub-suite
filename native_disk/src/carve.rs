@@ -291,7 +291,8 @@ fn mp4_len(s: &mut Src, start: u64, max: u64) -> Option<(u64, &'static str)> {
         b"qt  " => "mov",
         b"M4A " | b"M4B " => "m4a",
         b"heic" | b"heix" | b"mif1" | b"msf1" => "heic",
-        b"3gp4" | b"3gp5" | b"3gp6" | b"3g2a" => "3gp",
+        b"avif" | b"avis" => "avif",
+        [b'3', b'g', b'p' | b'2', _] => "3gp",
         _ => "mp4",
     };
     let mut p = start;
@@ -359,7 +360,7 @@ pub struct CarveOpts {
 }
 
 fn type_enabled(types: &[String], ext: &str) -> bool {
-    types.is_empty() || types.iter().any(|t| t == ext || (ext == "zip" && ["docx", "xlsx", "pptx", "apk", "jar", "epub"].contains(&t.as_str())) || (ext == "mp4" && ["mov", "m4a", "heic", "3gp"].contains(&t.as_str())))
+    types.is_empty() || types.iter().any(|t| t == ext || (ext == "zip" && ["docx", "xlsx", "pptx", "apk", "jar", "epub"].contains(&t.as_str())) || (ext == "mp4" && ["mov", "m4a", "heic", "3gp", "avif"].contains(&t.as_str())))
 }
 
 pub fn carve(target: &Target, out_dir: &str, opts: &CarveOpts, prog: &mut Progress) -> R<Value> {

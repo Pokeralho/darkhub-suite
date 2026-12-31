@@ -116,8 +116,8 @@
 "Turn off the per-app advertising ID."
 ],
 "privacy.tailoredExperiences.off": [
-"Desativar experiências personalizadas com dados de diagnóstico (novos usuários).",
-"Turn off tailored experiences based on diagnostic data (new users)."
+"Desativar experiências personalizadas com dados de diagnóstico.",
+"Turn off tailored experiences based on diagnostic data."
 ],
 "privacy.feedback.never": [
 "Definir a frequência de comentários do Windows como Nunca.",
@@ -132,8 +132,8 @@
 "Turn off consumer features (silent installs and promoted suggestions)."
 ],
 "privacy.contentSuggestions.off": [
-"Desativar sugestões de conteúdo e conteúdo em nuvem direcionado (novos usuários).",
-"Turn off content suggestions and targeted cloud content (new users)."
+"Desativar sugestões de conteúdo e conteúdo em nuvem direcionado.",
+"Turn off content suggestions and targeted cloud content."
 ],
 "privacy.startRecommendations.off": [
 "Desativar recomendações e dicas no menu Iniciar (política suportada 24H2+).",
@@ -144,7 +144,7 @@
 "Turn off web and Bing search in the Start menu."
 ],
 "privacy.copilot.off": [
-"Desativar o Windows Copilot por política (máquina e novos usuários).",
+"Desativar o Windows Copilot por política.",
 "Turn off Windows Copilot by policy."
 ],
 "privacy.recall.off": [
@@ -152,28 +152,28 @@
 "Turn off AI data analysis (Recall) by policy, when this Windows has it."
 ],
 "privacy.inputPersonalization.off": [
-"Desativar personalização de digitação e escrita a tinta (novos usuários).",
-"Turn off typing and inking personalisation (new users)."
+"Desativar personalização de digitação e escrita a tinta.",
+"Turn off typing and inking personalisation."
 ],
 "privacy.widgets.off": [
 "Desativar Widgets por política de máquina.",
 "Turn off Widgets by machine policy."
 ],
 "gaming.gameMode.on": [
-"Ativar o Modo de Jogo (Game Mode) do Windows (novos usuários).",
-"Turn on Windows Game Mode (new users)."
+"Ativar o Modo de Jogo (Game Mode) do Windows.",
+"Turn on Windows Game Mode."
 ],
 "gaming.gameDvr.off": [
 "Desativar GameDVR / gravação em segundo plano (política de máquina + preferência do usuário).",
 "Turn off Game DVR and background recording (policy and user preference)."
 ],
 "gaming.gameDvr.userOff": [
-"Desativar GameDVR_Enabled e captura em segundo plano no perfil do usuário (novos usuários).",
-"Turn off Game DVR and background capture in the user profile (new users)."
+"Desativar GameDVR_Enabled e captura em segundo plano no perfil do usuário.",
+"Turn off Game DVR and background capture in the user profile."
 ],
 "gaming.mouseAccel.off": [
-"Desativar a aceleração do mouse (precisão aprimorada do ponteiro) para mira consistente (novos usuários).",
-"Turn off mouse acceleration (enhance pointer precision) for consistent aim (new users)."
+"Desativar a aceleração do mouse (precisão aprimorada do ponteiro) para mira consistente.",
+"Turn off mouse acceleration (enhance pointer precision) for consistent aim."
 ],
 "power.ultimate.active": [
 "Ativar o plano de energia Desempenho Máximo (Ultimate Performance); se indisponível, usar Alto Desempenho como alternativa.",
@@ -220,23 +220,23 @@
 "Disable the Maps update scheduled task."
 ],
 "ui.widgets.taskbar.off": [
-"Ocultar o botão Widgets da barra de tarefas por política.",
-"Hide the Widgets button on the taskbar by policy."
+"[sem efeito] Gravava uma opção de Widgets que o Windows não lê. O ajuste \"Desativar Widgets\" já tira o botão.",
+"[no effect] It wrote a Widgets option that Windows does not read. The tweak that turns Widgets off already removes the button."
 ],
 "ui.theme.dark": [
-"Ativar tema escuro para aplicativos e sistema (novos usuários).",
-"Dark theme for apps and Windows (new users)."
+"Ativar tema escuro para aplicativos e sistema.",
+"Dark theme for apps and Windows."
 ],
 "ui.taskbar.left": [
-"Alinhar a barra de tarefas à esquerda (TaskbarAl=0).",
+"Alinhar a barra de tarefas à esquerda.",
 "Align the taskbar to the left."
 ],
 "ui.taskbar.searchHidden": [
-"Ocultar a caixa de Pesquisa da barra de tarefas (SearchboxTaskbarMode=0).",
+"Ocultar a caixa de Pesquisa da barra de tarefas.",
 "Hide the Search box on the taskbar."
 ],
 "ui.taskbar.taskviewHidden": [
-"Ocultar o botão Visão de Tarefas (ShowTaskViewButton=0).",
+"Ocultar o botão Visão de Tarefas.",
 "Hide the Task View button."
 ],
 "ui.taskbar.copilotHidden": [
@@ -244,11 +244,11 @@
 "Hide the Copilot/Chat button on the taskbar."
 ],
 "ui.explorer.thisPc": [
-"Abrir o Explorer em Este Computador em vez de Início (LaunchTo=1).",
+"Abrir o Explorer em Este Computador em vez de Início.",
 "Open File Explorer in This PC instead of Home."
 ],
 "ui.explorer.showExt": [
-"Mostrar extensões de arquivos (HideFileExt=0).",
+"Mostrar extensões de arquivos.",
 "Show file extensions."
 ],
 "ui.accent.blue": [
@@ -256,11 +256,11 @@
 "Set the accent colour to #3b82f6 (DarkOS blue)."
 ],
 "ui.start.pins": [
-"Definir fixados mínimos do menu Iniciar (DarkHub Suite, Zen, Terminal, Configurações, Explorer) via política ConfigureStartPins (suportada no 24H2 com KB5062660).",
-"Keep only a few pins in the Start menu (DarkHub Suite, Zen, Terminal, Settings, Explorer) by policy."
+"Menu Iniciar com poucos fixados: DarkHub, Zen, Terminal, Configurações e Explorador.",
+"Start menu with only a few pins: DarkHub, Zen, Terminal, Settings and File Explorer."
 ],
 "net.deliveryOptimization.noPeer": [
-"Desativar o download P2P do Delivery Optimization (DODownloadMode=0). O Windows Update permanece ligado.",
+"Desativar o download P2P do Delivery Optimization. O Windows Update permanece ligado.",
 "Turn off peer-to-peer downloads in Delivery Optimization. Windows Update stays on."
 ],
 "perf.backgroundApps.off": [
@@ -268,12 +268,12 @@
 "Turn off background apps (UWP) by machine policy."
 ],
 "perf.powerThrottling.off": [
-"Desativar a limitação de energia (Power Throttling) para processos em segundo plano.",
-"Turn off Power Throttling of background processes."
+"[sem efeito] Gravava o limite de energia dos programas de fundo em um lugar que o Windows não lê. O ajuste que vale está no Otimizador.",
+"[no effect] It wrote the power limit of background programs where Windows does not read it. The one that works is in the Optimizer."
 ],
 "ui.notifications.quieter": [
-"Reduzir notificações: desativar dicas, sugestões e a experiência de boas-vindas (novos usuários).",
-"Fewer notifications: no tips, suggestions or welcome experience (new users)."
+"Reduzir notificações: desativar dicas, sugestões e a experiência de boas-vindas.",
+"Fewer notifications: no tips, suggestions or welcome experience."
 ],
 "sec.hvci.off": [
 "Desativar a Integridade de Memória (HVCI). Reduz a proteção do kernel. Alguns anticheats (ex.: Riot Vanguard, FACEIT) podem exigir ou verificar HVCI/VBS/TPM/Secure Boot - podem parar de funcionar.",
@@ -284,19 +284,19 @@
 "Turn off Virtualization-Based Security (VBS). Reduces system protection and may break anti-cheats that check for it."
 ],
 "perf.visualEffects.performance": [
-"Ajustar os efeitos visuais para melhor desempenho (novos usuários).",
-"Adjust visual effects for best performance (new users)."
+"Ajustar os efeitos visuais para melhor desempenho.",
+"Adjust visual effects for best performance."
 ],
 "assoc.zen.default": [
-"Definir o Zen como navegador padrão para NOVOS usuários via DISM /Import-DefaultAppAssociations (método suportado). Quem já usa este PC troca o navegador em Configurações > Aplicativos padrão.",
-"Make Zen the default browser for NEW users, by the supported DISM method. Who already uses this PC changes the browser in Settings > Default apps."
+"Zen como navegador padrão das contas novas. Quem já usa este PC troca em Configurações > Aplicativos padrão.",
+"Zen as the default browser of new accounts. Who already uses this PC changes it in Settings > Default apps."
 ],
 "ui.taskbar.endtask": [
-"Habilitar a opção Finalizar tarefa no menu de contexto da barra de tarefas (TaskbarEndTask=1).",
+"Habilitar a opção Finalizar tarefa no menu de contexto da barra de tarefas.",
 "Show End task in the taskbar right-click menu."
 ],
 "ui.explorer.showHidden": [
-"Mostrar arquivos, pastas e unidades ocultos (Hidden=1). Não expõe arquivos protegidos do sistema operacional.",
+"Mostrar arquivos, pastas e unidades ocultos. Não expõe arquivos protegidos do sistema operacional.",
 "Show hidden files, folders and drives. Protected system files stay hidden."
 ],
 "svc.wmpnetworksvc.disabled": [
@@ -396,19 +396,19 @@
 "DiskFootprint\\Diagnostics task disabled."
 ],
 "perf.mmcss.gaming": [
-"MMCSS: SystemResponsiveness=10, sem limitação de rede (NetworkThrottlingIndex) e tarefa Games com prioridade de GPU/CPU alta.",
+"MMCSS: 10% reservado para o segundo plano, rede sem limite e prioridade alta de GPU e CPU para jogos.",
 "MMCSS: 10% reserved for background work, no network throttling, and high GPU/CPU priority for games."
 ],
 "perf.prioritySeparation.foreground": [
-"Win32PrioritySeparation=38 (0x26): prioriza o programa em primeiro plano com quantum curto e variável (padrão gamer).",
-"Give priority to the program in front, with short, variable time slices (Win32PrioritySeparation=38)."
+"Win32PrioritySeparation=38: escreve por extenso o que o Windows já faz com o valor padrão. Não muda o FPS.",
+"Win32PrioritySeparation=38: writes out what Windows already does with the default value. It does not change FPS."
 ],
 "perf.gpuScheduling.on": [
 "Agendamento de GPU acelerado por hardware (HAGS) ligado quando a GPU/driver suportam; ignorado nas demais.",
 "Hardware-accelerated GPU scheduling (HAGS) on when the card and driver support it."
 ],
 "power.hibernate.off": [
-"Hibernação desligada (HibernateEnabled=0; o hiberfil.sys é removido na imagem com powercfg /h off).",
+"Hibernação desligada.",
 "Hibernation off."
 ],
 "power.fastStartup.off": [
@@ -428,7 +428,7 @@
 "Windows Error Reporting off (no dumps are sent)."
 ],
 "privacy.location.off": [
-"Acesso à localização negado por padrão para apps (ConsentStore\\location=Deny).",
+"Acesso à localização negado por padrão para apps.",
 "Apps have no access to location by default."
 ],
 "ui.accessibilityShortcuts.off": [
@@ -436,7 +436,7 @@
 "Sticky, Toggle and Filter Keys shortcuts off (pressing Shift 5 times does not interrupt games)."
 ],
 "perf.startupDelay.off": [
-"Sem atraso artificial dos programas de inicialização (StartupDelayInMSec=0).",
+"Sem atraso artificial dos programas de inicialização.",
 "No artificial delay for startup programs."
 ],
 "gaming.fse.off": [
@@ -456,11 +456,11 @@
 "Transparency effects on (the GPU cost is negligible)."
 ],
 "perf.svchost.grouped": [
-"Agrupar serviços em processos svchost compartilhados (SvcHostSplitThresholdInKB=máximo). Maior redução de processos; padrão do ReviOS/AtlasOS. Reverter volta ao padrão do Windows.",
+"Agrupar serviços em processos svchost compartilhados. Muito menos processos. Desfazer volta ao padrão do Windows.",
 "Group services in shared svchost processes, for far fewer processes. Undoing returns to the Windows default."
 ],
 "perf.backgroundApps.policyOff": [
-"Apps da Store não rodam em segundo plano (política LetAppsRunInBackground=2).",
+"Apps da Store não rodam em segundo plano.",
 "Store apps do not run in the background (policy)."
 ],
 "svc.lean.wsearch": [
@@ -660,7 +660,7 @@
 "Mouse and keyboard data queue set to 20 (default 100): less buffer between the driver and the game."
 ],
 "gaming.dxgi.flipModel": [
-"DirectX: modelo de apresentação flip para jogos em janela/sem borda e otimização de VRR (SwapEffectUpgradeEnable/VRROptimizeEnable).",
+"DirectX: modelo de apresentação flip para jogos em janela/sem borda e otimização de VRR.",
 "DirectX: flip model for windowed and borderless games, with VRR optimisation."
 ],
 "net.tcpTimestamps.off": [
@@ -676,8 +676,8 @@
 "Windows search stays local; apps and files can still be found."
 ],
 "privacy.searchSuggestions.user": [
-"Sem sugestões/Bing na caixa de busca (política de usuário + BingSearchEnabled=0).",
-"No Bing or suggestions in the search box (user policy)."
+"Sem sugestões/Bing na caixa de busca.",
+"No Bing or suggestions in the search box."
 ],
 "privacy.crossDeviceResume.off": [
 "Retomar no PC (CrossDeviceResume.exe) desligado.",

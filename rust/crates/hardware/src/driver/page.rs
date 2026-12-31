@@ -634,6 +634,9 @@ impl dh_core::Page for Page {
         if self.setup.is_some() {
             let offline = !self.s.devices.is_empty() && matches!(self.s.wu, Some(search::Wu::Offline | search::Wu::Failed(_)));
             ui::notice(ui, P.corona, if offline || !looking { t.tx("Conecte este PC à internet pelo ícone de rede, perto do relógio. O DarkHub instala o driver da placa de vídeo sozinho assim que houver conexão.", "Connect this PC to the internet with the network icon, near the clock. DarkHub installs the graphics driver by itself as soon as there is a connection.") } else { t.tx("Procurando o driver da placa de vídeo e do que mais falta neste PC. A instalação começa sozinha.", "Looking for the driver of the graphics card and of what else is missing on this PC. The installation starts by itself.") });
+            if offline && self.s.devices.iter().any(|d| d.needs() && super::areas::kind(d) == Some(Kind::Net)) {
+                ui::help(ui, updates::by_phone(t));
+            }
             if ui::act(ui, "X", t.tx("Prefiro escolher eu mesmo", "I would rather choose myself"), true).clicked() {
                 self.setup = None;
             }

@@ -312,7 +312,7 @@ fn watch(out: &Out<Beat>, host: &str, tcp: bool, looked: &(dyn Fn() -> bool + Sy
                 Ok(v) => {
                     lost = if v.is_some() { 0 } else { lost + 1 };
                     if lost % 10 == 2 {
-                        out.send(Beat::Rest(["1.1.1.1", "8.8.8.8"].into_iter().any(|o| o != host && net::quick(o, false).is_some())));
+                        out.send(Beat::Rest(["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"].into_iter().any(|o| o != host && net::quick(o, false).is_some())));
                     }
                     out.send(Beat::Server(at, v))
                 }
@@ -1333,9 +1333,9 @@ impl Tools {
         let qos = st.qos.iter().map(|q| net::show(q, "app")).collect::<Vec<_>>().join(", ");
         let rows = [
             (Tweak::Interrupts, "Zap", "im", t.tx("Cada pacote chega até 0,5 ms antes, com um pouco mais de processador.", "Every packet arrives up to 0.5 ms sooner, for a little more processor."), prop("*InterruptModeration")),
-            (Tweak::Flow, "ArrowRightLeft", "fc", t.tx("O roteador não pausa mais a placa: menos picos de ping.", "The router no longer pauses the card: fewer ping spikes."), prop("*FlowControl")),
+            (Tweak::Flow, "ArrowRightLeft", "fc", t.tx("Só ajuda se o roteador pausa a placa. Em troca, pacotes podem se perder.", "Only helps if the router pauses the card. In exchange, packets may be lost."), prop("*FlowControl")),
             (Tweak::Power, "Power", "ps", t.tx("Evita quedas depois de um tempo parado.", "Avoids drops after a while without use."), power),
-            (Tweak::Ecn, "Route", "ecn", t.tx("Ajuda se o roteador tem SQM. Desligue se um jogo não conectar.", "Helps if the router has SQM. Turn it off if a game does not connect."), match ecn.to_lowercase().as_str() { "enabled" => t.t("netx.on").into(), "disabled" => t.t("netx.off").into(), _ => ecn.clone() }),
+            (Tweak::Ecn, "Route", "ecn", t.tx("Para downloads e sites, se o roteador tem SQM. Quase todo jogo usa UDP e não muda.", "For downloads and sites, if the router has SQM. Almost every game uses UDP and does not change."), match ecn.to_lowercase().as_str() { "enabled" => t.t("netx.on").into(), "disabled" => t.t("netx.off").into(), _ => ecn.clone() }),
             (Tweak::Qos, "Gamepad2", "qos", t.tx("Só tem efeito se o roteador respeitar a marca.", "Only has an effect if the router honours the mark."), if qos.is_empty() { t.t("netx.none").into() } else { qos }),
         ];
         // there must be a card that has it
@@ -1406,7 +1406,7 @@ impl Tools {
             rows.push(("MMCSS".into(), format!("NetworkThrottlingIndex {}  ·  SystemResponsiveness {}", net::show(&st.mmcss, "throttling"), net::show(&st.mmcss, "responsiveness"))));
             rows.extend(st.qos.iter().map(|q| ("QoS".into(), format!("{}  ·  DSCP {}", net::show(q, "app"), net::show(q, "dscp")))));
             ui::facts(ui, "net-state", &rows);
-            ui::help(ui, t.t("netx.elsewhere"));
+            ui::help(ui, t.tx("Nagle, economia de energia da placa (EEE) e RSC mudam no Otimizador, área Rede: \"Resposta rápida do TCP\" e \"Pacotes sem espera (RSC)\". Limpar o DNS e redefinir a rede ficam na aba Adaptadores.", "Nagle, the power saving of the card (EEE) and RSC change in the Optimizer, Network area: \"Fast TCP replies\" and \"Packets without waiting (RSC)\". Flushing the DNS and resetting the network are in the Adapters tab."));
         });
     }
 

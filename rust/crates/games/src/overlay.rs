@@ -2,7 +2,7 @@
 //! all that is on the screen. Nothing enters the game. One thread does it, and nobody waits for it: the page and the
 //! window take the last picture of its state.
 use crate::float::{Hotkey, parse_hotkey};
-use crate::frames::{self, Csv, Frame, Session, Window};
+use crate::frames::{self, Csv, Frame, Main, Session, Window};
 use crate::fsx::{self, Fail, Res, fail};
 use crate::glass::{self, Glass};
 use crate::hud::{self, Front, Hud, Mind, Phase, Program, Show, Tag};
@@ -862,6 +862,7 @@ struct Worker {
     /// Times that PresentMon stopped by itself with this game.
     fell: u32,
     who: Option<(Program, Alive)>,
+    main: Main,
     window: Window,
     session: Session,
     energy: Energy,
@@ -887,7 +888,7 @@ const TICK: Duration = Duration::from_millis(250);
 const RETRY: f64 = 5.0;
 impl Worker {
     fn new(me: Arc<Engine>, ctx: egui::Context, tx: Sender<Order>) -> Self {
-        Self { me, ctx, tx, start: Instant::now(), mind: Mind::default(), front: Front::Nobody, screens: vec![], screens_at: f64::MIN, screen: [0; 4], area: [0; 4], dpi: 1.0, sight: false, paths: HashMap::new(), shelf: Shelf::default(), shelf_at: f64::MIN, look_at: 0.0, hud: None, broken: 0, shown: None, idle: 0.0, live: None, panel: None, keys: Default::default(), again: 0.0, listening: false, meter: Meter::Unknown, preparing: false, capture: None, fell: 0, who: None, window: Window::default(), session: Session::default(), energy: Energy::default(), history: Default::default(), nvml: None, nv: Nv::default(), ram_rate: None, now: Arc::default(), sample_at: 0.0, second_at: 0.0, log: None, said: None, exclusive: None, told: HashSet::new(), layout: (Arc::default(), 1.0, 1.0), save_at: None }
+        Self { me, ctx, tx, start: Instant::now(), mind: Mind::default(), front: Front::Nobody, screens: vec![], screens_at: f64::MIN, screen: [0; 4], area: [0; 4], dpi: 1.0, sight: false, paths: HashMap::new(), shelf: Shelf::default(), shelf_at: f64::MIN, look_at: 0.0, hud: None, broken: 0, shown: None, idle: 0.0, live: None, panel: None, keys: Default::default(), again: 0.0, listening: false, meter: Meter::Unknown, preparing: false, capture: None, fell: 0, who: None, main: Main::default(), window: Window::default(), session: Session::default(), energy: Energy::default(), history: Default::default(), nvml: None, nv: Nv::default(), ram_rate: None, now: Arc::default(), sample_at: 0.0, second_at: 0.0, log: None, said: None, exclusive: None, told: HashSet::new(), layout: (Arc::default(), 1.0, 1.0), save_at: None }
     }
     fn t(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
@@ -1088,7 +1089,7 @@ impl Worker {
                 l.truncate(KEPT);
             });
         }
-        (self.window, self.energy, self.history, self.log, self.live, self.sight) = Default::default();
+        (self.main, self.window, self.energy, self.history, self.log, self.live, self.sight) = Default::default();
         self.now = Arc::default();
     }
     fn finish(&mut self) {
@@ -1171,7 +1172,7 @@ impl Worker {
     }
     fn sample(&mut self, c: &Config) {
         let t = self.t();
-        let frames = self.capture.as_ref().map(Capture::take).unwrap_or_default();
+        let frames = self.main.only(self.capture.as_ref().map(Capture::take).unwrap_or_default());
         let new = !frames.is_empty();
         if new {
             self.mind.framed();

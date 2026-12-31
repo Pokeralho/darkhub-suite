@@ -195,7 +195,11 @@ pub fn show_in_folder(path: &Path) {
 
 /// DarkOS, the owner's Windows. Its features hide or explain themselves elsewhere.
 pub fn is_darkos() -> bool {
-    std::env::var_os("ProgramData").is_some_and(|d| Path::new(&d).join(r"DarkOS\bin\DarkOS.Recovery.psm1").is_file())
+    std::env::var_os("ProgramData").is_some_and(|d| darkos_in(&Path::new(&d).join("DarkOS")))
+}
+/// Its module or its record: one that lost the module (an antivirus, a cleaner) is still a DarkOS, and DarkHub brings its own copy.
+fn darkos_in(root: &Path) -> bool {
+    [r"bin\DarkOS.Recovery.psm1", r"Recovery\manifest.json", r"Recovery\manifest.json.bak"].iter().any(|f| root.join(f).is_file())
 }
 
 /// A program or file that ships with the app, by its path in the repository (`electron/services/X.exe`, `node_modules/...`).
@@ -354,6 +358,51 @@ fn admin_only(dir: &Path) -> bool {
     }
 }
 
+/// Can only Windows and the administrators change this file, or what is in this folder? A link or no answer counts as no. For what
+/// another installer left in `ProgramData`; the folders of ours have `admin_dir`.
+pub fn only_admins_change(p: &Path) -> bool {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::{Authorization::*, *};
+    // write, append, delete, change permissions or owner, generic write and all
+    const CHANGES: u32 = 0x500D_0156;
+    if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() || m.is_file()) {
+        return false;
+    }
+    let trusted = |s: PSID| unsafe {
+        let mut text = windows::core::PWSTR::null();
+        let ok = ConvertSidToStringSidW(s, &mut text).is_ok();
+        // SYSTEM, Administrators and the installer of Windows
+        let yes = ok && text.to_string().is_ok_and(|s| ["S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"].contains(&&*s));
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        yes
+    };
+    unsafe {
+        let (mut sd, mut owner, mut acl) = (PSECURITY_DESCRIPTOR::default(), PSID::default(), std::ptr::null_mut::<ACL>());
+        if GetNamedSecurityInfoW(&HSTRING::from(p), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Some(&mut owner), None, Some(&mut acl), None, &mut sd).is_err() {
+            return false;
+        }
+        // without a list everybody may do everything
+        let yes = !acl.is_null() && !owner.is_invalid() && trusted(owner) && (0..u32::from((*acl).AceCount)).all(|n| {
+            let mut a = std::ptr::null_mut();
+            if GetAce(acl, n, &mut a).is_err() {
+                return false;
+            }
+            let h = &*a.cast::<ACE_HEADER>();
+            match h.AceType {
+                1 => true,
+                _ if u32::from(h.AceFlags) & INHERIT_ONLY_ACE.0 != 0 => true, // only for what is inside, and that is asked too
+                0 => {
+                    let a = a.cast::<ACCESS_ALLOWED_ACE>();
+                    (*a).Mask & CHANGES == 0 || trusted(PSID((&raw mut (*a).SidStart).cast()))
+                }
+                _ => false,
+            }
+        });
+        LocalFree(Some(HLOCAL(sd.0)));
+        yes
+    }
+}
+
 /// Encrypts for this Windows user only (DPAPI).
 pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
     dpapi(data, true)
@@ -386,8 +435,23 @@ mod tests {
         assert!(unprotect(b"junk").is_err());
     }
     #[test]
+    fn a_darkos_without_its_module_is_still_darkos() {
+        let d = std::env::temp_dir().join(format!("dh-darkos-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Recovery")).unwrap();
+        assert!(!darkos_in(&d));
+        std::fs::write(d.join(r"Recovery\manifest.json.bak"), "{}").unwrap();
+        assert!(darkos_in(&d));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
     fn an_ordinary_folder_is_not_for_administrators_only() {
         assert!(!admin_only(&std::env::temp_dir()) && !admin_only(Path::new(r"C:\dh-does-not-exist")));
+        // of the person, open for anybody to add files, not there; and one of Windows
+        for p in [std::env::temp_dir(), std::env::var_os("ProgramData").unwrap().into(), r"C:\dh-does-not-exist".into()] {
+            assert!(!only_admins_change(&p), "{}", p.display());
+        }
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        assert!(only_admins_change(&windows.join("System32")) && only_admins_change(&windows.join(r"System32\kernel32.dll")));
     }
     #[test]
     #[ignore = "changes Windows: only in the VM"]

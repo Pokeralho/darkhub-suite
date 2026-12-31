@@ -423,9 +423,24 @@ impl Feed {
     }
     /// After its ffmpeg ended.
     pub fn end(self) -> R<()> {
+        // an encoder that is only late has said so by then
+        self.wait(Duration::from_secs(9)).unwrap_or_else(|| {
+            capture::CODER_OFF.store(true, Relaxed);
+            Err("the driver of the graphics card did not answer".to_string().into())
+        })
+    }
+    /// `None`: a driver has it and does not give it back. It stays there, alone, and the next capture goes another way.
+    fn wait(self, patience: Duration) -> Option<R<()>> {
         self.stop.store(true, Relaxed);
         let _ = File::open(&self.pipe); // it may be waiting for an ffmpeg that never came
-        self.thread.join().unwrap_or_else(|_| Err("the capture died".to_string().into()))
+        let t = Instant::now();
+        while !self.thread.is_finished() {
+            if t.elapsed() > patience {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Some(self.thread.join().unwrap_or_else(|_| Err("the capture died".to_string().into())))
     }
 }
 
@@ -676,6 +691,45 @@ mod tests {
             }
         });
         println!("{} encoders", times.load(Relaxed));
+    }
+    /// An encoder that gives the pictures in another order is refused: here it is asked for, as one that ignores what it is told would do.
+    #[test]
+    fn pictures_in_another_order_are_refused() {
+        let Some(t) = capture::targets().into_iter().find(|t| t.card.is_some()) else { return };
+        let mut plan = capture::plan(&t, false, false, 60, 0, 1);
+        (plan.w, plan.h) = (640, 360);
+        if !plan.way.card {
+            return;
+        }
+        // SAFETY: only questions to DXGI
+        let a = unsafe { CreateDXGIFactory1::<IDXGIFactory1>().unwrap().EnumAdapters1(t.card.unwrap().0).unwrap() };
+        let go = |b: u32| -> W<()> {
+            let p = Press::new(&a, plan.out(), false)?;
+            // SAFETY: as above
+            let mut c = Coder::with(&p.d, unsafe { a.GetDesc1()? }.AdapterLuid, plan.out(), 60, plan.rate(), plan.way.hevc(), b)?;
+            let To::Card(to) = &p.to else { unreachable!() };
+            let t = texture(&p.d, plan.out(), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0, None)?;
+            let mut all = vec![];
+            for n in 0..40 {
+                paint(&p, &t, plan.out(), Some(n), 60);
+                p.draw(&t, plan.out(), None)?;
+                _ = c.give(to, n, &mut all)?;
+            }
+            c.finish(&mut all).map(|_| ())
+        };
+        go(0).unwrap();
+        match go(2) {
+            Err(e) => assert_eq!(e.code(), windows::Win32::Media::MediaFoundation::MF_E_INVALID_TIMESTAMP),
+            Ok(()) => println!("this card does not change the order even when it is asked to"),
+        }
+    }
+    /// A driver that never comes back holds neither the capture nor the end of DarkHub.
+    #[test]
+    fn a_driver_that_never_returns() {
+        let feed = |t: u64| Feed { pipe: String::new(), first: 0, stop: Arc::default(), pictures: Arc::default(), thread: std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(t)); Err(slow()) }) };
+        let t = Instant::now();
+        assert!(feed(30).wait(Duration::from_millis(200)).is_none() && t.elapsed() < Duration::from_secs(3));
+        assert_eq!(feed(0).wait(Duration::from_secs(5)), Some(Err(slow())), "one that ended says why");
     }
     /// The colours of BT.709 in limited range, the size and the mouse, on the card of this PC. Nothing of the screen is read.
     #[test]

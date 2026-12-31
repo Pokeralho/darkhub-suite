@@ -98,10 +98,10 @@ Pages and tabs (`networktools`, `ssh`, `downloads`, `share`, `kakugan`, `presets
 - `hub.darkhub.ink` has no address in the DNS (2026-12-30, seen from this PC): the catalogue on the internet never answers. The page says so and shows the packages that come with DarkHub. It is for the owner to put the server on or take the address out.
 - The plans of Kakugan (name, lines) come from the service only in Portuguese, also with DarkHub in English.
 - A short message of an extension (`toast`) is a notification of Windows and does not ask for the `notifications` permission. `docs/hub/EXTENSIONS.md` says that it shows inside DarkHub. Inside, it would be behind the page of the extension. Now it is at least limited.
-- Import of an OpenSSH configuration does not follow `Include`. Since round 2 the page says so.
 - A folder deleted over SFTP stops at the first file that cannot be deleted. It is told, and the rest stays.
 - Copies of files of a server opened outside stay in `%TEMP%\DarkHub SSH` if DarkHub is killed.
-- If Windows refuses to seal the session of Kakugan, it lasts until DarkHub closes and nothing says so.
+- The proxy of Windows given by a setup script (PAC) is not followed. A proxy that asks for a password is told, not signed in.
+- Level3 (209.244.0.3) is in the DNS list and answers, but its owner does not say that it is for the public.
 
 ## Round 2
 
@@ -120,6 +120,51 @@ Pages and tabs (`networktools`, `ssh`, `downloads`, `share`, `kakugan`, `presets
 | SSH: vault, connection, SFTP, terminal; what round 1 changed | Read; tests of `ssh::` | ok | No secret in a log or in a debug print |
 | Hub, extensions, Kakugan, share, transfer of the vault, network tools, DNS; what round 1 changed | Read; tests of each | ok | Not drawn again in round 2 |
 
+## Cycle 2, 2026-12-31
+
+| Function | How it was tested | Result | What changed |
+|---|---|---|---|
+| Proxy of Windows (downloads, updates, Susuya, DarkHub services) | `web::tests::the_proxy_of_windows` (a local proxy that refuses with 407) | fixed | On a PC whose internet goes through a proxy set in Windows, everything that DarkHub downloads failed. Now the proxy and its exceptions are read from Windows. A setup script (PAC) is not followed |
+| Download, busy server (429, 503) | `a_busy_server_says_how_long_to_wait` | fixed | The time that the server asks for (`Retry-After`) was not read: DarkHub came back early and was refused again. Up to 10 minutes are respected |
+| Download, wrong certificate | `a_bad_certificate_in_plain_words`, `bad_certificates_of_the_internet` | fixed | A raw message of Windows. Now: expired, of another address, or of an unknown issuer |
+| Download, captive portal (511), proxy with password (407) | same | fixed | Said in words |
+| Messages of Windows in this area | `what_is_not_ssh_is_told_in_words` | fixed | "(os error 10061)" at the end of the messages is gone |
+| DNS list | Each address asked from this PC; page of each owner | fixed | UncensoredDNS was already out of the list (its addresses do not answer). Hurricane Electric is out: its second address never answered. "Verisign" is now UltraDNS Public, its owner since 2020 |
+| Main adapter on an IPv6 only network | `the_way_out_is_found_by_ipv6_too` | fixed | No adapter was the main one, so the page had no adapter to measure or change |
+| Drops and history on an IPv6 only network | Read; tests of `drops` | fixed | It was told as no internet. An IPv6 address is tried too |
+| Speed test and latency under load, errors | Read; tests of `net` | fixed | The reason came raw, in English |
+| Interrupt moderation, power saving of the card, QoS | Microsoft (Network Adapter Performance Tuning), Intel (ITR values: 0.5 to 0.9 ms at most) | ok | The texts are true |
+| Flow control, ECN | Same sources; RFC 3168 is TCP | improved | The cards promised more than it is. Flow control: packets may be lost in exchange. ECN: for downloads and sites, almost no game uses TCP |
+| Names of the Optimizer cited at the end of Adjustments | Compared with `about.rs` | fixed | They did not exist any more |
+| Undo of the adjustments and of DNS | Read; `changes_are_planned_and_reversible` on the pretend Windows | ok | By the GUID of the adapter, read back after it is written |
+| Videos: errors | Real yt-dlp 2026.12.12 against 17 local addresses that fail (cut, slow, 401, 407, 429, 5xx, certificate, no answer); `errors_and_sums`, "every failure has its words" | fixed | Server with problems, certificate, proxy or portal and a cut download were "unknown error" |
+| Videos: own update, playlist, cookies, partial, names | Read; tests of `ytdlp`, `ytlogin`, `youtube` | ok | |
+| SSH, what is not an SSH server, a server that hangs up, old encryption | `what_is_not_ssh_is_told_in_words` | fixed | "Disconnected" or a list of algorithms. Now the port and the block are explained |
+| SSH, import of OpenSSH with `Include` | `ssh_config_in_several_files` | fixed | The named files are followed, also `config.d/*` |
+| SFTP, tunnels, terminal, serial | Read; tests of `ssh::` | ok | |
+| Whole screen that comes out all black | `files_formats_and_sound` (how black is recognized); the message only read | fixed | A black picture was saved with no word (exclusive full screen, protected video). Now it is not saved and the reason is said |
+| Kakugan, session that Windows did not seal | Read | fixed | The page warns that the login lasts until DarkHub closes |
+| Kakugan with no internet | Read | improved | The real reason is said |
+| Server that hangs up in the middle of a download | Local server, picture | fixed | The card said "Peer disconnected". Now: the server closed the connection in the middle |
+| Kakugan, session that ended, 960x600 in English | Picture; `a_session_that_ended_fits_in_the_card` | fixed | The last line went out of the card |
+| Pictures: Network (every tab but Ports), Downloads with eight failures from a local server, Videos (429, certificate), SSH with servers, Kakugan signed in and out, Susuya | Each one in Portuguese at 1366x820 or in English at 960x600 (Downloads and Kakugan in Portuguese and in English) and looked at | ok | One text of the tunnels was cut and is shorter now. Not drawn: that text and the new line about the Optimizer, after the change |
+| LuluFlix, Juuzou, Anteiku | Each site answered by HTTP (200 or 302, 0.1 s); picture of the bar above the site | ok | The site itself does not come out in the picture (it is a window of its own), so it was not seen |
+
+## Cycle 3, second look, 2026-12-31
+
+| Function | How it was tested | Result | What was wrong |
+|---|---|---|---|
+| Proxy left on by a program that is closed (Fiddler, a VPN, Clash) (`web.rs`, `proxy`) | the test of the proxy, with a port open, closed and `localhost` | fixed | Until 1.2.1 DarkHub went direct and worked; with the new proxy it had no internet at all. One on this PC that nobody answers is ignored (0.4 s) |
+| Setting with only `http=` or `socks=` (`proxy_of`) | same test | fixed | The one for `http` was used for `https`, and a SOCKS address as if it were HTTP |
+| Addresses of the home network (`downloads.rs`, `near`) | `a_busy_server_says_how_long_to_wait` | fixed | `http://nas/file` went to the proxy |
+| `Retry-After` | read and same test: up to 10 min, can be stopped, a date is ignored | ok | |
+| SSH `Include` (`vault.rs`, `whole`) | `ssh_config_in_several_files`: a file that includes itself, `*`, `~`, names with spaces | fixed | `Include *` in a folder with several files read them over and over, more at each level. Folders and files over 1 MB are skipped |
+| Import of SSH servers and of the Electron edition | read | ok | |
+| Shares, pictures, connection drops, Kakugan, DNS and adapter | the whole diff read | ok | |
+| Tests that write outside their folder (`lib.rs`, `home`) | list of Downloads, Pictures, Documents, Desktop and `.ssh` before and after the tests: none of 2843 files changed | fixed | The defaults of downloads, shares and SSH came from the real folder of the person. In tests that folder is the temporary one |
+
+Open: a proxy that refuses `CONNECT` to port 80 fails for plain `http`; automatic configuration (PAC) is not read, as before; a proxy of the network that is off stops DarkHub as it stops the browsers.
+
 ## VM
 
 In the test VM, as administrator, with the test program of `cargo test -p dh_network --no-run`, run as `<test>.exe <name> --exact --ignored --nocapture`.
@@ -133,6 +178,9 @@ In the test VM, as administrator, with the test program of `cargo test -p dh_net
 7. `ssh::tests::vm_windows_sshd`: with the OpenSSH server of Windows on and a local user `dhssh`, its password in `DH_SSH_PASS`.
 8. By hand, disk really full: a small disk (200 MB) as the folder of Downloads, a file of 150 MB coming, then fill the rest with `fsutil file createnew`. The download stops with "The disk is full. Free some space and try again.", and goes on from the same point after room is made.
 9. By hand, DNS that does not answer: `New-NetFirewallRule -DisplayName dhtest -Direction Outbound -RemoteAddress 9.9.9.9,149.112.112.112 -Action Block`, then click Quad9 in Network, DNS. It is refused saying that nothing changed, and `ipconfig /all` shows the DNS from before. Then `Remove-NetFirewallRule -DisplayName dhtest`.
+10. By hand, network with only IPv6: `Disable-NetAdapterBinding -Name <adapter> -ComponentID ms_tcpip` on a network that gives IPv6. The Network page still marks the main adapter and the history does not say that the internet is out. `Enable-NetAdapterBinding` puts it back.
+11. By hand, proxy: Settings, Network, Proxy, manual `127.0.0.1:9` and a new download. It downloads all the same (cycle 3: a proxy on this PC that does not answer is ignored). With the address of another PC that is off, it says that the proxy did not answer. Turn the proxy off.
+12. By hand, black picture: a game in exclusive full screen, capture of the whole screen. No black file, and the reason on the screen.
 
 ## Ideas for the owner
 

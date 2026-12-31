@@ -1,0 +1,25 @@
+# The Linux edition, on its own: this empty table keeps it out of the Windows workspace and of its Cargo.lock.
+[workspace]
+
+[package]
+name = "darkhub-linux"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "DarkHub for Linux: reads the PC, applies tweaks and undoes them exactly"
+
+[lib]
+name = "dh_linux"
+
+[[bin]]
+name = "darkhub-linux"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

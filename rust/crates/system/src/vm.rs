@@ -314,3 +314,27 @@ fn vm_darkos() {
     println!("{:?}", count(&c));
     println!("NOT BACK {:?}", c.iter().filter(|r| r.on() || a.iter().find(|x| x.id == r.id).is_some_and(|x| brief(x) != brief(r))).map(|r| (&r.id, &r.status, r.live)).collect::<Vec<_>>());
 }
+
+/// What belongs to an account reaches the one at the desktop, both ways, on a DarkOS as it was installed.
+#[test]
+#[ignore = "changes Windows: only in the test VM"]
+fn vm_darkos_account() {
+    sys::only_in_vm();
+    let env = darkos::env().unwrap();
+    assert!(env.darkos && env.version >= 14 && dh_core::user::at_desktop().is_some(), "run it with somebody at the desktop");
+    let call = |c: &str, a| darkos::call(&env, c, &a, 15, |_, _| {}).unwrap();
+    let rows = || darkos::rows(&call("Get-DarkOSCatalog", json!({})), &call("Get-DarkOSManifest", json!({})), &call("Get-DarkOSStatus", json!({})));
+    let taskbar = || winreg::RegKey::predef(winreg::enums::HKEY_USERS).open_subkey(format!(r"{}\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", dh_core::user::at_desktop().unwrap())).unwrap().get_value::<u32, _>("TaskbarAl").ok();
+    let ids: Vec<String> = rows().into_iter().filter(|r| r.fresh && r.on() && r.mine == Some(true)).map(|r| r.id).collect();
+    println!("{} in the account: {ids:?}", ids.len());
+    assert!(ids.len() > 10 && taskbar() == Some(0), "the image writes them there");
+    let change = |a: &str| darkos::summary(&call("Invoke-DarkOSChange", json!({ "Id": ids, "Action": a })));
+    let undo = change("Revert");
+    assert!(undo.failed.is_empty(), "{undo:?}");
+    assert_ne!(taskbar(), Some(0));
+    println!("the same before DarkOS: {:?}", rows().iter().filter(|r| ids.contains(&r.id) && r.mine == Some(true)).map(|r| &r.id).collect::<Vec<_>>());
+    let again = change("Apply");
+    assert!(again.failed.is_empty(), "{again:?}");
+    let off: Vec<_> = rows().into_iter().filter(|r| ids.contains(&r.id) && !(r.in_use() && r.mine == Some(true))).map(|r| r.id).collect();
+    assert!(off.is_empty() && taskbar() == Some(0), "{off:?}");
+}

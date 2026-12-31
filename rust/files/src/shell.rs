@@ -1,5 +1,6 @@
 //! What Windows does for the explorer: copying, moving and deleting (only its question about the
 //! administrator opens; the rest is in `task.rs`), the clipboard, dragging, thumbnails, and the menu that other programs add to.
+use crate::loose;
 use crate::swift;
 use crate::task::{self, Step, Talk, What, key};
 use eframe::egui::ColorImage;
@@ -200,13 +201,15 @@ pub enum Do {
     Folder(PathBuf, String),
     File(PathBuf, String),
     Undo(Vec<Back>),
+    /// What is on no disk (`loose.rs`), to this folder: what another program let go here, or what the clipboard has.
+    Loose(PathBuf, Option<loose::Held>),
     /// What an earlier one could not do, once more. True: they are moved.
     Again(Vec<Step>, bool),
 }
 impl Do {
     fn what(&self) -> What {
         match self {
-            Do::Copy(..) | Do::Again(_, false) => What::Copy,
+            Do::Copy(..) | Do::Loose(..) | Do::Again(_, false) => What::Copy,
             Do::Move(..) | Do::Again(_, true) => What::Move,
             Do::Bin(_) => What::Bin,
             Do::Delete(_) => What::Delete,
@@ -439,6 +442,18 @@ impl IOperationsProgressDialog_Impl for Far_Impl {
     }
 }
 
+/// Longer than what a Windows as it was installed takes (`LongPathsEnabled` off): it only says that nothing is there.
+fn too_long(p: &Path) -> bool {
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RtlAreLongPathsEnabled() -> u8;
+    }
+    // SAFETY: a question without arguments, there since Windows 10 1607
+    p.as_os_str().encode_wide().count() > 247 && unsafe { RtlAreLongPathsEnabled() } == 0
+}
+fn long_words() -> String {
+    dh_core::i18n::I18n::new(dh_core::settings::lang()).tx("Caminho longo demais para este Windows. No Otimizador do DarkHub, ligue \"Permitir caminhos de arquivo com mais de 260 caracteres\" e abra o explorador de novo", "This path is too long for this Windows. In the Optimizer of DarkHub, turn on \"Allow file paths longer than 260 characters\" and open the explorer again").into()
+}
 /// Why one of them could not be done, in the words of a person.
 fn why(c: HRESULT, p: &Path) -> String {
     let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
@@ -489,14 +504,40 @@ pub fn work(what: Do, over: isize, talk: &Arc<Talk>) -> Done {
     use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) }; // the PC does not sleep in the middle
+    let long = match &what {
+        Do::Copy(l, to) | Do::Move(l, to) => too_long(to) || l.iter().any(|p| too_long(p)),
+        Do::Bin(l) | Do::Delete(l) | Do::Number(l, _) => l.iter().any(|p| too_long(p)),
+        Do::Rename(l) => l.iter().any(|(p, _)| too_long(p)),
+        Do::Folder(p, _) | Do::File(p, _) | Do::Loose(p, _) => too_long(p),
+        Do::Undo(_) | Do::Again(..) => false,
+    };
     let r = work_in(what, over, talk);
     unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
-    r.unwrap_or_else(|e| Done { error: (!gave_up(&e)).then(|| said(&e)), stopped: true, ..Default::default() })
+    let mut d = r.unwrap_or_else(|e| Done { error: (!gave_up(&e)).then(|| said(&e)), stopped: true, ..Default::default() });
+    if long && d.error.is_some() {
+        d.error = Some(long_words());
+    }
+    d
 }
 fn work_in(what: Do, over: isize, talk: &Arc<Talk>) -> Result<Done> {
+    let what = if let Do::Loose(to, held) = what {
+        talk.begin(What::Copy, Some(to.clone()));
+        Do::Copy(held.map_or_else(|| loose::paste(talk), |h| h.take(talk))?, to)
+    } else {
+        what
+    };
+    if let Do::Copy(l, _) = &what && let Some(ours) = loose::home(l) {
+        let r = work_at(what, over, talk);
+        loose::leave(&ours);
+        // they are not there any more to be tried again
+        return r.map(|d| Done { again: None, ..d });
+    }
+    work_at(what, over, talk)
+}
+fn work_at(what: Do, over: isize, talk: &Arc<Talk>) -> Result<Done> {
     let what = if let Do::Number(l, name) = what { Do::Rename(numbered(&l, &name, |p| std::fs::symlink_metadata(p).is_ok())) } else { what };
     let (mut d, locked) = once(&what, over, talk, None)?;
     let Some((more, over_those, paths)) = locked else { return Ok(d) };
@@ -654,7 +695,7 @@ fn once(what: &Do, over: isize, talk: &Arc<Talk>, admin: Option<HashSet<String>>
                     op.DeleteItem(&i, None)?;
                 }
             }
-            Do::Number(..) => {} // became names above
+            Do::Number(..) | Do::Loose(..) => {} // became others above
             Do::Rename(l) if l.is_empty() => return none(Done::default()), // they have those names already
             Do::Rename(l) => {
                 let to = l.first().and_then(|x| x.0.parent()).ok_or(E_INVALIDARG)?;
@@ -765,13 +806,13 @@ fn once(what: &Do, over: isize, talk: &Arc<Talk>, admin: Option<HashSet<String>>
                 Do::Rename(l) => Do::Rename(l.iter().filter(|x| shut.iter().any(|s| s.from == x.0)).cloned().collect()),
                 Do::Folder(d, n) => Do::Folder(d.clone(), n.clone()),
                 Do::File(d, n) => Do::File(d.clone(), n.clone()),
-                Do::Number(..) => Do::Rename(vec![]),
+                Do::Number(..) | Do::Loose(..) => Do::Rename(vec![]),
             };
             (more, those, paths)
         });
         if !failed.is_empty() && !talk.stopped() && !matches!(what, Do::Undo(_)) {
             done.stopped = true;
-            done.failed = failed.iter().enumerate().map(|(n, (s, c))| (s.from.clone(), if n < 40 { why(*c, &s.from) } else { String::new() })).collect();
+            done.failed = failed.iter().enumerate().map(|(n, (s, c))| (s.from.clone(), if too_long(&s.from) || too_long(&s.to.join(s.name.as_deref().map_or(s.from.file_name().unwrap_or_default(), std::ffi::OsStr::new))) { long_words() } else if n < 40 { why(*c, &s.from) } else { String::new() })).collect();
             let l: Vec<Step> = failed.into_iter().map(|f| f.0).collect();
             done.again = match what {
                 Do::Copy(..) | Do::Again(_, false) => Some(Do::Again(l, false)),
@@ -838,7 +879,7 @@ pub fn clip_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 pub fn has_files() -> bool {
-    unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok()
+    unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP.0)) }.is_ok() || loose::on_clipboard()
 }
 fn names(d: HDROP) -> Vec<PathBuf> {
     unsafe {
@@ -933,6 +974,12 @@ pub fn drag(h: isize, l: &[PathBuf]) {
 #[derive(Default)]
 pub struct Guest {
     pub files: Vec<PathBuf>,
+    /// They are on no disk yet: written when they are let go.
+    pub loose: bool,
+    /// Let go, and still to be taken from the other program.
+    pub held: Option<loose::Held>,
+    /// Why the other program did not hand them over.
+    pub wrong: Option<String>,
     /// In pixels of the window.
     pub at: Option<[i32; 2]>,
     /// The folder under them, written by who draws.
@@ -961,6 +1008,7 @@ impl Target {
         s.at = Some([p.x, p.y]);
         let e = match (s.files.first(), &s.to) {
             (Some(f), Some(to)) => if moves(f, to, keys.contains(MK_CONTROL), keys.contains(MK_SHIFT)) { DROPEFFECT_MOVE } else { DROPEFFECT_COPY },
+            (None, Some(_)) if s.loose => DROPEFFECT_COPY,
             _ => DROPEFFECT_NONE,
         };
         drop(s);
@@ -978,7 +1026,7 @@ impl IDropTarget_Impl for Target_Impl {
             ReleaseStgMedium(&mut m);
             Some(l)
         });
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Guest { files: l.unwrap_or_default(), ..Default::default() };
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Guest { loose: l.is_none() && d.as_ref().is_some_and(loose::has), files: l.unwrap_or_default(), ..Default::default() };
         unsafe {
             *e = self.over(keys, pt);
             if let Some(h) = &self.help {
@@ -1010,7 +1058,18 @@ impl IDropTarget_Impl for Target_Impl {
             if let Some(h) = &self.help {
                 let _ = h.Drop(d.as_ref(), &POINT { x: pt.x, y: pt.y }, how);
             }
+            let loose = how != DROPEFFECT_NONE && self.state.lock().unwrap_or_else(|e| e.into_inner()).loose;
+            let d = d.as_ref().filter(|_| loose);
+            let held = d.and_then(loose::Held::new);
+            // now, when whoever has them lets go of them after this
+            let l = d.filter(|_| held.is_none()).map(|d| loose::pour(d, &Talk::new(|| {})));
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.held = held;
+            match l {
+                Some(Ok(l)) => s.files = l,
+                Some(Err(e)) => s.wrong = Some(said(&e)),
+                None => {}
+            }
             if how == DROPEFFECT_NONE { *s = Guest::default() } else { s.drop = Some(how == DROPEFFECT_MOVE) }
             // told that they moved, the other program would delete what this one is still moving
             *e = if how == DROPEFFECT_MOVE { DROPEFFECT_NONE } else { how };
@@ -1148,6 +1207,7 @@ pub mod tests {
     /// there would be swept by another.
     pub struct Sweep(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     pub fn sweep() -> Sweep {
+        dh_core::sys::only_in_vm();
         static ONE: Mutex<()> = Mutex::new(());
         Sweep(ONE.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -1167,7 +1227,8 @@ pub mod tests {
     }
     /// The real operations of Windows, in a folder of the test. What goes to the Recycle Bin comes back from it.
     #[test]
-    fn files_are_copied_moved_named_binned_and_all_goes_back() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_files_are_copied_moved_named_binned_and_all_goes_back() {
         let _sweep = sweep();
         let t = Temp::new("work").with(&["a.txt", "sub/", "sub/b.txt", "to/"]);
         let at = |s: &str| t.0.join(s);
@@ -1217,7 +1278,8 @@ pub mod tests {
         l
     }
     #[test]
-    fn only_the_capitals_change_and_go_back_and_many_at_once() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_only_the_capitals_change_and_go_back_and_many_at_once() {
         let _sweep = sweep();
         let t = Temp::new("work-names").with(&["a.txt", "b.txt", "x/"]);
         let d = work(Do::Rename(vec![(t.0.join("a.txt"), "A.txt".into())]), 0, &quiet());
@@ -1234,7 +1296,8 @@ pub mod tests {
     }
     /// The worst that an explorer could do: to follow a link while it deletes.
     #[test]
-    fn deleting_a_link_never_touches_where_it_leads() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_deleting_a_link_never_touches_where_it_leads() {
         let _sweep = sweep();
         let t = Temp::new("work-link").with(&["real/", "real/keep.txt", "in/", "to/"]);
         let link = |p: &Path| assert!(dh_core::proc::hidden("cmd").args(["/c", "mklink", "/J"]).arg(p).arg(t.0.join("real")).status().unwrap().success());
@@ -1268,12 +1331,18 @@ pub mod tests {
             r
         };
         ok(Do::Copy(vec![t.0.join("a.txt")], d.clone()));
-        let n = ok(Do::Rename(vec![(d.join("a.txt"), "ç.txt".into())]));
-        ok(Do::Undo(n.back));
-        ok(Do::Folder(d.clone(), "nova".into()));
-        assert_eq!(crate::disk::read(&d, true).unwrap().len(), 2);
-        ok(Do::Delete(vec![top]));
-        assert!(!t.0.join("uma pasta com um nome bem comprido").exists());
+        if too_long(&d) {
+            // a Windows as it was installed copies there and does not rename: it says why, and not that the file is not there
+            let r = work(Do::Rename(vec![(d.join("a.txt"), "ç.txt".into())]), 0, &quiet());
+            assert!(r.error.is_none() || r.error == Some(long_words()), "{r:?}");
+        } else {
+            let n = ok(Do::Rename(vec![(d.join("a.txt"), "ç.txt".into())]));
+            ok(Do::Undo(n.back));
+            ok(Do::Folder(d.clone(), "nova".into()));
+            assert_eq!(crate::disk::read(&d, true).unwrap().len(), 2);
+            ok(Do::Delete(vec![top.clone()]));
+            assert!(!top.exists());
+        }
         let f = std::fs::File::options().read(true).share_mode(0).open(t.0.join("used.txt")).unwrap();
         assert!(work(Do::Delete(vec![t.0.join("used.txt")]), 0, &quiet()).stopped);
         // the others go, and it says that it did not do everything
@@ -1283,7 +1352,8 @@ pub mod tests {
     }
     /// Of two with the same name none is lost: the second gets a number, and each goes back where it came from.
     #[test]
-    fn two_with_the_same_name_do_not_change_places() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_two_with_the_same_name_do_not_change_places() {
         let _sweep = sweep();
         let t = Temp::new("work-same").with(&["x/", "y/", "x/a.txt", "y/a.txt", "to/"]);
         let read = |s: &str| std::fs::read_to_string(t.0.join(s)).ok();
@@ -1294,7 +1364,8 @@ pub mod tests {
         assert!(u.error.is_none() && u.left.is_empty());
     }
     #[test]
-    fn what_did_not_go_back_can_still_go_back() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_what_did_not_go_back_can_still_go_back() {
         use std::os::windows::fs::OpenOptionsExt;
         let _sweep = sweep();
         let t = Temp::new("work-left").with(&["a.txt", "b.txt", "c.txt", "to/"]);
@@ -1317,7 +1388,8 @@ pub mod tests {
     }
     /// Only to read, into a folder that is there already, into itself, and where there is nothing.
     #[test]
-    fn what_joins_a_folder_is_kept_and_nothing_goes_into_itself() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_what_joins_a_folder_is_kept_and_nothing_goes_into_itself() {
         let _sweep = sweep();
         let t = Temp::new("work-ro").with(&["d/", "d/b.txt", "to/", "to/d/", "to/d/z.txt"]);
         let at = |s: &str| t.0.join(s.replace('/', "\\"));
@@ -1336,7 +1408,8 @@ pub mod tests {
         }
     }
     #[test]
-    fn a_folder_that_joined_another_goes_back_whole() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_a_folder_that_joined_another_goes_back_whole() {
         let _sweep = sweep();
         let t = Temp::new("work-join").with(&["d/", "d/a.txt", "d/in/", "d/in/b.txt", "to/", "to/d/", "to/d/in/", "to/d/in/z.txt"]);
         let at = |s: &str| t.0.join(s.replace('/', "\\"));
@@ -1430,7 +1503,8 @@ pub mod tests {
     }
     /// To the disk of the project from the one of the temporary files, where they are two.
     #[test]
-    fn moving_to_another_disk() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_moving_to_another_disk() {
         let _sweep = sweep();
         let t = Temp::new("work-disk").with(&["d/", "d/in/", "d/in/a.txt", "d/b.txt"]);
         let far = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target").canonicalize().unwrap().join(format!("w-disk-{}", std::process::id()));
@@ -1445,7 +1519,8 @@ pub mod tests {
     }
     /// Half of a folder went to another disk: each file is whole in one of the two, and undoing brings all of them together.
     #[test]
-    fn stopped_on_the_way_to_another_disk() {
+    #[ignore = "uses the Recycle Bin of Windows: only in the VM"]
+    fn vm_stopped_on_the_way_to_another_disk() {
         use std::os::windows::fs::OpenOptionsExt;
         let _sweep = sweep();
         let t = Temp::new("work-half").with(&["d/", "d/in/", "d/in/a.txt", "d/b.txt", "d/c.txt"]);

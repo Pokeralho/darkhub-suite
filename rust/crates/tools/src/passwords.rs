@@ -1550,6 +1550,10 @@ impl Page {
             ui::badge(ui, if on { t.tx("Ligado", "On") } else { t.tx("Desligado", "Off") }, if on { P.ok } else { P.muted });
         });
         ui::help(ui, t.tx("A conexão é só dentro deste PC, e a extensão não recebe nada com o cofre trancado.", "The link stays inside this PC, and the extension gets nothing while the vault is locked."));
+        if !dh_core::user::is_at_desktop() {
+            // the browser looks in the registry of its own account, and could not open the folder of the other one either
+            ui::notice(ui, P.warn, t.tx("O DarkHub foi aberto com a senha de outra conta do Windows, por isso os navegadores desta conta não encontram este cofre.", "DarkHub was opened with the password of another Windows account, so the browsers of this account cannot find this vault."));
+        }
         ui.add_space(4.0);
         let (mut act, tint) = (None, ui::here(ui.ctx()).tint);
         ui::spans(ui, 250.0, 3, &[(1, 214.0); 3], |ui, n| {

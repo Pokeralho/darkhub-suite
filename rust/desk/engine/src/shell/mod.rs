@@ -320,6 +320,8 @@ struct Shell {
     there: (Sender<desktop::Look>, Receiver<desktop::Look>),
     entries: (Sender<Vec<desktop::Entry>>, Receiver<Vec<desktop::Entry>>),
     programs: Option<desktop::Programs>,
+    /// The set of widgets, and which of them have no place on the main monitor: as it was written the last time.
+    out: Option<(String, Vec<String>)>,
     /// The lines that the open menus came out of, and since when the mouse is on another line.
     sub_at: Vec<[i32; 4]>,
     turn: Option<(HWND, Instant)>,
@@ -454,7 +456,7 @@ pub fn run(home: Home, guard: u32) -> R<()> {
     let view_files = view.config.files;
     let s = Shell {
         view, feed, comp, panes: vec![], leaving: vec![], before: HWND::default(), beat: None, monitors: vec![], open: Open::default(), icons: bars.then(|| tray::listen(move || post(ICONS))), ask, faces, art: (art, opened), lost: (vec![], Instant::now()), apps: channel(), listed: None, key, asked: HashSet::new(), volume: None, heard: None, hidden, hook, game: false,
-        full: false, carry: Default::default(), look: true, again: None, grows: Default::default(), layout: true, skipped: false, stash: vec![], sure: None, ticked: None, drawn: Instant::now(), covers: vec![], rest: None, pointed: None, left: None, still: None, held: None, pressed: None, rung: None, turned: 0, calm: win::no_animations(), weak: weak(&home), up: false, next: false, explorer: Default::default(), swap: (view_files && apps::folders().is_some()).then(swap::Swap::new), theirs: unsafe { RegisterWindowMessageW(swap::THEIRS) }, desk: [0; 2], button, there: channel(), entries: channel(), programs: None, sub_at: vec![], turn: None, home,
+        full: false, carry: Default::default(), look: true, again: None, grows: Default::default(), layout: true, skipped: false, stash: vec![], sure: None, ticked: None, drawn: Instant::now(), covers: vec![], rest: None, pointed: None, left: None, still: None, held: None, pressed: None, rung: None, turned: 0, calm: win::no_animations(), weak: weak(&home), up: false, next: false, explorer: Default::default(), swap: (view_files && apps::folders().is_some()).then(swap::Swap::new), theirs: unsafe { RegisterWindowMessageW(swap::THEIRS) }, desk: [0; 2], button, there: channel(), entries: channel(), programs: None, out: None, sub_at: vec![], turn: None, home,
     };
     SWAP.set(s.swap.clone());
     SHELL.set(Some(s));
@@ -1043,7 +1045,15 @@ impl Shell {
         {
             let news = self.feed.news();
             for (m, k) in &self.monitors {
-                want.extend(self.view.place(m, *k, &news));
+                let l = self.view.place(m, *k, &news);
+                if m.main {
+                    // the page says which ones, and what to do
+                    let out = (self.view.profile().map_or(String::new(), |p| p.id.clone()), self.view.out(m, &l, &news));
+                    if self.out.as_ref() != Some(&out) && files::save(&self.home.dir().join(files::OUT), &out).is_ok() {
+                        self.out = Some(out);
+                    }
+                }
+                want.extend(l);
             }
         }
         let ms: Vec<Monitor> = self.monitors.iter().map(|m| m.0).collect();
@@ -1262,13 +1272,18 @@ impl Shell {
         unsafe {
             let _ = KillTimer(Some(self.hidden), COPIED);
             let named = |n: PCWSTR| IsClipboardFormatAvailable(RegisterClipboardFormatW(n)).is_ok();
-            if named(w!("ExcludeClipboardContentFromMonitorProcessing")) || named(w!("Clipboard Viewer Ignore")) || named(w!("CanIncludeInClipboardHistory")) {
+            if named(w!("ExcludeClipboardContentFromMonitorProcessing")) || named(w!("Clipboard Viewer Ignore")) {
                 return;
             }
             if OpenClipboard(Some(self.hidden)).is_err() {
                 return self.copy_soon();
             }
+            let history = w!("CanIncludeInClipboardHistory");
+            let kept = !named(history) || GetClipboardData(RegisterClipboardFormatW(history)).is_ok_and(|h| wanted(HGLOBAL(h.0)));
             let _ = CloseClipboard();
+            if !kept {
+                return;
+            }
             if let Some(t) = self.clipboard().filter(|t| !t.trim().is_empty()) {
                 self.view.clips.retain(|c| *c != t);
                 self.view.clips.insert(0, t);
@@ -2387,4 +2402,31 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
     })?;
     let rgb: Vec<u8> = v.kit.g.read(&to, size)?.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
     Ok(image::save_buffer(file, &rgb, size[0], size[1], image::ColorType::Rgb8)?)
+}
+/// `CanIncludeInClipboardHistory`: 0 asks to be left out, and what cannot be read is left out too. The others may be kept.
+fn wanted(g: HGLOBAL) -> bool {
+    unsafe {
+        let p = if GlobalSize(g) < 4 { std::ptr::null_mut() } else { GlobalLock(g).cast::<u32>() };
+        let yes = !p.is_null() && p.read_unaligned() != 0;
+        let _ = GlobalUnlock(g);
+        yes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Nothing is put on the clipboard of the person.
+    #[test]
+    fn what_asks_for_the_history_is_kept_and_what_refuses_it_is_not() {
+        let of = |b: &[u8]| unsafe {
+            let g = GlobalAlloc(GMEM_MOVEABLE, b.len()).unwrap();
+            std::ptr::copy_nonoverlapping(b.as_ptr(), GlobalLock(g).cast(), b.len());
+            let _ = GlobalUnlock(g);
+            let r = wanted(g);
+            let _ = GlobalFree(Some(g));
+            r
+        };
+        assert_eq!([of(&[1, 0, 0, 0]), of(&[0; 4]), wanted(HGLOBAL::default())], [true, false, false]);
+    }
 }

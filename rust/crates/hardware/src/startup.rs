@@ -7,8 +7,10 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 use windows::Win32::System::TaskScheduler::{IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_EXEC, TASK_ENUM_HIDDEN, TASK_TRIGGER_BOOT, TASK_TRIGGER_LOGON, TaskScheduler};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Interface};
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, RegType};
+use winreg::enums::{KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, RegType};
 use winreg::{RegKey, RegValue};
+use crate::undo;
+use dh_optimizer::win::expand;
 
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
@@ -64,12 +66,8 @@ pub fn encode(enabled: bool, unix_ms: i64) -> [u8; 12] {
     o
 }
 
-fn hive(machine: bool) -> RegKey {
-    RegKey::predef(if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER })
-}
-
 fn approved(machine: bool, sub: &str, name: &str) -> (bool, Option<i64>) {
-    hive(machine).open_subkey_with_flags(format!(r"{APPROVED}\{sub}"), KEY_READ | KEY_WOW64_64KEY).and_then(|k| k.get_raw_value(name)).map_or((true, None), |v| decode(&v.bytes))
+    undo::key(machine, &format!(r"{APPROVED}\{sub}"), KEY_READ | KEY_WOW64_64KEY).and_then(|k| k.get_raw_value(name)).map_or((true, None), |v| decode(&v.bytes))
 }
 
 fn part_of_windows(command: &str) -> bool {
@@ -87,11 +85,11 @@ pub enum Care {
 impl Item {
     /// Security software and Windows' own parts get a stronger question.
     pub fn care(&self) -> Option<Care> {
-        let s = format!("{} {} {}", self.name, self.key, self.exe).to_lowercase();
+        let s = format!("{} {} {} {}", self.name, self.key, self.exe, self.maker).to_lowercase();
         // whole words: short names such as "eset" also appear inside others (OneDriveSetup)
         let word = |w: &str| s.split(|c: char| !c.is_ascii_alphanumeric()).any(|x| x == w);
         let has = |l: &[&str]| l.iter().any(|k| s.contains(k));
-        if has(&["securityhealth", "windows defender", "msmpeng", "antivirus", "kaspersky", "egui.exe", "bitdefender", "malwarebytes", "norton", "sophos", "avast"]) || word("eset") || word("avg") || word("avgui") {
+        if has(&["securityhealth", "windows defender", "msmpeng", "antivirus", "kaspersky", "egui.exe", "bitdefender", "malwarebytes", "norton", "sophos", "avast", "mcafee", "avira", "trend micro", "webroot", "f-secure", "withsecure", "emsisoft", "comodo", "panda security", "quick heal", "crowdstrike", "sentinelone", "zonealarm"]) || word("eset") || word("avg") || word("avgui") {
             Some(Care::Security)
         } else if has(&[r"\driverstore\", r"\system32\drivers\"]) {
             Some(Care::Driver)
@@ -122,19 +120,6 @@ fn file_name(p: &str) -> String {
     p.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
 }
 
-/// `%name%` replaced; what does not exist stays.
-fn expand(s: &str) -> String {
-    let p: Vec<&str> = s.split('%').collect();
-    let mut out = String::new();
-    for (i, x) in p.iter().enumerate() {
-        match std::env::var(x).ok().filter(|_| i % 2 == 1 && i + 1 < p.len()) {
-            Some(v) => out += &v,
-            None if i % 2 == 1 => out += &if i + 1 < p.len() { format!("%{x}%") } else { format!("%{x}") },
-            None => out += x,
-        }
-    }
-    out
-}
 /// Path without the drive, which the boot log may write as `\Device\HarddiskVolume3`.
 fn on_disk(p: &str) -> String {
     let p = expand(p).replace('/', r"\").to_lowercase();
@@ -255,7 +240,7 @@ pub const PARTS: [&[Kind]; 3] = [&[Kind::Run, Kind::Folder, Kind::Store], &[Kind
 fn run() -> Vec<Item> {
     let mut out = vec![];
     for (machine, key, sub) in [(false, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"), (true, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"), (true, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32")] {
-        let Ok(k) = hive(machine).open_subkey_with_flags(key, KEY_READ | KEY_WOW64_64KEY) else { continue };
+        let Ok(k) = undo::key(machine, key, KEY_READ | KEY_WOW64_64KEY) else { continue };
         for name in k.enum_values().flatten().map(|v| v.0).filter(|n| !n.is_empty()) {
             let command: String = k.get_value(&name).unwrap_or_default();
             let (enabled, off_since) = approved(machine, sub, &name);
@@ -267,9 +252,8 @@ fn run() -> Vec<Item> {
 }
 fn folders() -> Vec<Item> {
     let mut out = vec![];
-    for (machine, var) in [(false, "APPDATA"), (true, "ProgramData")] {
-        let Some(dir) = std::env::var_os(var).map(|d| std::path::PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup")) else { continue };
-        for f in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_file())) {
+    for (machine, base) in [(false, "%APPDATA%"), (true, "%ProgramData%")] {
+        for f in std::fs::read_dir(expand(&format!(r"{base}\Microsoft\Windows\Start Menu\Programs\Startup"))).into_iter().flatten().flatten().filter(|f| f.file_type().is_ok_and(|t| t.is_file())) {
             let name = f.file_name().to_string_lossy().into_owned();
             if !name.eq_ignore_ascii_case("desktop.ini") {
                 let (enabled, off_since) = approved(machine, "StartupFolder", &name);
@@ -294,7 +278,7 @@ fn package_text(full: &str, s: &str) -> String {
 }
 fn store() -> Vec<Item> {
     const MODEL: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel";
-    let (Ok(data), Ok(installed)) = (hive(false).open_subkey(format!(r"{MODEL}\SystemAppData")), hive(false).open_subkey(format!(r"{MODEL}\Repository\Packages"))) else { return vec![] };
+    let (Ok(data), Ok(installed)) = (undo::key(false, &format!(r"{MODEL}\SystemAppData"), KEY_READ), undo::key(false, &format!(r"{MODEL}\Repository\Packages"), KEY_READ)) else { return vec![] };
     let packages: Vec<String> = installed.enum_keys().flatten().collect();
     let mut out = vec![];
     for family in data.enum_keys().flatten() {
@@ -312,7 +296,7 @@ fn store() -> Vec<Item> {
 }
 
 fn services(off: &[String]) -> Vec<Item> {
-    let Ok(root) = hive(true).open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services", KEY_READ) else { return vec![] };
+    let Ok(root) = undo::key(true, r"SYSTEM\CurrentControlSet\Services", KEY_READ) else { return vec![] };
     root.enum_keys().flatten().filter_map(|n| {
         let k = root.open_subkey_with_flags(&n, KEY_READ).ok()?;
         // 0x10 / 0x20: real services, not drivers; Start 2 = automatic, 3 = manual
@@ -327,6 +311,12 @@ fn services(off: &[String]) -> Vec<Item> {
         let name = name.strip_suffix(&format!(" ({n})")).map(Into::into).unwrap_or(name); // "Google Updater Service (GoogleUpdaterService160.0)"
         Some(Item { kind: Kind::Service, enabled: start == 2, off_since: None, system: part_of_windows(&command), exe: program(&command), command, machine: true, sub: "", key: n, name, maker: String::new() })
     }).collect()
+}
+
+/// The two tasks of DarkHub have the account in their name: the program, and the desktop with its bar.
+fn ours(task: &str) -> Option<&'static str> {
+    let rest = task.strip_prefix("DarkHub Autostart")?;
+    Some(if rest.starts_with(" Desk") { "DarkHub Desk" } else { "DarkHub" })
 }
 
 fn tasks() -> windows::core::Result<Vec<Item>> {
@@ -357,8 +347,7 @@ fn tasks() -> windows::core::Result<Vec<Item>> {
             }
             let path = t.Path()?.to_string();
             let name = t.Name()?.to_string();
-            // ours has the account in its name
-            let (name, maker) = if name.starts_with("DarkHub Autostart") { ("DarkHub".into(), "DarkHub".into()) } else { (name, String::new()) };
+            let (name, maker) = ours(&name).map_or_else(|| (name.clone(), String::new()), |n| (n.into(), "DarkHub".into()));
             Ok(Some(Item { kind: Kind::Task, name, enabled: t.Enabled()?.as_bool(), off_since: None, system: path.starts_with(r"\Microsoft\"), exe: program(&command), command, machine: true, sub: "", key: path, maker }))
         }
     }
@@ -472,7 +461,7 @@ pub fn set(kind: Kind, machine: bool, sub: &str, key: &str, enabled: bool) -> Re
     let failed = |e: &dyn std::fmt::Display| Refused::Failed(e.to_string());
     let mut h = history();
     let delayed = kind == Kind::Service && match enabled {
-        false => hive(true).open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{key}")).and_then(|k| k.get_value::<u32, _>("DelayedAutostart")).is_ok_and(|v| v == 1),
+        false => undo::key(true, &format!(r"SYSTEM\CurrentControlSet\Services\{key}"), KEY_READ).and_then(|k| k.get_value::<u32, _>("DelayedAutostart")).is_ok_and(|v| v == 1),
         true => h.iter().find(|h| h.kind == kind && h.key == key && !h.to).is_some_and(|h| h.delayed),
     };
     let old = h.clone();
@@ -480,7 +469,10 @@ pub fn set(kind: Kind, machine: bool, sub: &str, key: &str, enabled: bool) -> Re
     h.truncate(200);
     dh_core::settings::save("startup-history", &h).map_err(|e| failed(&e))?;
     let done = match kind {
-        Kind::Run | Kind::Folder => write_approved(&hive(machine), &format!(r"{APPROVED}\{sub}"), key, enabled).map_err(|e| failed(&e)),
+        Kind::Run | Kind::Folder => {
+            let (root, path) = undo::place(machine, &format!(r"{APPROVED}\{sub}"));
+            write_approved(&RegKey::predef(root), &path, key, enabled).map_err(|e| failed(&e))
+        }
         Kind::Task => switch_task(key, enabled).map_err(|e| failed(&e)),
         Kind::Store => Err(Refused::Failed("ms-settings:startupapps".into())), // the page has no switch for these
         Kind::Service => crate::undo::set_start(key, if enabled { SERVICE_AUTO_START } else { SERVICE_DEMAND_START }, delayed && enabled).map_err(|e| failed(&e)),
@@ -612,7 +604,7 @@ pub mod tests {
     /// Writes in a key of its own, never in the real one.
     #[test]
     fn writes_and_reads_back() {
-        let root = RegKey::predef(HKEY_CURRENT_USER);
+        let root = RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
         let path = format!(r"Software\DarkHubNativeTest{}", std::process::id());
         for on in [false, true] {
             write_approved(&root, &path, "App", on).unwrap();
@@ -625,12 +617,22 @@ pub mod tests {
         Item { kind: Kind::Run, name: name.into(), maker: String::new(), key: name.into(), command: exe.into(), exe: exe.into(), off_since: None, enabled: true, machine: false, sub: "Run", system: false }
     }
     #[test]
+    fn the_two_tasks_of_darkhub_are_told_apart() {
+        assert_eq!(["DarkHub Autostart S-1-5-21-1", "DarkHub Autostart Desk S-1-5-21-1", "Updater"].map(ours), [Some("DarkHub"), Some("DarkHub Desk"), None]);
+    }
+    #[test]
     fn what_needs_care() {
         assert_eq!(item("OneDriveSetup", r"C:\Users\x\OneDrive.exe").care(), None, "eset is inside the name, not a word");
         assert_eq!(item("ESET", "egui.exe").care(), Some(Care::Security));
+        assert_eq!(["ESET Updater", "AVG"].map(|n| item(n, r"C:\x\a.exe").care()), [Some(Care::Security); 2]);
         assert_eq!(item("AVG", r"C:\AVG\avgui.exe").care(), Some(Care::Security));
         assert_eq!(item("x", r"C:\Windows\System32\x.exe").care(), Some(Care::System));
         assert_eq!(item("Sound", r"C:\Windows\System32\DriverStore\FileRepository\r.inf_amd64_1\RtkAudUService64.exe").care(), Some(Care::Driver));
+        // the name says nothing, the maker does
+        for (name, maker) in [("PSANHost", "Panda Security, S.L."), ("uiWinMgr", "Trend Micro Inc."), ("ModuleCoreService", "McAfee, LLC")] {
+            assert_eq!(Item { maker: maker.into(), ..item(name, r"C:\x\a.exe") }.care(), Some(Care::Security), "{name}");
+        }
+        assert_eq!(Item { maker: "Pandasoft".into(), ..item("Game", r"C:\x\a.exe") }.care(), None);
         let mut s = item("RpcSs", "svchost");
         assert!(!s.essential());
         s.kind = Kind::Service;
@@ -702,7 +704,7 @@ pub mod tests {
         let bfe = l.iter().find(|i| i.key == "BFE").expect("the firewall engine is always automatic");
         assert!(bfe.name != "BFE" && !bfe.name.starts_with('@'), "{}", bfe.name);
         // the copies per session end in _ and a hexadecimal number
-        assert!(!l.iter().any(|i| i.kind == Kind::Service && hive(true).open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{}", i.key)).and_then(|k| k.get_value::<u32, _>("Type")).is_ok_and(|t| t & 0x80 != 0)));
+        assert!(!l.iter().any(|i| i.kind == Kind::Service && undo::key(true, &format!(r"SYSTEM\CurrentControlSet\Services\{}", i.key), KEY_READ).and_then(|k| k.get_value::<u32, _>("Type")).is_ok_and(|t| t & 0x80 != 0)));
         assert!(l.iter().any(|i| i.kind == Kind::Service));
         assert!(l.iter().any(|i| i.kind == Kind::Task && i.key.starts_with('\\')));
     }

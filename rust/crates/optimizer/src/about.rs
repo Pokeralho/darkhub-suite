@@ -175,6 +175,8 @@ const TASTE: &[&str] = &[
     "tweak:explorerOpenThisPC", "tweak:showHiddenFiles", "tweak:explorerCompactMode", "tweak:addCopyMoveToContextMenu", "tweak:desktopIcons", "tweak:disableAeroShake",
     "tweak:disableLockscreenBlur", "tweak:hideHomeGallery", "tweak:classicStartMenu", "tweak:disableLockScreen", "tweak:hideSettingsHome", "tweak:batteryPercentage",
     "tweak:scrollbarsAlwaysVisible", "tweak:disableWindowSnapping", "tweak:numLockOnStartup", "tweak:hideStartRecommended",
+    // who has a Razer or Logitech mouse, or the anti-theft of a laptop, may want them
+    "tweak:blockPeripheralBloat", "tweak:disableWpbt",
 ];
 
 /// The deep ones that count in games: they cost something or reach below the programs, down to what Windows does at startup.
@@ -205,7 +207,7 @@ const TABLE: &[Line] = &[
     ("optimizer:disableMouseAcceleration", Games, "Mouse", tx("Mouse sem aceleração", "No mouse acceleration"), tx("O ponteiro anda exatamente o que a mão anda", "The pointer moves exactly as your hand does")),
     ("optimizer:disableGameBar", Games, "Video", tx("Sem gravação em segundo plano", "No background recording"), tx("A Game Bar para de gravar, também com Win+Alt+R", "The Game Bar stops recording, with Win+Alt+R too")),
     ("tweak:globalTimer", Games, "Timer", tx("Timer global", "Global timer"), tx("O timer rápido pedido por um programa vale para todos", "A fast timer asked by one program works for all")),
-    ("optimizer:optimizeGameRoute", Games, "Gamepad2", tx("Prioridade para jogos", "Priority for games"), tx("O Windows atende o jogo antes do resto", "Windows serves the game before the rest")),
+    ("optimizer:optimizeGameRoute", Games, "Gamepad2", tx("Prioridade para jogos", "Priority for games"), tx("Só para os jogos que pedem isso ao Windows", "Only for games that ask Windows for it")),
     ("tweak:fastKeyboardRepeat", Games, "Type", tx("Teclado mais rápido", "Faster keyboard"), tx("Segurar uma tecla repete na hora, no ritmo máximo", "Holding a key repeats at once, at full speed")),
     ("optimizer:timerTuning", Games, "Clock", tx("Timer constante", "Constant timer"), tx("Menos variação entre os quadros em alguns PCs", "Less variation between frames on some PCs")),
     ("optimizer:optimizeAudioLatency", Games, "Headphones", tx("Áudio com prioridade alta", "High priority audio"), tx("Vale até o som do Windows reiniciar", "Lasts until Windows audio restarts")),
@@ -220,11 +222,11 @@ const TABLE: &[Line] = &[
     ("optimizer:disableVisualEffects", Performance, "Sparkles", tx("Menos animações", "Fewer animations"), tx("Janelas abrem e fecham sem efeito", "Windows open and close without effects")),
     ("optimizer:edgeOptimizations", Performance, "AppWindow", tx("Edge fechado de verdade", "Edge really closed"), tx("Ele não fica mais rodando em segundo plano", "It no longer keeps running in the background")),
     ("tweak:disableFolderDiscovery", Performance, "Folder", tx("Pastas grandes mais rápidas", "Faster large folders"), tx("O Explorador não analisa cada arquivo antes de abrir", "Explorer does not scan every file before opening")),
-    ("optimizer:kernelExtreme", Performance, "Cpu", tx("Programa em uso primeiro", "The program in use first"), tx("Prioridade, memória e timer para resposta rápida", "Priority, memory and timer for quick replies")),
+    ("optimizer:kernelExtreme", Performance, "Cpu", tx("Programa em uso primeiro", "The program in use first"), tx("Ganho pequeno, e em muitos PCs nenhum", "A small gain, and none on many PCs")),
     ("optimizer:disableCoreIsolation", Performance, "ShieldAlert", tx("Modo hardcore", "Hardcore mode"), tx("Sem VBS nem hibernação; menos proteção", "VBS and hibernation off; less protection")),
     ("optimizer:flushDns", Network, "RefreshCw", tx("Limpar cache de DNS", "Flush the DNS cache"), tx("Para um site que não abre depois de mudar de endereço", "For a site that does not open after moving")),
     ("optimizer:networkExtreme", Network, "Send", tx("Pacotes sem espera (RSC)", "Packets without waiting (RSC)"), tx("Entrega cada pacote na hora; usa um pouco mais de CPU", "Delivers each packet at once; uses a little more CPU")),
-    ("optimizer:advancedNetwork", Network, "Network", tx("Resposta rápida do TCP", "Fast TCP replies"), tx("Menos atraso nos pacotes pequenos dos jogos", "Less delay on small packets, as in online games")),
+    ("optimizer:advancedNetwork", Network, "Network", tx("Resposta rápida do TCP", "Fast TCP replies"), tx("Só para jogos em TCP; a maioria usa UDP", "Only for games on TCP; most use UDP")),
     ("tweak:preferIPv4", Network, "Globe", tx("Preferir IPv4", "Prefer IPv4"), tx("Evita espera quando o IPv6 da rede é ruim", "Avoids waits when the network's IPv6 is bad")),
     ("tweak:disableTeredo", Network, "Route", tx("Sem túnel Teredo", "No Teredo tunnel"), tx("Tira uma rede extra que confunde alguns jogos", "Removes an extra network that confuses some games")),
     ("tweak:nicGreen", Network, "Plug", tx("Placa de rede sem economia", "Network card without power saving"), tx("Para queda ou pico de ping na rede com fio", "For drops or ping spikes on a wired network")),
@@ -233,9 +235,9 @@ const TABLE: &[Line] = &[
     ("tweak:overlayMinFps", Graphics, "Monitor", tx("Corrigir travadinhas em janelas", "Fix hitches in windows"), tx("Discord ou vídeo na outra tela travam o jogo; tente antes", "Discord or video beside the game makes it hitch; try first")),
     ("optimizer:cleanShaderCache", Graphics, "Eraser", tx("Limpar cache de shaders", "Clear the shader cache"), tx("Depois de trocar o driver; engasga nos primeiros minutos", "After a new driver; stutters in the first minutes")),
     ("tweak:nvidiaDisableDynamicPstate", Graphics, "Gauge", tx("NVIDIA no máximo o tempo todo", "NVIDIA always at full speed"), tx("Menos quedas de FPS; esquenta e gasta mais", "Fewer FPS dips; runs hotter and uses more power")),
-    ("tweak:nvidiaDisableAsyncPstates", Graphics, "Activity", tx("NVIDIA: núcleo e memória juntos", "NVIDIA: core and memory together"), tx("Evita pequenos engasgos ao trocar de ritmo", "Avoids small stutters when speeds change")),
+    ("tweak:nvidiaDisableAsyncPstates", Graphics, "Activity", tx("NVIDIA: núcleo e memória juntos", "NVIDIA: core and memory together"), tx("Sem documentação; desfaça se nada mudar", "Undocumented; undo if nothing changes")),
     ("tweak:amdDisableUlps", Graphics, "Power", tx("AMD sempre acordada", "AMD always awake"), tx("Corrige tela preta ao voltar da suspensão", "Fixes black screens after sleep")),
-    ("tweak:amdDisablePowerGating", Graphics, "Zap", tx("AMD com energia constante", "AMD with steady power"), tx("Menos picos de atraso quando a carga muda", "Fewer latency spikes when the load changes")),
+    ("tweak:amdDisablePowerGating", Graphics, "Zap", tx("AMD com energia constante", "AMD with steady power"), tx("Sem documentação; desfaça se nada mudar", "Undocumented; undo if nothing changes")),
     ("tweak:amdDisableClockGating", Graphics, "Video", tx("AMD: gravação sem engasgo", "AMD: recording without stutter"), tx("Só até a RX Vega; nas RX 5000+ nada muda", "Only up to RX Vega; no change on RX 5000+")),
     ("tweak:amdDisableAspm", Graphics, "Route", tx("AMD: PCIe sem economia", "AMD: PCIe without power saving"), tx("A placa não espera o barramento acordar", "The card does not wait for the bus to wake")),
     ("tweak:intelDisableAsyncFlips", Graphics, "Monitor", tx("Intel: quadros em ordem", "Intel: frames in order"), tx("Para imagem cortada ou cintilando em jogos", "For tearing or flicker in games")),
@@ -365,6 +367,8 @@ mod tests {
             let t = I18n::new(lang);
             let good: Vec<_> = catalog().listed().filter(|i| kind(i, &t) == Kind::Essential).collect();
             assert!(good.len() > 20 && good.iter().all(|i| i.risk == Risk::Safe && !i.asks(&t) && !i.action && i.conflicts.is_empty()), "{}", good.len());
+            // a laptop that loses its battery asleep would lose the open work: never marked beforehand in a profile
+            assert_eq!(kind(catalog().get("optimizer:disableHibernation").unwrap(), &t), Kind::Careful);
             assert!(catalog().recommended().iter().all(|id| kind(catalog().get(id).unwrap(), &t) == Kind::Essential));
             assert!(catalog().listed().filter(|i| i.security || i.risk == Risk::Advanced).all(|i| kind(i, &t) == Kind::Careful));
         }

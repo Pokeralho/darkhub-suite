@@ -118,10 +118,15 @@ fn docx(f: &Path) -> Option<String> {
     let mut x = String::new();
     // the size that the archive declares is not to be believed
     z.by_name("word/document.xml").ok()?.take(64 << 20).read_to_string(&mut x).ok()?;
-    let mut out = String::new();
+    let (mut out, mut again) = (String::new(), false);
     for part in x.split('<').skip(1) {
         let (tag, text) = part.split_once('>')?;
         match tag.split([' ', '/']).find(|w| !w.is_empty()).unwrap_or("") {
+            // the same text box once more, for an older Word
+            "mc:Fallback" => again = !tag.starts_with('/') && !tag.ends_with('/'),
+            _ if again => {}
+            // with attributes it is a stop of the ruler, and not a tab in the text
+            "w:tab" if tag.contains('=') => {}
             "w:p" if tag.starts_with('/') => out.push_str("\n\n"),
             "w:tab" => out.push('\t'),
             "w:br" => out.push('\n'),
@@ -450,7 +455,7 @@ mod tests {
         let f = d.0.join("a.docx");
         let mut z = zip::ZipWriter::new(std::fs::File::create(&f).unwrap());
         z.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
-        z.write_all(b"<?xml version=\"1.0\"?><w:document><w:body><w:p><w:pPr/><w:r><w:t>Ol\xc3\xa1 &amp; bem</w:t></w:r><w:r><w:t xml:space=\"preserve\"> vindo.</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Dois&lt;3</w:t><w:tab/><w:t>.</w:t></w:r></w:p></w:body></w:document>").unwrap();
+        z.write_all(b"<?xml version=\"1.0\"?><w:document><w:body><w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:pos=\"720\"/></w:tabs></w:pPr><w:r><w:t>Ol\xc3\xa1 &amp; bem</w:t></w:r><w:r><w:t xml:space=\"preserve\"> vindo.</w:t></w:r></w:p><w:p/><mc:Fallback><w:p><w:r><w:t>Dois</w:t></w:r></w:p></mc:Fallback><w:p><w:r><w:t>Dois&lt;3</w:t><w:tab/><w:t>.</w:t></w:r></w:p></w:body></w:document>").unwrap();
         z.finish().unwrap();
         let t = I18n::new(dh_core::i18n::Lang::Pt);
         assert_eq!(open(&f, &t).unwrap(), "Olá & bem vindo.\n\nDois<3\t.");

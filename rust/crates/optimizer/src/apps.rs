@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-use sysops_core::{reg, values::split_key};
+use sysops_core::reg;
 use windows::Win32::Foundation::WAIT_TIMEOUT;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -33,7 +33,7 @@ pub fn programs() -> Vec<Program> {
     const ROOTS: [&str; 3] = [r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall"];
     let mut out: Vec<Program> = vec![];
     for root in ROOTS {
-        for sub in split_key(root).and_then(|k| reg::subkeys(&k).ok()).unwrap_or_default() {
+        for sub in win::path(root).ok().and_then(|k| reg::subkeys(&k).ok()).unwrap_or_default() {
             let key = format!(r"{root}\{sub}");
             let get = |n: &str| win::text(&key, n).map(|s| win::expand(s.trim())).filter(|s| !s.is_empty());
             let (Some(name), Some(command)) = (get("DisplayName"), get("UninstallString").or_else(|| get("QuietUninstallString"))) else { continue };
@@ -153,7 +153,7 @@ pub fn uninstall(p: &Program) -> Result<Gone, String> {
     } else {
         run_and_wait(&file, &args)?
     };
-    let key = split_key(&p.key).ok_or("invalid key")?;
+    let key = win::path(&p.key)?;
     let failed = !matches!(code, 0 | 1641 | 3010);
     let t = Instant::now();
     // without an error, many go on in a second process
@@ -187,8 +187,11 @@ fn safe_folder(p: &str, roots: &[String]) -> bool {
     }))
 }
 
+fn folder(name: &str) -> Option<String> {
+    Some(win::expand(&format!("%{name}%"))).filter(|p| !p.starts_with('%'))
+}
 fn roots() -> Vec<String> {
-    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "ProgramData"].iter().filter_map(|v| std::env::var(v).ok()).collect()
+    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "ProgramData"].into_iter().filter_map(folder).collect()
 }
 
 fn leftovers(p: &Program, others: &[&Program]) -> Vec<Left> {
@@ -199,7 +202,7 @@ fn leftovers(p: &Program, others: &[&Program]) -> Vec<Left> {
     if safe_name(&p.name) && !shared {
         let names = [Some(p.name.clone()), safe_name(&p.publisher).then(|| format!(r"{}\{}", p.publisher, p.name))];
         for n in names.into_iter().flatten() {
-            dirs.extend(["APPDATA", "LOCALAPPDATA", "ProgramData"].iter().filter_map(|v| std::env::var(v).ok()).map(|b| format!(r"{b}\{n}")));
+            dirs.extend(["APPDATA", "LOCALAPPDATA", "ProgramData"].into_iter().filter_map(folder).map(|b| format!(r"{b}\{n}")));
             keys.extend([r"HKCU\Software", r"HKLM\SOFTWARE", r"HKLM\SOFTWARE\WOW6432Node"].map(|h| format!(r"{h}\{n}")));
         }
     }
@@ -211,7 +214,7 @@ fn leftovers(p: &Program, others: &[&Program]) -> Vec<Left> {
     dirs.sort_by_key(|d| low(d));
     dirs.dedup_by_key(|d| low(d));
     let mut out: Vec<Left> = dirs.into_iter().map(PathBuf::from).filter(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir())).map(|d| { let n = size(&d); Left::Folder(d, n) }).collect();
-    out.extend(keys.into_iter().filter(|k| split_key(k).is_some_and(|k| reg::key_exists(&k) == Ok(true))).map(Left::Key));
+    out.extend(keys.into_iter().filter(|k| win::path(k).is_ok_and(|k| reg::key_exists(&k) == Ok(true))).map(Left::Key));
     out
 }
 
@@ -234,7 +237,7 @@ pub fn delete_leftovers(list: &[Left]) -> (u64, Vec<String>) {
             },
             Left::Folder(d, _) => failed.push(d.display().to_string()),
             Left::Key(k) => {
-                let r = split_key(k).ok_or_else(|| "invalid key".to_string()).and_then(|p| reg::delete_key(&p));
+                let r = win::path(k).and_then(|p| reg::delete_key(&p));
                 if let Err(e) = r {
                     failed.push(format!("{k}: {e}"));
                 }
@@ -248,7 +251,8 @@ pub fn delete_leftovers(list: &[Left]) -> (u64, Vec<String>) {
 
 /// Ids of the list that are installed for this user.
 pub fn installed_apps() -> Result<HashSet<&'static str>, String> {
-    let out = proc::ps("$ErrorActionPreference='Stop';Get-AppxPackage | ForEach-Object {$_.Name}", Duration::from_secs(60))?;
+    let who = win::person().map_or(String::new(), |p| format!(" -User {}", proc::ps_quote(p)));
+    let out = proc::ps(&format!("$ErrorActionPreference='Stop';Get-AppxPackage{who} | ForEach-Object {{$_.Name}}"), Duration::from_secs(60))?;
     let have: HashSet<String> = out.lines().map(|l| l.trim().to_lowercase()).collect();
     Ok(catalog().bloatware.iter().map(|b| b.0.as_str()).filter(|id| if *id == "Microsoft.OneDrive" { onedrive_installed() } else { have.contains(&id.to_lowercase()) }).collect())
 }
@@ -328,8 +332,10 @@ pub fn gpu_owner(exe: &str) -> String {
 
 /// 0 Windows decides, 1 power saving, 2 high performance.
 pub fn gpu_list() -> Vec<(String, u32)> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(&GPU_PREFERENCES[5..]) else { return vec![] };
+    use sysops_core::values::Hive;
+    use winreg::{RegKey, enums::{HKEY_CURRENT_USER, HKEY_USERS}};
+    let Ok(p) = win::path(GPU_PREFERENCES) else { return vec![] };
+    let Ok(k) = RegKey::predef(if p.hive == Hive::Hku { HKEY_USERS } else { HKEY_CURRENT_USER }).open_subkey(&p.sub) else { return vec![] };
     let mut v: Vec<(String, u32)> = k.enum_values().flatten().filter(|(n, _)| n.to_lowercase().ends_with(".exe")).map(|(n, _)| {
         let text: String = k.get_value(&n).unwrap_or_default();
         let p = text.split(';').find_map(|f| f.trim().strip_prefix("GpuPreference=")?.parse().ok()).unwrap_or(0);
@@ -362,7 +368,7 @@ pub fn clear_gpu(e: &Engine, exe: &str) -> Result<(), String> {
     if e.holds(&gpu_owner(exe)) {
         return e.undo(&gpu_owner(exe)).and_then(|o| o.failed.first().map_or(Ok(()), |f| Err(f.1.clone())));
     }
-    let key = split_key(GPU_PREFERENCES).ok_or("invalid key")?;
+    let key = win::path(GPU_PREFERENCES)?;
     let rest = merge_gpu(&win::text(GPU_PREFERENCES, exe).unwrap_or_default(), 0).trim_start_matches("GpuPreference=0;").to_string();
     if rest.is_empty() {
         return reg::delete_value(&key, exe);

@@ -201,7 +201,12 @@ impl Page {
                 None => Shape { text: t.tx("A NVIDIA não respondeu.", "NVIDIA did not answer.").into(), color: P.warn, go: None },
             };
         }
-        quiet(self.nothing(t, &[d]))
+        let said = self.nothing(t, &[d]);
+        match (d.gpu, &s.wu) {
+            // Windows Update is often months behind the makers, and neither AMD nor Intel says to a program what it has
+            (Some(_), Some(Wu::Ok)) => quiet(&format!("{said}. {}", t.tx("A {v} pode ter um mais novo: veja no menu ao lado.", "{v} may have a newer one: see the menu.").replace("{v}", maker))),
+            _ => quiet(said),
+        }
     }
 
     /// Everything else that can be done with the card.

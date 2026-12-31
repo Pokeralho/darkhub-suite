@@ -65,13 +65,19 @@ fn hold(s: Option<Set>) {
     settings::save_later(FILE, &s);
 }
 
+/// When Windows was last turned off, also with Fast Startup, which does not begin its clock again. 0: it does not say.
+fn turned_off() -> i64 {
+    let k = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Control\Windows");
+    let b = k.and_then(|k| k.get_raw_value("ShutdownTime")).ok().and_then(|v| <[u8; 8]>::try_from(&v.bytes[..]).ok());
+    b.map_or(0, |b| i64::from_le_bytes(b) / 10_000 - 11_644_473_600_000)
+}
 /// Of an earlier DarkHub: Windows forgets the count when it starts, and nobody counted for a sleep.
 fn still(s: Set, now: i64, boot: i64) -> bool {
     s.what != What::Sleep && s.at > now && s.made > boot
 }
 pub fn read() {
     let boot = crate::now() - unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } as i64;
-    if let Some(s) = settings::load::<Option<Set>>(FILE).filter(|s| still(*s, crate::now(), boot)) {
+    if let Some(s) = settings::load::<Option<Set>>(FILE).filter(|s| still(*s, crate::now(), boot.max(turned_off()))) {
         lock().get_or_insert(s);
     }
 }
@@ -252,7 +258,8 @@ impl Card {
             What::Restart => t.tx("Se marcar, o PC reinicia", "If you set it, the PC restarts"),
             What::Sleep => t.tx("Se marcar, o PC suspende", "If you set it, the PC sleeps"),
         };
-        let said = format!("{will} {}{}", if tomorrow { t.tx("amanhã às ", "tomorrow at ") } else { t.tx("hoje às ", "today at ") }, clock.map_or(String::new(), |d| format!("{:02}:{:02}", d.hour(), d.minute())));
+        let when = format!("{}{}", if tomorrow { t.tx("amanhã às ", "tomorrow at ") } else { t.tx("hoje às ", "today at ") }, clock.map_or(String::new(), |d| format!("{:02}:{:02}", d.hour(), d.minute())));
+        let said = format!("{will} {when}");
         let title = t.tx("Desligar o PC na hora marcada", "Turn the PC off at a set time");
         let mut go = false;
         ui::setting(ui, "Timer", title, &said, |ui| {
@@ -289,7 +296,7 @@ impl Card {
         });
         if go {
             self.error = None;
-            let (what, name) = (self.what, format!("{title}: {said}"));
+            let (what, name) = (self.what, format!("{} {when}", self.what.will(t)));
             self.job.start(ui.ctx(), move || set(what, at).inspect(|()| activity::add("maintenance", &name, "")));
         }
         ui.ctx().request_repaint_after(Duration::from_secs(20)); // the hour that it says goes on
@@ -325,6 +332,7 @@ mod tests {
         let s = |what, at| Set { what, at, made: 50 };
         assert!(still(s(What::Off, 200), 100, 10));
         assert!(!still(s(What::Off, 200), 100, 60), "Windows started after it");
+        assert!(turned_off() < crate::now(), "a time that already was, or 0");
         assert!(!still(s(What::Off, 90), 100, 10) && !still(s(What::Sleep, 200), 100, 10));
     }
     /// Draws both faces; nothing is clicked, and nothing is asked of Windows.

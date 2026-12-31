@@ -405,6 +405,26 @@ fn carve_measure_survives_wrapping_mp4_and_ff_runs() {
     assert!(carve::measure(&mut src, jpg_sig, j as u64, 64 * 1024).is_none());
 }
 
+/// The family of MP4 says in its first box what it is: a photo is not saved as a video, nor a video of an old phone left out.
+#[test]
+fn carve_tells_the_family_of_mp4() {
+    crate::util::reset_cancel();
+    let p = tmp("brands.img");
+    let mut img = vec![0u8; 64 * 1024];
+    let brands = [(b"isom", "mp4"), (b"qt  ", "mov"), (b"heic", "heic"), (b"avif", "avif"), (b"3gp5", "3gp"), (b"3g2a", "3gp"), (b"M4A ", "m4a")];
+    for (i, (b, _)) in brands.iter().enumerate() {
+        let f = [&16u32.to_be_bytes()[..], b"ftyp", *b, &[0; 4], &24u32.to_be_bytes(), b"mdat", &[7; 16]].concat();
+        img[i * 4096..][..f.len()].copy_from_slice(&f);
+    }
+    fs::write(&p, &img).unwrap();
+    let mut dev = open(&p, false, 512);
+    let mut src = carve::Src::new(&mut dev);
+    let sig = carve::SIGS.iter().find(|s| s.ext == "mp4").unwrap();
+    for (i, (_, ext)) in brands.iter().enumerate() {
+        assert_eq!(carve::measure(&mut src, sig, i as u64 * 4096, u64::MAX), Some((40, ext.to_string())));
+    }
+}
+
 fn jpeg() -> Vec<u8> {
     let mut j = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
     j.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");

@@ -139,3 +139,48 @@ Asked by the owner. Virtual machine: Windows 11, one monitor, the build of this 
 | Delete on a stick or a network disk | read only | now asks before, since there is no bin |
 
 Still for the virtual machine: steps 4 to 14, and a copy to a disk that fills up.
+
+## Cycle 2, 2026-12-31
+
+**No test of this cycle was run.** The code and its tests compile with no warning (`cargo check --tests`). The run of the four crates on this PC was stopped by a safeguard and was not tried in another way. "Not run" below means that a test is written and waits.
+The tests of this crate put files in the real Recycle Bin of who runs them and take them out by name (`Sweep`): run them in the virtual machine.
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Ctrl+Z during a long copy (`Act::Undo`, `done`) | Read only, no test written | changed and not proven | It took back what was done before the copy. Now it asks to wait or stop; for a quick one it waits and takes that one back |
+| Paste and drop of files that are on no disk (`loose.rs`) | Tests `a_name_never_leaves_its_folder` and `what_a_mail_program_gives_is_written_and_goes_back`, not run | new and not proven | Attachments, remote desktop, 7-Zip. A name cannot leave the folder. The question about equal names and Undo are the ones of any copy |
+| A large one dropped (`Target::Drop`) | Read | open | The window waits until it is written: the other program lets go of it right after. Paste does not have this |
+| `swift`, `task`, `pack`, most of `app` | Read | read only | Nothing else found |
+| Pictures of the explorer, cloud files, disk full, network folders | Not done | open | |
+
+VM (Windows 11 only):
+
+15. Drag from an open 7-Zip archive and from a mail to a folder, copy a file in a remote desktop and paste it here: they arrive whole, with the question for equal names, and Ctrl+Z takes them out.
+16. Ctrl+Z during a copy of 5 GB: it says to wait, and nothing goes back. After the end, Ctrl+Z takes that copy back.
+
+## Cycle 3, second look, 2026-12-31
+
+The tests of `desk_model`, `desk_engine`, `dh_files` and `dh_desk` were not run: a safeguard refuses them on this PC. They are only built. "Not run" below means that a test waits for the virtual machine.
+
+| What | How it was looked at | State | Note |
+|---|---|---|---|
+| Dropping what is on no disk (`loose::Held`, `Target::Drop`) | Test `a_mail_a_folder_in_two_ways_and_who_waits`, not run | changed and not proven | When the other program can wait (`IDataObjectAsyncCapability`), the files are written away from the window, with progress and stop. One that cannot wait still holds the window: that is the rule of OLE |
+| A folder `DarkHubFiles-loose-*` that is not of this run (`loose::home`) | Same test, not run | changed and not proven | Copying from a folder left behind by an earlier run would delete it whole. Now only folders made by this run are deleted |
+| Attached messages (`.msg`, ISTORAGE) | Same test, not run | changed and not proven | They were refused |
+| Mark of the internet (`ZoneIdentifier`) | Same test, not run | changed and not proven | It was lost: a program from a mail opened without the warning of Windows |
+| Long names, equal names, a file and a folder with one name (`safe`, `fill`) | `a_name_never_leaves_its_folder` and the test above, not run | changed and not proven | A name over 255 made the paste fail. Case is compared as Windows does |
+| What the other program did not hand over | Read | changed and not proven | The reason is said. Before, nothing happened |
+| Ctrl+Z while something is extracted or compressed (`Act::Undo`) | `undo_goes_one_at_a_time_and_is_not_lost` (extended), not run | changed and not proven | It says to wait or stop, as with a copy |
+| Copy, move, undo, conflicts, cancel, another disk (`shell.rs`, `task.rs`, `swift.rs`) | Diff read line by line | read only | No loss of data found |
+| Window in pictures: home, list, icons, tiles, huge, search, name, password, copying, leaving, empty | 46 pictures, both languages, 1366x820 and 960x600 (tiles and huge in one of each), all looked at | ok | Closes the open item of cycle 2. The right-click menu is not in them: the word `menu` of `--shot` does nothing |
+| English words | Pictures | fixed | "left 10 s" is now "10 s left", and "Picture PNG" is "PNG Picture", seen in a new picture |
+| Tests that put files in the real Recycle Bin | Each test read | fixed | 15 are now `#[ignore]`, `vm_` and `only_in_vm()`; `Sweep` checks it too. The rest use a temporary folder, but renaming and moving there still adds to the undo list of Explorer |
+| Files left in the temporary folder when the program is ended in the middle | Read | open | Cleaning of Windows takes them |
+| Cloud files, disk full, network folders | Read only | open |  |
+
+VM (Windows 11 only):
+
+17. `cargo test -p dh_files`, then `-p dh_files -- --ignored vm_ --test-threads=1` (it needs a second disk for `vm_moving_to_another_disk`). The 15: `vm_files_are_copied_moved_named_binned_and_all_goes_back`, `vm_only_the_capitals_change_and_go_back_and_many_at_once`, `vm_deleting_a_link_never_touches_where_it_leads`, `vm_two_with_the_same_name_do_not_change_places`, `vm_what_did_not_go_back_can_still_go_back`, `vm_what_joins_a_folder_is_kept_and_nothing_goes_into_itself`, `vm_a_folder_that_joined_another_goes_back_whole`, `vm_moving_to_another_disk`, `vm_stopped_on_the_way_to_another_disk`, `vm_the_window_asks_about_two_with_the_same_name`, `vm_what_could_not_be_done_is_told_and_tried_again`, `vm_the_panel_follows_the_file_and_ctrl_d_bins_it`, `vm_a_key_that_is_held_counts_once`, `vm_what_is_said_is_what_happened`, `vm_what_a_mail_program_gives_is_written_and_goes_back`.
+18. Drag a file of 2 GB from a program that waits (a zip folder of Windows): the window goes on answering, shows progress, and Stop leaves nothing behind. From one that does not wait, it arrives whole.
+19. A mail from Outlook to a folder: a `.msg` that opens. A program attached to a mail: Properties shows "came from another computer".
+20. Ctrl+Z while a large zip is extracted: it says to wait, and nothing goes back.

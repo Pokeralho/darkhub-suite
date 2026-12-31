@@ -329,6 +329,7 @@ fn the_first_logon() {
         s.errors = vec![(Vendor::Nvidia, "x".into())];
         let mut h = screen(Page { setup: Some(Instant::now() + Duration::from_secs(600)), ..page(Tab::Updates, s) }, lang);
         wait(&mut h, if lang == Lang::Pt { "assim que houver conexão" } else { "as soon as there is a connection" });
+        assert_eq!(h.query_all_by_label_contains("USB").count(), 1, "said once, by the list: the network here has its driver");
         assert!(h.state().setup.is_some() && !h.state().busy());
         h.get_by_label(if lang == Lang::Pt { "Prefiro escolher eu mesmo" } else { "I would rather choose myself" }).click();
         h.run_steps(2);

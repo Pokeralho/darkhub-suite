@@ -19,14 +19,16 @@ fn here(name: &str) -> &'static [&'static str] {
         "overlay" => &["power", "settings.logFolder", "settings.monitor"],
         "pacer" => &["game"],
         "youtube" => &["dir", "cookies_browser", "cookies_file"],
-        "clips" => &["folder", "monitor"],
+        // recording the screen all the time and opening the microphone take a click on this PC
+        "clips" => &["folder", "monitor", "replay", "watch", "mic"],
         "maintenance" => &["history"],
         "diskmap" => &["folders"],
         _ => &[],
     }
 }
 /// When each task last ran: with the date of another PC, or of a plan that was off, one would run as soon as DarkHub opens.
-const DATES: [&str; 4] = ["enabledAt", "lastRunAt", "lastAttemptAt", "failures"];
+/// And whether it installs by itself, which was accepted on the other PC, with the terms of each program.
+const DATES: [&str; 5] = ["enabledAt", "lastRunAt", "lastAttemptAt", "failures", "options"];
 /// Takes out what is not of the person, and puts back what `old`, the file of this PC, had there.
 fn own(name: &str, new: &mut Value, old: &Value) {
     for path in here(name) {
@@ -116,7 +118,10 @@ mod tests {
         let mut d = v(r#"{"on":true,"video":"D:\\x.mp4","own":"D:\\x.mp4","tone":"ivory"}"#);
         own("desk", &mut d, &Value::Null);
         assert_eq!(d, v(r#"{"tone":"ivory"}"#));
-        let task = r#"{"enabled":true,"enabledAt":1,"lastRunAt":2,"lastAttemptAt":3,"failures":4,"freq":"daily"}"#;
+        let mut c = v(r#"{"replay":true,"watch":true,"mic":1,"fps":30}"#);
+        own("clips", &mut c, &v(r#"{"replay":false,"fps":60}"#));
+        assert_eq!(c, v(r#"{"replay":false,"fps":30}"#));
+        let task = r#"{"enabled":true,"options":{"install":true},"enabledAt":1,"lastRunAt":2,"lastAttemptAt":3,"failures":4,"freq":"daily"}"#;
         let all = v(&format!(r#"{{"tasks":{{"clamav":{task}}},"history":[1]}}"#));
         let mut m = all.clone();
         own("maintenance", &mut m, &all);

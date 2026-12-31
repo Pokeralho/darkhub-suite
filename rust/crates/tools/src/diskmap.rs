@@ -83,10 +83,24 @@ struct Saved {
     by: usize,
     detail: usize,
     free: bool,
+    /// The colours that the person gave, by the place that was read. The last one changed is the first.
+    tags: Vec<(PathBuf, HashMap<u64, u8>)>,
 }
 impl Default for Saved {
     fn default() -> Self {
-        Self { folders: vec![], by: 0, detail: 3, free: false }
+        Self { folders: vec![], by: 0, detail: 3, free: false, tags: vec![] }
+    }
+}
+impl Saved {
+    fn tagged(&mut self, root: &Path, tags: &HashMap<u64, u8>) {
+        self.tags.retain(|x| !same(&x.0, root));
+        if !tags.is_empty() {
+            self.tags.insert(0, (root.into(), tags.clone()));
+            self.tags.truncate(20);
+        }
+    }
+    fn tags_of(&self, root: &Path) -> HashMap<u64, u8> {
+        self.tags.iter().find(|x| same(&x.0, root)).map(|x| x.1.clone()).unwrap_or_default()
     }
 }
 
@@ -1883,7 +1897,9 @@ impl Page {
                 maps[0].scan.go();
             }
         } else {
-            maps.insert(0, Map::new(ctx, root.clone()));
+            let mut m = Map::new(ctx, root.clone());
+            m.tags = self.saved.as_ref().map(|s| s.tags_of(&root)).unwrap_or_default();
+            maps.insert(0, m);
         }
         // one at a time: two readings of the same disk are slower than one after the other
         maps[1..].iter().for_each(|m| m.scan.pause());
@@ -2018,7 +2034,13 @@ impl dh_core::Page for Page {
                 }
                 Act::Detail(more) => self.save(|s| s.detail = if more { (s.detail + 1).min(DETAIL.len() - 1) } else { s.detail.saturating_sub(1) }),
                 Act::Free(on) => self.save(|s| s.free = on),
-                a => if let Some(m) = maps.first_mut() { m.act(&ctx, t, a) },
+                a => if let Some(m) = maps.first_mut() {
+                    let tag = matches!(a, Act::Tag(_));
+                    m.act(&ctx, t, a);
+                    if tag {
+                        self.save(|s| s.tagged(&m.root, &m.tags));
+                    }
+                }
             }
         }
         self.looks = Some(looks);
@@ -2075,6 +2097,17 @@ mod tests {
         let mut out = vec![];
         report(&n, Path::new("E:\\"), "", false, &t, &mut out).unwrap();
         assert!(String::from_utf8(out).unwrap().contains("some items are missing"));
+    }
+    #[test]
+    fn colours_stay_with_the_place() {
+        let mut s: Saved = serde_json::from_str("{\"by\":1}").unwrap(); // of a version without them
+        let red = HashMap::from([(key_of(&["Jogos".into()]), 1u8)]);
+        s.tagged(Path::new("D:\\"), &red);
+        s.tagged(Path::new("E:\\"), &HashMap::from([(1, 2)]));
+        let mut s: Saved = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!((s.by, s.tags_of(Path::new("d:\\")), s.tags_of(Path::new("C:\\")).len()), (1, red, 0));
+        s.tagged(Path::new("d:\\"), &HashMap::new());
+        assert!(s.tags.len() == 1 && s.tags_of(Path::new("D:\\")).is_empty());
     }
     #[test]
     fn places_and_words() {

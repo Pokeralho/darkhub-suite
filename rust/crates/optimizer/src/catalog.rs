@@ -118,6 +118,8 @@ pub struct Facts {
     pub battery: bool,
     /// Sleeps connected to the network (Modern Standby), or did before a tweak changed that.
     pub standby: bool,
+    /// The edition of Windows can turn diagnostic data off: Enterprise, Education and Server.
+    pub silent: bool,
 }
 
 /// Ryzen of two dies where AMD has Windows rest one of them during a game: with 3D V-Cache, and all of the 9000 series.
@@ -138,6 +140,24 @@ fn windowed(now: &str) -> String {
         return now.into();
     }
     parts().filter(|p| !NAMES.iter().any(|n| is(p, n))).map(String::from).chain(NAMES.iter().map(|n| format!("{n}=1"))).map(|p| p + ";").collect()
+}
+
+/// `SettingsPageVisibility` with the Home page hidden too, and what a Windows without that has (`Want::usual`). `None`: no list
+/// that can be read.
+fn without_home(now: &str) -> Option<(String, Option<Option<String>>)> {
+    let (what, pages) = now.trim().split_once(':')?;
+    let home = |p: &&str| p.eq_ignore_ascii_case("home");
+    let (home, rest): (Vec<&str>, Vec<&str>) = pages.split(';').map(str::trim).filter(|p| !p.is_empty()).partition(home);
+    let list = |l: &[&str]| format!("{}:{}", what.trim(), l.join(";"));
+    Some(match what.trim().to_ascii_lowercase().as_str() {
+        "hide" if rest.is_empty() => ("hide:home".into(), Some(None)),
+        "hide" if home.is_empty() => (list(&[&rest[..], &["home"]].concat()), Some(Some(now.into()))),
+        "hide" => (now.into(), Some(Some(list(&rest)))),
+        // only the pages of the list show: without Home in it, it is hidden already
+        "showonly" if home.is_empty() => (now.into(), None),
+        "showonly" => (list(&rest), None),
+        _ => return None,
+    })
 }
 
 pub const DISPLAY_CLASS: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -217,6 +237,34 @@ impl Catalog {
             // a key that cannot be opened counts as there: only the administrator can tell
             out.retain(|w| matches!(&w.on, Setting::Reg { key, .. } if sys.key_exists(key).unwrap_or(true)));
         }
+        let now = |w: &Want| sys.read(std::slice::from_ref(&w.on)).remove(0).ok().flatten();
+        let named = |w: &Want, n: &str| matches!(&w.on, Setting::Reg { name, .. } if name == n);
+        let dword = |n: u32| data("REG_DWORD", &n.into());
+        if item.dynamic == "kernel" {
+            // little memory: what stays in it for good is missed by the game
+            const LITTLE: u64 = 15_000_000;
+            out.retain(|w| !named(w, "DisablePagingExecutive") || facts.ram_kb == 0 || facts.ram_kb >= LITTLE);
+            // 2 leaves the first two choices to Windows, and on a PC it makes the same ones as 0x26: short and variable turns
+            for w in out.iter_mut().filter(|w| named(w, "Win32PrioritySeparation") && now(w) == Some(dword(2))) {
+                w.to = dword(2);
+            }
+        }
+        if item.dynamic == "telemetry" && !facts.silent {
+            // here Windows takes 0 for 1, and DarkOS sets the 1
+            for w in out.iter_mut().filter(|w| named(w, "AllowTelemetry") && now(w) == Some(dword(1))) {
+                w.to = dword(1);
+            }
+        }
+        if item.dynamic == "settings" {
+            for w in &mut out {
+                if let Some(Val::Reg { kind: 1 | 2, data: d }) = now(w)
+                    && let Some((to, usual)) = without_home(&String::from_utf16_lossy(&crate::engine::wide(&d)))
+                {
+                    w.to = data("REG_SZ", &to.into());
+                    w.usual = usual.map(|u| u.map(|s| data("REG_SZ", &s.into())));
+                }
+            }
+        }
         if item.dynamic == "hotkey" {
             // only the shortcut goes: somebody who uses the feature keeps it on, with its other options
             const SHORTCUT: u32 = 4;
@@ -246,7 +294,16 @@ impl Catalog {
             }
         }
         match item.dynamic.as_str() {
-            "svchost" if facts.ram_kb > 0 => out.push(want(r"HKLM\SYSTEM\CurrentControlSet\Control".into(), "SvcHostSplitThresholdInKB", "REG_DWORD", &facts.ram_kb.min(u32::MAX.into()).into(), Some(Some(&3_670_016.into())))),
+            "svchost" if facts.ram_kb > 0 => {
+                let mut w = want(r"HKLM\SYSTEM\CurrentControlSet\Control".into(), "SvcHostSplitThresholdInKB", "REG_DWORD", &facts.ram_kb.min(u32::MAX.into()).into(), Some(Some(&3_670_016.into())));
+                // any limit over the memory of the PC does it: DarkOS writes the highest one
+                if let Some(Val::Reg { kind: 4, data: d }) = now(&w)
+                    && <[u8; 4]>::try_from(&d[..]).is_ok_and(|b| u64::from(u32::from_le_bytes(b)) >= facts.ram_kb)
+                {
+                    w.to = Val::Reg { kind: 4, data: d };
+                }
+                out.push(w);
+            }
             "nics" => {
                 for g in &facts.nics {
                     for n in ["TcpAckFrequency", "TCPNoDelay"] {
@@ -411,6 +468,66 @@ mod tests {
             assert_eq!(wants("optimizer:cpuUnpark", &with(cpu, false)), n, "{cpu}");
         }
         assert_eq!((wants("tweak:cpuMitigations", &with("", false)), wants("tweak:cpuMitigations", &with("", true))), (0, 2));
+    }
+
+    /// Windows and DarkOS write some things their own way: the same result is not "off", and applying does not fight it.
+    #[test]
+    fn the_same_result_written_another_way_counts() {
+        use crate::engine::tests::{Dir, Fake};
+        use crate::engine::State;
+        let dir = Dir::new("another-way");
+        let f = Fake::new(26300);
+        let number = |n: u32| data("REG_DWORD", &n.into());
+        let e = dir.engine(&f);
+        let on = |id: &str| e.status_of(id).unwrap().state == State::On;
+        const CONTROL: &str = r"HKLM\SYSTEM\CurrentControlSet\Control";
+        for (n, is) in [(3_670_016, false), (16_000_000, true), (u32::MAX, true)] {
+            f.put(CONTROL, "SvcHostSplitThresholdInKB", number(n));
+            assert_eq!(on("tweak:svchostGrouping"), is, "{n}");
+        }
+        let (telemetry, sqm) = (["HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection"], r"HKLM\SOFTWARE\Policies\Microsoft\SQMClient\Windows");
+        f.put(sqm, "CEIPEnable", number(0));
+        for (n, is) in [(3, false), (1, true), (0, true)] {
+            telemetry.iter().for_each(|k| f.put(k, "AllowTelemetry", number(n)));
+            assert_eq!(on("tweak:disableTelemetry"), is, "{n}");
+        }
+        telemetry.iter().for_each(|k| f.put(k, "AllowTelemetry", number(1)));
+        let big = Facts { silent: true, ..f.facts.clone() };
+        assert!(catalog().wants(catalog().get("tweak:disableTelemetry").unwrap(), &big, &f).iter().all(|w| w.to == number(0)), "Enterprise goes down to nothing");
+        let kernel = |ram_kb| catalog().wants(catalog().get("group:kernelCore").unwrap(), &Facts { ram_kb, ..f.facts.clone() }, &f);
+        assert_eq!(kernel(16_000_000).iter().map(|w| w.to.clone()).collect::<Vec<_>>(), [number(0x26), number(1)]);
+        f.put(&format!(r"{CONTROL}\PriorityControl"), "Win32PrioritySeparation", number(2));
+        assert_eq!(kernel(8_000_000).iter().map(|w| w.to.clone()).collect::<Vec<_>>(), [number(2)], "8 GB");
+        let standby = |standby| catalog().wants(catalog().get("tweak:s3Sleep").unwrap(), &Facts { standby, ..f.facts.clone() }, &f).len();
+        assert_eq!((standby(false), standby(true)), (0, 1));
+    }
+
+    /// Other pages that somebody hid from Settings stay hidden, and come back out of it alone.
+    #[test]
+    fn hiding_the_home_of_settings_keeps_the_other_pages() {
+        use crate::engine::tests::{Dir, Fake};
+        for (now, to) in [("hide:about;bluetooth", "hide:about;bluetooth;home"), ("Hide: home ;about", "Hide: home ;about"), ("hide:", "hide:home"), ("showonly:about;home", "showonly:about"), ("showonly:about", "showonly:about")] {
+            assert_eq!(without_home(now).unwrap().0, to, "{now}");
+        }
+        assert!(without_home("nonsense").is_none() && without_home("x:y").is_none());
+        let dir = Dir::new("home");
+        let f = Fake::new(26100);
+        let (key, name, id) = (r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "SettingsPageVisibility", "tweak:hideSettingsHome");
+        let look = || crate::engine::Sys::read(&f, &[Setting::Reg { key: key.into(), name: name.into() }]).remove(0).unwrap();
+        let text = |s: &str| data("REG_SZ", &s.into());
+        let e = dir.engine(&f);
+        f.put(key, name, text("hide:about"));
+        e.apply(id).unwrap();
+        assert_eq!(look(), Some(text("hide:about;home")));
+        e.undo(id).unwrap();
+        assert_eq!(look(), Some(text("hide:about")));
+        // on without a record of DarkHub: back to the default takes out only this page
+        f.put(key, name, text("hide:about;home"));
+        e.reset(id).unwrap();
+        assert_eq!(look(), Some(text("hide:about")));
+        f.put(key, name, text("hide:home"));
+        e.reset(id).unwrap();
+        assert_eq!(look(), None);
     }
 
     #[test]

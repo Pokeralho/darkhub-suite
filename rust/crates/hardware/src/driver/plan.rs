@@ -65,6 +65,7 @@ pub fn board_partner(id: &str) -> Option<&'static str> {
         "1043" => "ASUS", "1462" => "MSI", "1458" => "Gigabyte", "1849" => "ASRock", "19DA" => "Zotac", "1569" => "Palit",
         "10B0" => "Gainward", "196E" => "PNY", "3842" => "EVGA", "1682" => "XFX", "148C" => "PowerColor", "174B" | "1DA2" => "Sapphire",
         "7377" => "Colorful", "1B4C" => "Galax / KFA2", "10DE" => "NVIDIA", "1002" => "AMD", "8086" => "Intel",
+        "1EAE" => "XFX", "1787" => "HIS", "1414" => "Microsoft", "1854" => "LG", "104D" => "Sony", "1179" => "Toshiba", "19E5" => "Huawei", "1D72" => "Xiaomi", "10CF" | "1734" => "Fujitsu",
         "1028" => "Dell", "103C" => "HP", "17AA" => "Lenovo", "1025" => "Acer", "144D" => "Samsung", "1558" => "Clevo", "106B" => "Apple",
         _ => return None,
     })
@@ -452,7 +453,9 @@ pub fn plan(devices: &[Device], updates: &[Update], packages: &[Package], catalo
     of(&mut out, Vendor::Nvidia);
     for u in updates {
         let on: Vec<&Device> = devices.iter().filter(|d| !u.hardware.is_empty() && d.has(&u.hardware)).collect();
-        if !on.is_empty() && !u.version.is_empty() && on.iter().all(|d| !d.needs() && d.version == u.version) {
+        // Windows Update goes by the ranking of the ids, and may offer something older than what works
+        let behind = |d: &Device| d.version == u.version || (!newer(&u.version, &d.version) && !u.date.is_empty() && u.date <= d.date);
+        if !on.is_empty() && !u.version.is_empty() && on.iter().all(|d| !d.needs() && behind(d)) {
             continue; // there already
         }
         let fixes: Vec<String> = on.iter().filter(|d| d.needs()).map(|d| d.id.clone()).collect();
@@ -593,6 +596,10 @@ pub mod tests {
         let p = plan(std::slice::from_ref(&d), &[u("19.51.50.2")], &[], &[]);
         assert_eq!((p[0].installed.as_str(), p[0].version.as_str(), p[0].recommended, p[0].wanted(), p[0].on.len()), ("19.51.15.3", "19.51.50.2", false, true, 1));
         assert!(plan(std::slice::from_ref(&d), &[u("19.51.15.3")], &[], &[]).is_empty(), "there already");
+        // a step back: an older number of an older day. With the day of a newer one the maker only changed how it counts
+        let back = |date: &str| plan(std::slice::from_ref(&d), &[Update { date: date.into(), ..u("18.33.17.1") }], &[], &[]).len();
+        assert_eq!((back("2015-06-01"), back("2020-06-01"), back("")), (0, 1, 1));
+        assert_eq!(plan(&[Device { reason: Some(Reason::Error), ..d.clone() }], &[Update { date: "2015-06-01".into(), ..u("18.33.17.1") }], &[], &[]).len(), 1, "one that does not work takes any");
         let f = |date: &str| Found { id: "a".into(), version: "20.0".into(), date: date.into(), fixes: vec![d.id.clone()], ..Default::default() };
         let of = |f: Found, u: &[Update]| plan(std::slice::from_ref(&d), u, &[], &[f]).len();
         assert_eq!((of(f("2020-01-01"), &[]), of(f("2010-01-01"), &[]), of(f("2020-01-01"), &[u("19.51.50.2")])), (1, 0, 1), "newer; older; Windows Update has it");

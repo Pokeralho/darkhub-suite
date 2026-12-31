@@ -83,6 +83,10 @@ pub struct Coder {
     /// Pictures that it asked for.
     wants: u32,
     drained: bool,
+    /// It was told to end what it has.
+    ending: bool,
+    /// The time of the last picture that came out.
+    last: i64,
     /// Bytes of video that came out.
     pub made: u64,
 }
@@ -91,7 +95,11 @@ fn pair(a: u32, b: u32) -> u64 {
 }
 impl Coder {
     /// `d`: made for video, and safe with more than one thread.
-    pub fn new(d: &ID3D11Device, luid: LUID, (w, h): (u32, u32), fps: u32, rate: u64, hevc: bool) -> Result<Self> {
+    pub fn new(d: &ID3D11Device, luid: LUID, size: (u32, u32), fps: u32, rate: u64, hevc: bool) -> Result<Self> {
+        Self::with(d, luid, size, fps, rate, hevc, 0)
+    }
+    /// `b`: pictures made from the one after them. Only a test wants any.
+    pub(crate) fn with(d: &ID3D11Device, luid: LUID, (w, h): (u32, u32), fps: u32, rate: u64, hevc: bool, b: u32) -> Result<Self> {
         let door = Door::open()?;
         let kind = if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 };
         let t = door.encoder(luid, kind)?;
@@ -103,13 +111,16 @@ impl Coder {
             t.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, m.as_raw() as usize)?;
             let codec: Option<ICodecAPI> = t.cast().ok();
             // each maker knows some of these; what it does not know it refuses, and the video is still good
-            let set = |k: &GUID, v: VARIANT| if let Some(c) = &codec { let _ = c.SetValue(k, &v); };
+            let set = |k: &GUID, v: VARIANT| codec.as_ref().is_some_and(|c| c.SetValue(k, &v).is_ok());
             set(&CODECAPI_AVEncCommonRateControlMode, (eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32).into());
             // measured with VMAF on moving pictures: with this room for the hard ones it is above what OBS makes of the same bytes
             set(&CODECAPI_AVEncCommonMeanBitRate, rate.into());
             set(&CODECAPI_AVEncCommonMaxBitRate, (rate / 2 * 3).into());
             set(&CODECAPI_AVEncMPVGOPSize, fps.into());
-            set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0u32.into());
+            if !set(&CODECAPI_AVEncMPVDefaultBPictureCount, b.into()) {
+                // by its contract, pictures do not change their order in this mode
+                set(&CODECAPI_AVLowLatencyMode, true.into());
+            }
             set(&CODECAPI_AVEncCommonQualityVsSpeed, 33u32.into());
             let kind_of = |sub: GUID| -> Result<IMFMediaType> {
                 let k: IMFMediaType = door.make(s!("MFCreateMediaType"))?;
@@ -145,7 +156,7 @@ impl Coder {
             pool.InitializeSampleAllocatorEx(4, 16, &a, &from)?;
             t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Self { events: t.cast()?, t, codec, pool, c: d.GetImmediateContext()?, fps, wants: 0, drained: false, made: 0 })
+            Ok(Self { events: t.cast()?, t, codec, pool, c: d.GetImmediateContext()?, fps, wants: 0, drained: false, ending: false, last: i64::MIN, made: 0 })
         }
     }
     /// What it has to say, without waiting: pictures that it wants and video that is ready.
@@ -186,6 +197,10 @@ impl Coder {
                 return Err(e);
             }
             let Some(sample) = sample else { return Ok(Ok(())) };
+            // the pipe has no times, only an order: with another one the movement would go forwards and back
+            if let Ok(at) = sample.GetSampleTime() && at < std::mem::replace(&mut self.last, at) {
+                return Err(MF_E_INVALID_TIMESTAMP.into());
+            }
             let b = sample.ConvertToContiguousBuffer()?;
             let (mut p, mut n) = (std::ptr::null_mut(), 0);
             b.Lock(&mut p, None, Some(&mut n))?;
@@ -230,10 +245,13 @@ impl Coder {
     }
     /// The video that is still inside.
     pub fn finish(&mut self, out: &mut impl Write) -> Result<std::io::Result<()>> {
-        // SAFETY: a message without anything to point to
-        unsafe {
-            self.t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
-            self.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+        // told once: with a second time, the answer to the first would be taken for the end of its work
+        if !std::mem::replace(&mut self.ending, true) {
+            // SAFETY: a message without anything to point to
+            unsafe {
+                self.t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
+                self.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+            }
         }
         let t = Instant::now();
         while !self.drained && t.elapsed() < Duration::from_secs(1) {
@@ -244,6 +262,19 @@ impl Coder {
         }
         Ok(Ok(()))
     }
+}
+/// Lets the encoder go a little later: it says that it ended from inside a thread of its own, which is still on its way out. Let go at
+/// once, on a busy PC with six of them (NVIDIA), it brought DarkHub down in one of every four runs of these tests.
+fn keep(t: IMFTransform) {
+    struct Late(IMFTransform);
+    // SAFETY: an encoder of a card works from any thread; this one only lets it go
+    unsafe impl Send for Late {}
+    let l = Late(t);
+    std::thread::spawn(move || {
+        let l = l;
+        std::thread::sleep(Duration::from_secs(2));
+        drop(l.0);
+    });
 }
 impl Drop for Coder {
     fn drop(&mut self) {
@@ -265,6 +296,7 @@ impl Drop for Coder {
                 let _ = s.Shutdown();
             }
         }
+        keep(self.t.clone());
     }
 }
 

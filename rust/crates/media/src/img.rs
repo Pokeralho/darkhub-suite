@@ -331,6 +331,36 @@ fn exact(i: &DynamicImage, (w, h): (u32, u32)) -> R<DynamicImage> {
     Ok(o)
 }
 
+/// Whether the file stops before the end of its picture. The programs that open these three paint what is missing in gray and say
+/// nothing; the others refuse the file.
+pub fn cut(file: &Path, cancel: &AtomicBool) -> bool {
+    let Ok(b) = std::fs::read(file) else { return false };
+    if b.starts_with(b"qoif") {
+        return !b.ends_with(&[0, 0, 0, 0, 0, 0, 0, 1]);
+    }
+    if ext(file) == "jxl" {
+        return jxl_oxide::JxlImage::builder().read(&b[..]).is_ok_and(|i| !i.is_loading_done());
+    }
+    // some cameras forget the mark of the end with the picture whole: then ffmpeg tells whether there was enough for it
+    b.starts_with(&[0xFF, 0xD8, 0xFF]) && !ends(&b) && ff().and_then(|mut c| {
+        c.args(["-f", "mjpeg", "-i", "pipe:0", "-frames:v", "1", "-f", "null", "-"]);
+        tool::run(c, b, MINUTES, cancel)
+    }).is_ok_and(|o| !o.stderr.trim().is_empty())
+}
+/// Whether a JPEG has the mark of its end, and not only the one of a small picture inside it.
+fn ends(b: &[u8]) -> bool {
+    let mut p = 2;
+    while let Some(i) = b.get(p..).and_then(|r| r.windows(2).position(|w| w[0] == 0xFF && !matches!(w[1], 0 | 1 | 0xFF | 0xD0..=0xD8))) {
+        p += i + 2;
+        if b[p - 1] == 0xD9 {
+            return true;
+        }
+        let Some(n) = b.get(p..p + 2) else { return false };
+        p += usize::from(u16::from_be_bytes([n[0], n[1]]));
+    }
+    false
+}
+
 /// More than one picture, one after the other.
 pub fn moves(file: &Path) -> bool {
     let Ok(b) = std::fs::read(file) else { return false };

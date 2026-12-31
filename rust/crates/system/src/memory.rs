@@ -1,5 +1,6 @@
 //! Working sets: hands memory that background programs are not using back to Windows. The effect is temporary:
 //! each program reads back what it needs.
+use std::collections::HashSet;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
@@ -82,6 +83,44 @@ pub fn front() -> Front {
     }
 }
 
+/// Every program with a window as large as its screen, also minimized: the game that is waiting while DarkHub is in front.
+pub fn covering() -> HashSet<u32> {
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, WINDOWPLACEMENT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
+    use windows::core::BOOL;
+    unsafe extern "system" fn each(w: HWND, out: LPARAM) -> BOOL {
+        // SAFETY: `out` is the set below, alive while the windows are gone through
+        unsafe {
+            if IsWindowVisible(w).as_bool() && GetWindowLongW(w, GWL_EXSTYLE) as u32 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 == 0 {
+                let mut r = RECT::default();
+                let known = if IsIconic(w).as_bool() {
+                    let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    let ok = GetWindowPlacement(w, &mut p).is_ok();
+                    r = p.rcNormalPosition;
+                    ok
+                } else {
+                    GetWindowRect(w, &mut r).is_ok()
+                };
+                let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if known && GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && whole(r, m.rcMonitor) {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(w, Some(&mut pid));
+                    (*(out.0 as *mut HashSet<u32>)).insert(pid);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut out = HashSet::new();
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut out as isize)) };
+    out
+}
+/// By size: where a minimized window goes back to is counted from the corner that the taskbar leaves free.
+fn whole(w: windows::Win32::Foundation::RECT, screen: windows::Win32::Foundation::RECT) -> bool {
+    w.right - w.left >= screen.right - screen.left && w.bottom - w.top >= screen.bottom - screen.top
+}
+
 /// What the memory that no program is using holds, in bytes.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Lists {
@@ -141,9 +180,9 @@ pub fn processes() -> System {
     s
 }
 
-/// Which processes would be trimmed: never Windows itself, DarkHub, the program in use or what `keep` protects.
-fn plan(all: impl Iterator<Item = (u32, String)>, keep: impl Fn(&str) -> bool, front: u32, me: u32) -> Vec<u32> {
-    all.filter(|(pid, name)| *pid > 4 && *pid != me && *pid != front && !critical(name) && !keep(name)).map(|p| p.0).collect()
+/// Which processes would be trimmed: never Windows itself, DarkHub, what is in `used` or what `keep` protects.
+fn plan(all: impl Iterator<Item = (u32, String)>, keep: impl Fn(&str) -> bool, used: &HashSet<u32>, me: u32) -> Vec<u32> {
+    all.filter(|(pid, name)| *pid > 4 && *pid != me && !used.contains(pid) && !critical(name) && !keep(name)).map(|p| p.0).collect()
 }
 
 pub struct Trim {
@@ -155,7 +194,10 @@ pub struct Trim {
 pub fn trim(keep: impl Fn(&str) -> bool) -> Trim {
     let before = available();
     let sys = processes();
-    let pids = plan(sys.processes().iter().map(|(id, p)| (id.as_u32(), p.name().to_string_lossy().into_owned())), keep, front().pid, std::process::id());
+    // whoever asks has DarkHub in front: a game that waits behind it would come back reading all of itself again
+    let mut used = covering();
+    used.insert(front().pid);
+    let pids = plan(sys.processes().iter().map(|(id, p)| (id.as_u32(), p.name().to_string_lossy().into_owned())), keep, &used, std::process::id());
     let done = pids.into_iter().filter(|p| empty(*p)).count();
     std::thread::sleep(std::time::Duration::from_millis(1500));
     Trim { processes: done, freed: before.zip(available()).map(|(b, a)| a.0.saturating_sub(b.0)) }
@@ -167,8 +209,17 @@ mod tests {
     #[test]
     fn leaves_windows_and_the_program_in_use_alone() {
         let all = [(4, "System"), (10, "lsass.exe"), (11, "app.exe"), (12, "game.exe"), (13, "Render.exe"), (14, "darkhub.exe")];
-        assert_eq!(plan(all.iter().map(|(a, b)| (*a, b.to_string())), |n| n == "Render.exe", 12, 14), [11]);
+        assert_eq!(plan(all.iter().map(|(a, b)| (*a, b.to_string())), |n| n == "Render.exe", &HashSet::from([12]), 14), [11]);
         assert!(critical("Explorer.EXE") && critical("svchost") && !critical("svchost2.exe"));
+    }
+    /// A game waits behind DarkHub, or minimized, when somebody asks for memory.
+    #[test]
+    fn a_window_of_the_size_of_the_screen_is_a_game() {
+        let r = |left, top, right, bottom| windows::Win32::Foundation::RECT { left, top, right, bottom };
+        let screen = r(1920, 0, 3840, 1080);
+        assert!(whole(r(1920, 0, 3840, 1080), screen) && whole(r(1920, -40, 3840, 1040), screen));
+        assert!(!whole(r(1912, -8, 3848, 1040), screen), "maximized, over the taskbar");
+        println!("{:?}", covering());
     }
     /// Only reads. Without administrator Windows does not say the lists.
     #[test]

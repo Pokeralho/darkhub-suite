@@ -61,7 +61,7 @@ fn far(t: &I18n, n: &Now, held: bool) -> String {
             l.push(format!("{}/s", t.bytes(n.speed)));
         }
         if let Some(s) = n.left() {
-            l.push(format!("{} {}", t.tx("faltam", "left"), span(s)));
+            l.push(t.tx("faltam {}", "{} left").replace("{}", &span(s)));
         }
     }
     if l.is_empty() { t.tx("Preparando…", "Getting ready…").into() } else { l.join(" · ") }

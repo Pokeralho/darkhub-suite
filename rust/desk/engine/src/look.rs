@@ -200,7 +200,9 @@ fn tell(what: &[&str]) {
 mod tests {
     use super::*;
     #[test]
-    fn what_is_written_comes_back_and_what_the_person_changed_stays() {
+    #[ignore = "writes the registry: only in the VM"]
+    fn vm_what_is_written_comes_back_and_what_the_person_changed_stays() {
+        crate::win::only_in_vm();
         let id = std::process::id();
         let d = std::env::temp_dir().join(format!("desk-look-{id}"));
         let home = Home { data: d.clone() };

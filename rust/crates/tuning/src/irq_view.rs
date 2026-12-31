@@ -35,8 +35,7 @@ fn read(d: &Doors, cpu: &Cpu) -> Result<Look, String> {
             x.set.msi = x.set.msi.or(first.msi);
         }
     }
-    // shortcut: a desktop with a UPS on USB counts as a laptop here, and its cores stay with Windows
-    let laptop = d.plans.battery();
+    let laptop = d.plans.laptop();
     Ok(Look { advice: irq::advice(&devices, cpu, !laptop), devices, mine: irq::mine(), laptop })
 }
 fn look(k: Kind) -> (&'static str, Color32) {

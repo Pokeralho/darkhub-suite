@@ -8,7 +8,37 @@ use std::time::Duration;
 /// Encrypted only, with Windows' own certificates. No information about the user goes in any request.
 pub fn agent(limit: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::config_builder().https_only(true).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(limit)).user_agent("DarkHub").tls_config(tls).build().into()
+    ureq::Agent::config_builder().https_only(true).timeout_connect(Some(Duration::from_secs(20))).timeout_global(Some(limit)).user_agent("DarkHub").proxy(proxy()).tls_config(tls).build().into()
+}
+
+/// The proxy chosen by hand in Windows (Settings, Network, Proxy), as browsers use it. `HTTPS_PROXY` and the others go before it.
+pub fn proxy() -> Option<ureq::Proxy> {
+    ureq::Proxy::try_from_env().or_else(|| {
+        let k = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings").ok()?;
+        let text = |n: &str| k.get_value::<String, _>(n).unwrap_or_default();
+        if k.get_value::<u32, _>("ProxyEnable").ok()? == 0 { None } else { proxy_of(&text("ProxyServer"), &text("ProxyOverride")).filter(answers) }
+    })
+}
+/// A program that was the proxy of this PC and closed without undoing the setting: it leads nowhere, and DarkHub goes direct.
+fn answers(p: &ureq::Proxy) -> bool {
+    let ip = if p.host().eq_ignore_ascii_case("localhost") { Some(std::net::Ipv4Addr::LOCALHOST.into()) } else { p.host().parse::<std::net::IpAddr>().ok() };
+    ip.filter(std::net::IpAddr::is_loopback).is_none_or(|ip| std::net::TcpStream::connect_timeout(&(ip, p.port()).into(), Duration::from_millis(400)).is_ok())
+}
+/// `server` is `host:port` for everything or `http=a:1;https=b:2`; `skip` is what goes without it, such as `*.lan;<local>`.
+fn proxy_of(server: &str, skip: &str) -> Option<ureq::Proxy> {
+    let of = |kind: &str| server.split(';').find_map(|s| s.trim().strip_prefix(kind));
+    // the one of `http=` is only for http, and may refuse the rest
+    let one = if server.contains('=') { of("https=")? } else { server.trim() };
+    if one.starts_with("socks") && one.contains("://") {
+        return None;
+    }
+    let one = one.rsplit_once("://").map_or(one, |x| x.1).trim_end_matches('/');
+    let (host, port) = one.rsplit_once(':').unwrap_or((one, "80"));
+    // Windows never sends what is for this PC through it
+    let mine = ["localhost", "127.*", "[::1]"];
+    let b = ureq::Proxy::builder(ureq::ProxyProtocol::Http).host(host).port(port.parse().ok()?);
+    let b = mine.into_iter().chain(skip.split(';').map(str::trim).filter(|s| !s.is_empty() && *s != "<local>")).fold(b, |b, s| b.no_proxy(s));
+    b.build().ok().filter(|_| !host.is_empty())
 }
 
 /// For many small requests: the connections stay open between them.
@@ -176,6 +206,42 @@ pub fn download(url: &str, dest: &Path, sha256: Option<&str>, max: u64, cancel: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_proxy_of_windows() {
+        let p = |s: &str, skip: &str| proxy_of(s, skip).map(|p| format!("{}:{}", p.host(), p.port()));
+        assert_eq!(p("10.0.0.1:3128", "").as_deref(), Some("10.0.0.1:3128"));
+        assert_eq!(p("http=a.lan:80;https=b.lan:8443;socks=c:1", "").as_deref(), Some("b.lan:8443"));
+        assert_eq!((p("http://proxy.lan/", "").as_deref(), p("http=a:81", "").as_deref()), (Some("proxy.lan:80"), None));
+        assert_eq!((p("socks=127.0.0.1:1080", ""), p("socks5://127.0.0.1:1080", ""), p("", ""), p("a:b", "")), (None, None, None, None));
+        let (open, gone) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+        let lives = |s: String| answers(&proxy_of(&s, "").unwrap());
+        assert!(lives(open.local_addr().unwrap().to_string()) && lives("proxy.lan:80".into()) && !lives(gone.to_string()) && !lives(format!("localhost:{}", gone.port())));
+        let one = proxy_of("p:1", "*.lan; 192.168.*;<local>").unwrap();
+        let direct = |u: &str| one.is_no_proxy(&u.parse().unwrap());
+        for u in ["http://localhost:8096/", "http://127.0.0.1/", "http://nas.lan/", "http://192.168.0.9/a"] {
+            assert!(direct(u), "{u}");
+        }
+        assert!(!direct("https://github.com/") && !direct("http://lan.example/"));
+        // the name is resolved there, and not on this PC: some networks only know the names of outside in the proxy
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let asked = std::thread::spawn(move || {
+            let (mut c, mut b, mut n) = (l.accept().unwrap().0, [0; 1024], 0);
+            // it may come in pieces
+            while !b[..n].ends_with(b"\r\n\r\n") {
+                match std::io::Read::read(&mut c, &mut b[n..]).unwrap() {
+                    0 => break,
+                    k => n += k,
+                }
+            }
+            _ = std::io::Write::write_all(&mut c, b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+            String::from_utf8_lossy(&b[..n]).into_owned()
+        });
+        let a: ureq::Agent = ureq::Agent::config_builder().proxy(proxy_of(&at.to_string(), "")).build().into();
+        assert!(a.get("https://only.there.invalid/").call().is_err());
+        let asked = asked.join().unwrap();
+        assert!(asked.starts_with("CONNECT only.there.invalid:443"), "{asked:?}");
+    }
     #[test]
     #[ignore = "needs the internet"]
     fn the_iso_server_goes_on_from_the_middle() {
