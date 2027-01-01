@@ -1,0 +1,20 @@
+DarkHub Suite
+
+Copyright (C) 2026-2027 Pokeralho and the DarkHub Suite contributors
+https://github.com/Pokeralho/darkhub-suite
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
+of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License (LICENSE) for more details.
+
+Additional terms, under section 7(b) and 7(c) of the GNU General Public License version 3:
+
+1. Credit. Copies and modified versions, in source or compiled form, must keep this notice and show, in their
+documentation and, where the program has an interface, in the legal notices it shows, the credit:
+"Based on DarkHub Suite, by Pokeralho - https://github.com/Pokeralho/darkhub-suite"
+
+2. Origin. Modified versions must be marked as changed and must not be presented as the original DarkHub Suite.
+
+Third-party components keep their own licenses. Versions up to 1.2.3 were published under the MIT license.

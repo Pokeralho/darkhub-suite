@@ -14,7 +14,7 @@
   <a href="https://github.com/Pokeralho/darkhub-suite/releases/latest"><img src="https://img.shields.io/github/v/release/Pokeralho/darkhub-suite?style=flat-square&label=release" alt="Última versão" /></a>
   <a href="https://github.com/Pokeralho/darkhub-suite/releases"><img src="https://img.shields.io/github/downloads/Pokeralho/darkhub-suite/total?style=flat-square" alt="Downloads" /></a>
   <a href="https://github.com/Pokeralho/darkhub-suite/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Pokeralho/darkhub-suite/ci.yml?branch=main&style=flat-square&label=ci" alt="CI" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="Licença MIT" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="Licença GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-informational?style=flat-square" alt="Windows 10/11 x64" />
 </p>
 
@@ -294,5 +294,9 @@ O DarkHub Suite faz parte do [DarkHub](https://darkhub.ink/), um conjunto de ser
 
 ## Licença
 
-[MIT](./LICENSE). Componentes de terceiros mantêm suas próprias licenças
+[GPL-3.0-or-later](./LICENSE). Você pode usar, mudar e compartilhar o DarkHub, inclusive comercialmente, desde que a sua versão
+continue aberta sob a mesma licença e mantenha o crédito ao DarkHub Suite, de Pokeralho ([NOTICE](./NOTICE)). As versões até a
+1.2.3 eram MIT.
+
+Componentes de terceiros mantêm suas próprias licenças
 (veja [electron/services/hwsensors/THIRD_PARTY.md](./electron/services/hwsensors/THIRD_PARTY.md)).

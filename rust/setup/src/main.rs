@@ -338,7 +338,7 @@ impl Setup {
         ui.painter().text(pos2(r.center().x, r.bottom() - 58.0), egui::Align2::CENTER_CENTER, facts, theme::mono(11.0), P.muted);
         self.row(ui, r, r.bottom() - 46.0, |s, ui| {
             ui.label(egui::RichText::new(t.tx("Ao instalar, você aceita a", "By installing, you accept the")).size(12.0).color(P.muted));
-            if ui::more(ui, t.tx("licença MIT", "MIT licence")).clicked() {
+            if ui::more(ui, t.tx("licença GPL", "GPL licence")).clicked() {
                 s.licence = true;
             }
         });
@@ -446,8 +446,9 @@ impl eframe::App for Setup {
             let r = ui::modal(&ctx, Id::unique("licence")).show(&ctx, |ui| {
                 ui.set_width(620.0);
                 ui::title(ui, self.t.tx("Licença", "Licence"), "");
-                // in lines of its own in the file: here the width says where they end
-                ui.label(include_str!("../../../LICENSE").replace("\r\n", "\n").replace("\n\n", "\0").replace('\n', " ").replace('\0', "\n\n"));
+                // in lines of its own in the files: here the width says where they end
+                let flow = |s: &str| s.replace("\r\n", "\n").replace("\n\n", "\0").replace('\n', " ").replace('\0', "\n\n");
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(flow(concat!(include_str!("../../../NOTICE"), "\n\n", include_str!("../../../LICENSE")))));
                 ui.add_space(10.0);
                 ui::button(ui, self.t.t("common.close"), true).clicked()
             });

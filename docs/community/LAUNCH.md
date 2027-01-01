@@ -26,7 +26,7 @@ critical ones. Do not ask anyone to upvote.
 
 **Text:**
 
-> Hi HN, I'm the author of DarkHub Suite, an MIT-licensed Windows utility (Electron + React + TypeScript, with small C#
+> Hi HN, I'm the author of DarkHub Suite, a GPL-licensed Windows utility (Electron + React + TypeScript, with small C#
 > and Rust helpers) for gaming performance, latency and system maintenance.
 >
 > Most "Windows optimizers" are a list of registry edits you cannot see and cannot undo. I wanted the opposite:
@@ -71,7 +71,7 @@ Tone: casual, visual. A screenshot or short clip works better than a wall of tex
 
 **Body:**
 
-> Disclosure: I'm the developer. It's free and MIT licensed, no ads, no account, no telemetry.
+> Disclosure: I'm the developer. It's free and GPL-3.0 licensed, no ads, no account, no telemetry.
 >
 > I got tired of "FPS boost" tools that change 200 registry keys and leave you with no way back. DarkHub Suite shows you
 > the current value and the new value of everything before it touches anything, and every tweak can be reverted.
@@ -97,7 +97,7 @@ evidence, invite criticism. Check the subreddit rules about tools and flair befo
 
 **Body:**
 
-> I'm the developer of DarkHub Suite (MIT, free). Posting here because this sub is the best place to get the tweak
+> I'm the developer of DarkHub Suite (GPL-3.0, free). Posting here because this sub is the best place to get the tweak
 > list criticized.
 >
 > How it works:
@@ -127,7 +127,7 @@ Tone: practical, privacy and control. Many readers are not gamers. Focus on reve
 
 **Body:**
 
-> Disclosure: I'm the author. Free, MIT licensed, no telemetry.
+> Disclosure: I'm the author. Free, GPL-3.0 licensed, no telemetry.
 >
 > DarkHub Suite covers the usual Windows 11 annoyances (classic context menu, taskbar alignment, Copilot and search
 > buttons, ads and suggestions, telemetry) and repairs (Windows Update reset, winget repair, component store cleanup,
@@ -156,7 +156,7 @@ lugar antes de postar.
 
 **Texto:**
 
-> Fala, pessoal. Sou o desenvolvedor do DarkHub Suite, um utilitário para Windows gratuito, open source (MIT), sem
+> Fala, pessoal. Sou o desenvolvedor do DarkHub Suite, um utilitário para Windows gratuito, open source (GPL-3.0), sem
 > anúncio, sem conta e sem telemetria.
 >
 > Cansei de "otimizador" que mexe em 200 chaves do registro e não deixa voltar atrás. No DarkHub, antes de aplicar
@@ -192,7 +192,7 @@ watched. Do not offer payment for a positive review; offer early access to answe
 >
 > I liked your video on <topic>, especially <specific point>.
 >
-> I'm the developer of DarkHub Suite, a free, MIT-licensed Windows optimizer. What might interest your audience:
+> I'm the developer of DarkHub Suite, a free, GPL-licensed Windows optimizer. What might interest your audience:
 >
 > - It shows the current and new value of every change before applying it, and every tweak can be reverted
 >   individually, so viewers can follow a video without the usual "how do I undo this" problem.

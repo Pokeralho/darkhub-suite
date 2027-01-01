@@ -1,6 +1,6 @@
 # Instructions for AI agents (Claude Code and others)
 
-DarkHub Suite is an open-source (MIT) Windows optimizer built with Electron 41, React 19, Vite, TypeScript and
+DarkHub Suite is an open-source (GPL-3.0) Windows optimizer built with Electron 41, React 19, Vite, TypeScript and
 Tailwind 4. Most people who open this repository with an AI agent want one of two things. Find yours below and follow
 it exactly.
 

@@ -16,7 +16,7 @@ try {
   Copy-Item target\release\DarkHub.exe, target\release\DarkHubDesk.exe, target\release\DarkHubFiles.exe $stage
   Copy-Item target\release\DarkHub-Setup.exe (Join-Path $stage 'Remove.exe') # the window of the uninstaller
   Copy-Item angle\*.dll, angle\ANGLE-LICENSE.txt $stage # drawing where Windows has no OpenGL 2 (no graphics driver, virtual machine)
-  Copy-Item (Join-Path $root 'LICENSE') $stage
+  Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'NOTICE') $stage
   function Add-Item2([string]$from, [string]$rel) {
     if (-not (Test-Path $from)) { throw "missing: $from" }
     $to = Join-Path $res $rel

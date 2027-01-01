@@ -208,7 +208,7 @@ Regras que valem no código, já aplicadas em `rust/desk/proof`:
 - **Anti-cheat:** fases 1 a 5 não injetam nada, não usam gancho global de teclado e não tocam em processos de jogos. Na fase 6, só o `explorer.exe`.
 - **Assinatura digital:** `DarkHub.exe` e o instalador **não são assinados hoje**. Um programa que mexe na barra e inicia com o Windows atrai mais antivírus e SmartScreen. Recomendo resolver antes da fase 3; é obrigatório para a 6.
 - **Letras:** a busca envia título, artista, álbum e duração ao LRCLIB. Vem desligada e pergunta na primeira vez. Os documentos do serviço não dizem a licença das letras, então elas só são exibidas e guardadas neste PC, nunca vão em pacotes.
-- **Código dos outros:** o DarkHub é MIT. Windhawk, TranslucentTB, Lively e GlazeWM são GPL, Seelen-UI é AGPL e o komorebi não permite redistribuir. Servem de estudo de comportamento, sem copiar código. PowerToys, MicaForEveryone, tacky-borders e `systray-util` são MIT e podem ser aproveitados com o crédito.
+- **Código dos outros:** o DarkHub era MIT até a 1.2.3 e agora é GPL-3.0. Windhawk, TranslucentTB, Lively e GlazeWM são GPL, Seelen-UI é AGPL e o komorebi não permite redistribuir. Servem de estudo de comportamento, sem copiar código. PowerToys, MicaForEveryone, tacky-borders e `systray-util` são MIT e podem ser aproveitados com o crédito.
 
 ## 13. Fases
 

@@ -3,7 +3,7 @@
   "version": "0.10.0",
   "description": "High-performance modular Windows utility suite for gamers and power users.",
   "author": "DarkHub Team",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "private": true,
   "type": "module",
   "main": "electron/main.js",
