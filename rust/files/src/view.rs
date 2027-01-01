@@ -1,5 +1,5 @@
 //! What is drawn.
-use crate::app::{Act, App, Rename, named};
+use crate::app::{Act, App, Rename, loaned, named};
 use crate::disk::{self, By, Entry, Kind, View};
 use crate::loose;
 use crate::pack::{self, To, Work};
@@ -331,9 +331,7 @@ impl App {
         let Some(w) = &mut self.word else { return };
         let t = &self.t;
         let new = matches!(w.what, Work::In(..));
-        let name = match &w.what {
-            Work::Out(p, _) | Work::In(_, p) => named(p),
-        };
+        let (name, look) = (named(&w.what.about()), matches!(w.what, Work::Look(_)));
         let m = ui::modal(ctx, Id::unique("word")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui::section(ui, if new { t.tx("Senha para o compactado", "Password for the archive") } else { t.tx("Este compactado tem senha", "This archive has a password") });
@@ -349,7 +347,7 @@ impl App {
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let ok = ui::act(ui, if new { "FileArchive" } else { "FolderOpen" }, if new { t.tx("Compactar", "Compress") } else { t.tx("Extrair", "Extract") }, !w.text.is_empty()).clicked();
+                let ok = ui::act(ui, if new { "FileArchive" } else { "FolderOpen" }, if new { t.tx("Compactar", "Compress") } else if look { t.tx("Abrir", "Open") } else { t.tx("Extrair", "Extract") }, !w.text.is_empty()).clicked();
                 ((ok || enter) && !w.text.is_empty(), ui::button(ui, t.tx("Cancelar", "Cancel"), true).clicked())
             }).inner
         });
@@ -751,7 +749,7 @@ impl App {
         let all = ui.max_rect();
         let dir = self.here().dir.clone().unwrap_or_default();
         // what a search found is not all in this folder: let go beside the others, one would leave its own
-        if self.here().hits.is_none() {
+        if self.here().hits.is_none() && !self.here().packed {
             self.drops.push((all, dir.clone()));
         }
         // the whole sheet, under everything: what is clicked beside the files
@@ -800,8 +798,14 @@ impl App {
             }
             return;
         }
-        let view = t.order.view;
+        let (view, packed) = (t.order.view, t.packed);
         let mut area = all;
+        if packed {
+            let (line, rest) = area.split_top_bottom_at_y(area.top() + 42.0);
+            area = rest;
+            self.packed_line(&mut child(ui, "packed", line.shrink2(vec2(14.0, 6.0)), Layout::right_to_left(Align::Center)), acts);
+        }
+        let t = self.here();
         if !t.find.trim().is_empty() {
             let (line, rest) = area.split_top_bottom_at_y(area.top() + 38.0);
             area = rest;
@@ -813,6 +817,20 @@ impl App {
             self.columns(ui, head, acts);
         }
         self.items(ui, area, &back, view, e, acts);
+    }
+    /// Inside an archive: what can be done here.
+    fn packed_line(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let some = self.here().chosen().next().is_some();
+        if ui::act(ui, "FolderOpen", self.t.tx("Extrair tudo", "Extract all"), true).clicked() {
+            acts.push(Act::Unpack(To::Folder));
+        }
+        if some && ui::small(ui, self.t.tx("Extrair os escolhidos…", "Extract the chosen ones…")).clicked() {
+            acts.push(Act::UnpackTo);
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui::icon(ui, "FileArchive", 15.0, P.peach);
+            ui.add(Label::new(RichText::new(self.t.tx("Dentro do compactado: abra, copie ou arraste para fora", "Inside the archive: open, copy or drag out")).size(12.0).color(P.soft)).truncate());
+        });
     }
     fn found_line(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let t = self.here();
@@ -1010,7 +1028,7 @@ impl App {
         }
         ui.set_opacity(was);
 
-        if e.dir {
+        if e.dir && !self.here().packed {
             self.drops.push((b.intersect(ui.clip_rect()), e.path.clone()));
         }
         let (ctrl, shift, pressed) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.pointer.primary_pressed()));
@@ -1043,7 +1061,7 @@ impl App {
 
     /// A picture of the file when there is one, the icon of its kind when not.
     pub fn face(&mut self, ui: &Ui, e: &Entry, r: Rect, side: i32, hot: f32, glyph: f32) {
-        let pic = (e.kind.pictured() && !e.away).then(|| self.pic(&e.path, side, e.kind == Kind::App)).flatten();
+        let pic = (e.kind.pictured() && !e.away && !self.here().packed).then(|| self.pic(&e.path, side, e.kind == Kind::App)).flatten();
         if let Some(t) = pic {
             let s = t.resolution_vec2();
             let k = (r.width() / s.x).min(r.height() / s.y).min(1.0); // a small picture is not blown up
@@ -1202,6 +1220,15 @@ impl App {
         let t = &self.t;
         ui.set_width(MENU);
         line(ui, if e.dir { "FolderOpen" } else { "ExternalLink" }, t.tx("Abrir", "Open"), "Enter", acts, Act::Open);
+        if self.here().packed {
+            if e.dir && one {
+                line(ui, "Plus", t.tx("Abrir em nova aba", "Open in a new tab"), "", acts, Act::Tab(Some(e.path.clone())));
+            }
+            ui.separator();
+            line(ui, "Folder", t.tx("Extrair para…", "Extract to…"), "", acts, Act::UnpackTo);
+            line(ui, "Copy", t.tx("Copiar", "Copy"), "Ctrl+C", acts, Act::Copy);
+            return line(ui, "Link", t.tx("Copiar o caminho", "Copy the path"), "Ctrl+Shift+C", acts, Act::Path);
+        }
         if e.dir && one {
             line(ui, "Plus", t.tx("Abrir em nova aba", "Open in a new tab"), "", acts, Act::Tab(Some(e.path.clone())));
             line(ui, "Terminal", t.tx("Abrir no Terminal", "Open in Terminal"), "", acts, Act::Terminal);
@@ -1245,6 +1272,14 @@ impl App {
     fn menu_here(&self, ui: &mut Ui, dir: &Path, acts: &mut Vec<Act>) {
         let t = &self.t;
         ui.set_width(MENU);
+        if self.here().packed {
+            line(ui, "FolderPlus", t.tx("Extrair tudo", "Extract all"), "", acts, Act::Unpack(To::Folder));
+            line(ui, "Link", t.tx("Copiar o caminho", "Copy the path"), "Ctrl+Shift+C", acts, Act::Path);
+            ui.separator();
+            self.arrange(ui, acts);
+            ui.separator();
+            return line(ui, "AppWindow", t.tx("Abrir no explorador do Windows", "Open in the explorer of Windows"), "", acts, Act::Windows);
+        }
         line(ui, "FolderPlus", t.tx("Nova pasta", "New folder"), "Ctrl+Shift+N", acts, Act::Folder);
         line(ui, "FileText", t.tx("Novo arquivo de texto", "New text file"), "", acts, Act::File);
         if shell::has_files() {
@@ -1368,6 +1403,12 @@ impl App {
             if ui::act(ui, "ExternalLink", self.t.tx("Abrir", "Open"), true).clicked() {
                 acts.push(Act::Open);
             }
+            if self.here().packed {
+                if ui::act(ui, "FolderOpen", self.t.tx("Extrair para…", "Extract to…"), true).clicked() {
+                    acts.push(Act::UnpackTo);
+                }
+                return;
+            }
             if !e.dir && pack::opens(&e.name) && ui::act(ui, "FolderOpen", self.t.tx("Extrair", "Extract"), true).clicked() {
                 acts.push(Act::Unpack(To::Folder));
             }
@@ -1480,7 +1521,7 @@ impl App {
         };
         self.out = false;
         let to = self.over.clone().filter(|t| !l.iter().any(|f| t.starts_with(f) || f.parent() == Some(t) && !ctrl));
-        let moves = to.as_ref().is_some_and(|t| shell::moves(&l[0], t, ctrl, shift));
+        let moves = !loaned(&l[0]) && to.as_ref().is_some_and(|t| shell::moves(&l[0], t, ctrl, shift));
         if !down {
             self.drag = None;
             if let Some(t) = to {

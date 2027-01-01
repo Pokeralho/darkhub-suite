@@ -3,15 +3,20 @@ use crate::{Say, say};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
+use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, w};
+use windows::core::{Interface, PCWSTR, w};
 
 fn win(e: windows::core::Error) -> Say {
     e.message().into()
@@ -122,7 +127,71 @@ impl Drop for Dib {
     }
 }
 
+/// A game has the whole screen for itself: GDI sees black or an old picture, and any window over it would take the game out of there.
+pub fn exclusive() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+/// What the card sends to the monitor that has all of `r`, also when a game owns it.
+fn sent(r: RECT) -> windows::core::Result<Dib> {
+    let no = || windows::core::Error::from(DXGI_ERROR_UNSUPPORTED);
+    unsafe {
+        let f: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let (card, out, at) = (0..).map_while(|n| f.EnumAdapters1(n).ok()).flat_map(|a| (0..).map_while(move |n| Some((a.clone(), a.EnumOutputs(n).ok()?)))).find_map(|(a, o)| {
+            let d = o.GetDesc().ok()?;
+            let at = d.DesktopCoordinates;
+            // shortcut: a turned monitor comes lying down and is left to GDI, turn it here if games are played on one
+            let straight = [DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED].contains(&d.Rotation);
+            (straight && at.left <= r.left && at.top <= r.top && at.right >= r.right && at.bottom >= r.bottom).then_some((a, o, at))
+        }).ok_or_else(no)?;
+        let (mut d, mut c) = (None, None);
+        D3D11CreateDevice(&card, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c))?;
+        let (d, c) = (d.ok_or_else(no)?, c.ok_or_else(no)?);
+        // the first asks for the colours of a normal screen, also of one with HDR
+        let dup = out.cast::<IDXGIOutput5>().and_then(|o| o.DuplicateOutput1(&d, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])).or_else(|_| out.cast::<IDXGIOutput1>()?.DuplicateOutput(&d))?;
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        loop {
+            let (mut i, mut p) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+            dup.AcquireNextFrame(200, &mut i, &mut p).or_else(|e| if e.code() == DXGI_ERROR_WAIT_TIMEOUT && std::time::Instant::now() < until { Ok(()) } else { Err(e) })?;
+            let Some(p) = p else { continue };
+            // before the first one that was really drawn it is empty
+            if i.LastPresentTime == 0 && std::time::Instant::now() < until {
+                dup.ReleaseFrame()?;
+                continue;
+            }
+            let (t, mut how) = (p.cast::<ID3D11Texture2D>()?, D3D11_TEXTURE2D_DESC::default());
+            t.GetDesc(&mut how);
+            let (x, y) = ((r.left - at.left) as usize, (r.top - at.top) as usize);
+            let mut o = Dib::new(r.right - r.left, r.bottom - r.top).map_err(|_| no())?;
+            let (w, h) = (o.w as usize, o.h as usize);
+            if how.Format != DXGI_FORMAT_B8G8R8A8_UNORM || (how.Width as usize) < x + w || (how.Height as usize) < y + h {
+                return Err(no()); // a game in another resolution
+            }
+            how = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..how };
+            let mut ours = None;
+            d.CreateTexture2D(&how, None, Some(&mut ours))?;
+            let (ours, mut m) = (ours.ok_or_else(no)?, D3D11_MAPPED_SUBRESOURCE::default());
+            c.CopyResource(&ours, &t);
+            c.Map(&ours, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            for (n, line) in o.bytes().chunks_exact_mut(w * 4).enumerate() {
+                line.copy_from_slice(std::slice::from_raw_parts(m.pData.cast::<u8>().add((y + n) * m.RowPitch as usize + x * 4), w * 4));
+            }
+            c.Unmap(&ours, 0);
+            return Ok(o);
+        }
+    }
+}
 fn grab(r: RECT) -> Result<Dib, Say> {
+    let of_a_game = exclusive();
+    if of_a_game && let Ok(d) = sent(r) {
+        return Ok(d);
+    }
+    let mut d = copied(r)?;
+    if !of_a_game && d.bytes().chunks_exact(4).all(|p| p[..3] == [0; 3]) && let Ok(s) = sent(r) {
+        d = s;
+    }
+    Ok(d)
+}
+fn copied(r: RECT) -> Result<Dib, Say> {
     let d = Dib::new(r.right - r.left, r.bottom - r.top)?;
     unsafe {
         let s = GetDC(None);
@@ -552,6 +621,53 @@ mod tests {
             println!("{with:?} {without:?} {again:?}");
             assert!(with != without && with == again);
             _ = DestroyWindow(h);
+        }
+    }
+
+    #[test]
+    #[ignore = "takes the whole screen: only in the test VM"]
+    fn vm_a_game_that_owns_the_screen() {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        dh_core::sys::only_in_vm();
+        real_pixels();
+        unsafe {
+            let at = displays().iter().find(|d| d.primary).unwrap().at;
+            let seen = sent(at).map(|mut d| d.cut(at));
+            println!("the card gives: {:?}", seen.as_ref().map(|i| (i.dimensions(), black(i))));
+            let h = CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), w!("game"), WS_POPUP | WS_VISIBLE, 0, 0, at.right, at.bottom, None, None, None, None).unwrap();
+            crate::print::nobody();
+            _ = SetForegroundWindow(h);
+            let how = DXGI_SWAP_CHAIN_DESC {
+                BufferDesc: DXGI_MODE_DESC { Width: at.right as u32, Height: at.bottom as u32, Format: DXGI_FORMAT_R8G8B8A8_UNORM, ..Default::default() },
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT, BufferCount: 1, OutputWindow: h, Windowed: true.into(), ..Default::default()
+            };
+            let (mut s, mut d, mut c) = (None, None, None);
+            let make = |kind, s: *mut _, d: *mut _, c: *mut _| D3D11CreateDeviceAndSwapChain(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_FLAG(0), None, D3D11_SDK_VERSION, Some(&how), Some(s), Some(d), None, Some(c));
+            make(D3D_DRIVER_TYPE_HARDWARE, &mut s, &mut d, &mut c).unwrap();
+            let (s, d, c): (IDXGISwapChain, ID3D11Device, ID3D11DeviceContext) = (s.unwrap(), d.unwrap(), c.unwrap());
+            println!("whole: {:?}", s.SetFullscreenState(true, None));
+            let play = |n: usize| for _ in 0..n {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); }
+                let (b, mut v): (ID3D11Texture2D, _) = (s.GetBuffer(0).unwrap(), None);
+                d.CreateRenderTargetView(&b, None, Some(&mut v)).unwrap();
+                c.ClearRenderTargetView(v.as_ref().unwrap(), &[1.0, 0.0, 1.0, 1.0]);
+                _ = s.Present(1, DXGI_PRESENT(0));
+            };
+            play(90);
+            let mine = || { let mut on = Default::default(); s.GetFullscreenState(Some(&mut on), None).unwrap(); on.as_bool() };
+            let was = (mine(), exclusive());
+            let one = std::thread::spawn(|| take(WINDOW, false, 0).unwrap().unwrap());
+            while !one.is_finished() { play(1) }
+            let i = one.join().unwrap();
+            let old = copied(at).map(|mut d| *d.cut(at).get_pixel(200, 200));
+            let now = mine();
+            _ = s.SetFullscreenState(false, None);
+            _ = DestroyWindow(h);
+            println!("alone {was:?} after {now} picture {:?} {:?} the old way {old:?}", i.dimensions(), i.get_pixel(200, 200));
+            assert_eq!(i.get_pixel(200, 200).0[..3], [255, 0, 255]);
+            assert_eq!(was.0, now, "the game stays where it was");
         }
     }
 

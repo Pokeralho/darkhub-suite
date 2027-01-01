@@ -268,7 +268,7 @@ struct Shell {
     apps: (Sender<Vec<start::App>>, Receiver<Vec<start::App>>),
     listed: Option<Instant>,
     /// If the Windows key opens our menu, and with E our explorer.
-    key: [Arc<AtomicBool>; 2],
+    key: [Arc<AtomicBool>; 3],
     asked: HashSet<String>,
     volume: Option<IAudioEndpointVolume>,
     heard: Option<Instant>,
@@ -453,7 +453,7 @@ pub fn run(home: Home, guard: u32) -> R<()> {
         taskbar::show_icons(&home);
     }
     let view = View { kit, theme: theme.t, lang: lang(&home), memory, tiles: vec![], front: None, pc: Pc::default(), time: clock(), clips: vec![], names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: vec![], typed: Default::default(), user: std::env::var("USERNAME").unwrap_or_default(), config };
-    let key: [Arc<AtomicBool>; 2] = Default::default();
+    let key: [Arc<AtomicBool>; 3] = Default::default();
     if bars && view.config.start || view.config.files && apps::folders().is_some() {
         key::watch(key.clone(), || true, move |n| _ = unsafe { PostMessageW(Some(HWND(to as _)), WM_APP + START, WPARAM(n), LPARAM(0)) });
     }
@@ -585,6 +585,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         _ if m == WM_APP + ART => with(Shell::hung),
         _ if m == WM_APP + START => with(|s| match w.0 {
             1 => s.open("explorer.exe", ""),
+            k @ 0x30..=0x5A => apps::press(s.hidden, &[VK_LWIN, VIRTUAL_KEY(k as u16)]),
             THEIRS => s.instead(HWND(l.0 as _)),
             GONE => s.in_its_place(),
             _ => s.start(None),
@@ -863,12 +864,12 @@ impl Shell {
         let main = self.main();
         let open = self.covers.get(main).is_some_and(|c| *c == Cover::Open);
         self.feed.rest(self.game || !open);
-        let free = !self.full;
         self.button.store(self.view.config.menu && self.covers.contains(&Cover::Open), Relaxed);
-        self.key[0].store(self.view.config.start && self.bars() && free, Relaxed);
-        self.key[1].store(self.view.config.files && free, Relaxed);
+        self.key[0].store(self.view.config.start && self.bars(), Relaxed);
+        self.key[1].store(self.view.config.files, Relaxed);
+        self.key[2].store(self.full, Relaxed);
         // DarkHub hears the keys in our place when an administrator is in front
-        let keys = usize::from(self.key[0].load(Relaxed)) | usize::from(self.key[1].load(Relaxed)) << 1;
+        let keys = self.key.iter().enumerate().fold(0, |k, (n, on)| k | usize::from(on.load(Relaxed)) << n);
         let _ = unsafe { SetPropW(self.hidden, &HSTRING::from(files::KEYS), Some(HANDLE(keys as _))) };
         let taken = self.taken(&covers);
         let mut back = vec![];
@@ -1747,7 +1748,7 @@ impl Shell {
     /// The Start menu of Windows opened all the same (a key that we did not hear, a program that asked for it): it is closed, and ours
     /// takes its place once it is gone. Before that Windows gives the keyboard to nobody else.
     fn instead(&mut self, h: HWND) {
-        // without the key, the person has the one of Windows, or a game is in front
+        // without the key, the person has the one of Windows
         if self.key[0].load(Relaxed) && !win::cloaked(h) {
             self.closing = Some(Instant::now());
             apps::press_with(&[VK_LWIN]);

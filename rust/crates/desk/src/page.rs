@@ -567,7 +567,7 @@ impl Page {
                     ui.add_space(8.0);
                 }
                 let name = t.tx("Menu Iniciar do DarkHub", "Start menu of DarkHub");
-                ui::setting(ui, "Search", name, t.tx("Abre em cima da dock, pelo botão e pela tecla Windows, com busca de programas e ajustes. Desligado, abre o do Windows. Em jogos e em tela cheia, a tecla continua abrindo o do Windows.", "It opens over the dock, with the button and with the Windows key, and looks for programs and settings. Off, the one of Windows opens. In games and in full screen, the key still opens the one of Windows."), |ui| ui::switch(ui, &mut c.start, name));
+                ui::setting(ui, "Search", name, t.tx("Abre em cima da dock, pelo botão e pela tecla Windows, com busca de programas e ajustes. Desligado, abre o do Windows. Também abre por cima de jogos; os de tela cheia exclusiva são minimizados.", "It opens over the dock, with the button and with the Windows key, and looks for programs and settings. Off, the one of Windows opens. It also opens over games; the ones in exclusive full screen are minimized."), |ui| ui::switch(ui, &mut c.start, name));
                 ui.add_space(8.0);
                 let name = t.tx("Ícones no tom do tema", "Icons in the tone of the theme");
                 ui::setting(ui, "Palette", name, t.tx("Todos os programas na mesma cor. Desligado, cada um fica com o ícone de sempre.", "Every program in the same colour. Off, each one keeps its own icon."), |ui| ui::switch(ui, &mut c.tinted, name));

@@ -33,7 +33,7 @@ fn admin(h: HWND) -> bool {
 pub fn listen() {
     static ONE: std::sync::Once = std::sync::Once::new();
     ONE.call_once(|| {
-        let on: [std::sync::Arc<std::sync::atomic::AtomicBool>; 2] = Default::default();
+        let on: [std::sync::Arc<std::sync::atomic::AtomicBool>; 3] = Default::default();
         key::watch(on.clone(), || admin(unsafe { GetForegroundWindow() }), |n| {
             let Some(h) = shell() else { return };
             let mut pid = 0;
@@ -43,7 +43,7 @@ pub fn listen() {
                 let _ = PostMessageW(Some(h), WM_APP + START, WPARAM(n), LPARAM(0));
             }
         });
-        // the desktop says which of the keys it wants, and with a game in front none: then nothing listens here either
+        // the desktop says which of the keys it wants
         std::thread::spawn(move || loop {
             let want = shell().map_or(0, |h| unsafe { GetPropW(h, &HSTRING::from(KEYS)) }.0 as usize);
             on.iter().enumerate().for_each(|(n, o)| o.store(want >> n & 1 != 0, Relaxed));

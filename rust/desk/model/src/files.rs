@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// The class of the window of the guard: how the page finds it, also from an administrator.
 pub const GUARD: &str = "DarkHubDeskGuard";
 /// The class of the window of the bars. It carries `KEYS`, a number: 1 when the Windows key is for our menu, 2 when Win+E is for our
-/// explorer. Who hears the keys in its place tells it with `WM_APP + START`: 0 is the menu, 1 the explorer.
+/// explorer. Who hears the keys in its place tells it with `WM_APP + START`: 0 is the menu, 1 the explorer, and a key itself is that one with the Windows key.
 pub const SHELL: &str = "DarkHubDeskShell";
 pub const KEYS: &str = "DarkHubKeys";
 pub const START: u32 = 13;

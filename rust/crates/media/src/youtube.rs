@@ -53,12 +53,11 @@ struct Found {
     info: Info,
     picture: Option<TextureHandle>,
 }
-/// What this PC has: the login, the engine, ffmpeg and Node.
+/// What this PC has: the login, the engine and ffmpeg.
 struct Tools {
     signed: bool,
     engine: bool,
     ffmpeg: bool,
-    node: bool,
 }
 
 pub struct Page {
@@ -88,6 +87,9 @@ pub struct Page {
     ask_dir: Ask<PathBuf>,
     ask_cookies: Ask<PathBuf>,
     sign: Option<Login>,
+    /// A new copy of the session, without showing anything, and when the last one began.
+    renew: Option<Login>,
+    renewed: Option<std::time::Instant>,
     has: Option<Tools>,
     has_job: Job<Tools>,
     engine: Option<String>,
@@ -95,7 +97,7 @@ pub struct Page {
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, part: false, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
+        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, part: false, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, renew: None, renewed: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
     }
 }
 
@@ -113,6 +115,12 @@ fn pasted(before: usize, now: &str) -> bool {
 fn says(t: &I18n, f: &Fail) -> String {
     if f.code == "folder" {
         return t.tx("Não foi possível gravar nesta pasta. Escolha outra e tente de novo.", "It was not possible to write in this folder. Choose another and try again.").into();
+    }
+    if f.code == "bot" {
+        return t.tx("O YouTube bloqueou por enquanto esta conexão para quem não entra com uma conta. Espere algumas horas ou reinicie o roteador, que pode trocar o seu endereço. Para baixar agora, entre em Login e conexão. Se você já entrou, saia e entre de novo.", "YouTube has blocked this connection for now for who is not signed in. Wait some hours or restart the router, which may change your address. To download now, sign in in Login and connection. If you are already signed in, sign out and sign in again.").into();
+    }
+    if f.code == "ended" {
+        return t.tx("O YouTube encerrou a sessão da sua conta. Entre de novo em Login e conexão.", "YouTube ended the session of your account. Sign in again in Login and connection.").into();
     }
     if f.code == "refused" {
         return t.tx("O site recusou o download (erro 403). Tente de novo; se continuar, em Login e conexão atualize o motor ou troque como ele se apresenta ao YouTube.", "The site refused the download (error 403). Try again; if it goes on, in Login and connection update the engine or change how it introduces itself to YouTube.").into();
@@ -295,6 +303,79 @@ impl Page {
         }
         if close {
             self.sign = None;
+            if self.has.as_ref().is_some_and(|h| h.signed) {
+                self.resume(&ui.ctx().clone());
+            } else {
+                // what was typed there and not finished
+                std::thread::spawn(|| ytlogin::tidy(&tools()));
+            }
+        }
+    }
+    /// What an account was missing for goes on by itself.
+    fn resume(&mut self, ctx: &Context) {
+        let ids: Vec<u32> = self.tasks.iter().filter(|k| matches!(&k.how, How::Failed(f) if wants_login(f))).map(|k| k.id).collect();
+        ids.into_iter().for_each(|id| self.again(id));
+        if self.error.as_ref().is_some_and(wants_login) && !self.look.running() && ytdlp::clean_url(&self.url).is_some_and(|u| u == self.looking) {
+            self.search(ctx);
+        }
+    }
+    /// YouTube ended the copy of the session: another one comes from the browser that stays signed in.
+    /// shortcut: only with this page open; a queue that runs out of session behind another page goes on when it is back.
+    fn renewal(&mut self, ctx: &Context) {
+        let ended = |f: &Fail| f.code == "ended";
+        if let Some(l) = &mut self.renew {
+            match l.done(ctx, &tools()) {
+                Ok(false) => return,
+                Ok(true) => {
+                    self.renew = None;
+                    return self.resume(ctx);
+                }
+                // YouTube did not answer: the account stays, and the next try renews it
+                Err(e) if e != ytlogin::OUT => {
+                    (self.renew, self.renewed) = (None, None);
+                    let to = || Fail { code: "network", detail: String::new() };
+                    if self.error.as_ref().is_some_and(ended) {
+                        self.error = Some(to());
+                    }
+                    for k in &mut self.tasks {
+                        if matches!(&k.how, How::Failed(f) if ended(f)) {
+                            k.how = How::Failed(to());
+                        }
+                    }
+                    return;
+                }
+                Err(_) => {}
+            }
+        } else if !self.has.as_ref().is_some_and(|h| h.signed) || !(self.error.as_ref().is_some_and(ended) || self.tasks.iter().any(|k| matches!(&k.how, How::Failed(f) if ended(f)))) {
+            return;
+        } else if self.renewed.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+            self.renewed = Some(std::time::Instant::now());
+            if let Ok(l) = Login::renew(ctx, &tools()) {
+                self.renew = Some(l);
+                return;
+            }
+        }
+        // nobody is signed in there any more, or it does not last: only the person can go on
+        self.renew = None;
+        _ = self.sign_out();
+        self.login = true;
+    }
+    fn sign_out(&mut self) -> std::io::Result<()> {
+        ytlogin::forget(&tools())?;
+        if let Some(h) = &mut self.has {
+            h.signed = false;
+        }
+        // its browser takes a moment to close
+        std::thread::spawn(|| ytlogin::tidy(&tools()));
+        Ok(())
+    }
+    /// With the login and the folder as they are now.
+    fn again(&mut self, id: u32) {
+        if let Some(k) = self.tasks.iter_mut().find(|k| k.id == id) {
+            k.o.dir.clone_from(&self.o.dir);
+            (k.o.cookies_browser, k.o.cookies_file, k.o.client) = (self.o.cookies_browser.clone(), self.o.cookies_file.clone(), self.o.client.clone());
+            k.how = How::Waiting; // and asking YouTube again: `known` is not in `k.o`
+            self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((k.id, k.url.clone(), k.o.clone()));
         }
     }
 
@@ -315,9 +396,10 @@ impl Page {
         }
     }
     fn add(&mut self) {
-        let Some(f) = self.found.take() else { return };
+        let Some(mut f) = self.found.take() else { return };
         self.last += 1;
-        self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((self.last, f.url.clone(), self.o.clone()));
+        let o = Options { known: std::mem::take(&mut f.info.raw), ..self.o.clone() };
+        self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((self.last, f.url.clone(), o));
         self.tasks.push(Task { id: self.last, url: f.url, title: f.info.title, what: what(&self.o), picture: f.picture, o: self.o.clone(), how: How::Waiting });
         self.url.clear();
         self.focused = false;
@@ -635,12 +717,8 @@ impl Page {
             self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| w.0 != id);
             self.line.stop(id); // it may have begun in this very moment
         }
-        if let Some(k) = self.tasks.iter_mut().find(|k| Some(k.id) == again) {
-            // with the login and the folder as they are now
-            k.o.dir.clone_from(&self.o.dir);
-            (k.o.cookies_browser, k.o.cookies_file, k.o.client) = (self.o.cookies_browser.clone(), self.o.cookies_file.clone(), self.o.client.clone());
-            k.how = How::Waiting;
-            self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((k.id, k.url.clone(), k.o.clone()));
+        if let Some(id) = again {
+            self.again(id);
         }
     }
 
@@ -658,9 +736,9 @@ impl Page {
             };
             ui::setting(ui, "User", t.tx("Conta do Google", "Google account"), line, |ui| if signed {
                 if ui::act(ui, "LogOut", t.tx("Sair", "Sign out"), !busy).clicked() {
-                    match ytlogin::forget(&tools()) {
-                        Ok(()) => if let Some(h) = &mut self.has { h.signed = false },
-                        Err(e) => self.error = Some(Fail { code: "unknown", detail: e.to_string() }),
+                    self.renew = None;
+                    if let Err(e) = self.sign_out() {
+                        self.error = Some(Fail { code: "unknown", detail: e.to_string() });
                     }
                 }
             } else if ui::act(ui, "Key", t.tx("Entrar", "Sign in"), !busy).clicked() {
@@ -695,7 +773,7 @@ impl Page {
                 };
                 ui::combo("yt-client").selected_text(name(&self.o.client)).width(200.0).show_ui(ui, |ui| for c in CLIENTS { ui::choice(ui, &mut self.o.client, c.into(), name(c)); });
             });
-            ui::setting(ui, "Timer", t.t("youtube.delayPlaceholder"), t.t("youtube.delayTooltip"), |ui| ui.add(egui::DragValue::new(&mut self.o.interval).range(0..=60).suffix(" s")));
+            ui::setting(ui, "Timer", t.t("youtube.delayPlaceholder"), t.tx("Segundos de espera entre os vídeos. Em 0, as listas do YouTube esperam de 5 a 10 segundos, para ele não bloquear a sua conexão.", "Seconds to wait between videos. At 0, lists of YouTube wait 5 to 10 seconds, so that it does not block your connection."), |ui| ui.add(egui::DragValue::new(&mut self.o.interval).range(0..=60).suffix(" s")));
             let engine = self.engine.clone().unwrap_or_else(|| t.tx("Atualiza sozinho quando é usado", "Updates by itself when it is used").into());
             ui::setting(ui, "Package", t.t("youtube.engine"), &engine, |ui| {
                 let run = self.engine_job.running();
@@ -709,7 +787,7 @@ impl Page {
         if !self.ask {
             return;
         }
-        let text = t.tx("A página do Google abre aqui dentro. O DarkHub não lê nem guarda a sua senha: guarda só a sessão do YouTube, criptografada neste PC, e a usa nos downloads.\n\nO YouTube pode limitar ou suspender uma conta usada para baixar vídeos. Prefira uma conta secundária.", "Google's page opens in here. DarkHub does not read or keep your password: it keeps only the YouTube session, encrypted on this PC, and uses it for downloads.\n\nYouTube may limit or suspend an account used to download videos. Prefer a secondary account.");
+        let text = t.tx("A página do Google abre aqui dentro. O DarkHub não lê nem guarda a sua senha. A sessão fica neste PC, como em um navegador, até você clicar em Sair, e é usada só nos downloads.\n\nO YouTube pode limitar ou suspender uma conta usada para baixar vídeos. Prefira uma conta secundária.", "Google's page opens in here. DarkHub does not read or keep your password. The session stays on this PC, as in a browser, until you click Sign out, and is used only for the downloads.\n\nYouTube may limit or suspend an account used to download videos. Prefer a secondary account.");
         if let Some(yes) = ui::confirm(ctx, t, "yt-login", t.tx("Entrar no YouTube com a sua conta?", "Sign in to YouTube with your account?"), text, t.tx("Entrar", "Sign in")) {
             self.ask = false;
             if yes {
@@ -735,16 +813,16 @@ impl Page {
     }
 }
 fn wants_login(f: &Fail) -> bool {
-    ["bot", "age", "private", "cookies-browser", "cookies-missing"].contains(&f.code)
+    ["bot", "age", "private", "ended", "cookies-browser", "cookies-missing"].contains(&f.code)
 }
 
 impl dh_core::Page for Page {
     fn start(&mut self, _: &Context) {
-        std::thread::spawn(|| ytlogin::sweep(&tools()));
+        std::thread::spawn(|| ytlogin::tidy(&tools()));
     }
     /// Google's page is a window of its own: it would stay on top of the other pages.
     fn hidden(&mut self, _: &mut Cx) {
-        self.sign = None;
+        (self.sign, self.renew) = (None, None);
         self.focused = false;
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -753,13 +831,14 @@ impl dh_core::Page for Page {
         if self.saved.is_none() {
             self.o = settings::load("youtube");
             self.saved = Some(self.o.clone());
-            self.has_job.start(&ctx, || Tools { signed: ytlogin::signed(&tools()), engine: ytdlp::installed(&tools()), ffmpeg: ytdlp::ffmpeg().is_some(), node: ytdlp::node().is_some() });
+            self.has_job.start(&ctx, || Tools { signed: ytlogin::signed(&tools()), engine: ytdlp::installed(&tools()), ffmpeg: ytdlp::ffmpeg().is_some() });
         }
         ui::head(ui, t, |_| {});
         if self.sign.is_some() {
             return self.signing(ui, t);
         }
         self.answers(&ctx);
+        self.renewal(&ctx);
         self.next(&ctx);
         self.link(ui, t);
         ui.add_space(4.0);
@@ -769,11 +848,16 @@ impl dh_core::Page for Page {
             }
             ui::skeleton(ui, vec2(ui.available_width(), 151.0));
         }
-        if let Some(f) = &self.error {
+        if self.renew.is_some() {
+            ui::help(ui, t.tx("Renovando a sessão do YouTube. O que parou continua sozinho.", "Renewing the YouTube session. What stopped goes on by itself."));
+        } else if let Some(f) = &self.error {
             if f.code == "cancelled" {
                 ui::help(ui, t.tx("Busca cancelada.", "Search cancelled."));
             } else {
                 ui::notice(ui, P.bad, &says(t, f));
+                if wants_login(f) && self.has.as_ref().is_some_and(|h| !h.signed) && ui::go(ui, "Key", t.tx("Entrar com a conta do Google", "Sign in with Google"), true).clicked() {
+                    self.ask = true;
+                }
                 if !f.detail.is_empty() {
                     ui::fold(t.t("youtube.errDetail")).id_salt("yt-error").show(ui, |ui| ui.add(egui::Label::new(RichText::new(&f.detail).font(theme::mono(12.0)).color(P.soft)).wrap()));
                 }
@@ -787,9 +871,6 @@ impl dh_core::Page for Page {
         self.login(&ctx, t);
         if self.has.as_ref().is_some_and(|h| !h.ffmpeg) {
             ui::notice(ui, P.warn, t.tx("O ffmpeg não foi encontrado: converter para MP3 e juntar vídeo com áudio não vai funcionar.", "ffmpeg was not found: converting to MP3 and joining video with audio will not work."));
-        }
-        if self.has.as_ref().is_some_and(|h| !h.node) {
-            ui::help(ui, t.tx("Sem o Node.js instalado, alguns formatos do YouTube podem não aparecer.", "Without Node.js installed, some YouTube formats may be missing."));
         }
         if self.found.is_some() {
             ui::dock(ui, "yt", |ui| {
@@ -866,7 +947,7 @@ mod tests {
         let t = I18n::new(Lang::Pt);
         assert!(says(&t, &ytdlp::classify("ERROR: unable to create directory [WinError 3] Q:")).contains("pasta"));
         // every failure has its words
-        for code in ["cookies-browser", "age", "bot", "rate-limit", "private", "geo", "live", "unavailable", "drm", "unsupported", "format", "folder", "disk", "refused", "network", "server", "gate", "certificate", "unknown", "timeout", "bad-url", "bad-trim", "bad-items", "bad-rate", "cookies-missing", "search"] {
+        for code in ["cookies-browser", "age", "bot", "rate-limit", "private", "geo", "live", "unavailable", "drm", "unsupported", "format", "folder", "disk", "refused", "network", "server", "gate", "certificate", "unknown", "timeout", "bad-url", "bad-trim", "bad-items", "bad-rate", "cookies-missing", "search", "ended"] {
             assert!(!says(&t, &Fail { code, detail: String::new() }).contains("youtube."), "{code}");
         }
         assert!(says(&t, &Fail { code: "bot", detail: String::new() }).contains("Login e conexão") && !says(&t, &Fail { code: "geo", detail: String::new() }).contains("errHint"));

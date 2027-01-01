@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 const RELEASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+/// QuickJS-ng, which runs the scripts of YouTube for yt-dlp on a PC without Node. Looked for by yt-dlp in its own folder.
+const JS: (&str, &str) = ("https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/qjs-windows-x86_64.exe", "b1315b129faab4fd7fa466946289f33446917476e86cbb5ad523124318e6628c");
 const CHECK_EVERY: Duration = Duration::from_secs(12 * 3600);
 pub const BROWSERS: [&str; 6] = ["firefox", "chrome", "edge", "brave", "opera", "vivaldi"];
 
@@ -61,6 +63,9 @@ pub struct Options {
     pub seconds: f64,
     #[serde(skip)]
     pub items: String,
+    /// What the search already read of this video: YouTube blocks who asks too much, and the download asks for nothing again.
+    #[serde(skip)]
+    pub known: String,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -69,7 +74,7 @@ impl Default for Options {
             dir: downloads(),
             audio: false, sound: "mp3".into(), height: 1080, container: "mp4".into(), codec: "best".into(), cover: true, tags: true, subtitles: false, auto_subtitles: false, languages: "pt.*,en.*".into(), chapters: "embed".into(),
             sponsor: vec![], sponsor_mark: false, rate: s(), skip_done: false, cover_file: false, description: false, client: s(), interval: 0, cookies_browser: None, cookies_file: None,
-            playlist: false, format: s(), from: s(), to: s(), seconds: 0.0, items: s(),
+            playlist: false, format: s(), from: s(), to: s(), seconds: 0.0, items: s(), known: s(),
         }
     }
 }
@@ -113,6 +118,11 @@ pub fn one_video(url: &str) -> bool {
     has("list=") && (has("v=") || base.split_once("://").and_then(|(_, r)| r.strip_prefix("youtu.be/")).is_some_and(|id| !id.is_empty()))
 }
 
+fn youtube(url: &str) -> bool {
+    let h = url.split_once("://").map_or("", |(_, r)| r).split(['/', '?', '#', ':']).next().unwrap_or("").to_ascii_lowercase();
+    ["youtube.com", "youtu.be"].iter().any(|d| h == *d || h.strip_suffix(d).is_some_and(|x| x.ends_with('.')))
+}
+
 /// "1:30", "01:02:03" or "90" in seconds.
 pub fn parse_time(s: &str) -> Option<f64> {
     regex::Regex::new(r"^((\d{1,2}:)?\d{1,2}:\d{2}(\.\d+)?|\d+(\.\d+)?)$").unwrap().is_match(s.trim()).then(|| s.trim().split(':').fold(0.0, |a, p| a * 60.0 + p.parse::<f64>().unwrap_or(0.0)))
@@ -151,9 +161,7 @@ pub fn piece_length(o: &Options) -> Option<f64> {
 
 fn connection(o: &Options) -> Vec<String> {
     let mut a: Vec<String> = ["--ignore-config", "--encoding", "utf-8"].map(Into::into).into();
-    if let Some(n) = node() {
-        a.extend(["--js-runtimes".into(), format!("node:{}", n.display())]);
-    }
+    a.extend(["--js-runtimes".into(), node().map_or("quickjs".into(), |n| format!("node:{}", n.display()))]);
     if let Some(d) = ffmpeg().and_then(|f| f.parent().map(Path::to_path_buf)) {
         a.extend(["--ffmpeg-location".into(), d.display().to_string()]);
     }
@@ -264,6 +272,9 @@ pub fn download_args(url: &str, o: &Options, archive: &Path) -> R<Vec<String>> {
     if o.interval > 0 {
         let n = o.interval.min(60).to_string();
         add(&["--sleep-interval", &n, "--max-sleep-interval", &n]);
+    } else if o.playlist && youtube(url) {
+        // a whole list at full speed is what makes YouTube block the connection
+        add(&["--sleep-interval", "5", "--max-sleep-interval", "10"]);
     }
     // a part is not the whole: it neither counts as downloaded nor is skipped for it
     if o.skip_done && trim.is_none() {
@@ -405,6 +416,8 @@ pub struct Info {
     pub formats: Vec<Format>,
     pub picture: Option<Vec<u8>>,
     picture_url: String,
+    /// As yt-dlp wrote it, of one video of YouTube.
+    pub raw: String,
 }
 /// One exact stream, for who wants to choose it.
 #[derive(Clone, Debug, Default)]
@@ -442,8 +455,17 @@ fn picture(d: &Value) -> String {
 
 // ---- programs ----
 
-pub fn node() -> Option<PathBuf> {
-    on_path("node.exe")
+/// Node, when it is one that yt-dlp takes (22 or later).
+fn node() -> Option<&'static PathBuf> {
+    static IT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    IT.get_or_init(|| on_path("node.exe").filter(|n| {
+        let mut c = proc::for_user(n);
+        c.arg("--version");
+        proc::output(c, Duration::from_secs(20)).is_ok_and(|v| new_enough(&v))
+    })).as_ref()
+}
+fn new_enough(v: &str) -> bool {
+    v.trim().trim_start_matches('v').split('.').next().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 22)
 }
 
 pub fn ffmpeg() -> Option<PathBuf> {
@@ -465,6 +487,11 @@ pub fn engine(tools: &Path, force: bool, cancel: &AtomicBool) -> R<PathBuf> {
     let stamp = tools.join("yt-dlp.checked");
     let have = installed(tools);
     let fresh = std::fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|d| d < CHECK_EVERY);
+    let js = tools.join("qjs.exe");
+    if node().is_none() && !js.is_file() {
+        // without it yt-dlp still has what needs no script
+        _ = web::download(JS.0, &js, Some(JS.1), 20 << 20, cancel, |_, _| {});
+    }
     if have && fresh && !force {
         return Ok(exe);
     }
@@ -500,16 +527,20 @@ fn run(exe: &Path, args: &[String], silence: Duration, cancel: &AtomicBool, line
 
 pub fn lookup(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool) -> R<Info> {
     connected(o)?;
-    let (o, _lent) = &session(tools, o)?;
+    let (o, lent) = &session(tools, o)?;
     let exe = engine(tools, false, cancel)?;
     let mut a = connection(o);
     a.extend(["-J", "--flat-playlist", "--", url].map(String::from));
     let mut out = String::new();
     let r = run(&exe, &a, Duration::from_secs(90), cancel, |l| out += &l)?;
+    let over = note(lent, &r.stderr);
     if r.code != Some(0) {
-        return Err(classify(&r.stderr));
+        return Err(if over { ENDED } else { classify(&r.stderr) });
     }
     let mut i = summarize(&serde_json::from_str(&out).or_else(|e| fail("unknown", e))?);
+    if !i.playlist && youtube(url) {
+        i.raw = out;
+    }
     if !i.picture_url.is_empty() {
         // a cover that does not come is not a failure of the search
         i.picture = web::agent(Duration::from_secs(15)).get(&i.picture_url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()).filter(|b| image::guess_format(b).is_ok());
@@ -539,11 +570,26 @@ fn session(tools: &Path, o: &Options) -> R<(Options, Option<ytlogin::Lent>)> {
     Ok((Options { cookies_file: lent.as_ref().map(|l| l.file()).or(o.cookies_file.clone()), ..o.clone() }, lent))
 }
 
+const ENDED: Fail = Fail { code: "ended", detail: String::new() };
+/// Writes down that YouTube ended the session, when it says so.
+fn note(lent: &Option<ytlogin::Lent>, stderr: &str) -> bool {
+    let over = lent.is_some() && ytlogin::says_ended(stderr);
+    if let Some(l) = lent.as_ref().filter(|_| over) {
+        l.end();
+    }
+    over
+}
+
 pub fn download(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool, progress: &Mutex<Progress>) -> R<Done> {
     connected(o)?;
-    let (o, _lent) = &session(tools, o)?;
+    let (o, lent) = &session(tools, o)?;
     // the same video as MP3 is another download: one list for each kind
-    let args = download_args(url, o, &tools.join(if o.audio { "done-audio.txt" } else { "done-video.txt" }))?;
+    let mut args = download_args(url, o, &tools.join(if o.audio { "done-audio.txt" } else { "done-video.txt" }))?;
+    // the search does not ask for subtitles. When what it read no longer serves, yt-dlp asks again by itself
+    let _known = if o.known.is_empty() || o.playlist || o.subtitles { None } else { ytlogin::known(tools, &o.known) }.inspect(|k| {
+        args.truncate(args.len() - 2);
+        args.extend(["--load-info-json".into(), k.0.display().to_string()]);
+    });
     let exe = engine(tools, false, cancel)?;
     let mut p = Parser { cut: piece_length(o).filter(|l| *l > 0.0), ..Default::default() };
     // yt-dlp gives up on a silent site by itself; ffmpeg says nothing while it turns ten hours of music into MP3
@@ -551,8 +597,9 @@ pub fn download(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool, progr
         p.push(&l);
         *progress.lock().unwrap_or_else(|e| e.into_inner()) = p.now.clone();
     })?;
+    let over = note(lent, &r.stderr);
     if r.code != Some(0) && p.files.is_empty() {
-        return Err(classify(&r.stderr));
+        return Err(if over { ENDED } else { classify(&r.stderr) });
     }
     let why: Vec<String> = if r.code == Some(0) { vec![] } else { r.stderr.lines().filter_map(|l| l.strip_prefix("ERROR:")).map(|l| l.trim().chars().take(300).collect()).collect() };
     let failed = if r.code == Some(0) { 0 } else { why.len().max(1) };
@@ -572,6 +619,10 @@ mod tests {
         download_args("u", &o, Path::new("x")).unwrap_err().code
     }
     #[test]
+    fn old_node_is_no_node() {
+        assert!(new_enough("v22.0.0\r\n") && new_enough("v26.12.1") && !new_enough("v20.19.0") && !new_enough("") && !new_enough("x"));
+    }
+    #[test]
     fn urls() {
         assert_eq!(clean_url(" youtu.be/x ").as_deref(), Some("https://youtu.be/x"));
         assert!(clean_url("file:///c:/x").is_none() && clean_url("--exec calc").is_none() && clean_url("").is_none());
@@ -584,6 +635,14 @@ mod tests {
         for u in ["https://www.youtube.com/playlist?list=b", "https://www.youtube.com/watch?v=a", "https://youtu.be/a", "https://www.youtube.com/@x/videos", "https://www.youtube.com/watch?v=&list=b"] {
             assert!(!one_video(u), "{u}");
         }
+    }
+    #[test]
+    fn a_list_of_youtube_goes_slowly() {
+        let sleeps = |u: &str, o: Options| download_args(u, &o, Path::new("x")).unwrap().join(" ").split_once("--sleep-interval ").map(|s| s.1.split(' ').next().unwrap().to_string());
+        let list = || Options { playlist: true, ..opts() };
+        assert_eq!(sleeps("https://www.youtube.com/playlist?list=b", list()).as_deref(), Some("5"));
+        assert_eq!(sleeps("https://www.youtube.com/playlist?list=b", Options { interval: 2, ..list() }).as_deref(), Some("2"));
+        assert!(sleeps("https://youtu.be/a", opts()).is_none() && sleeps("https://notyoutube.com/a", list()).is_none());
     }
     #[test]
     fn names_tell_downloads_apart() {

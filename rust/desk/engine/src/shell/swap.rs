@@ -1,6 +1,6 @@
 //! Who opens a folder opens the explorer of DarkHub: the desktop, "show in folder" of a browser, Win+E over a window of an
 //! administrator, whose keys nobody else sees. Nothing is changed in Windows: its window is heard as it opens, read, and closed
-//! only when ours is on the screen. What only Windows shows (Recycle Bin, Control Panel, compressed folders) stays with it.
+//! only when ours is on the screen. What only Windows shows (Recycle Bin, Control Panel) stays with it.
 use super::apps;
 use crate::win;
 use std::collections::HashMap;
@@ -232,7 +232,7 @@ fn read(h: isize) -> std::result::Result<(IWebBrowser2, String), Is> {
             if known.as_ref().is_none_or(|k| k.1 != path) {
                 known = Some((Instant::now(), path.clone()));
             }
-            let what = ask(&path, chosen.as_deref(), |p| Path::new(p).is_dir()).ok_or(Is::Kept)?;
+            let what = ask(&path, chosen.as_deref(), shows).ok_or(Is::Kept)?;
             // "show in folder" chooses the file a moment after the folder opens
             if chosen.is_some() || path.starts_with("::") || known.as_ref().is_some_and(|k| k.0.elapsed() > Duration::from_millis(250)) {
                 return Ok((w, what));
@@ -256,6 +256,11 @@ fn look(h: isize) -> Option<(IWebBrowser2, String, Option<String>)> {
         let chosen = v.SelectedItems().and_then(|l| l.Item(&VARIANT::from(0))).and_then(|i| i.Path()).ok().map(|p| p.to_string());
         Some((w, path, chosen.filter(|p| !p.is_empty())))
     }
+}
+/// A folder, or one of the archives that Windows opens as if it was one.
+fn shows(p: &str) -> bool {
+    let p = Path::new(p);
+    p.is_dir() || p.extension().is_some_and(|e| ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst"].iter().any(|x| e.eq_ignore_ascii_case(x))) && p.is_file()
 }
 fn ask(path: &str, chosen: Option<&str>, is_dir: impl Fn(&str) -> bool) -> Option<String> {
     // Home, the quick access of before and This PC: our own first page
@@ -305,6 +310,17 @@ fn our_window() -> Option<isize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archives_come_too() {
+        let d = std::env::temp_dir().join(format!("darkhub-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["a.ZIP", "b.txt"] {
+            std::fs::write(d.join(n), "").unwrap();
+        }
+        let ok = ["", "a.ZIP", "b.txt", "c.zip"].map(|n| shows(&d.join(n).to_string_lossy()));
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(ok, [true, true, false, false]);
+    }
     #[test]
     fn folders_come_to_ours_and_the_rest_stays() {
         let dir = |p: &str| !p.ends_with(".zip") && !p.contains("search-ms");

@@ -1,6 +1,7 @@
 //! Archives: what is inside comes out, and files go into a new one. 7-Zip does it, the one that comes with DarkHub or the one
 //! of the PC; without either, the `tar` of Windows, which also reads zip, 7z and rar.
 use crate::disk::{Kind, inside, split};
+use crate::inner;
 use crate::shell::{self, Back, Do, Done};
 use crate::task::Talk;
 use dh_core::{proc, sys};
@@ -19,9 +20,22 @@ pub enum To {
     Folder,
     At(PathBuf),
 }
+/// What is done with the files of an archive once they are on the disk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Then {
+    Open,
+    Copy,
+    Drag,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Work {
     Out(PathBuf, To),
+    /// These places of an archive, and not all of it, into a folder.
+    Some(Vec<PathBuf>, PathBuf),
+    /// The same, into a folder of ours.
+    Lend(Vec<PathBuf>, Then),
+    /// Only its password is needed, to show this place.
+    Look(PathBuf),
     /// Into this new one: its end tells the kind.
     In(Vec<PathBuf>, PathBuf),
 }
@@ -38,7 +52,18 @@ impl Default for Job {
         Self { stop: Default::default(), part: Default::default(), least: (300 << 20, 20) }
     }
 }
-#[derive(Debug, PartialEq)]
+impl Work {
+    /// What it is about.
+    pub fn about(&self) -> PathBuf {
+        match self {
+            Self::Out(p, _) | Self::In(_, p) => p.clone(),
+            Self::Some(l, _) | Self::Lend(l, _) if l.len() == 1 => l[0].clone(),
+            Self::Some(l, _) | Self::Lend(l, _) => l.first().and_then(|p| inner::at(p)).map_or(PathBuf::new(), |x| x.0),
+            Self::Look(p) => inner::at(p).map_or_else(|| p.clone(), |x| x.0),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fail {
     /// It has a password, or another one.
     Locked,
@@ -54,6 +79,13 @@ pub enum Fail {
     Full,
     Say(String),
 }
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if let Self::Say(s) = self { f.write_str(s) } else { write!(f, "{self:?}") }
+    }
+}
+impl std::error::Error for Fail {}
 
 /// Can something come out of it?
 pub fn opens(name: &str) -> bool {
@@ -105,6 +137,29 @@ fn tight((free, all): (u64, u64), (least, part): (u64, u64)) -> bool {
 fn engine() -> (PathBuf, bool) {
     let at = |v: &str, rest: &str| std::env::var_os(v).map(|d| PathBuf::from(d).join(rest)).filter(|p| p.is_file());
     sys::bundled("7zip/7z.exe").or_else(|| sys::bundled("vendor/7zip/7z.exe")).or_else(|| at("ProgramFiles", r"7-Zip\7z.exe")).map_or_else(|| (at("SystemRoot", r"System32\tar.exe").unwrap_or_else(|| "tar.exe".into()), false), |p| (p, true))
+}
+
+/// Without 7-Zip nobody tells what is inside one.
+pub fn seven() -> bool {
+    engine().1
+}
+/// What 7-Zip says is inside, in its words.
+pub fn listed(file: &Path, word: Option<&str>) -> Result<String, Fail> {
+    let say = |e: std::io::Error| Fail::Say(e.to_string());
+    let mut c = proc::hidden(engine().0);
+    c.args(["l", "-slt", "-ba", "-sccUTF-8", "--"]).arg(file).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if word.is_some() {
+        c.stdin(Stdio::piped());
+    }
+    let mut k = c.spawn().map_err(say)?;
+    if let (Some(w), Some(mut i)) = (word, k.stdin.take()) {
+        let _ = i.write_all(format!("{w}\n").as_bytes());
+    }
+    let o = k.wait_with_output().map_err(say)?;
+    match o.status.code() {
+        Some(0 | 1) => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        c => Err(failed(&String::from_utf8_lossy(&o.stderr), c)),
+    }
 }
 
 /// The last `43%` of what 7-Zip writes over and over.
@@ -170,25 +225,34 @@ fn run(args: &[std::ffi::OsString], on: &Path, word: Option<&str>, job: &Job, te
     if code == Some(0) || seven && code == Some(1) {
         return Ok(if code == Some(1) { err } else { String::new() });
     }
+    Err(failed(&err, code))
+}
+fn failed(err: &str, code: Option<i32>) -> Fail {
     let low = err.to_lowercase();
     if low.contains("wrong password") || low.contains("encrypted archive") || low.contains("break signaled") || low.contains("passphrase") {
-        return Err(Fail::Locked);
+        return Fail::Locked;
     }
     if ["is not archive", "cannot open the file as", "unrecognized archive", "unexpected end of archive", "headers error", "crc failed", "data error"].iter().any(|s| low.contains(s)) {
-        return Err(Fail::Broken);
+        return Fail::Broken;
     }
     let l: Vec<&str> = err.lines().map(|l| l.trim().trim_start_matches("ERROR:").trim()).filter(|l| !l.is_empty()).collect();
-    Err(Fail::Say(l.last().map_or_else(|| format!("7-Zip: {code:?}"), |l| l.chars().take(200).collect())))
+    Fail::Say(l.last().map_or_else(|| format!("7-Zip: {code:?}"), |l| l.chars().take(200).collect()))
 }
 /// `-aou`: Linux has `A.txt` and `a.txt` in the same folder, and here the second would take the place of the first.
 /// True: the links of a Linux archive stayed out. Windows only lets an administrator make them, and the files come all the same.
-fn unpack(file: &Path, into: &Path, word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<bool, Fail> {
+/// `only`: a file with the names of what is wanted, and not everything.
+fn unpack(file: &Path, into: &Path, only: Option<&Path>, word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<bool, Fail> {
     std::fs::create_dir_all(into).map_err(|e| Fail::Say(e.to_string()))?;
     let seven = engine().1;
     let mut args: Vec<std::ffi::OsString> = if seven {
         let mut o = std::ffi::OsString::from("-o");
         o.push(into);
         let mut l: Vec<std::ffi::OsString> = ["x", "-y", "-aou", "-bso0", "-bse2", "-bsp1", "-sccUTF-8"].map(Into::into).into();
+        if let Some(list) = only {
+            let mut i = std::ffi::OsString::from("-i@");
+            i.push(list);
+            l.extend(["-spd".into(), "-ssc".into(), "-scsUTF-8".into(), i]); // `*` and capitals are of the names
+        }
         l.extend([o, "--".into(), file.into()]);
         l
     } else {
@@ -204,10 +268,13 @@ fn unpack(file: &Path, into: &Path, word: Option<&str>, job: &Job, tell: &dyn Fn
         }
         r => drop(r?),
     }
+    if only.is_some() {
+        return Ok(links);
+    }
     // `x.tar.gz` has only a `tar` inside, and that is what nobody wants
     let mut l = inside(into).map(|e| e.path());
     if let (true, Some(one), None) = (seven, l.next(), l.next()) && one.is_file() && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("tar")) && !file.extension().is_some_and(|e| ["zip", "7z", "rar"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
-        links |= unpack(&one, into, None, job, tell)?;
+        links |= unpack(&one, into, None, None, job, tell)?;
         let _ = std::fs::remove_file(one);
     }
     Ok(links)
@@ -291,6 +358,41 @@ fn left_out(warned: &str) -> Option<String> {
     Some(if l.is_empty() { t.tx("O compactado ficou incompleto: alguns arquivos não puderam ser lidos.", "The archive is incomplete: some files could not be read.").into() } else { format!("{} {some}{}", t.tx("O compactado ficou SEM estes arquivos, que não puderam ser lidos:", "The archive is WITHOUT these files, which could not be read:"), if l.len() > 3 { "…" } else { "" }) })
 }
 
+/// These places of an archive, in a folder that is going away.
+fn some(l: &[PathBuf], aside: &Aside, word: Option<&str>, job: &Job, tell: &dyn Fn(u32)) -> Result<Vec<PathBuf>, Fail> {
+    let gone = || Fail::Say(dh_core::i18n::I18n::new(dh_core::settings::lang()).tx("Não deu para tirar isto do compactado. Extraia o compactado todo.", "This could not be taken out of the archive. Extract the whole archive.").into());
+    let (file, _) = l.first().and_then(|p| inner::at(p)).ok_or_else(gone)?;
+    // of a search: what is inside of another one that is chosen comes with it
+    let l: Vec<&PathBuf> = l.iter().filter(|p| !l.iter().any(|q| *p != q && p.starts_with(q))).collect();
+    let names = inner::names(&file, &l.iter().map(|p| (*p).clone()).collect::<Vec<_>>())?;
+    let (into, list) = (aside.0.join("in"), aside.0.join("list.txt"));
+    std::fs::write(&list, names.join("\r\n")).map_err(|e| Fail::Say(e.to_string()))?;
+    let kept = if word.is_none() { inner::word(&file) } else { None };
+    unpack(&file, &into, Some(&list), word.or(kept.as_deref()), job, tell)?;
+    if let Some(w) = word {
+        inner::keep(&file, w);
+    }
+    mark(&file, &into);
+    let out: Vec<PathBuf> = l.iter().filter_map(|p| Some(into.join(p.strip_prefix(&file).ok()?))).filter(|p| p.exists()).collect();
+    if out.len() == l.len() { Ok(out) } else { Err(gone()) }
+}
+/// These places of an archive, into this folder of ours. Who waits is in the middle of a drop.
+pub fn taken(l: &[PathBuf], dir: &Path) -> Result<Vec<PathBuf>, Fail> {
+    let aside = Aside::new(dir)?;
+    some(l, &aside, None, &Job::default(), &|_| {})?.into_iter().map(|p| {
+        let to = free(dir, &p.file_name().unwrap_or_default().to_string_lossy(), "");
+        std::fs::rename(&p, &to).map_err(|e| Fail::Say(e.to_string()))?;
+        Ok(to)
+    }).collect()
+}
+/// What came out goes to its place: the window asks about what is there already, and Windows for an administrator where it takes one.
+fn arrive(l: Vec<PathBuf>, base: PathBuf, over: isize, talk: &Arc<Talk>) -> Done {
+    let mut d = shell::work(Do::Move(l, base), over, talk);
+    // what undoes it is the Recycle Bin: the folder they came from is gone
+    d.back = d.back.into_iter().filter(|b| !matches!(b, Back::Dir(_))).map(|b| if let Back::Move(p, ..) = b { Back::Bin(p) } else { b }).collect();
+    d
+}
+
 /// Does it and waits. `over`: as in `shell::work`.
 pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, talk: &Arc<Talk>, tell: &dyn Fn(u32)) -> Result<Done, Fail> {
     match w {
@@ -302,7 +404,7 @@ pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, talk: &Arc<Tal
             let aside = Aside::new(&base)?;
             let name = stem(file);
             let into = aside.0.join("in").join(&name);
-            let links = unpack(file, &into, word, job, tell)?;
+            let links = unpack(file, &into, None, word, job, tell)?;
             mark(file, &into);
             let mut l: Vec<PathBuf> = inside(&into).map(|e| e.path()).collect();
             if l.is_empty() {
@@ -318,16 +420,37 @@ pub fn work(w: &Work, word: Option<&str>, job: &Job, over: isize, talk: &Arc<Tal
                 std::fs::rename(from, &ready).map_err(|e| Fail::Say(e.to_string()))?;
                 l = vec![ready];
             }
-            // the window asks about what is there already, and Windows for an administrator where it takes one
-            let mut d = shell::work(Do::Move(l, base), over, talk);
-            // what undoes it is the Recycle Bin: the folder they came from is gone
-            d.back = d.back.into_iter().filter(|b| !matches!(b, Back::Dir(_))).map(|b| if let Back::Move(p, ..) = b { Back::Bin(p) } else { b }).collect();
+            let mut d = arrive(l, base, over, talk);
             if links && d.error.is_none() && !d.new.is_empty() {
                 let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
                 d.error = Some(t.tx("Os arquivos foram extraídos. Só ficaram de fora os links do Linux, que o Windows não cria sem administrador.", "The files were extracted. Only the Linux links stayed out: Windows does not make them without administrator.").into());
             }
             Ok(d)
         }
+        Work::Some(l, to) => {
+            let aside = Aside::new(to)?;
+            Ok(arrive(some(l, &aside, word, job, tell)?, to.clone(), over, talk))
+        }
+        Work::Lend(l, then) => {
+            let dir = inner::aside().map_err(|e| Fail::Say(e.to_string()))?;
+            let lent = || {
+                let aside = Aside::new(&dir)?;
+                some(l, &aside, word, job, tell)?.into_iter().map(|p| {
+                    let to = free(&dir, &p.file_name().unwrap_or_default().to_string_lossy(), "");
+                    std::fs::rename(&p, &to).map_err(|e| Fail::Say(e.to_string()))?;
+                    // what is written in it would not go back to the archive: the program says so, and asks for another name
+                    if *then == Then::Open && let Ok(m) = std::fs::metadata(&to) {
+                        let mut m = m.permissions();
+                        m.set_readonly(true);
+                        let _ = std::fs::set_permissions(&to, m);
+                    }
+                    Ok(to)
+                }).collect::<Result<Vec<_>, Fail>>()
+            };
+            let new = lent().inspect_err(|_| _ = std::fs::remove_dir_all(&dir))?;
+            Ok(Done { new, ..Default::default() })
+        }
+        Work::Look(_) => Ok(Done::default()),
         Work::In(files, out) => {
             // the name was free when it was chosen, and a password takes a while to write: what came meanwhile is not ours
             let ours = if out.exists() { new_one(files, &split(&out.to_string_lossy()).1.to_string()) } else { None };

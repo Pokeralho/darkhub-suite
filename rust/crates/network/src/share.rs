@@ -619,6 +619,8 @@ impl Share {
         });
     }
     fn picture(self: &Arc<Self>, way: Way, click: bool) -> Result<(), Say> {
+        // the window to choose an area would take the game out of its own screen: all of it is taken
+        let way = if way == Way::Region && shot::exclusive() { Way::Window } else { way };
         let region = way == Way::Region;
         let c = lock(&self.s).d.config.clone();
         let i = shot::take(match way {

@@ -64,7 +64,7 @@ struct Loose {
     size: Option<u64>,
 }
 /// Another program wrote the name, and maybe whoever sent the mail: it never leaves the folder where it was put.
-fn safe(name: &str) -> Option<PathBuf> {
+pub fn safe(name: &str) -> Option<PathBuf> {
     let mut p = PathBuf::new();
     for part in name.split(['\\', '/']) {
         let s: String = part.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
@@ -167,17 +167,44 @@ pub fn paste(talk: &Talk) -> Result<Vec<PathBuf>> {
         r
     }
 }
+/// What is in one. Most give any of these at once; the archives of the explorer of Windows are asked for one at a time.
+fn inside(d: &IDataObject, n: i32) -> Result<STGMEDIUM> {
+    let ask = |how| unsafe { d.GetData(&format(formats()[1], n, how)) };
+    // the first refusal is the one that says why
+    ask(TYMED(TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0)).or_else(|e| [TYMED_ISTREAM, TYMED_HGLOBAL, TYMED_ISTORAGE].into_iter().find_map(|how| ask(how).ok()).ok_or(e))
+}
 /// Writes them all, or none: the ones of the first level, whole.
 pub fn pour(d: &IDataObject, talk: &Talk) -> Result<Vec<PathBuf>> {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("{MARK}{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
     std::fs::create_dir_all(&dir)?;
     ours().insert(dir.clone());
-    let r = fill(d, &dir, talk);
+    // of an archive that Windows shows as a folder and does not give: our own 7-Zip takes it out
+    let r = fill(d, &dir, talk).or_else(|e| {
+        let l = archived(d).filter(|_| !talk.stopped()).ok_or_else(|| e.clone())?;
+        for left in crate::disk::inside(&dir) {
+            let _ = std::fs::remove_file(left.path()).or_else(|_| std::fs::remove_dir_all(left.path()));
+        }
+        crate::pack::taken(&l, &dir).map_err(|why| if why == crate::pack::Fail::Locked { e } else { Error::new(E_FAIL, why.to_string()) })
+    });
     if r.is_err() {
         leave(&dir);
     }
     r
+}
+/// The places of these in an archive of the disk. None: one of them is something else.
+fn archived(d: &IDataObject) -> Option<Vec<PathBuf>> {
+    use windows::Win32::UI::Shell::{IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_DESKTOPABSOLUTEPARSING};
+    unsafe {
+        let a: IShellItemArray = SHCreateShellItemArrayFromDataObject(d).ok()?;
+        let l = (0..a.GetCount().ok()?).map(|n| {
+            let s = a.GetItemAt(n).ok()?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok()?;
+            let p = PathBuf::from(s.to_string().unwrap_or_default());
+            CoTaskMemFree(Some(s.0.cast()));
+            crate::inner::at(&p).is_some_and(|x| !x.1.as_os_str().is_empty()).then_some(p)
+        }).collect::<Option<Vec<_>>>()?;
+        (!l.is_empty()).then_some(l)
+    }
 }
 /// As browsers do; a disk that cannot keep it goes without.
 fn mark(p: &Path, zone: Option<u32>) {
@@ -188,13 +215,16 @@ fn mark(p: &Path, zone: Option<u32>) {
     }
 }
 fn fill(d: &IDataObject, dir: &Path, talk: &Talk) -> Result<Vec<PathBuf>> {
-    let [names, inside] = formats();
-    let l = unsafe {
-        let mut m = d.GetData(&format(names, -1, TYMED_HGLOBAL))?;
+    let mut l = unsafe {
+        let mut m = d.GetData(&format(formats()[0], -1, TYMED_HGLOBAL))?;
         let l = with(&m, read);
         ReleaseStgMedium(&mut m);
         l
     };
+    // not all say which ones are folders: the ones that have others inside
+    let said: HashSet<String> = l.iter().flatten().filter(|x| x.dir).map(|x| crate::task::key(&x.name)).collect();
+    let up: HashSet<String> = l.iter().flatten().flat_map(|x| x.name.ancestors().skip(1).map(crate::task::key)).filter(|k| !said.contains(k)).collect();
+    l.iter_mut().flatten().for_each(|x| x.dir |= up.contains(&crate::task::key(&x.name)));
     let (size, zone) = (l.iter().flatten().filter_map(|x| x.size).fold(0u64, u64::saturating_add), zone(d));
     let (mut top, mut tops, mut taken, mut done, many) = (vec![], HashSet::new(), HashSet::new(), 0u64, l.len() as u64);
     for (n, x) in l.into_iter().enumerate().filter_map(|(n, x)| Some((n, x?))) {
@@ -225,7 +255,7 @@ fn fill(d: &IDataObject, dir: &Path, talk: &Talk) -> Result<Vec<PathBuf>> {
         let mut f = std::fs::File::create(&to)?;
         unsafe {
             // a mail of Outlook comes as a storage, and not as bytes
-            let mut m = d.GetData(&format(inside, n as i32, TYMED(TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0))).or_else(|_| d.GetData(&format(inside, n as i32, TYMED_ISTORAGE)))?;
+            let mut m = inside(d, n as i32)?;
             if m.tymed == TYMED_ISTORAGE.0 as u32 {
                 drop(f);
                 let r = (*m.u.pstg).as_ref().ok_or(Error::from(DV_E_TYMED)).and_then(|s| {
@@ -406,6 +436,69 @@ pub mod tests {
         if com.is_ok() {
             unsafe { OleUninitialize() };
         }
+    }
+    /// What a window of Windows holds out when it is dragged from: all that is in this archive.
+    fn of_windows(file: &Path) -> Result<IDataObject> {
+        use windows::Win32::UI::Shell::*;
+        unsafe {
+            let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None)?;
+            let e: IEnumShellItems = i.BindToHandler(None, &BHID_EnumItems)?;
+            let mut ids = vec![];
+            loop {
+                let (mut one, mut n) = ([None], 0);
+                let _ = e.Next(&mut one, Some(&mut n));
+                let Some(x) = one[0].take() else { break };
+                ids.push(SHGetIDListFromObject(&x)?);
+            }
+            let l: Vec<*const Common::ITEMIDLIST> = ids.iter().map(|p| p.cast_const()).collect();
+            let d = SHCreateShellItemArrayFromIDLists(&l)?.BindToHandler(None, &BHID_DataObject);
+            ids.into_iter().for_each(|p| CoTaskMemFree(Some(p.cast())));
+            d
+        }
+    }
+    #[test]
+    #[ignore = "asks the archives of Windows: only in the VM"]
+    fn vm_what_comes_from_an_archive_open_in_windows() {
+        let _ = unsafe { OleInitialize(None) };
+        let t = Temp::new("of-windows").with(&["bin/", "bin/D3D12/", "bin/D3D12/core.dll", "bin/vazia/", "bin/é.txt", "leia.txt"]);
+        let mut bad = vec![];
+        for end in ["zip", "7z"] {
+            let f = t.0.join(format!("x.{end}"));
+            crate::pack::work(&crate::pack::Work::In(vec![t.0.join("bin"), t.0.join("leia.txt")], f.clone()), None, &Default::default(), 0, &shell::tests::quiet(), &|_| {}).unwrap();
+            let d = match of_windows(&f) { Ok(d) => d, Err(e) => { bad.push(format!("{end}: {e}")); continue } };
+            println!("{end}: places {:?}", archived(&d));
+            unsafe {
+                let e = d.EnumFormatEtc(DATADIR_GET.0 as u32).unwrap();
+                let mut f = [FORMATETC::default()];
+                while e.Next(&mut f, None) == S_OK {
+                    let mut b = [0u16; 80];
+                    let n = windows::Win32::System::DataExchange::GetClipboardFormatNameW(u32::from(f[0].cfFormat), &mut b);
+                    println!("  has {} {} {}", f[0].cfFormat, String::from_utf16_lossy(&b[..n as usize]), f[0].tymed);
+                }
+            }
+            println!("{end}: as files {}, as loose {}", unsafe { d.QueryGetData(&format(15, -1, TYMED_HGLOBAL)) }.is_ok(), has(&d));
+            if let Ok(mut m) = unsafe { d.GetData(&format(formats()[0], -1, TYMED_HGLOBAL)) } {
+                let (l, raw) = with(&m, |b| (read(b), b[4..].chunks_exact(ONE).map(|d| (d[0], d[1], d[36])).collect::<Vec<_>>()));
+                unsafe { ReleaseStgMedium(&mut m) };
+                for (n, x) in l.iter().enumerate() {
+                    let r: Vec<String> = [13, 4, 1, 8].iter().map(|k| match unsafe { d.GetData(&format(formats()[1], n as i32, TYMED(*k))) } { Ok(mut m) => { let t = m.tymed; unsafe { ReleaseStgMedium(&mut m) }; format!("{k}:ok {t}") } Err(e) => format!("{k}:{:X}", e.code().0) }).collect();
+                    println!("  {n} {x:?} {:?} {r:?}", raw.get(n));
+                }
+            }
+            match pour(&d, &Talk::new(|| {})) {
+                Ok(l) => {
+                    let h = home(&l).unwrap();
+                    let text = |n: &str| std::fs::read_to_string(h.join(n)).unwrap_or_else(|e| format!("{n}: {e}"));
+                    for n in ["bin/D3D12/core.dll", "bin/é.txt", "leia.txt"] {
+                        if text(n) != n { bad.push(format!("{end}: {}", text(n))) }
+                    }
+                    if !h.join("bin/vazia").is_dir() { bad.push(format!("{end}: the empty folder")) }
+                    leave(&h);
+                }
+                Err(e) => bad.push(format!("{end}: {e}")),
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
     #[test]
     #[ignore = "uses the Recycle Bin of Windows: only in the VM"]

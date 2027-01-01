@@ -20,7 +20,7 @@ sha2.workspace = true
 ureq.workspace = true
 url = "2"
 percent-encoding = "2"
-windows = { workspace = true, features = ["Win32_NetworkManagement_WiFi", "Win32_Devices_Communication", "Win32_System_Diagnostics_Debug", "Win32_Devices_Display", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_HiDpi", "Win32_UI_Controls", "Win32_Media_Audio"] }
+windows = { workspace = true, features = ["Win32_NetworkManagement_WiFi", "Win32_Devices_Communication", "Win32_System_Diagnostics_Debug", "Win32_Devices_Display", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_HiDpi", "Win32_UI_Controls", "Win32_Media_Audio"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "4"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }

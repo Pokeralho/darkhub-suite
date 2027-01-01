@@ -1,4 +1,5 @@
 //! What is on the disks: folders, drives, search and git. Nothing here changes anything.
+use crate::inner;
 use dh_core::theme::P;
 use eframe::egui::Color32;
 use std::cmp::Ordering;
@@ -96,9 +97,17 @@ impl Entry {
     }
     /// One that a search from `root` found before, as it is now. None: it is not there any more.
     pub fn again(p: &Path, root: &Path) -> Option<Self> {
-        let mut e = Self::of(p.into(), &std::fs::symlink_metadata(p).ok()?);
+        let mut e = match inner::at(root) {
+            Some((file, _)) => inner::read(&file, p.parent()?.strip_prefix(&file).ok()?).ok()?.into_iter().find(|e| e.path == p)?,
+            None => Self::of(p.into(), &std::fs::symlink_metadata(p).ok()?),
+        };
         e.inside = p.parent()?.strip_prefix(root).ok()?.display().to_string();
         Some(e)
+    }
+    /// One of an archive.
+    pub fn packed(path: PathBuf, dir: bool, size: u64, time: u64, hidden: bool) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Self { path, dir, size: if dir { 0 } else { size }, time, hidden, away: false, link: false, kind: if dir { Kind::Folder } else { Kind::of(&name) }, name, inside: String::new(), on: false }
     }
     pub fn now(p: &Path) -> Option<Self> {
         Some(Self::of(p.into(), &std::fs::symlink_metadata(p).ok()?))
@@ -256,6 +265,9 @@ pub fn sort(l: &mut [Entry], o: Order) {
 
 /// Everything in a folder, in no order.
 pub fn read(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
+    if let Some((file, rest)) = inner::at(dir) {
+        return inner::read(&file, &rest).map(|l| l.into_iter().filter(|e| hidden || !e.hidden).collect());
+    }
     let mut l = vec![];
     for e in std::fs::read_dir(dir)? {
         // a disk that was taken out in the middle: a part of the list is not the list
@@ -294,6 +306,16 @@ pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut fou
     if want.is_empty() {
         return false;
     }
+    if let Some((file, rest)) = inner::at(root) {
+        let mut l: Vec<Entry> = inner::below(&file, &rest).into_iter().filter(|e| (hidden || !e.hidden) && { let n = plain(&e.name); want.iter().all(|w| n.contains(w.as_str())) }).collect();
+        l.iter_mut().for_each(|e| e.inside = e.path.parent().and_then(|p| p.strip_prefix(root).ok()).map_or(String::new(), |p| p.display().to_string()));
+        let more = l.len() > MOST;
+        l.truncate(MOST);
+        if !stop.load(Relaxed) {
+            found(l);
+        }
+        return more;
+    }
     // the nearest folders first
     let (mut next, mut n, mut l, mut told) = (std::collections::VecDeque::from([root.to_path_buf()]), 0, vec![], std::time::Instant::now());
     while let Some(d) = next.pop_front() {
@@ -325,6 +347,9 @@ pub fn search(root: &Path, words: &str, hidden: bool, stop: &AtomicBool, mut fou
 
 /// Files, folders and bytes inside.
 pub fn weigh(dir: &Path, stop: &AtomicBool) -> Option<(u64, u64, u64)> {
+    if let Some((file, rest)) = inner::at(dir) {
+        return Some(inner::below(&file, &rest).iter().fold((0, 0, 0), |n, e| if e.dir { (n.0, n.1 + 1, n.2) } else { (n.0 + 1, n.1, n.2 + e.size) }));
+    }
     let (mut next, mut n) = (vec![dir.to_path_buf()], (0, 0, 0));
     while let Some(d) = next.pop() {
         for e in inside(&d) {

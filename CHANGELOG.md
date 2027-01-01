@@ -4,7 +4,29 @@ All notable changes to the DarkHub Suite project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.4] - 2027-01-01
+
+### Added
+
+- **DarkHub Files**: a .zip, .7z, .rar or .tar opens as a folder, in the theme of DarkHub: look, open, copy and drag out without
+  extracting all of it, also with a password. An archive opened by Windows goes there too.
+
+### Changed
+
+- **License**: from MIT to GPL-3.0-or-later. Who uses or changes DarkHub keeps the credit (NOTICE).
+
+### Fixed
+
+- **YouTube**: the sign-in with Google stopped working after the first downloads. The session is now copied the way yt-dlp asks for and
+  renewed by itself; what had failed for lack of an account goes on alone. Who had signed in needs to do it once more.
+- **YouTube**: without an account, a download asks YouTube for half as much, and lists wait between videos: too many requests are what
+  makes it block a connection. When it does, DarkHub says what to do.
+- **YouTube**: PCs without Node.js, or with an old one, get the piece that yt-dlp needs to open the videos.
+- **DarkHub Files**: dragging or pasting from the window that Windows opens for a .zip or .7z gave an error.
+- **Desktop**: with a game or a video in full screen the Windows key did nothing, nor did Win+R, Win+V and others in games that keep
+  the shortcuts of Windows quiet. Now the menu of DarkHub opens over them, and these shortcuts work.
+- **Screenshots**: a game in exclusive full screen came out black, and choosing an area took the game out of its screen. Now the picture
+  comes from the graphics card, and PrintScreen takes the whole screen of the game at once.
 
 ## [1.2.3] - 2027-01-01
 

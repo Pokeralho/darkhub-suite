@@ -223,7 +223,14 @@ fn run(target: &str, args: &str, how: Option<&'static str>) {
 /// The keys that open the panels of Windows, as if pressed: there is no other way that Microsoft documents.
 pub fn press(me: HWND, keys: &[VIRTUAL_KEY]) {
     // Windows drops the keys of who is not an administrator while a window of one is in front, as DarkHub itself is
-    let _ = unsafe { SetForegroundWindow(me) };
+    if unsafe { GetForegroundWindow() } != me {
+        if !unsafe { SetForegroundWindow(me) }.as_bool() {
+            nudge();
+            let _ = unsafe { SetForegroundWindow(me) };
+        }
+        // a game that keeps the shortcuts of Windows quiet does so until it is really behind
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
     press_with(keys);
 }
 /// A key that does not exist, from here: who typed last may put a window in front.

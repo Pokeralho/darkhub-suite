@@ -1,8 +1,9 @@
 //! The window: tabs, places, the folder as a list or as pictures, and a look at what is chosen. Whatever may wait for a disk
 //! is done elsewhere and arrives as `News`.
 use crate::disk::{self, By, Drive, Entry, Kind, Order, View};
+use crate::inner;
 use crate::loose;
-use crate::pack::{self, Fail, Job, To, Work};
+use crate::pack::{self, Fail, Job, Then, To, Work};
 use crate::shell::{self, Back, Do, Done, Guests, Thumbs};
 use crate::task::{End, Talk};
 use crate::tell::{self, Failed};
@@ -64,6 +65,8 @@ pub enum News {
     Code(PathBuf),
     /// An archive that asks for its password. True: the one that was given is wrong.
     Locked(Work, bool),
+    /// What was asked from an archive is on the disk: the places in it, and the files.
+    Lent(Vec<PathBuf>, Vec<PathBuf>, Then),
 }
 /// What was chosen, and written in the search, when something began.
 pub type Was = (HashSet<PathBuf>, String);
@@ -108,6 +111,8 @@ pub struct Tab {
     pub id: u64,
     /// None: the first page.
     pub dir: Option<PathBuf>,
+    /// It is inside an archive: what is in it can only be looked at, opened and taken out.
+    pub packed: bool,
     pub order: Order,
     pub back: Vec<Option<PathBuf>>,
     pub next: Vec<Option<PathBuf>>,
@@ -439,6 +444,10 @@ pub struct App {
     letter: bool,
     /// The mouse left the window with files.
     pub out: bool,
+    /// What last came out of an archive to be carried, and where it is now.
+    lent: Option<(Vec<PathBuf>, Vec<PathBuf>)>,
+    /// To be carried once nothing is being drawn.
+    hand: Option<Vec<PathBuf>>,
     held: bool,
     /// Where files can be let go, as they were last drawn.
     pub drops: Vec<(egui::Rect, PathBuf)>,
@@ -473,6 +482,7 @@ impl App {
             let post = a.post.clone();
             crate::one::listen(window, move |l| post.send(News::Call(l)));
             a.keep_looking();
+            std::thread::spawn(inner::sweep);
         }
         a.shot = shot;
         a.call(open);
@@ -492,7 +502,7 @@ impl App {
         let t = I18n::new(settings::lang());
         dh_core::ui::set_words(ctx, &t);
         let mut a = Self {
-            t, prefs: if cfg!(test) { Default::default() } else { settings::load("files") }, tabs: vec![Tab { id: 1, ..Default::default() }], now: 0, ids: 1, news, post, window, guests: Default::default(), thumbs, pics: HashMap::new(), drives: vec![], places: disk::places(), undo: vec![], undoing: None, undo_next: 0, cutting: None, closed: vec![], ways: vec![], asking: Default::default(), busy: 0, toast: None, cut: None, doomed: None, risky: None, rename: None, word: None, words: vec![], jobs: vec![], outs: vec![], to: Default::default(), address: None, to_find: false, watch: Default::default(), seen: Arc::new(AtomicBool::new(true)), look: Look::default(), drag: None, band: None, typed: Default::default(), lifted: false, title: String::new(), paste: false, pasted: false, letter: false, out: false, held: false, drops: vec![], over: None, code: None, shot: None, leaving: false, tasks: vec![], failed: None, every: false, leave: false, show: Show::default(),
+            t, prefs: if cfg!(test) { Default::default() } else { settings::load("files") }, tabs: vec![Tab { id: 1, ..Default::default() }], now: 0, ids: 1, news, post, window, guests: Default::default(), thumbs, pics: HashMap::new(), drives: vec![], places: disk::places(), undo: vec![], undoing: None, undo_next: 0, cutting: None, closed: vec![], ways: vec![], asking: Default::default(), busy: 0, toast: None, cut: None, doomed: None, risky: None, rename: None, word: None, words: vec![], jobs: vec![], outs: vec![], to: Default::default(), address: None, to_find: false, watch: Default::default(), seen: Arc::new(AtomicBool::new(true)), look: Look::default(), drag: None, band: None, typed: Default::default(), lifted: false, title: String::new(), paste: false, pasted: false, letter: false, out: false, lent: None, hand: None, held: false, drops: vec![], over: None, code: None, shot: None, leaving: false, tasks: vec![], failed: None, every: false, leave: false, show: Show::default(),
         };
         a.look_drives();
         a
@@ -545,7 +555,7 @@ impl App {
                     return None;
                 };
                 let path = disk::real(p);
-                Some(Way { file: path.is_file() || only.is_some() && path.exists() && path.parent().is_some(), path, typed })
+                Some(Way { file: path.is_file() && (only.is_some() || !inner::is(&path)) || only.is_some() && path.exists() && path.parent().is_some(), path, typed })
             }).collect();
             if tx.send(ways).is_ok() {
                 post.wake();
@@ -611,7 +621,7 @@ impl App {
         t.items.clear();
         t.shown.clear();
         t.find.clear();
-        (t.hits, t.cursor, t.anchor, t.error, t.branch, t.scroll_to) = (None, None, 0, None, None, Some(0.0));
+        (t.hits, t.cursor, t.anchor, t.error, t.branch, t.scroll_to, t.packed) = (None, None, 0, None, None, Some(0.0), false);
         self.load();
     }
     /// Opened lately, or (false) not there any more.
@@ -792,7 +802,9 @@ impl App {
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.seq == seq) else { continue };
                     (t.loading, t.branch, t.print) = (false, branch, print);
                     let Some(d) = t.dir.clone() else { continue };
-                    let there = got.is_ok();
+                    let (there, file) = (got.is_ok(), inner::at(&d).map(|x| x.0));
+                    t.packed = file.is_some();
+                    let locked = file.filter(|_| got.as_ref().is_err_and(|e| matches!(failed(e), Some(Fail::Locked))));
                     match got {
                         Err(e) => {
                             t.items.clear();
@@ -822,6 +834,10 @@ impl App {
                         }
                     }
                     self.recent(&d, there);
+                    if let Some(f) = locked && !self.leaving {
+                        let wrong = inner::forget(&f);
+                        self.ask_word(Work::Look(d), wrong);
+                    }
                 }
                 News::Found { tab, seq, list, end } => {
                     let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.seq == seq) else { continue };
@@ -865,6 +881,22 @@ impl App {
                 }
                 News::Code(c) => self.code = Some(c),
                 News::Locked(w, wrong) => if !self.leaving { self.ask_word(w, wrong) },
+                News::Lent(_, l, Then::Open) => l.into_iter().for_each(|p| self.open(vec![p], true)), // its name was asked about before
+                News::Lent(_, l, Then::Copy) => {
+                    (self.cut, self.toast) = (None, None);
+                    if shell::copy(self.window, &l, false).is_some() {
+                        self.say(self.t.tx("Copiado. Cole onde quiser.", "Copied. Paste it where you want.").to_string(), 4.0);
+                    }
+                }
+                News::Lent(from, l, Then::Drag) => {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+                    if [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0) {
+                        (self.hand, self.toast) = (Some(l.clone()), None);
+                    } else {
+                        self.say(self.t.tx("Pronto: agora arraste de novo", "Ready: now drag it again").to_string(), 6.0);
+                    }
+                    self.lent = Some((from, l));
+                }
             }
         }
     }
@@ -955,7 +987,22 @@ impl App {
         self.toast = Some((s.into(), false, self.post.1.input(|i| i.time) + secs));
     }
 
+    /// Would it change an archive?
+    fn shut(&self, a: &Act) -> bool {
+        let to = match a {
+            Act::PasteIn(d) | Act::Take(_, d) | Act::Drop(_, d, _) => Some(d),
+            Act::Paste | Act::Folder | Act::File | Act::Cut | Act::Bin | Act::Delete | Act::Rename | Act::Pack(..) | Act::With | Act::Admin | Act::Terminal | Act::Code | Act::Props(None) | Act::More(None) => self.here().dir.as_ref(),
+            _ => None,
+        };
+        to.is_some_and(|d| inner::at(d).is_some())
+    }
     pub fn act(&mut self, a: Act, ctx: &egui::Context) {
+        if self.shut(&a) {
+            if let Act::Drop(l, ..) = &a && let Some(d) = loose::home(l) {
+                loose::leave(&d);
+            }
+            return self.say(self.t.tx("Dentro de um compactado dá para ver, abrir, copiar e arrastar para fora. Para mudar, extraia antes.", "Inside an archive you can look, open, copy and drag out. To change it, extract it first.").to_string(), 7.0);
+        }
         match a {
             Act::Go(p) => self.go(Some(p)),
             Act::Home => self.go(None),
@@ -980,7 +1027,7 @@ impl App {
                 self.look_drives();
             }
             Act::Open => {
-                let (dirs, files): (Vec<_>, Vec<_>) = self.here().chosen().map(|e| (e.dir, e.path.clone())).partition(|e| e.0);
+                let (dirs, files): (Vec<_>, Vec<_>) = self.here().chosen().map(|e| (e.dir || e.kind == Kind::Archive && inner::is(&e.path), e.path.clone())).partition(|e| e.0);
                 if files.len() > 20 || dirs.len() > 12 {
                     return self.say(self.t.tx("É muita coisa para abrir de uma vez. Escolha até 20 arquivos ou 12 pastas.", "That is too much to open at once. Choose up to 20 files or 12 folders.").to_string(), 6.0);
                 }
@@ -1049,7 +1096,9 @@ impl App {
             },
             Act::Copy | Act::Cut => {
                 let l = self.here().paths();
-                if !l.is_empty() {
+                if l.first().is_some_and(|p| inner::at(p).is_some_and(|x| !x.1.as_os_str().is_empty())) {
+                    self.pack(vec![Work::Lend(l, Then::Copy)], None);
+                } else if !l.is_empty() {
                     let n = shell::copy(self.window, &l, a == Act::Cut);
                     self.cut = n.filter(|_| a == Act::Cut).map(|n| (l.into_iter().collect(), n));
                 }
@@ -1186,12 +1235,16 @@ impl App {
                 self.save();
             }
             Act::Unpack(to) => {
-                let l = self.archives();
+                let l = self.packed().map_or_else(|| self.archives(), |f| vec![f]);
                 self.pack(l.into_iter().map(|p| Work::Out(p, to.clone())).collect(), None);
             }
             Act::UnpackTo => {
-                self.outs = self.archives();
-                let dir = self.here().dir.clone();
+                let file = self.packed();
+                self.outs = match &file {
+                    Some(f) => Some(self.here().paths()).filter(|l| !l.is_empty()).unwrap_or_else(|| vec![f.clone()]),
+                    None => self.archives(),
+                };
+                let dir = file.and_then(|f| f.parent().map(Path::to_path_buf)).or_else(|| self.here().dir.clone());
                 if !self.outs.is_empty() {
                     self.to.open(ctx, move |d| if let Some(p) = dir { d.set_directory(p) } else { d }.pick_folder());
                 }
@@ -1223,12 +1276,14 @@ impl App {
             Act::Drop(l, to, cut) => {
                 // into itself, or where it already is
                 let l: Vec<PathBuf> = l.into_iter().filter(|p| !to.starts_with(p) && !(cut && p.parent() == Some(&to))).collect();
-                if !l.is_empty() {
+                if l.first().is_some_and(|p| loaned(p)) {
+                    self.pack(vec![Work::Some(l, to)], None);
+                } else if !l.is_empty() {
                     if cut { self.work(Do::Move(l, to), Did::Moved) } else { self.work(Do::Copy(l, to), Did::Quiet) }
                 }
             }
             Act::Windows => {
-                let d = self.here().dir.as_ref().map_or_else(|| "shell:MyComputerFolder".into(), |d| d.display().to_string());
+                let d = self.packed().or_else(|| self.here().dir.clone()).map_or_else(|| "shell:MyComputerFolder".into(), |d| d.display().to_string());
                 shell::windows_shows(&d);
             }
             Act::Trash => shell::windows_shows("shell:RecycleBinFolder"),
@@ -1244,6 +1299,10 @@ impl App {
     pub fn open(&mut self, l: Vec<PathBuf>, sure: bool) {
         if !sure && l.iter().any(|p| disk::trick(&named(p))) {
             self.risky = Some(l);
+        } else if l.first().is_some_and(|p| loaned(p)) {
+            self.pack(vec![Work::Lend(l, Then::Open)], None);
+        } else if let [one] = &l[..] && inner::is(one) {
+            self.go(Some(one.clone())); // one that was inside another
         } else if let [one] = &l[..] && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
             let (p, post, tab) = (one.clone(), self.post.clone(), self.here().id);
             std::thread::spawn(move || match shell::leads(&p) {
@@ -1285,6 +1344,10 @@ impl App {
         }
         self.save();
     }
+    /// The archive on the screen.
+    fn packed(&self) -> Option<PathBuf> {
+        self.here().dir.as_ref().and_then(|d| inner::at(d)).map(|x| x.0)
+    }
     fn archives(&self) -> Vec<PathBuf> {
         let l: Vec<&Entry> = self.here().chosen().filter(|e| !e.dir && pack::opens(&e.name)).collect();
         // all the parts of one: the first calls the others
@@ -1297,9 +1360,13 @@ impl App {
     /// One after the other. What asks for a password asks at its turn, and the others go on.
     pub fn pack(&mut self, l: Vec<Work>, word: Option<String>) {
         let Some(first) = l.first() else { return };
+        if let (Work::Look(_), Some(w)) = (first, &word) {
+            inner::keep(&first.about(), w);
+            return self.load();
+        }
         let (name, did) = match first {
-            Work::Out(p, _) => (format!("{} {}", self.t.tx("Extraindo", "Extracting"), if l.len() == 1 { named(p) } else { format!("{} {}", l.len(), self.t.tx("arquivos", "files")) }), Did::Unpacked),
             Work::In(_, p) => (format!("{} {}", self.t.tx("Compactando", "Compressing"), named(p)), Did::Packed),
+            w => (format!("{} {}", self.t.tx("Extraindo", "Extracting"), if l.len() == 1 { named(&w.about()) } else { format!("{} {}", l.len(), self.t.tx("arquivos", "files")) }), if matches!(w, Work::Lend(..)) { Did::Quiet } else { Did::Unpacked }),
         };
         let (job, post, over, was, talk) = (Arc::new(Job::default()), self.post.clone(), self.window, self.was(), self.talk());
         self.jobs.push((job.clone(), name));
@@ -1314,9 +1381,13 @@ impl App {
                     post.wake();
                 };
                 tell(0);
-                let name = match &w { Work::Out(p, _) | Work::In(_, p) => named(p) };
+                let name = named(&w.about());
                 match pack::work(&w, word.as_deref(), &job, over, &last.0, &tell) {
                     Ok(d) => {
+                        if let Work::Lend(from, then) = w {
+                            post.send(News::Lent(from, d.new, then));
+                            continue;
+                        }
                         all.new.extend(d.new);
                         all.back.extend(d.back);
                         all.error = d.error.or(all.error);
@@ -1446,7 +1517,7 @@ impl App {
                 _ => None,
             }
         };
-        let of = (one.as_ref().map_or(0, |o| o.4), self.prefs.preview);
+        let (of, packed) = ((one.as_ref().map_or(0, |o| o.4), self.prefs.preview), self.here().packed);
         let same = self.look.path.as_ref() == one.as_ref().map(|o| &o.0);
         if same && self.look.of == of {
             return;
@@ -1469,7 +1540,7 @@ impl App {
                     post.send(News::Weight(p, w));
                 }
             });
-        } else if matches!(kind, Kind::Text | Kind::Code | Kind::Other) {
+        } else if !packed && matches!(kind, Kind::Text | Kind::Code | Kind::Other) {
             std::thread::spawn(move || {
                 let s = disk::text(&p);
                 post.send(News::Text(p, s));
@@ -1483,9 +1554,22 @@ const POWERSHELL: &str = r"System32\WindowsPowerShell\v1.0\powershell.exe";
 fn wt_args(d: &Path) -> String {
     format!("-d \"{}\"", d.display().to_string().replace('\\', "/").replace(';', "\\;"))
 }
+/// It is on no disk, but in an archive.
+pub fn loaned(p: &Path) -> bool {
+    inner::at(p).is_some_and(|x| !x.1.as_os_str().is_empty())
+}
+/// What was wrong with the archive, when it was one.
+fn failed(e: &std::io::Error) -> Option<&Fail> {
+    e.get_ref().and_then(|e| e.downcast_ref())
+}
 /// Why a folder could not be read, in the words of a person.
 fn why(t: &I18n, e: &std::io::Error) -> String {
     use std::io::ErrorKind::*;
+    match failed(e) {
+        Some(Fail::Locked) => return t.tx("Ele tem senha. Aperte F5 para escrever.", "It has a password. Press F5 to write it.").into(),
+        Some(Fail::Broken) => return wrong(t, Did::Broken).unwrap_or_default().into(),
+        _ => {}
+    }
     match (e.kind(), e.raw_os_error()) {
         (_, Some(21)) => t.tx("Não há nenhum disco nesta unidade.", "There is no disk in this drive.").into(),
         (_, Some(53 | 54 | 59 | 64 | 67 | 121 | 1231 | 1232)) => t.tx("O outro computador não respondeu, ou não tem essa pasta.", "The other computer did not answer, or does not have that folder.").into(),
@@ -1604,7 +1688,8 @@ impl App {
         self.jobs.retain(|j| Arc::strong_count(&j.0) > 1);
         self.tasks.retain(|t| !t.ended.load(Relaxed));
         if let Some(d) = self.to.poll() {
-            let l = std::mem::take(&mut self.outs).into_iter().map(|p| Work::Out(p, To::At(d.clone()))).collect();
+            let l = std::mem::take(&mut self.outs);
+            let l = if l.first().is_some_and(|p| loaned(p)) { vec![Work::Some(l, d)] } else { l.into_iter().map(|p| Work::Out(p, To::At(d.clone()))).collect() };
             self.pack(l, None);
         }
         self.look();
@@ -1615,11 +1700,21 @@ impl App {
             self.act(a, &ctx);
         }
         self.tidy();
+        if let Some(l) = self.hand.take() {
+            self.carry(&l);
+        }
     }
     /// The files left the window: from here Windows carries them. It returns when they are let go.
     pub fn carry(&mut self, l: &[PathBuf]) {
         (self.drag, self.out) = (None, false);
-        shell::drag(self.window, l);
+        let lent = self.lent.as_ref().filter(|x| x.0 == l && x.1.iter().all(|p| p.exists())).map(|x| x.1.clone());
+        if lent.is_none() && l.first().is_some_and(|p| loaned(p)) {
+            // Windows only carries what is on a disk: they come out first, and the button may still be down when they are there
+            self.pack(vec![Work::Lend(l.into(), Then::Drag)], None);
+            self.say(self.t.tx("Segure o botão: os arquivos estão saindo do compactado", "Keep the button down: the files are coming out of the archive").to_string(), 30.0);
+        } else {
+            shell::drag(self.window, lent.as_deref().unwrap_or(l));
+        }
         self.lifted = true;
         self.post.1.request_repaint();
     }
@@ -2515,6 +2610,62 @@ mod tests {
         h.step();
         h.key_press(Key::Enter);
         settle(&mut h, |a| a.busy == 0 && a.word.is_none() && t.0.join("s/a.txt").is_file());
+    }
+    /// Everything in the temporary folder.
+    #[test]
+    fn an_archive_opens_as_a_folder_and_nothing_in_it_changes() {
+        let t = Temp::new("inner").with(&["p/", "p/sub/", "p/sub/fundo.txt", "p/é [1].txt", "fora.txt", "to/"]);
+        let quiet = crate::shell::tests::quiet();
+        let pack = |l: Vec<PathBuf>, out: &str, word| _ = pack::work(&Work::In(l, t.0.join(out)), word, &Job::default(), 0, &quiet, &|_| {}).unwrap();
+        pack(vec![t.0.join("p"), t.0.join("fora.txt")], "a.7z", None);
+        pack(vec![t.0.join("a.7z"), t.0.join("p")], "b.zip", None);
+        pack(vec![t.0.join("fora.txt")], "s.7z", Some("abc"));
+        let (z, seven) = (t.0.join("b.zip"), t.0.join("a.7z"));
+        let size = std::fs::metadata(&seven).unwrap().len();
+        let mut h = open(&t);
+        let p = at(&h, "a.7z");
+        press(&mut h, p, Modifiers::NONE);
+        press(&mut h, p, Modifiers::NONE);
+        settle(&mut h, |a| a.here().dir.as_deref() == Some(&seven) && !a.here().loading);
+        assert_eq!(app(&h).here().items.iter().map(|e| (e.name.as_str(), e.dir)).collect::<Vec<_>>(), [("p", true), ("fora.txt", false)]);
+        assert!(app(&h).here().packed && h.query_by_label("Extrair tudo").is_some());
+        let act = |h: &mut Harness<'static, Option<App>>, a: Act| { let c = h.ctx.clone(); h.state_mut().as_mut().unwrap().act(a, &c) };
+        // nothing in it changes, whoever asks
+        h.key_press_modifiers(Modifiers::CTRL, Key::A);
+        h.step();
+        for a in [Act::Bin, Act::Delete, Act::Rename, Act::Folder, Act::File, Act::Cut, Act::Pack(".zip", false), Act::Drop(vec![t.0.join("fora.txt")], seven.join("p"), true)] {
+            h.state_mut().as_mut().unwrap().toast = None;
+            act(&mut h, a);
+            assert!(app(&h).toast.is_some() && app(&h).busy == 0 && app(&h).rename.is_none() && app(&h).doomed.is_none());
+        }
+        assert!(t.0.join("fora.txt").is_file() && std::fs::metadata(&seven).unwrap().len() == size);
+        // in, up, and out of it
+        act(&mut h, Act::Go(seven.join("p")));
+        settle(&mut h, |a| a.here().items.iter().any(|e| e.name == "é [1].txt" && e.size > 0));
+        act(&mut h, Act::Up);
+        settle(&mut h, |a| a.here().dir.as_deref() == Some(&seven) && !a.here().loading);
+        act(&mut h, Act::Up);
+        settle(&mut h, |a| a.here().dir.as_deref() == Some(&t.0) && !a.here().loading && !a.here().packed);
+        // some of it to another folder, as a drag does
+        act(&mut h, Act::Drop(vec![seven.join("p").join("sub"), seven.join("fora.txt")], t.0.join("to"), false));
+        settle(&mut h, |a| a.busy == 0 && a.jobs.is_empty());
+        assert_eq!((std::fs::read_to_string(t.0.join("to/sub/fundo.txt")).unwrap(), t.0.join("to/fora.txt").is_file(), t.0.join("to/p").exists()), ("p/sub/fundo.txt".into(), true, false));
+        // an archive in an archive
+        act(&mut h, Act::Go(z.clone()));
+        settle(&mut h, |a| a.here().items.iter().any(|e| e.name == "a.7z"));
+        let p = at(&h, "a.7z");
+        press(&mut h, p, Modifiers::NONE);
+        press(&mut h, p, Modifiers::NONE);
+        settle(&mut h, |a| a.here().packed && a.here().items.iter().any(|e| e.name == "fora.txt"));
+        assert!(app(&h).here().dir.as_ref().unwrap().starts_with(std::env::temp_dir()));
+        // one with a password shows nothing until it is written
+        act(&mut h, Act::Go(t.0.join("s.7z")));
+        settle(&mut h, |a| a.word.is_some());
+        assert!(app(&h).here().items.is_empty());
+        let s = h.state_mut().as_mut().unwrap();
+        let w = s.word.take().unwrap();
+        s.pack(vec![w.what], Some("abc".into()));
+        settle(&mut h, |a| a.here().items.iter().any(|e| e.name == "fora.txt"));
     }
     #[test]
     fn each_folder_keeps_its_way_and_groups_are_walked() {
