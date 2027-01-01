@@ -245,3 +245,16 @@ VM (Windows 11 only):
 18. `cargo test -p desk_model -p desk_engine -p dh_desk`, then `-p desk_engine -- --ignored vm_what`: all pass, and the bar, the pointers and the colours are as before.
 19. Suspend the threads of `DarkHubDesk.exe` of the bars for 10 s: the guard ends it and starts another one. `%APPDATA%\DarkHub Native\desk\fell.log` has a line "ended by the guard".
 20. Copy a text with the flag 1 (`Clipboard.SetDataObject` with a `CanIncludeInClipboardHistory` of 4 bytes): it is in the copied texts. With 0 it is not.
+
+## What the owner saw in 1.2.2, 2027-01-01
+
+Proven in the virtual machine with Windows 11 26300: the 1.2.2 first, then the changed one. The suites of `desk_model`, `desk_engine`, `dh_files` and `dh_desk` pass there.
+
+| What | Cause | State | Note |
+|---|---|---|---|
+| The dock flickers and maximized windows jump when a program opens or closes | `arrange` made another window for the dock at each change of size | fixed | `Shell::resize`: the same window. 9 windows in 4 openings before, 1 now, and the maximized window stays in place |
+| Bars leave and come back when a window has the whole monitor for an instant | They left at once | fixed | `MOMENT`, 250 ms. A game still has the monitor at once |
+| Alt+Tab over a full screen | Its window is not of the whole monitor on 26300, so `passing` did not know it | fixed | `rules::switching` |
+| The Start menu of Windows opens | With a window of an administrator in front, DarkHub too, the desktop hears no key | fixed | DarkHub hears it (`crates/desk/src/keys.rs`, the same `shell/key.rs`). With DarkHub closed, the one of Windows is seen for 0.2 to 0.3 s and ours takes its place (`instead`, `in_its_place`) |
+| The listeners of DarkHub are silent while it is in front | `winit` asks for the keyboard as a raw device, and Windows then does not call the hooks of the same process | fixed | `deaf` in `app/src/main.rs` |
+| No options with the right button on sound, network, battery, clock | They had none | added | `View::spot_items` |

@@ -619,11 +619,11 @@ impl View {
                 };
                 button(Act::Quick, if self.pc.net == 0 { self.tx("Sem rede. Abre os ajustes rápidos", "No network. Opens the quick settings") } else { self.tx("Rede e ajustes rápidos", "Network and quick settings") }, false, small(Node::Icon(i, 16.0, c)))
             }
-            "volume" if self.pc.sound => button(Act::Volume, self.tx("Volume: roda do mouse muda, clique silencia", "Volume: the wheel changes it, a click mutes"), false, small(Node::Row(6.0, vec![Node::Icon("Volume", 16.0, if self.pc.mute { Ink::Muted } else { Ink::Text }), text(if self.pc.mute { self.tx("mudo", "mute").to_string() } else { format!("{:.0}", self.pc.volume * 100.0) }, Face::Mono, 11.5, Ink::Muted)]))),
+            "volume" if self.pc.sound => button(Act::Volume, self.tx("Volume: a roda muda, o clique silencia, o botão direito tem mais", "Volume: the wheel changes it, a click mutes, the right button has more"), false, small(Node::Row(6.0, vec![Node::Icon("Volume", 16.0, if self.pc.mute { Ink::Muted } else { Ink::Text }), text(if self.pc.mute { self.tx("mudo", "mute").to_string() } else { format!("{:.0}", self.pc.volume * 100.0) }, Face::Mono, 11.5, Ink::Muted)]))),
             "battery" => {
                 let (v, plugged) = self.pc.battery?;
                 let c = if v < 0.15 && !plugged { Ink::Bad } else { Ink::Text };
-                button(Act::Quick, if plugged { self.tx("Bateria, na tomada", "Battery, plugged in") } else { self.tx("Bateria", "Battery") }, false, small(Node::Row(6.0, vec![Node::Icon(if plugged { "Zap" } else { "Battery" }, 16.0, c), text(format!("{:.0}%", v * 100.0), Face::Mono, 11.5, Ink::Muted)])))
+                button(Act::Charge, if plugged { self.tx("Bateria, na tomada", "Battery, plugged in") } else { self.tx("Bateria", "Battery") }, false, small(Node::Row(6.0, vec![Node::Icon(if plugged { "Zap" } else { "Battery" }, 16.0, c), text(format!("{:.0}%", v * 100.0), Face::Mono, 11.5, Ink::Muted)])))
             }
             "clock" => button(Act::Bell, self.tx("Avisos e calendário", "Notifications and calendar"), false, small(text(format!("{}  {}", self.short_date(), self.hour(time)), Face::Mono, 12.0, Ink::Text))),
             "notifications" => button(Act::Bell, self.tx("Avisos e calendário", "Notifications and calendar"), false, small(icon("Bell"))),
@@ -1159,6 +1159,58 @@ impl View {
         l.extend([own, line(), more]);
         l
     }
+    /// What the right button offers on the parts of the bar: what Windows has for each, and the page of DarkHub about it.
+    pub fn spot_items(&self, a: &Act, hub: bool) -> Option<Vec<Item>> {
+        let i = |icon, pt, en, act| Item::from((icon, self.tx(pt, en).to_string(), act));
+        let set = |icon, pt, en, page: &str| i(icon, pt, en, Act::Open(format!("ms-settings:{page}"), String::new()));
+        let panel = |icon, pt, en, file: &str| i(icon, pt, en, Act::Open("control.exe".into(), file.into()));
+        let (mut l, page) = match a {
+            Act::Volume => {
+                let mute = if self.pc.mute { i("Volume", "Ligar o som", "Unmute", Act::Volume) } else { i("Volume", "Silenciar", "Mute", Act::Volume) };
+                let l = vec![
+                    mute,
+                    set("SlidersHorizontal", "Mixer de volume", "Volume mixer", "apps-volume"),
+                    Item::default(),
+                    set("Settings", "Configurações de som", "Sound settings", "sound"),
+                    panel("Headphones", "Dispositivos de reprodução", "Playback devices", "mmsys.cpl,,0"),
+                    panel("Mic", "Dispositivos de gravação", "Recording devices", "mmsys.cpl,,1"),
+                    panel("Bell", "Sons do Windows", "Windows sounds", "mmsys.cpl,,2"),
+                ];
+                (l, Some(("Som no DarkHub", "Sound in DarkHub", "sound")))
+            }
+            Act::Quick => {
+                let mut l = vec![i("SlidersHorizontal", "Ajustes rápidos", "Quick settings", Act::Quick), Item::default(), set("Settings", "Configurações de rede e Internet", "Network and internet settings", "network-status")];
+                if self.pc.net == 2 {
+                    l.push(set("Wifi", "Redes Wi-Fi", "Wi-Fi networks", "network-wifi"));
+                }
+                l.extend([
+                    panel("Plug", "Adaptadores de rede", "Network adapters", "ncpa.cpl"),
+                    set("Lock", "VPN", "VPN", "network-vpn"),
+                    set("Wrench", "Solucionar problemas", "Troubleshoot", "troubleshoot"),
+                ]);
+                (l, Some(("Rede no DarkHub", "Network in DarkHub", "networktools")))
+            }
+            Act::Charge => (vec![
+                i("SlidersHorizontal", "Ajustes rápidos", "Quick settings", Act::Quick),
+                Item::default(),
+                set("Battery", "Energia e bateria", "Power and battery", "powersleep"),
+                panel("Zap", "Planos de energia", "Power plans", "powercfg.cpl"),
+            ], None),
+            Act::Bell => (vec![
+                i("Calendar", "Avisos e calendário", "Notifications and calendar", Act::Bell),
+                Item::default(),
+                set("Clock", "Ajustar data e hora", "Adjust date and time", "dateandtime"),
+                set("Languages", "Formato de data e hora", "Date and time format", "regionformatting"),
+                panel("Globe", "Relógios de outros fusos", "Clocks of other time zones", "timedate.cpl,,1"),
+                set("Bell", "Configurações de avisos", "Notification settings", "notifications"),
+            ], Some(("Relógio e barra no DarkHub", "Clock and bar in DarkHub", "desk"))),
+            _ => return None,
+        };
+        if let Some((pt, en, page)) = page.filter(|_| hub) {
+            l.extend([Item::default(), i("DarkHubMark", pt, en, Act::Order(format!("page.{page}")))]);
+        }
+        Some(l)
+    }
     /// The lines of a menu that opens out of another one: `view`, `new`, `more/3`…
     pub fn kids(&self, key: &str) -> Vec<Item> {
         let line = Item::default;
@@ -1359,7 +1411,7 @@ mod tests {
         let part = |from, to| &me[me.find(from).unwrap()..me.find(to).unwrap()];
         let menus = [part("pub fn app_items", "pub fn make_tiles"), part("pub fn desk_items", "fn last(&self)")].concat();
         let mut seen = 0;
-        for l in [" i(\"", "from((\"", "icon: \""].iter().flat_map(|k| menus.split(k).skip(1)) {
+        for l in [" i(\"", "from((\"", "icon: \"", "set(\"", "panel(\""].iter().flat_map(|k| menus.split(k).skip(1)) {
             let n = l.split('"').next().unwrap();
             assert!(n.is_empty() || all.contains_key(n), "{n}");
             seen += 1;
@@ -1496,6 +1548,27 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn the_right_button_has_options_on_every_part_of_the_bar() {
+        let mut v = view();
+        let news = sample_news();
+        for net in [0, 2] {
+            v.pc.net = net;
+            for (a, wants) in [(Act::Volume, ["ms-settings:apps-volume", "ms-settings:sound"]), (Act::Quick, ["ms-settings:network-status", "control.exe"]), (Act::Charge, ["ms-settings:powersleep", "control.exe"]), (Act::Bell, ["ms-settings:dateandtime", "ms-settings:notifications"])] {
+                let l = v.spot_items(&a, true).unwrap();
+                assert!(wants.iter().all(|w| l.iter().any(|i| matches!(&i.act, Some(Act::Open(t, _)) if t == w))), "{a:?}");
+                let count = l.iter().filter(|i| !i.text.is_empty()).count();
+                v.pop = Some(Pop::Menu(l));
+                for (size, k) in SCREENS {
+                    let m = screen(size).at;
+                    let at = beside([size[0] - 60, 0, size[0] - 20, (34.0 * k) as i32], m, k, false, &v);
+                    assert!(inside(at, m), "{a:?} {size:?} {k} {at:?}");
+                    assert_eq!(hits(&v, &Part::Pop, at, k, &news).len(), count, "{a:?} {size:?} {k}");
+                }
+            }
+        }
+        assert!(v.spot_items(&Act::Mark, true).is_none() && !v.spot_items(&Act::Bell, false).unwrap().iter().any(|i| matches!(i.act, Some(Act::Order(_)))));
     }
     #[test]
     fn the_start_menu_fits_and_is_never_empty() {

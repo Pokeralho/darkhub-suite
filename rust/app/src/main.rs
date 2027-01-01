@@ -13,6 +13,13 @@ mod welcome;
 use dh_core::window::{SIZE, SOFTWARE};
 use eframe::egui;
 
+/// The window library asks Windows for the keyboard as a device too. Nothing here uses that, and with it Windows does not call our own
+/// listeners (PrintScreen, the Windows key) while DarkHub is in front.
+fn deaf() {
+    use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
+    let keyboard = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_REMOVE, ..Default::default() };
+    let _ = unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) };
+}
 fn main() -> eframe::Result {
     #[cfg(debug_assertions)]
     let birth = std::time::Instant::now();
@@ -95,7 +102,10 @@ fn main() -> eframe::Result {
         }
     }
     let opts = eframe::NativeOptions { viewport: vp, centered: shot.is_none(), ..Default::default() };
-    let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc, shot, link, tray, drivers, at, #[cfg(debug_assertions)] birth)))));
+    let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| {
+        deaf();
+        Ok(Box::new(app::App::new(cc, shot, link, tray, drivers, at, #[cfg(debug_assertions)] birth)))
+    }));
     if r.is_err() && !software {
         // a new process: a program can have only one window loop in its life
         if let Ok(exe) = std::env::current_exe() {

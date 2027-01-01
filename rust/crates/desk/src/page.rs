@@ -567,7 +567,7 @@ impl Page {
                     ui.add_space(8.0);
                 }
                 let name = t.tx("Menu Iniciar do DarkHub", "Start menu of DarkHub");
-                ui::setting(ui, "Search", name, t.tx("Abre em cima da dock, pelo botão e pela tecla Windows, com busca de programas e ajustes. Desligado, abre o do Windows. Com um programa de administrador na frente, a tecla ainda abre o do Windows.", "It opens over the dock, with the button and with the Windows key, and looks for programs and settings. Off, the one of Windows opens. With a program of an administrator in front, the key still opens the one of Windows."), |ui| ui::switch(ui, &mut c.start, name));
+                ui::setting(ui, "Search", name, t.tx("Abre em cima da dock, pelo botão e pela tecla Windows, com busca de programas e ajustes. Desligado, abre o do Windows. Em jogos e em tela cheia, a tecla continua abrindo o do Windows.", "It opens over the dock, with the button and with the Windows key, and looks for programs and settings. Off, the one of Windows opens. In games and in full screen, the key still opens the one of Windows."), |ui| ui::switch(ui, &mut c.start, name));
                 ui.add_space(8.0);
                 let name = t.tx("Ícones no tom do tema", "Icons in the tone of the theme");
                 ui::setting(ui, "Palette", name, t.tx("Todos os programas na mesma cor. Desligado, cada um fica com o ícone de sempre.", "Every program in the same colour. Off, each one keeps its own icon."), |ui| ui::switch(ui, &mut c.tinted, name));
@@ -703,7 +703,7 @@ impl Page {
         });
         if dh_core::nav::find("share").is_some() {
             ui.add_space(8.0);
-            ui::card(ui, |ui| ui::setting(ui, "Camera", t.tx("Print da tela", "Screenshots"), t.tx("O PrintScreen e o Win+Shift+S podem abrir a captura do DarkHub no lugar da do Windows. A chave fica no Susuya.", "PrintScreen and Win+Shift+S can open the capture of DarkHub in place of the one of Windows. The switch is in Susuya."), |ui| {
+            ui::card(ui, |ui| ui::setting(ui, "Camera", t.tx("Print da tela", "Screenshots"), t.tx("Com o DarkHub aberto, o PrintScreen e o Win+Shift+S abrem a captura do DarkHub no lugar da do Windows. A chave fica no Susuya.", "With DarkHub open, PrintScreen and Win+Shift+S open the capture of DarkHub in place of the one of Windows. The switch is in Susuya."), |ui| {
                 if ui::small(ui, t.tx("Abrir o Susuya", "Open Susuya")).clicked() {
                     self.go = Some("share");
                 }

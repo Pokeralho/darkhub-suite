@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2026-12-31T12:42:54. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2027-01-01T12:35:17. NAO edite a mao: rode `npm run map`. -->
 
 # Indice de simbolos (arquivo -> funcoes com linha)
 
@@ -2530,7 +2530,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/app/src/main.rs`
 
-`main`:16
+`deaf`:18, `main`:23
 
 ## `rust/app/src/prefs.rs`
 
@@ -2722,11 +2722,15 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/desk/src/engine.rs`
 
-`exe`:32, `folders`:41, `data`:48, `load`:61, `guard`:79, `ours`:87, `tell`:92, `start`:100, `open`:122, `apply`:133, `keep`:152, `left`:158, `test_again`:169, `owed`:172, `watch`:177, `give_back`:199, `wake`:211, `task_name`:244, `my_task`:247, `in_tasks`:250, `register`:253, `line`:257, `with_windows`:260, `set_with_windows`:269, `state`:301, `look`:329, `used`:353, `portable`:384, `pc`:387, `build`:396, `preview`:400, `pc`:428, `now`:431, `change`:434, `clean`:440, `file`:452, `told`:455, `open`:463, `a_damaged_file_does_not_take_the_desktop_away`:474, `opening_with_darkhub_keeps_what_changed_meanwhile`:494, `a_desktop_on_a_ups_is_not_a_laptop`:510, `off_is_when_it_left`:515, `eclipse_has_the_colours_of_darkhub`:535, `this_program_uses_something`:543
+`exe`:32, `folders`:41, `data`:48, `load`:61, `guard`:79, `ours`:87, `tell`:92, `start`:100, `open`:122, `apply`:133, `keep`:152, `left`:158, `test_again`:169, `owed`:172, `watch`:177, `give_back`:199, `wake`:211, `task_name`:247, `my_task`:250, `in_tasks`:253, `register`:256, `line`:260, `with_windows`:263, `set_with_windows`:272, `state`:304, `look`:332, `used`:356, `portable`:387, `pc`:390, `build`:399, `preview`:403, `pc`:431, `now`:434, `change`:437, `clean`:443, `file`:455, `told`:458, `open`:466, `a_damaged_file_does_not_take_the_desktop_away`:477, `opening_with_darkhub_keeps_what_changed_meanwhile`:497, `a_desktop_on_a_ups_is_not_a_laptop`:513, `off_is_when_it_left`:518, `eclipse_has_the_colours_of_darkhub`:538, `this_program_uses_something`:546
+
+## `rust/crates/desk/src/keys.rs`
+
+`shell`:15, `admin`:18, `listen`:33, `a_window_that_is_not_there_is_of_no_administrator`:58
 
 ## `rust/crates/desk/src/lib.rs`
 
-`pages`:8, `tell`:14, `give_back`:48, `the_menus_are_told_without_the_window_waiting`:58
+`pages`:9, `tell`:15, `give_back`:49, `the_menus_are_told_without_the_window_waiting`:59
 
 ## `rust/crates/desk/src/mine.rs`
 
@@ -3386,15 +3390,15 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/network/src/print.rs`
 
-`way`:28, `quiet`:51, `mine`:66, `heard`:89, `alive`:126, `drop`:131, `the_keys_of_windows_and_the_ones_of_the_user`:140
+`nobody`:26, `way`:33, `quiet`:56, `mine`:71, `heard`:93, `alive`:132, `drop`:137, `the_keys_of_windows_and_the_ones_of_the_user`:146
 
 ## `rust/crates/network/src/share.rs`
 
-`default`:50, `direct`:68, `page`:71, `alive`:117, `drop`:146, `typing`:153, `hotkey`:159, `protect`:185, `reveal`:188, `good_id`:223, `now`:226, `local`:241, `gone`:244, `get`:249, `answer`:252, `send`:262, `delete`:329, `held`:335, `cancelled`:338, `read`:350, `mime`:361, `stage`:394, `join`:412, `stopped`:422, `sent_text`:426, `upscaler`:439, `plan`:444, `settle`:456, `percent`:469, `open`:476, `say`:500, `tell`:503, `change`:508, `write`:514, `set`:525, `look`:538, `bind`:550, `take`:604, `picture`:619, `post`:686, `upload`:704, `send`:728, `enhance`:755, `big`:824, `look`:843, `look_of`:853, `list`:857, `moment`:866, `left`:871, `open`:878, `capture`:893, `send`:956, `choose`:997, `chosen`:1000, `sending`:1028, `links`:1053, `shots`:1101, `options`:1174, `questions`:1231, `start`:1274, `open_tab`:1279, `show`:1282, `hidden`:1361, `background`:1364, `set_background`:1372, `badge`:1377, `close`:1382, `hotkeys_and_plans`:1393, `a_picture_of_the_ai_that_cannot_be_used_is_not_left`:1406, `typing_keys_and_batches`:1419, `ready_without_the_page`:1443, `a_file_that_cannot_be_read_is_not_replaced`:1459, `it_is_drawn_again_only_while_something_is_sent`:1476, `what_changes_is_written_and_how_long_a_link_lasts`:1488, `electron_files`:1508, `upload_to_a_local_server`:1524
+`default`:52, `direct`:70, `page`:73, `alive`:119, `drop`:148, `typing`:155, `hotkey`:161, `protect`:187, `reveal`:190, `good_id`:225, `now`:228, `local`:243, `gone`:246, `get`:251, `answer`:254, `send`:264, `delete`:331, `held`:337, `cancelled`:340, `read`:352, `mime`:363, `stage`:396, `join`:414, `stopped`:424, `sent_text`:428, `upscaler`:441, `plan`:446, `settle`:458, `percent`:471, `open`:478, `say`:502, `tell`:505, `change`:510, `write`:516, `set`:527, `look`:540, `bind`:552, `take`:606, `picture`:621, `post`:688, `upload`:706, `send`:730, `enhance`:757, `big`:826, `look`:845, `look_of`:855, `list`:859, `moment`:868, `left`:873, `open`:880, `capture`:895, `send`:958, `choose`:999, `chosen`:1002, `sending`:1030, `links`:1055, `shots`:1103, `options`:1176, `questions`:1233, `start`:1276, `open_tab`:1281, `show`:1284, `hidden`:1363, `background`:1366, `set_background`:1374, `badge`:1379, `close`:1384, `hotkeys_and_plans`:1395, `a_picture_of_the_ai_that_cannot_be_used_is_not_left`:1408, `typing_keys_and_batches`:1421, `ready_without_the_page`:1445, `a_file_that_cannot_be_read_is_not_replaced`:1461, `it_is_drawn_again_only_while_something_is_sent`:1478, `what_changes_is_written_and_how_long_a_link_lasts`:1490, `electron_files`:1510, `upload_to_a_local_server`:1529
 
 ## `rust/crates/network/src/shot.rs`
 
-`win`:16, `real_pixels`:30, `displays`:34, `cover`:42, `front`:59, `bytes`:100, `cut`:106, `drop`:116, `grab`:125, `whole`:135, `drop`:155, `take`:161, `black`:180, `color`:185, `area`:197, `paint`:218, `proc`:254, `picker`:306, `pick`:315, `factor`:342, `enlarge`:350, `save`:360, `png`:381, `dib`:388, `clipboard`:405, `clipboard_now`:445, `shutter_wav`:450, `shutter`:476, `monitors_and_areas`:488, `real_screen_and_drawing`:507, `vm_a_window_stays_out_of_the_picture`:531, `files_formats_and_sound`:555
+`win`:16, `real_pixels`:30, `displays`:34, `cover`:42, `front`:59, `bytes`:100, `cut`:106, `drop`:116, `grab`:125, `whole`:135, `drop`:155, `take`:161, `black`:180, `color`:185, `area`:197, `paint`:218, `proc`:254, `picker`:306, `pick`:315, `factor`:346, `enlarge`:354, `save`:364, `png`:385, `dib`:392, `clipboard`:409, `clipboard_now`:449, `shutter_wav`:454, `shutter`:480, `monitors_and_areas`:492, `real_screen_and_drawing`:511, `vm_a_window_stays_out_of_the_picture`:535, `files_formats_and_sound`:559
 
 ## `rust/crates/network/src/sites.rs`
 
@@ -3940,17 +3944,21 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 `now`:82, `id`:86, `lock`:123, `start`:129, `news`:141, `want`:144, `rest`:149, `listen`:152, `press`:155, `slow`:160, `pc`:227, `now`:241, `read`:254, `gpu`:274, `list`:310, `card`:322, `ports`:336, `repositories`:366, `git_dir`:395, `touched`:400, `repo`:404, `games`:421, `time`:448, `ago`:452, `music`:464, `song`:540, `cover`:552, `words`:563, `the_library_says_what_was_played`:588, `the_readings_of_this_pc_make_sense`:602, `this_repository_is_read`:613, `a_waiting_port_has_a_name`:620
 
+## `rust/desk/engine/src/shell/key.rs`
+
+`watch`:17, `heard`:27, `send`:61
+
 ## `rust/desk/engine/src/shell/kit.rs`
 
 `inside`:19, `rect`:22, `lit`:85, `colour`:118, `colours`:121, `wear`:151, `on`:155, `scaled`:172, `at`:177, `brush`:181, `ink`:185, `named`:189, `fill`:192, `edge`:197, `dot`:204, `arc`:207, `format`:231, `set`:251, `wide`:263, `text`:270, `icon`:282, `bitmap`:299, `picture`:307, `size`:335, `row`:370, `put`:381, `raster`:462
 
 ## `rust/desk/engine/src/shell/mod.rs`
 
-`tx`:87, `lang`:90, `come`:198, `thumbs`:202, `light`:208, `drop`:225, `busy`:345, `check`:350, `scale_of`:357, `clock`:365, `weak`:370, `run`:374, `event`:501, `heard`:536, `bars`:600, `dirty`:603, `frame`:609, `each`:677, `players`:680, `feed_listens`:684, `main`:690, `tick`:693, `covered`:805, `see_soon`:887, `watch`:892, `reload`:904, `playing`:919, `pc`:928, `pane`:955, `leave`:991, `fade`:1010, `glide`:1022, `arrange`:1043, `narrow`:1118, `reserve`:1132, `told`:1165, `hung`:1190, `tray_changed`:1206, `met`:1229, `copy_soon`:1249, `clipboard`:1252, `copied`:1271, `copy`:1296, `at`:1316, `hit`:1319, `moved`:1325, `point`:1335, `gone`:1386, `wave`:1396, `wave_of`:1401, `hover`:1446, `name`:1480, `where_is`:1500, `on_screen`:1503, `down`:1507, `let_go`:1517, `up`:1522, `middle`:1540, `wheel`:1549, `menu`:1563, `sings`:1611, `house`:1615, `energy`:1635, `open`:1648, `start`:1655, `list`:1680, `listed`:1690, `see`:1699, `start_size`:1710, `scroll`:1713, `typed`:1717, `walk`:1748, `key`:1783, `act`:1838, `close_pop`:2038, `on_desktop`:2049, `desk_menu`:2060, `programs`:2082, `faces`:2084, `sub`:2102, `close_subs`:2118, `desk_act`:2126, `pop_windows`:2153, `pop`:2159, `menu`:2214, `level`:2217, `nearest`:2221, `steps`:2227, `room`:2239, `beside`:2246, `out_of`:2270, `chosen`:2279, `low`:2283, `order`:2287, `pixels`:2293, `picture`:2305, `wanted`:2407, `what_asks_for_the_history_is_kept_and_what_refuses_it_is_not`:2421
+`tx`:91, `lang`:94, `come`:203, `thumbs`:207, `light`:213, `drop`:230, `busy`:354, `check`:359, `scale_of`:366, `clock`:374, `weak`:379, `run`:383, `event`:510, `heard`:551, `bars`:620, `dirty`:623, `frame`:629, `each`:698, `players`:701, `feed_listens`:705, `main`:711, `tick`:714, `taken`:827, `covered`:848, `see_soon`:934, `watch`:939, `reload`:951, `playing`:966, `pc`:975, `pane`:1002, `resize`:1038, `leave`:1051, `fade`:1070, `glide`:1082, `arrange`:1103, `narrow`:1185, `reserve`:1199, `told`:1232, `hung`:1257, `tray_changed`:1273, `met`:1296, `copy_soon`:1316, `clipboard`:1319, `copied`:1338, `copy`:1363, `at`:1383, `hit`:1386, `moved`:1392, `point`:1402, `gone`:1453, `wave`:1463, `wave_of`:1468, `hover`:1513, `name`:1547, `where_is`:1567, `on_screen`:1570, `down`:1574, `let_go`:1584, `up`:1589, `middle`:1607, `wheel`:1616, `menu`:1630, `sings`:1682, `house`:1686, `energy`:1703, `open`:1716, `start`:1723, `instead`:1749, `in_its_place`:1756, `list`:1762, `listed`:1772, `see`:1781, `start_size`:1792, `scroll`:1795, `typed`:1799, `walk`:1830, `key`:1865, `act`:1920, `close_pop`:2119, `on_desktop`:2130, `desk_menu`:2141, `programs`:2163, `faces`:2165, `sub`:2183, `close_subs`:2199, `desk_act`:2207, `pop_windows`:2234, `pop`:2240, `menu`:2295, `level`:2298, `nearest`:2302, `steps`:2308, `room`:2320, `beside`:2327, `out_of`:2351, `chosen`:2360, `low`:2364, `order`:2368, `pixels`:2374, `picture`:2386, `wanted`:2488, `what_asks_for_the_history_is_kept_and_what_refuses_it_is_not`:2502
 
 ## `rust/desk/engine/src/shell/start.rs`
 
-`key`:42, `face`:46, `target`:49, `worth`:72, `apps`:80, `usage`:113, `rot13`:117, `first`:126, `search`:171, `command`:212, `far`:226, `percent`:231, `watch`:240, `heard`:250, `send`:287, `sample`:320, `the_best_answer_comes_first`:339, `what_is_typed_may_be_a_command`:354, `windows_says_which_programs_there_are`:365
+`key`:35, `face`:39, `target`:42, `worth`:65, `apps`:73, `usage`:106, `rot13`:110, `first`:119, `search`:164, `command`:205, `far`:219, `percent`:224, `sample`:229, `the_best_answer_comes_first`:249, `what_is_typed_may_be_a_command`:264, `windows_says_which_programs_there_are`:275
 
 ## `rust/desk/engine/src/shell/swap.rs`
 
@@ -3962,7 +3970,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/desk/engine/src/shell/view.rs`
 
-`from`:90, `windows`:123, `two`:165, `thumb`:190, `text`:194, `pad`:197, `grown`:200, `lack`:204, `middle`:208, `short`:212, `button`:215, `tx`:220, `surfaces`:223, `profile`:226, `name`:229, `tile`:238, `app_items`:243, `make_tiles`:276, `spots`:298, `fit`:314, `rest`:331, `dock_tall`:342, `place`:348, `out`:366, `place_at`:370, `paint`:467, `panel`:544, `groups`:552, `item`:580, `called`:655, `is_front`:658, `drawn`:661, `hour`:664, `short_date`:667, `date`:676, `long_date`:679, `dock`:688, `pin_at`:776, `dock_box`:784, `head`:791, `rows`:794, `widget`:807, `player`:887, `columns`:908, `lines`:911, `shown`:917, `deepest`:928, `found`:931, `tail`:935, `app_icon`:942, `start`:954, `popped`:1031, `shape`:1061, `menu`:1072, `sub_size`:1103, `desk_items`:1107, `kids`:1163, `last`:1237, `pop_size`:1241, `more_items`:1249, `parts`:1260, `wide`:1267, `rule`:1271, `player`:1274, `drawing`:1278, `sample`:1283, `sample_news`:1289, `view`:1313, `open`:1322, `screen`:1326, `inside`:1329, `touch`:1332, `hits`:1336, `a_long_name_takes_two_lines`:1347, `every_drawing_of_the_menus_is_there`:1355, `everything_has_a_place_of_its_own_on_every_monitor`:1371, `widgets_that_do_not_fit_are_smaller_or_said`:1417, `a_pc_with_nothing_to_tell_and_one_with_long_names`:1441, `menus_fit_and_say_everything`:1468, `the_start_menu_fits_and_is_never_empty`:1501, `the_windows_of_a_program_are_all_there`:1537, `the_name_of_a_program_stays_under_its_windows`:1562, `the_short_day_is_in_the_order_of_the_long_one`:1578, `a_menu_goes_on_with_the_program_it_was_opened_for`:1585, `monitors_one_over_the_other`:1597, `a_touchpad_turns_little_by_little`:1609, `who_calls_and_a_processor_at_rest`:1616, `the_day_stays_inside_the_ring`:1625
+`from`:90, `windows`:123, `two`:165, `thumb`:190, `text`:194, `pad`:197, `grown`:200, `lack`:204, `middle`:208, `short`:212, `button`:215, `tx`:220, `surfaces`:223, `profile`:226, `name`:229, `tile`:238, `app_items`:243, `make_tiles`:276, `spots`:298, `fit`:314, `rest`:331, `dock_tall`:342, `place`:348, `out`:366, `place_at`:370, `paint`:467, `panel`:544, `groups`:552, `item`:580, `called`:655, `is_front`:658, `drawn`:661, `hour`:664, `short_date`:667, `date`:676, `long_date`:679, `dock`:688, `pin_at`:776, `dock_box`:784, `head`:791, `rows`:794, `widget`:807, `player`:887, `columns`:908, `lines`:911, `shown`:917, `deepest`:928, `found`:931, `tail`:935, `app_icon`:942, `start`:954, `popped`:1031, `shape`:1061, `menu`:1072, `sub_size`:1103, `desk_items`:1107, `spot_items`:1163, `kids`:1215, `last`:1289, `pop_size`:1293, `more_items`:1301, `parts`:1312, `wide`:1319, `rule`:1323, `player`:1326, `drawing`:1330, `sample`:1335, `sample_news`:1341, `view`:1365, `open`:1374, `screen`:1378, `inside`:1381, `touch`:1384, `hits`:1388, `a_long_name_takes_two_lines`:1399, `every_drawing_of_the_menus_is_there`:1407, `everything_has_a_place_of_its_own_on_every_monitor`:1423, `widgets_that_do_not_fit_are_smaller_or_said`:1469, `a_pc_with_nothing_to_tell_and_one_with_long_names`:1493, `menus_fit_and_say_everything`:1520, `the_right_button_has_options_on_every_part_of_the_bar`:1553, `the_start_menu_fits_and_is_never_empty`:1574, `the_windows_of_a_program_are_all_there`:1610, `the_name_of_a_program_stays_under_its_windows`:1635, `the_short_day_is_in_the_order_of_the_long_one`:1651, `a_menu_goes_on_with_the_program_it_was_opened_for`:1658, `monitors_one_over_the_other`:1670, `a_touchpad_turns_little_by_little`:1682, `who_calls_and_a_processor_at_rest`:1689, `the_day_stays_inside_the_ring`:1698
 
 ## `rust/desk/engine/src/taskbar.rs`
 
@@ -3978,7 +3986,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/desk/engine/src/win.rs`
 
-`group`:21, `build`:30, `class_of`:37, `find`:42, `window`:46, `pump`:54, `size`:76, `rect`:80, `monitors`:83, `each`:84, `place`:107, `place_in`:121, `carry`:141, `put`:149, `heard`:150, `uncover`:171, `holds`:177, `left`:183, `above`:191, `desk`:197, `raised`:203, `buried`:212, `over_it`:220, `is_desktop`:225, `over`:233, `each`:234, `clear`:269, `passing`:274, `holders`:281, `covers`:287, `fills`:291, `program`:295, `alive`:301, `program_of`:304, `playing`:319, `known_to_windows`:339, `on_battery`:344, `high_contrast`:348, `remote`:352, `no_animations`:355, `only_in_vm`:361, `hour`:365, `light`:370, `trim`:375, `idle`:379, `used`:385, `no_monitor_is_left_under_the_picture_of_windows`:403, `heard`:404
+`group`:21, `build`:30, `class_of`:37, `find`:42, `window`:46, `pump`:54, `size`:76, `rect`:80, `monitors`:83, `each`:84, `place`:107, `place_in`:121, `carry`:141, `put`:149, `heard`:150, `uncover`:171, `holds`:177, `left`:183, `above`:191, `desk`:197, `raised`:203, `buried`:212, `over_it`:220, `is_desktop`:225, `over`:233, `each`:234, `clear`:267, `cloaked`:271, `passing`:278, `holders`:283, `covers`:289, `fills`:293, `program`:297, `alive`:303, `program_of`:306, `playing`:321, `known_to_windows`:341, `on_battery`:346, `high_contrast`:350, `remote`:354, `no_animations`:357, `only_in_vm`:363, `hour`:367, `light`:372, `trim`:377, `idle`:381, `used`:387, `no_monitor_is_left_under_the_picture_of_windows`:405, `heard`:406
 
 ## `rust/desk/engine/tests/imports.rs`
 
@@ -3998,7 +4006,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/desk/model/src/files.rs`
 
-`weak`:56, `like`:60, `takes`:64, `of`:81, `default`:132, `default`:181, `merge`:187, `go`:188, `default`:220, `order`:226, `read`:232, `passed`:310, `load`:342, `mend`:348, `save`:365, `a_game_is_asked_for_with_what_goes_on_with_it`:390, `two_may_write_at_once`:401, `files_go_and_come_back`:415, `what_is_not_understood_does_not_take_the_rest`:430, `two_that_change_the_file_keep_what_the_other_did`:443
+`weak`:61, `like`:65, `takes`:69, `of`:86, `default`:137, `default`:186, `merge`:192, `go`:193, `default`:225, `order`:231, `read`:237, `passed`:315, `load`:347, `mend`:353, `save`:370, `a_game_is_asked_for_with_what_goes_on_with_it`:395, `two_may_write_at_once`:406, `files_go_and_come_back`:420, `what_is_not_understood_does_not_take_the_rest`:435, `two_that_change_the_file_keep_what_the_other_did`:448
 
 ## `rust/desk/model/src/motion.rs`
 
@@ -4006,7 +4014,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/desk/model/src/rules.rs`
 
-`show`:23, `wants_video`:44, `holds`:49, `fit`:62, `cover`:84, `passing`:106, `in_game_folder`:113, `never_a_game`:120, `see`:133, `add`:145, `behind`:169, `heard`:190, `uniform`:200, `moving`:216, `fill`:225, `key`:231, `follow`:241, `theme`:249, `a_layer_for_a_moment_is_not_a_full_screen`:253, `what_is_shown`:258, `a_weak_card_draws_less`:282, `who_covers_a_monitor`:294, `games_and_what_only_looks_like_one`:311, `it_does_not_go_on_and_off_or_try_for_ever`:321, `the_place_comes_from_the_shape`:328, `a_monitor_that_moved_keeps_its_picture`:337, `numbers_for_the_shader`:348
+`show`:23, `wants_video`:44, `holds`:49, `fit`:62, `cover`:84, `switching`:106, `passing`:110, `in_game_folder`:117, `never_a_game`:124, `see`:137, `add`:149, `behind`:173, `heard`:194, `uniform`:204, `moving`:220, `fill`:229, `key`:235, `follow`:245, `theme`:253, `a_layer_for_a_moment_is_not_a_full_screen`:257, `what_is_shown`:263, `a_weak_card_draws_less`:287, `who_covers_a_monitor`:299, `games_and_what_only_looks_like_one`:316, `it_does_not_go_on_and_off_or_try_for_ever`:326, `the_place_comes_from_the_shape`:333, `a_monitor_that_moved_keeps_its_picture`:342, `numbers_for_the_shader`:353
 
 ## `rust/desk/model/src/shell.rs`
 

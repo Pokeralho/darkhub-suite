@@ -102,10 +102,14 @@ pub fn cover(screen: Rect, work: Rect, windows: &[Seen]) -> (Cover, Option<usize
     (c, None)
 }
 
+/// What Windows shows while the person goes from one window to another (Alt+Tab, Win+Tab). It may take less than the whole monitor.
+pub fn switching(class: &str) -> bool {
+    ["XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd", "TaskSwitcherOverlayWnd", "ForegroundStaging"].contains(&class)
+}
 /// Of a window over all the others that has a whole monitor: is it there only for a moment? By its class and its program.
 pub fn passing(class: &str, exe: &str) -> bool {
     let name = exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
-    ["DarkHubShotArea", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskSwitcherWnd", "TaskSwitcherOverlayWnd", "ForegroundStaging"].contains(&class)
+    class == "DarkHubShotArea" || switching(class)
         || ["explorer.exe", "snippingtool.exe", "screenclippinghost.exe", "sharex.exe", "lightshot.exe", "greenshot.exe", "flameshot.exe", "snipaste.exe", "powertoys.measuretoolui.exe", "powertoys.colorpickerui.exe", "powertoys.powerocr.exe"].contains(&name.as_str())
 }
 
@@ -252,6 +256,7 @@ mod tests {
     #[test]
     fn a_layer_for_a_moment_is_not_a_full_screen() {
         assert!(passing("DarkHubShotArea", "") && passing("XamlExplorerHostIslandWindow", r"C:\Windows\explorer.exe") && passing("x", r"C:\Program Files\WindowsApps\a\SnippingTool\SnippingTool.exe"));
+        assert!(switching("XamlExplorerHostIslandWindow") && !switching("CabinetWClass") && !switching("DarkHubShotArea"));
         assert!(!passing("UnityWndClass", r"D:\Games\game.exe") && !passing("Chrome_WidgetWin_1", r"C:\chrome.exe"));
     }
     #[test]

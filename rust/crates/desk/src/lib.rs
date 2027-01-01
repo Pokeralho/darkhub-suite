@@ -1,6 +1,7 @@
 //! The page of the desktop (docs/plans/desk-rust.md). It only writes what the person chose and shows what the engine says:
 //! everything that touches the desktop is in `DarkHubDesk.exe`, which has no rights of administrator.
 mod engine;
+mod keys;
 mod mine;
 mod page;
 mod pictures;

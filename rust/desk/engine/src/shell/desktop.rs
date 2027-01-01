@@ -3,7 +3,7 @@
 //! before it, the icons are asked for by the way that Windows gives to programs, and the menus of other programs are read by a
 //! program of its own (`programs`), so that one that falls does not take the bars with it. With Shift, and on an icon, the
 //! menu is the one of Windows.
-use super::start::OURS;
+use super::key::OURS;
 use super::{apps, swap};
 use crate::win;
 use crate::{Home, R};

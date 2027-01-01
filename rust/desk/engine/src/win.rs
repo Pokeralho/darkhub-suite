@@ -249,9 +249,7 @@ fn over() -> Vec<(Seen, HWND)> {
             if is_desktop(h) {
                 return false.into();
             }
-            let mut cloaked = 0u32;
-            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
-            if cloaked == 0 && !["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "DarkHubDeskPane"].contains(&class_of(h).as_str()) {
+            if !cloaked(h) && !["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "DarkHubDeskPane"].contains(&class_of(h).as_str()) {
                 let mut of = 0;
                 GetWindowThreadProcessId(h, Some(&mut of));
                 let loose = (ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)).0 != 0 && h != GetForegroundWindow();
@@ -269,18 +267,22 @@ fn over() -> Vec<(Seen, HWND)> {
 pub fn clear() -> bool {
     !over().iter().any(|(s, h)| !s.loose && class_of(*h) != "#32768")
 }
+/// There, but not seen: in another desktop, or asleep.
+pub fn cloaked(h: HWND) -> bool {
+    let mut c = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut c).cast(), 4) };
+    c != 0
+}
 /// A layer that Windows or a program puts over everything for a moment: Alt+Tab, Win+Tab, the capture of the screen. What is
-/// under it stays as it is, or the bars would leave and come back each time.
-pub fn passing(h: HWND) -> bool {
-    if unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
-        return false;
-    }
-    rules::passing(&class_of(h), &program(h).unwrap_or_default())
+/// under it stays as it is, or the bars would leave and come back each time. `whole`: it has a whole monitor.
+pub fn passing(h: HWND, whole: bool) -> bool {
+    let class = class_of(h);
+    rules::switching(&class) || whole && unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0 && rules::passing(&class, &program(h).unwrap_or_default())
 }
 /// Who covers each monitor, and the window that has all of it.
 pub fn holders(monitors: &[Monitor]) -> Vec<(Cover, Option<HWND>)> {
     let mut t = over();
-    t.retain(|(_, h)| !(fills(*h, monitors.iter().copied()) && passing(*h)));
+    t.retain(|(_, h)| !passing(*h, fills(*h, monitors.iter().copied())));
     let l: Vec<Seen> = t.iter().map(|x| x.0).collect();
     monitors.iter().map(|m| rules::cover(m.at, m.work, &l)).map(|(c, n)| (c, n.map(|n| t[n].1))).collect()
 }

@@ -214,6 +214,9 @@ pub fn wake(c: &Config, how: File) {
         return;
     }
     watch();
+    if !cfg!(test) {
+        crate::keys::listen();
+    }
     if how != File::Good {
         return; // what is chosen is not known: nothing is taken from the desktop
     }

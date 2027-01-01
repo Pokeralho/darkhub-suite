@@ -27,7 +27,9 @@ const NEWS: Duration = Duration::from_secs(8);
 struct Config {
     /// The hotkeys work, with any program in front.
     watch: bool,
-    /// PrintScreen, Win+Shift+S and the others of Windows open the capture of DarkHub.
+    /// PrintScreen, Win+Shift+S and the others of Windows open the capture of DarkHub. Up to 1.2.2 it was `replace`, off by itself and
+    /// written so in every file, which says nothing about what the person wants: hence the other name.
+    #[serde(rename = "printKeys")]
     replace: bool,
     hotkey: String,
     region_hotkey: String,
@@ -49,7 +51,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         let s = String::from;
-        Self { watch: true, replace: false, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: crate::home().join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
+        Self { watch: true, replace: true, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: crate::home().join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
     }
 }
 
@@ -1514,6 +1516,9 @@ mod tests {
         import(&mut d, &dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((d.config.hotkey.as_str(), d.config.region_hotkey.as_str(), d.config.ttl, d.config.region_monitor.as_str(), d.config.clip.as_str()), ("PrintScreen", "Ctrl+Shift+F11", 3600, "all", "none"));
+        // what 1.2.2 wrote by itself is not a choice; the switch of now is
+        let keys = |s: &str| serde_json::from_str::<Config>(s).unwrap().replace;
+        assert!(keys(r#"{"replace":false}"#) && !keys(r#"{"printKeys":false}"#));
         assert_eq!(d.links.len(), 1);
         assert_eq!(reveal(&d.links[0].token).as_deref(), Some("segredo"));
         assert!(!serde_json::to_string(&d).unwrap().contains("segredo"));

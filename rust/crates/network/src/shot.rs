@@ -322,7 +322,11 @@ fn pick(bright: Dib, at: RECT) -> Result<(Option<RECT>, POINT, Dib), Say> {
         RegisterClassW(&class); // a second time fails harmlessly: it is the same class
         let h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("DarkHubShotArea"), w!("DarkHub"), WS_POPUP, at.left, at.top, s.bright.w, s.bright.h, None, None, Some(me), None).map_err(win)?;
         _ = ShowWindow(h, SW_SHOW);
-        _ = SetForegroundWindow(h);
+        // asked by a key while another program is in front, Windows refuses it, and Esc would not be heard: who typed last may
+        if !SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h {
+            crate::print::nobody();
+            _ = SetForegroundWindow(h);
+        }
         SetWindowLongPtrW(h, GWLP_USERDATA, &raw mut s as isize);
         _ = InvalidateRect(Some(h), None, false);
         SetTimer(Some(h), 1, 50, None);

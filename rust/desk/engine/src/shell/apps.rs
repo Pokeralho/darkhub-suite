@@ -231,8 +231,8 @@ pub fn nudge() {
     press_with(&[VIRTUAL_KEY(0xE8)]);
 }
 /// Marked as ours, so that our Start menu does not take them for the person.
-fn press_with(keys: &[VIRTUAL_KEY]) {
-    let one = |k: VIRTUAL_KEY, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwExtraInfo: super::start::OURS, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } } };
+pub fn press_with(keys: &[VIRTUAL_KEY]) {
+    let one = |k: VIRTUAL_KEY, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwExtraInfo: super::key::OURS, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } } };
     let all: Vec<INPUT> = keys.iter().map(|k| one(*k, false)).chain(keys.iter().rev().map(|k| one(*k, true))).collect();
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }

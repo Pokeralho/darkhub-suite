@@ -1,5 +1,5 @@
 {
- "generated_at": "2026-12-31T12:42:54",
+ "generated_at": "2027-01-01T12:35:17",
  "bridge": "darkhub",
  "preload": "electron/preload.js",
  "features": [
@@ -53389,9 +53389,14 @@
   ],
   "rust/app/src/main.rs": [
    {
+    "name": "deaf",
+    "kind": "function",
+    "line": 18
+   },
+   {
     "name": "main",
     "kind": "function",
-    "line": 16
+    "line": 23
    }
   ],
   "rust/app/src/prefs.rs": [
@@ -58872,159 +58877,181 @@
    {
     "name": "task_name",
     "kind": "function",
-    "line": 244
+    "line": 247
    },
    {
     "name": "my_task",
     "kind": "function",
-    "line": 247
+    "line": 250
    },
    {
     "name": "in_tasks",
     "kind": "function",
-    "line": 250
+    "line": 253
    },
    {
     "name": "register",
     "kind": "function",
-    "line": 253
+    "line": 256
    },
    {
     "name": "line",
     "kind": "function",
-    "line": 257
+    "line": 260
    },
    {
     "name": "with_windows",
     "kind": "function",
-    "line": 260
+    "line": 263
    },
    {
     "name": "set_with_windows",
     "kind": "function",
-    "line": 269
+    "line": 272
    },
    {
     "name": "state",
     "kind": "function",
-    "line": 301
+    "line": 304
    },
    {
     "name": "look",
     "kind": "function",
-    "line": 329
+    "line": 332
    },
    {
     "name": "used",
     "kind": "function",
-    "line": 353
+    "line": 356
    },
    {
     "name": "portable",
     "kind": "function",
-    "line": 384
+    "line": 387
    },
    {
     "name": "pc",
     "kind": "function",
-    "line": 387
+    "line": 390
    },
    {
     "name": "build",
     "kind": "function",
-    "line": 396
+    "line": 399
    },
    {
     "name": "preview",
     "kind": "function",
-    "line": 400
+    "line": 403
    },
    {
     "name": "pc",
     "kind": "function",
-    "line": 428
+    "line": 431
    },
    {
     "name": "now",
     "kind": "function",
-    "line": 431
+    "line": 434
    },
    {
     "name": "change",
     "kind": "function",
-    "line": 434
+    "line": 437
    },
    {
     "name": "clean",
     "kind": "function",
-    "line": 440
+    "line": 443
    },
    {
     "name": "file",
     "kind": "function",
-    "line": 452
+    "line": 455
    },
    {
     "name": "told",
     "kind": "function",
-    "line": 455
+    "line": 458
    },
    {
     "name": "open",
     "kind": "function",
-    "line": 463
+    "line": 466
    },
    {
     "name": "a_damaged_file_does_not_take_the_desktop_away",
     "kind": "function",
-    "line": 474
+    "line": 477
    },
    {
     "name": "opening_with_darkhub_keeps_what_changed_meanwhile",
     "kind": "function",
-    "line": 494
+    "line": 497
    },
    {
     "name": "a_desktop_on_a_ups_is_not_a_laptop",
     "kind": "function",
-    "line": 510
+    "line": 513
    },
    {
     "name": "off_is_when_it_left",
     "kind": "function",
-    "line": 515
+    "line": 518
    },
    {
     "name": "eclipse_has_the_colours_of_darkhub",
     "kind": "function",
-    "line": 535
+    "line": 538
    },
    {
     "name": "this_program_uses_something",
     "kind": "function",
-    "line": 543
+    "line": 546
+   }
+  ],
+  "rust/crates/desk/src/keys.rs": [
+   {
+    "name": "shell",
+    "kind": "function",
+    "line": 15
+   },
+   {
+    "name": "admin",
+    "kind": "function",
+    "line": 18
+   },
+   {
+    "name": "listen",
+    "kind": "function",
+    "line": 33
+   },
+   {
+    "name": "a_window_that_is_not_there_is_of_no_administrator",
+    "kind": "function",
+    "line": 58
    }
   ],
   "rust/crates/desk/src/lib.rs": [
    {
     "name": "pages",
     "kind": "function",
-    "line": 8
+    "line": 9
    },
    {
     "name": "tell",
     "kind": "function",
-    "line": 14
+    "line": 15
    },
    {
     "name": "give_back",
     "kind": "function",
-    "line": 48
+    "line": 49
    },
    {
     "name": "the_menus_are_told_without_the_window_waiting",
     "kind": "function",
-    "line": 58
+    "line": 59
    }
   ],
   "rust/crates/desk/src/mine.rs": [
@@ -83657,421 +83684,426 @@
   ],
   "rust/crates/network/src/print.rs": [
    {
+    "name": "nobody",
+    "kind": "function",
+    "line": 26
+   },
+   {
     "name": "way",
     "kind": "function",
-    "line": 28
+    "line": 33
    },
    {
     "name": "quiet",
     "kind": "function",
-    "line": 51
+    "line": 56
    },
    {
     "name": "mine",
     "kind": "function",
-    "line": 66
+    "line": 71
    },
    {
     "name": "heard",
     "kind": "function",
-    "line": 89
+    "line": 93
    },
    {
     "name": "alive",
     "kind": "function",
-    "line": 126
+    "line": 132
    },
    {
     "name": "drop",
     "kind": "function",
-    "line": 131
+    "line": 137
    },
    {
     "name": "the_keys_of_windows_and_the_ones_of_the_user",
     "kind": "function",
-    "line": 140
+    "line": 146
    }
   ],
   "rust/crates/network/src/share.rs": [
    {
     "name": "default",
     "kind": "function",
-    "line": 50
+    "line": 52
    },
    {
     "name": "direct",
     "kind": "function",
-    "line": 68
+    "line": 70
    },
    {
     "name": "page",
     "kind": "function",
-    "line": 71
+    "line": 73
    },
    {
     "name": "alive",
     "kind": "function",
-    "line": 117
+    "line": 119
    },
    {
     "name": "drop",
     "kind": "function",
-    "line": 146
+    "line": 148
    },
    {
     "name": "typing",
     "kind": "function",
-    "line": 153
+    "line": 155
    },
    {
     "name": "hotkey",
     "kind": "function",
-    "line": 159
+    "line": 161
    },
    {
     "name": "protect",
     "kind": "function",
-    "line": 185
+    "line": 187
    },
    {
     "name": "reveal",
     "kind": "function",
-    "line": 188
+    "line": 190
    },
    {
     "name": "good_id",
     "kind": "function",
-    "line": 223
+    "line": 225
    },
    {
     "name": "now",
     "kind": "function",
-    "line": 226
+    "line": 228
    },
    {
     "name": "local",
     "kind": "function",
-    "line": 241
+    "line": 243
    },
    {
     "name": "gone",
     "kind": "function",
-    "line": 244
+    "line": 246
    },
    {
     "name": "get",
     "kind": "function",
-    "line": 249
+    "line": 251
    },
    {
     "name": "answer",
     "kind": "function",
-    "line": 252
+    "line": 254
    },
    {
     "name": "send",
     "kind": "function",
-    "line": 262
+    "line": 264
    },
    {
     "name": "delete",
     "kind": "function",
-    "line": 329
+    "line": 331
    },
    {
     "name": "held",
     "kind": "function",
-    "line": 335
+    "line": 337
    },
    {
     "name": "cancelled",
     "kind": "function",
-    "line": 338
+    "line": 340
    },
    {
     "name": "read",
     "kind": "function",
-    "line": 350
+    "line": 352
    },
    {
     "name": "mime",
     "kind": "function",
-    "line": 361
+    "line": 363
    },
    {
     "name": "stage",
     "kind": "function",
-    "line": 394
+    "line": 396
    },
    {
     "name": "join",
     "kind": "function",
-    "line": 412
+    "line": 414
    },
    {
     "name": "stopped",
     "kind": "function",
-    "line": 422
+    "line": 424
    },
    {
     "name": "sent_text",
     "kind": "function",
-    "line": 426
+    "line": 428
    },
    {
     "name": "upscaler",
     "kind": "function",
-    "line": 439
+    "line": 441
    },
    {
     "name": "plan",
     "kind": "function",
-    "line": 444
+    "line": 446
    },
    {
     "name": "settle",
     "kind": "function",
-    "line": 456
+    "line": 458
    },
    {
     "name": "percent",
     "kind": "function",
-    "line": 469
+    "line": 471
    },
    {
     "name": "open",
     "kind": "function",
-    "line": 476
+    "line": 478
    },
    {
     "name": "say",
     "kind": "function",
-    "line": 500
+    "line": 502
    },
    {
     "name": "tell",
     "kind": "function",
-    "line": 503
+    "line": 505
    },
    {
     "name": "change",
     "kind": "function",
-    "line": 508
+    "line": 510
    },
    {
     "name": "write",
     "kind": "function",
-    "line": 514
+    "line": 516
    },
    {
     "name": "set",
     "kind": "function",
-    "line": 525
+    "line": 527
    },
    {
     "name": "look",
     "kind": "function",
-    "line": 538
+    "line": 540
    },
    {
     "name": "bind",
     "kind": "function",
-    "line": 550
+    "line": 552
    },
    {
     "name": "take",
     "kind": "function",
-    "line": 604
+    "line": 606
    },
    {
     "name": "picture",
     "kind": "function",
-    "line": 619
+    "line": 621
    },
    {
     "name": "post",
     "kind": "function",
-    "line": 686
+    "line": 688
    },
    {
     "name": "upload",
     "kind": "function",
-    "line": 704
+    "line": 706
    },
    {
     "name": "send",
     "kind": "function",
-    "line": 728
+    "line": 730
    },
    {
     "name": "enhance",
     "kind": "function",
-    "line": 755
+    "line": 757
    },
    {
     "name": "big",
     "kind": "function",
-    "line": 824
+    "line": 826
    },
    {
     "name": "look",
     "kind": "function",
-    "line": 843
+    "line": 845
    },
    {
     "name": "look_of",
     "kind": "function",
-    "line": 853
+    "line": 855
    },
    {
     "name": "list",
     "kind": "function",
-    "line": 857
+    "line": 859
    },
    {
     "name": "moment",
     "kind": "function",
-    "line": 866
+    "line": 868
    },
    {
     "name": "left",
     "kind": "function",
-    "line": 871
+    "line": 873
    },
    {
     "name": "open",
     "kind": "function",
-    "line": 878
+    "line": 880
    },
    {
     "name": "capture",
     "kind": "function",
-    "line": 893
+    "line": 895
    },
    {
     "name": "send",
     "kind": "function",
-    "line": 956
+    "line": 958
    },
    {
     "name": "choose",
     "kind": "function",
-    "line": 997
+    "line": 999
    },
    {
     "name": "chosen",
     "kind": "function",
-    "line": 1000
+    "line": 1002
    },
    {
     "name": "sending",
     "kind": "function",
-    "line": 1028
+    "line": 1030
    },
    {
     "name": "links",
     "kind": "function",
-    "line": 1053
+    "line": 1055
    },
    {
     "name": "shots",
     "kind": "function",
-    "line": 1101
+    "line": 1103
    },
    {
     "name": "options",
     "kind": "function",
-    "line": 1174
+    "line": 1176
    },
    {
     "name": "questions",
     "kind": "function",
-    "line": 1231
+    "line": 1233
    },
    {
     "name": "start",
     "kind": "function",
-    "line": 1274
+    "line": 1276
    },
    {
     "name": "open_tab",
     "kind": "function",
-    "line": 1279
+    "line": 1281
    },
    {
     "name": "show",
     "kind": "function",
-    "line": 1282
+    "line": 1284
    },
    {
     "name": "hidden",
     "kind": "function",
-    "line": 1361
+    "line": 1363
    },
    {
     "name": "background",
     "kind": "function",
-    "line": 1364
+    "line": 1366
    },
    {
     "name": "set_background",
     "kind": "function",
-    "line": 1372
+    "line": 1374
    },
    {
     "name": "badge",
     "kind": "function",
-    "line": 1377
+    "line": 1379
    },
    {
     "name": "close",
     "kind": "function",
-    "line": 1382
+    "line": 1384
    },
    {
     "name": "hotkeys_and_plans",
     "kind": "function",
-    "line": 1393
+    "line": 1395
    },
    {
     "name": "a_picture_of_the_ai_that_cannot_be_used_is_not_left",
     "kind": "function",
-    "line": 1406
+    "line": 1408
    },
    {
     "name": "typing_keys_and_batches",
     "kind": "function",
-    "line": 1419
+    "line": 1421
    },
    {
     "name": "ready_without_the_page",
     "kind": "function",
-    "line": 1443
+    "line": 1445
    },
    {
     "name": "a_file_that_cannot_be_read_is_not_replaced",
     "kind": "function",
-    "line": 1459
+    "line": 1461
    },
    {
     "name": "it_is_drawn_again_only_while_something_is_sent",
     "kind": "function",
-    "line": 1476
+    "line": 1478
    },
    {
     "name": "what_changes_is_written_and_how_long_a_link_lasts",
     "kind": "function",
-    "line": 1488
+    "line": 1490
    },
    {
     "name": "electron_files",
     "kind": "function",
-    "line": 1508
+    "line": 1510
    },
    {
     "name": "upload_to_a_local_server",
     "kind": "function",
-    "line": 1524
+    "line": 1529
    }
   ],
   "rust/crates/network/src/shot.rs": [
@@ -84173,67 +84205,67 @@
    {
     "name": "factor",
     "kind": "function",
-    "line": 342
+    "line": 346
    },
    {
     "name": "enlarge",
     "kind": "function",
-    "line": 350
+    "line": 354
    },
    {
     "name": "save",
     "kind": "function",
-    "line": 360
+    "line": 364
    },
    {
     "name": "png",
     "kind": "function",
-    "line": 381
+    "line": 385
    },
    {
     "name": "dib",
     "kind": "function",
-    "line": 388
+    "line": 392
    },
    {
     "name": "clipboard",
     "kind": "function",
-    "line": 405
+    "line": 409
    },
    {
     "name": "clipboard_now",
     "kind": "function",
-    "line": 445
+    "line": 449
    },
    {
     "name": "shutter_wav",
     "kind": "function",
-    "line": 450
+    "line": 454
    },
    {
     "name": "shutter",
     "kind": "function",
-    "line": 476
+    "line": 480
    },
    {
     "name": "monitors_and_areas",
     "kind": "function",
-    "line": 488
+    "line": 492
    },
    {
     "name": "real_screen_and_drawing",
     "kind": "function",
-    "line": 507
+    "line": 511
    },
    {
     "name": "vm_a_window_stays_out_of_the_picture",
     "kind": "function",
-    "line": 531
+    "line": 535
    },
    {
     "name": "files_formats_and_sound",
     "kind": "function",
-    "line": 555
+    "line": 559
    }
   ],
   "rust/crates/network/src/sites.rs": [
@@ -103083,6 +103115,23 @@
     "line": 620
    }
   ],
+  "rust/desk/engine/src/shell/key.rs": [
+   {
+    "name": "watch",
+    "kind": "function",
+    "line": 17
+   },
+   {
+    "name": "heard",
+    "kind": "function",
+    "line": 27
+   },
+   {
+    "name": "send",
+    "kind": "function",
+    "line": 61
+   }
+  ],
   "rust/desk/engine/src/shell/kit.rs": [
    {
     "name": "inside",
@@ -103224,589 +103273,594 @@
    {
     "name": "tx",
     "kind": "function",
-    "line": 87
+    "line": 91
    },
    {
     "name": "lang",
     "kind": "function",
-    "line": 90
+    "line": 94
    },
    {
     "name": "come",
     "kind": "function",
-    "line": 198
+    "line": 203
    },
    {
     "name": "thumbs",
     "kind": "function",
-    "line": 202
+    "line": 207
    },
    {
     "name": "light",
     "kind": "function",
-    "line": 208
+    "line": 213
    },
    {
     "name": "drop",
     "kind": "function",
-    "line": 225
+    "line": 230
    },
    {
     "name": "busy",
     "kind": "function",
-    "line": 345
+    "line": 354
    },
    {
     "name": "check",
     "kind": "function",
-    "line": 350
+    "line": 359
    },
    {
     "name": "scale_of",
     "kind": "function",
-    "line": 357
+    "line": 366
    },
    {
     "name": "clock",
     "kind": "function",
-    "line": 365
+    "line": 374
    },
    {
     "name": "weak",
     "kind": "function",
-    "line": 370
+    "line": 379
    },
    {
     "name": "run",
     "kind": "function",
-    "line": 374
+    "line": 383
    },
    {
     "name": "event",
     "kind": "function",
-    "line": 501
+    "line": 510
    },
    {
     "name": "heard",
     "kind": "function",
-    "line": 536
+    "line": 551
    },
    {
     "name": "bars",
     "kind": "function",
-    "line": 600
+    "line": 620
    },
    {
     "name": "dirty",
     "kind": "function",
-    "line": 603
+    "line": 623
    },
    {
     "name": "frame",
     "kind": "function",
-    "line": 609
+    "line": 629
    },
    {
     "name": "each",
     "kind": "function",
-    "line": 677
+    "line": 698
    },
    {
     "name": "players",
     "kind": "function",
-    "line": 680
+    "line": 701
    },
    {
     "name": "feed_listens",
     "kind": "function",
-    "line": 684
+    "line": 705
    },
    {
     "name": "main",
     "kind": "function",
-    "line": 690
+    "line": 711
    },
    {
     "name": "tick",
     "kind": "function",
-    "line": 693
+    "line": 714
+   },
+   {
+    "name": "taken",
+    "kind": "function",
+    "line": 827
    },
    {
     "name": "covered",
     "kind": "function",
-    "line": 805
+    "line": 848
    },
    {
     "name": "see_soon",
     "kind": "function",
-    "line": 887
+    "line": 934
    },
    {
     "name": "watch",
     "kind": "function",
-    "line": 892
+    "line": 939
    },
    {
     "name": "reload",
     "kind": "function",
-    "line": 904
+    "line": 951
    },
    {
     "name": "playing",
     "kind": "function",
-    "line": 919
+    "line": 966
    },
    {
     "name": "pc",
     "kind": "function",
-    "line": 928
+    "line": 975
    },
    {
     "name": "pane",
     "kind": "function",
-    "line": 955
+    "line": 1002
+   },
+   {
+    "name": "resize",
+    "kind": "function",
+    "line": 1038
    },
    {
     "name": "leave",
     "kind": "function",
-    "line": 991
+    "line": 1051
    },
    {
     "name": "fade",
     "kind": "function",
-    "line": 1010
+    "line": 1070
    },
    {
     "name": "glide",
     "kind": "function",
-    "line": 1022
+    "line": 1082
    },
    {
     "name": "arrange",
     "kind": "function",
-    "line": 1043
+    "line": 1103
    },
    {
     "name": "narrow",
     "kind": "function",
-    "line": 1118
+    "line": 1185
    },
    {
     "name": "reserve",
     "kind": "function",
-    "line": 1132
+    "line": 1199
    },
    {
     "name": "told",
     "kind": "function",
-    "line": 1165
+    "line": 1232
    },
    {
     "name": "hung",
     "kind": "function",
-    "line": 1190
+    "line": 1257
    },
    {
     "name": "tray_changed",
     "kind": "function",
-    "line": 1206
+    "line": 1273
    },
    {
     "name": "met",
     "kind": "function",
-    "line": 1229
+    "line": 1296
    },
    {
     "name": "copy_soon",
     "kind": "function",
-    "line": 1249
+    "line": 1316
    },
    {
     "name": "clipboard",
     "kind": "function",
-    "line": 1252
+    "line": 1319
    },
    {
     "name": "copied",
     "kind": "function",
-    "line": 1271
+    "line": 1338
    },
    {
     "name": "copy",
     "kind": "function",
-    "line": 1296
+    "line": 1363
    },
    {
     "name": "at",
     "kind": "function",
-    "line": 1316
+    "line": 1383
    },
    {
     "name": "hit",
     "kind": "function",
-    "line": 1319
+    "line": 1386
    },
    {
     "name": "moved",
     "kind": "function",
-    "line": 1325
+    "line": 1392
    },
    {
     "name": "point",
     "kind": "function",
-    "line": 1335
+    "line": 1402
    },
    {
     "name": "gone",
     "kind": "function",
-    "line": 1386
+    "line": 1453
    },
    {
     "name": "wave",
     "kind": "function",
-    "line": 1396
+    "line": 1463
    },
    {
     "name": "wave_of",
     "kind": "function",
-    "line": 1401
+    "line": 1468
    },
    {
     "name": "hover",
     "kind": "function",
-    "line": 1446
+    "line": 1513
    },
    {
     "name": "name",
     "kind": "function",
-    "line": 1480
+    "line": 1547
    },
    {
     "name": "where_is",
     "kind": "function",
-    "line": 1500
+    "line": 1567
    },
    {
     "name": "on_screen",
     "kind": "function",
-    "line": 1503
+    "line": 1570
    },
    {
     "name": "down",
     "kind": "function",
-    "line": 1507
+    "line": 1574
    },
    {
     "name": "let_go",
     "kind": "function",
-    "line": 1517
+    "line": 1584
    },
    {
     "name": "up",
     "kind": "function",
-    "line": 1522
+    "line": 1589
    },
    {
     "name": "middle",
     "kind": "function",
-    "line": 1540
+    "line": 1607
    },
    {
     "name": "wheel",
     "kind": "function",
-    "line": 1549
+    "line": 1616
    },
    {
     "name": "menu",
     "kind": "function",
-    "line": 1563
+    "line": 1630
    },
    {
     "name": "sings",
     "kind": "function",
-    "line": 1611
+    "line": 1682
    },
    {
     "name": "house",
     "kind": "function",
-    "line": 1615
+    "line": 1686
    },
    {
     "name": "energy",
     "kind": "function",
-    "line": 1635
+    "line": 1703
    },
    {
     "name": "open",
     "kind": "function",
-    "line": 1648
+    "line": 1716
    },
    {
     "name": "start",
     "kind": "function",
-    "line": 1655
+    "line": 1723
+   },
+   {
+    "name": "instead",
+    "kind": "function",
+    "line": 1749
+   },
+   {
+    "name": "in_its_place",
+    "kind": "function",
+    "line": 1756
    },
    {
     "name": "list",
     "kind": "function",
-    "line": 1680
+    "line": 1762
    },
    {
     "name": "listed",
     "kind": "function",
-    "line": 1690
+    "line": 1772
    },
    {
     "name": "see",
     "kind": "function",
-    "line": 1699
+    "line": 1781
    },
    {
     "name": "start_size",
     "kind": "function",
-    "line": 1710
+    "line": 1792
    },
    {
     "name": "scroll",
     "kind": "function",
-    "line": 1713
+    "line": 1795
    },
    {
     "name": "typed",
     "kind": "function",
-    "line": 1717
+    "line": 1799
    },
    {
     "name": "walk",
     "kind": "function",
-    "line": 1748
+    "line": 1830
    },
    {
     "name": "key",
     "kind": "function",
-    "line": 1783
+    "line": 1865
    },
    {
     "name": "act",
     "kind": "function",
-    "line": 1838
+    "line": 1920
    },
    {
     "name": "close_pop",
     "kind": "function",
-    "line": 2038
+    "line": 2119
    },
    {
     "name": "on_desktop",
     "kind": "function",
-    "line": 2049
+    "line": 2130
    },
    {
     "name": "desk_menu",
     "kind": "function",
-    "line": 2060
+    "line": 2141
    },
    {
     "name": "programs",
     "kind": "function",
-    "line": 2082
+    "line": 2163
    },
    {
     "name": "faces",
     "kind": "function",
-    "line": 2084
+    "line": 2165
    },
    {
     "name": "sub",
     "kind": "function",
-    "line": 2102
+    "line": 2183
    },
    {
     "name": "close_subs",
     "kind": "function",
-    "line": 2118
+    "line": 2199
    },
    {
     "name": "desk_act",
     "kind": "function",
-    "line": 2126
+    "line": 2207
    },
    {
     "name": "pop_windows",
     "kind": "function",
-    "line": 2153
+    "line": 2234
    },
    {
     "name": "pop",
     "kind": "function",
-    "line": 2159
+    "line": 2240
    },
    {
     "name": "menu",
     "kind": "function",
-    "line": 2214
+    "line": 2295
    },
    {
     "name": "level",
     "kind": "function",
-    "line": 2217
+    "line": 2298
    },
    {
     "name": "nearest",
     "kind": "function",
-    "line": 2221
+    "line": 2302
    },
    {
     "name": "steps",
     "kind": "function",
-    "line": 2227
+    "line": 2308
    },
    {
     "name": "room",
     "kind": "function",
-    "line": 2239
+    "line": 2320
    },
    {
     "name": "beside",
     "kind": "function",
-    "line": 2246
+    "line": 2327
    },
    {
     "name": "out_of",
     "kind": "function",
-    "line": 2270
+    "line": 2351
    },
    {
     "name": "chosen",
     "kind": "function",
-    "line": 2279
+    "line": 2360
    },
    {
     "name": "low",
     "kind": "function",
-    "line": 2283
+    "line": 2364
    },
    {
     "name": "order",
     "kind": "function",
-    "line": 2287
+    "line": 2368
    },
    {
     "name": "pixels",
     "kind": "function",
-    "line": 2293
+    "line": 2374
    },
    {
     "name": "picture",
     "kind": "function",
-    "line": 2305
+    "line": 2386
    },
    {
     "name": "wanted",
     "kind": "function",
-    "line": 2407
+    "line": 2488
    },
    {
     "name": "what_asks_for_the_history_is_kept_and_what_refuses_it_is_not",
     "kind": "function",
-    "line": 2421
+    "line": 2502
    }
   ],
   "rust/desk/engine/src/shell/start.rs": [
    {
     "name": "key",
     "kind": "function",
-    "line": 42
+    "line": 35
    },
    {
     "name": "face",
     "kind": "function",
-    "line": 46
+    "line": 39
    },
    {
     "name": "target",
     "kind": "function",
-    "line": 49
+    "line": 42
    },
    {
     "name": "worth",
     "kind": "function",
-    "line": 72
+    "line": 65
    },
    {
     "name": "apps",
     "kind": "function",
-    "line": 80
+    "line": 73
    },
    {
     "name": "usage",
     "kind": "function",
-    "line": 113
+    "line": 106
    },
    {
     "name": "rot13",
     "kind": "function",
-    "line": 117
+    "line": 110
    },
    {
     "name": "first",
     "kind": "function",
-    "line": 126
+    "line": 119
    },
    {
     "name": "search",
     "kind": "function",
-    "line": 171
+    "line": 164
    },
    {
     "name": "command",
     "kind": "function",
-    "line": 212
+    "line": 205
    },
    {
     "name": "far",
     "kind": "function",
-    "line": 226
+    "line": 219
    },
    {
     "name": "percent",
     "kind": "function",
-    "line": 231
-   },
-   {
-    "name": "watch",
-    "kind": "function",
-    "line": 240
-   },
-   {
-    "name": "heard",
-    "kind": "function",
-    "line": 250
-   },
-   {
-    "name": "send",
-    "kind": "function",
-    "line": 287
+    "line": 224
    },
    {
     "name": "sample",
     "kind": "function",
-    "line": 320
+    "line": 229
    },
    {
     "name": "the_best_answer_comes_first",
     "kind": "function",
-    "line": 339
+    "line": 249
    },
    {
     "name": "what_is_typed_may_be_a_command",
     "kind": "function",
-    "line": 354
+    "line": 264
    },
    {
     "name": "windows_says_which_programs_there_are",
     "kind": "function",
-    "line": 365
+    "line": 275
    }
   ],
   "rust/desk/engine/src/shell/swap.rs": [
@@ -104240,164 +104294,174 @@
     "line": 1107
    },
    {
-    "name": "kids",
+    "name": "spot_items",
     "kind": "function",
     "line": 1163
    },
    {
+    "name": "kids",
+    "kind": "function",
+    "line": 1215
+   },
+   {
     "name": "last",
-    "kind": "function",
-    "line": 1237
-   },
-   {
-    "name": "pop_size",
-    "kind": "function",
-    "line": 1241
-   },
-   {
-    "name": "more_items",
-    "kind": "function",
-    "line": 1249
-   },
-   {
-    "name": "parts",
-    "kind": "function",
-    "line": 1260
-   },
-   {
-    "name": "wide",
-    "kind": "function",
-    "line": 1267
-   },
-   {
-    "name": "rule",
-    "kind": "function",
-    "line": 1271
-   },
-   {
-    "name": "player",
-    "kind": "function",
-    "line": 1274
-   },
-   {
-    "name": "drawing",
-    "kind": "function",
-    "line": 1278
-   },
-   {
-    "name": "sample",
-    "kind": "function",
-    "line": 1283
-   },
-   {
-    "name": "sample_news",
     "kind": "function",
     "line": 1289
    },
    {
-    "name": "view",
+    "name": "pop_size",
     "kind": "function",
-    "line": 1313
+    "line": 1293
    },
    {
-    "name": "open",
+    "name": "more_items",
     "kind": "function",
-    "line": 1322
+    "line": 1301
    },
    {
-    "name": "screen",
+    "name": "parts",
+    "kind": "function",
+    "line": 1312
+   },
+   {
+    "name": "wide",
+    "kind": "function",
+    "line": 1319
+   },
+   {
+    "name": "rule",
+    "kind": "function",
+    "line": 1323
+   },
+   {
+    "name": "player",
     "kind": "function",
     "line": 1326
    },
    {
+    "name": "drawing",
+    "kind": "function",
+    "line": 1330
+   },
+   {
+    "name": "sample",
+    "kind": "function",
+    "line": 1335
+   },
+   {
+    "name": "sample_news",
+    "kind": "function",
+    "line": 1341
+   },
+   {
+    "name": "view",
+    "kind": "function",
+    "line": 1365
+   },
+   {
+    "name": "open",
+    "kind": "function",
+    "line": 1374
+   },
+   {
+    "name": "screen",
+    "kind": "function",
+    "line": 1378
+   },
+   {
     "name": "inside",
     "kind": "function",
-    "line": 1329
+    "line": 1381
    },
    {
     "name": "touch",
     "kind": "function",
-    "line": 1332
+    "line": 1384
    },
    {
     "name": "hits",
     "kind": "function",
-    "line": 1336
+    "line": 1388
    },
    {
     "name": "a_long_name_takes_two_lines",
     "kind": "function",
-    "line": 1347
+    "line": 1399
    },
    {
     "name": "every_drawing_of_the_menus_is_there",
     "kind": "function",
-    "line": 1355
+    "line": 1407
    },
    {
     "name": "everything_has_a_place_of_its_own_on_every_monitor",
     "kind": "function",
-    "line": 1371
+    "line": 1423
    },
    {
     "name": "widgets_that_do_not_fit_are_smaller_or_said",
     "kind": "function",
-    "line": 1417
+    "line": 1469
    },
    {
     "name": "a_pc_with_nothing_to_tell_and_one_with_long_names",
     "kind": "function",
-    "line": 1441
+    "line": 1493
    },
    {
     "name": "menus_fit_and_say_everything",
     "kind": "function",
-    "line": 1468
+    "line": 1520
+   },
+   {
+    "name": "the_right_button_has_options_on_every_part_of_the_bar",
+    "kind": "function",
+    "line": 1553
    },
    {
     "name": "the_start_menu_fits_and_is_never_empty",
     "kind": "function",
-    "line": 1501
+    "line": 1574
    },
    {
     "name": "the_windows_of_a_program_are_all_there",
     "kind": "function",
-    "line": 1537
+    "line": 1610
    },
    {
     "name": "the_name_of_a_program_stays_under_its_windows",
     "kind": "function",
-    "line": 1562
+    "line": 1635
    },
    {
     "name": "the_short_day_is_in_the_order_of_the_long_one",
     "kind": "function",
-    "line": 1578
+    "line": 1651
    },
    {
     "name": "a_menu_goes_on_with_the_program_it_was_opened_for",
     "kind": "function",
-    "line": 1585
+    "line": 1658
    },
    {
     "name": "monitors_one_over_the_other",
     "kind": "function",
-    "line": 1597
+    "line": 1670
    },
    {
     "name": "a_touchpad_turns_little_by_little",
     "kind": "function",
-    "line": 1609
+    "line": 1682
    },
    {
     "name": "who_calls_and_a_processor_at_rest",
     "kind": "function",
-    "line": 1616
+    "line": 1689
    },
    {
     "name": "the_day_stays_inside_the_ring",
     "kind": "function",
-    "line": 1625
+    "line": 1698
    }
   ],
   "rust/desk/engine/src/taskbar.rs": [
@@ -104720,112 +104784,117 @@
    {
     "name": "clear",
     "kind": "function",
-    "line": 269
+    "line": 267
+   },
+   {
+    "name": "cloaked",
+    "kind": "function",
+    "line": 271
    },
    {
     "name": "passing",
     "kind": "function",
-    "line": 274
+    "line": 278
    },
    {
     "name": "holders",
     "kind": "function",
-    "line": 281
+    "line": 283
    },
    {
     "name": "covers",
     "kind": "function",
-    "line": 287
+    "line": 289
    },
    {
     "name": "fills",
     "kind": "function",
-    "line": 291
+    "line": 293
    },
    {
     "name": "program",
     "kind": "function",
-    "line": 295
+    "line": 297
    },
    {
     "name": "alive",
     "kind": "function",
-    "line": 301
+    "line": 303
    },
    {
     "name": "program_of",
     "kind": "function",
-    "line": 304
+    "line": 306
    },
    {
     "name": "playing",
     "kind": "function",
-    "line": 319
+    "line": 321
    },
    {
     "name": "known_to_windows",
     "kind": "function",
-    "line": 339
+    "line": 341
    },
    {
     "name": "on_battery",
     "kind": "function",
-    "line": 344
+    "line": 346
    },
    {
     "name": "high_contrast",
     "kind": "function",
-    "line": 348
+    "line": 350
    },
    {
     "name": "remote",
     "kind": "function",
-    "line": 352
+    "line": 354
    },
    {
     "name": "no_animations",
     "kind": "function",
-    "line": 355
+    "line": 357
    },
    {
     "name": "only_in_vm",
     "kind": "function",
-    "line": 361
+    "line": 363
    },
    {
     "name": "hour",
     "kind": "function",
-    "line": 365
+    "line": 367
    },
    {
     "name": "light",
     "kind": "function",
-    "line": 370
+    "line": 372
    },
    {
     "name": "trim",
     "kind": "function",
-    "line": 375
+    "line": 377
    },
    {
     "name": "idle",
     "kind": "function",
-    "line": 379
+    "line": 381
    },
    {
     "name": "used",
     "kind": "function",
-    "line": 385
+    "line": 387
    },
    {
     "name": "no_monitor_is_left_under_the_picture_of_windows",
     "kind": "function",
-    "line": 403
+    "line": 405
    },
    {
     "name": "heard",
     "kind": "function",
-    "line": 404
+    "line": 406
    }
   ],
   "rust/desk/engine/tests/imports.rs": [
@@ -105015,102 +105084,102 @@
    {
     "name": "weak",
     "kind": "function",
-    "line": 56
+    "line": 61
    },
    {
     "name": "like",
     "kind": "function",
-    "line": 60
+    "line": 65
    },
    {
     "name": "takes",
     "kind": "function",
-    "line": 64
+    "line": 69
    },
    {
     "name": "of",
     "kind": "function",
-    "line": 81
+    "line": 86
    },
    {
     "name": "default",
     "kind": "function",
-    "line": 132
+    "line": 137
    },
    {
     "name": "default",
     "kind": "function",
-    "line": 181
+    "line": 186
    },
    {
     "name": "merge",
     "kind": "function",
-    "line": 187
+    "line": 192
    },
    {
     "name": "go",
     "kind": "function",
-    "line": 188
+    "line": 193
    },
    {
     "name": "default",
     "kind": "function",
-    "line": 220
+    "line": 225
    },
    {
     "name": "order",
     "kind": "function",
-    "line": 226
+    "line": 231
    },
    {
     "name": "read",
     "kind": "function",
-    "line": 232
+    "line": 237
    },
    {
     "name": "passed",
     "kind": "function",
-    "line": 310
+    "line": 315
    },
    {
     "name": "load",
     "kind": "function",
-    "line": 342
+    "line": 347
    },
    {
     "name": "mend",
     "kind": "function",
-    "line": 348
+    "line": 353
    },
    {
     "name": "save",
     "kind": "function",
-    "line": 365
+    "line": 370
    },
    {
     "name": "a_game_is_asked_for_with_what_goes_on_with_it",
     "kind": "function",
-    "line": 390
+    "line": 395
    },
    {
     "name": "two_may_write_at_once",
     "kind": "function",
-    "line": 401
+    "line": 406
    },
    {
     "name": "files_go_and_come_back",
     "kind": "function",
-    "line": 415
+    "line": 420
    },
    {
     "name": "what_is_not_understood_does_not_take_the_rest",
     "kind": "function",
-    "line": 430
+    "line": 435
    },
    {
     "name": "two_that_change_the_file_keep_what_the_other_did",
     "kind": "function",
-    "line": 443
+    "line": 448
    }
   ],
   "rust/desk/model/src/motion.rs": [
@@ -105167,114 +105236,119 @@
     "line": 84
    },
    {
-    "name": "passing",
+    "name": "switching",
     "kind": "function",
     "line": 106
    },
    {
+    "name": "passing",
+    "kind": "function",
+    "line": 110
+   },
+   {
     "name": "in_game_folder",
     "kind": "function",
-    "line": 113
+    "line": 117
    },
    {
     "name": "never_a_game",
     "kind": "function",
-    "line": 120
+    "line": 124
    },
    {
     "name": "see",
     "kind": "function",
-    "line": 133
+    "line": 137
    },
    {
     "name": "add",
     "kind": "function",
-    "line": 145
+    "line": 149
    },
    {
     "name": "behind",
     "kind": "function",
-    "line": 169
+    "line": 173
    },
    {
     "name": "heard",
     "kind": "function",
-    "line": 190
+    "line": 194
    },
    {
     "name": "uniform",
     "kind": "function",
-    "line": 200
+    "line": 204
    },
    {
     "name": "moving",
     "kind": "function",
-    "line": 216
+    "line": 220
    },
    {
     "name": "fill",
     "kind": "function",
-    "line": 225
+    "line": 229
    },
    {
     "name": "key",
     "kind": "function",
-    "line": 231
+    "line": 235
    },
    {
     "name": "follow",
     "kind": "function",
-    "line": 241
+    "line": 245
    },
    {
     "name": "theme",
     "kind": "function",
-    "line": 249
+    "line": 253
    },
    {
     "name": "a_layer_for_a_moment_is_not_a_full_screen",
     "kind": "function",
-    "line": 253
+    "line": 257
    },
    {
     "name": "what_is_shown",
     "kind": "function",
-    "line": 258
+    "line": 263
    },
    {
     "name": "a_weak_card_draws_less",
     "kind": "function",
-    "line": 282
+    "line": 287
    },
    {
     "name": "who_covers_a_monitor",
     "kind": "function",
-    "line": 294
+    "line": 299
    },
    {
     "name": "games_and_what_only_looks_like_one",
     "kind": "function",
-    "line": 311
+    "line": 316
    },
    {
     "name": "it_does_not_go_on_and_off_or_try_for_ever",
     "kind": "function",
-    "line": 321
+    "line": 326
    },
    {
     "name": "the_place_comes_from_the_shape",
     "kind": "function",
-    "line": 328
+    "line": 333
    },
    {
     "name": "a_monitor_that_moved_keeps_its_picture",
     "kind": "function",
-    "line": 337
+    "line": 342
    },
    {
     "name": "numbers_for_the_shader",
     "kind": "function",
-    "line": 348
+    "line": 353
    }
   ],
   "rust/desk/model/src/shell.rs": [

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -22,6 +23,10 @@ const S: u16 = b'S' as u16;
 /// A key that does not exist: with it Windows sees that Win or Alt was not pressed alone, and opens no menu.
 const NOBODY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 const OURS: usize = 0x4448_5053;
+pub fn nobody() {
+    let key = |f| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: NOBODY, dwFlags: f, dwExtraInfo: OURS, ..Default::default() } } };
+    unsafe { SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32) };
+}
 
 /// What a key asks for, with Ctrl, Alt, Shift and Win held or not. `mine`: the hotkeys of the user for the area and for the
 /// screen, which go before the ones of Windows.
@@ -79,8 +84,7 @@ fn mine(k: u16, up: bool) -> bool {
         let Some(w) = way(k, [held[0], held[1], held[2], held[3] || held[4]], &h.mine) else { return false };
         DOWN.set(k);
         if held[1] || held[3] || held[4] {
-            let key = |f| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: NOBODY, dwFlags: f, dwExtraInfo: OURS, ..Default::default() } } };
-            unsafe { SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32) };
+            nobody();
         }
         (h.take)(w);
         true
@@ -104,6 +108,8 @@ impl Print {
         let on = Arc::new(AtomicBool::new(true));
         let me = on.clone();
         std::thread::spawn(move || unsafe {
+            // on a busy PC a late answer leaves the key to Windows
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             HERE.set(Some(Here { on: me.clone(), mine, take: Box::new(take) }));
             while me.load(Relaxed) {
                 let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(heard), None, 0) else {

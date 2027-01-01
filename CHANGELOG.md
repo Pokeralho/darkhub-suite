@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2027-01-01
+
+### Added
+
+- **Desktop**: the right button on the sound, network, battery, clock and notification icons of the bar opens what Windows has for each:
+  the volume mixer, sound devices, network settings and adapters, power plans, date and time, and the page of DarkHub about it.
+
+### Changed
+
+- **Screenshots**: with DarkHub open, PrintScreen and Win+Shift+S open its own capture from the start. The switch is in Susuya.
+- **Desktop**: the Start menu of Windows left the menu of DarkHub. With the one of DarkHub turned on, it also opens over DarkHub and other
+  programs of an administrator, and takes the place of the one of Windows if that one opens by another way. Games keep the key.
+
+### Fixed
+
+- **Desktop**: the dock flickered, and maximized windows jumped, each time a program opened or closed. The bars also left and came back
+  when a window took the whole screen for an instant, or with Alt+Tab over a full screen.
+- **Keys**: with DarkHub itself in front, PrintScreen, Win+Shift+S and the Windows key at times still opened the ones of Windows. And the
+  capture asked for over another program did not hear Esc.
+
 ## [1.2.2] - 2026-12-31
 
 ### Added
