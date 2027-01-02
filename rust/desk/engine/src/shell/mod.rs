@@ -711,6 +711,10 @@ impl Shell {
         if self.again.is_some_and(|t| Instant::now() >= t) {
             (self.again, self.look) = (None, true);
         }
+        // a new minute is told with its first second, and not when the round comes
+        if clock() != self.view.time {
+            self.ticked = None;
+        }
         if std::mem::take(&mut self.look) || self.ticked.is_none_or(|t| t.elapsed() >= self.each()) {
             self.tick()?;
         }
@@ -843,6 +847,11 @@ impl Shell {
             self.monitors = now;
             self.layout = true;
             self.covers.clear();
+            self.view.screens.clone_from(&self.monitors);
+            self.view.edit_screens();
+            if self.grab.take().is_some() {
+                let _ = unsafe { ReleaseCapture() };
+            }
         } else {
             self.monitors = now;
         }
@@ -905,7 +914,8 @@ impl Shell {
             self.dirty(|p| matches!(p, Part::Bar(_) | Part::Dock(_)));
         }
         // the desktop that was shown for the editor comes a moment after its layer, and takes the keyboard with it
-        if self.view.editor.is_some() && win::is_desktop(front) {
+        // (and so does a window that Alt+Tab brought under the layer: what is typed would go where nobody sees)
+        if self.view.editor.is_some() && !self.game && (win::is_desktop(front) || self.under_editor(front, &open)) {
             self.focus_editor();
         }
         self.covered(front);
@@ -2475,7 +2485,8 @@ impl Shell {
         if self.view.editor.is_some() {
             return self.focus_editor();
         }
-        if self.game || self.covers.contains(&Cover::Full) {
+        // a video that has a whole monitor is taken down with the other windows, and comes back with them
+        if self.game {
             return;
         }
         let Ok(bare) = self.home.bare(&self.view.config) else { return };
@@ -2497,6 +2508,12 @@ impl Shell {
         }
         self.layout = true;
         self.dirty(|_| true);
+    }
+    /// Has the keyboard and is not seen: what stands over everything, as the Task Manager does, is.
+    fn under_editor(&self, front: HWND, open: &[apps::Win]) -> bool {
+        let ours = || self.panes.iter().any(|p| p.h == front);
+        let high = || unsafe { GetWindowLongPtrW(front, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+        !front.is_invalid() && !ours() && !high() && !win::passing(front, false) && open.iter().any(|w| w.h == front.0 as isize)
     }
     fn focus_editor(&self) {
         let main = self.main();
@@ -2532,7 +2549,8 @@ impl Shell {
     fn keep_draft(&mut self) -> std::io::Result<()> {
         // the editor knows if something is another than it was: its draft has the sections filled in, and `first` may not
         let main = self.main();
-        let changed = self.view.edit_do(main, &edit::Tool::Done, &self.feed.news()) == edit::Did::Save;
+        self.view.edit_do(main, &edit::Tool::Done, &self.feed.news());
+        let changed = self.view.editor.is_some() && self.view.changed();
         let Some(e) = &self.view.editor else { return Ok(()) };
         if changed {
             files::remember(&self.home.data, &e.first)?;

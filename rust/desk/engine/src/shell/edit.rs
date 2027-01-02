@@ -283,7 +283,8 @@ impl View {
         let sel = e.sel.as_ref()?;
         self.config.custom.sections.iter().find(|s| s.id == id)?.widgets.iter().find(|w| w.id == *sel)
     }
-    fn changed(&self) -> bool {
+    /// Something is another than it was. The set that is seen is no part of it: it is not in the file of the choices.
+    pub(super) fn changed(&self) -> bool {
         self.e().history.now != self.e().base
     }
     /// What the size of all widgets is on a screen now: what one that is there was drawn with.
@@ -303,6 +304,10 @@ impl View {
     }
     /// Places for the widgets of the section that have none, from where they are now.
     fn pins(&self, news: &News, all: &[At]) -> Vec<(String, Place)> {
+        // with the widgets off none of them is seen anywhere: they stay in their columns
+        if !self.config.widgets {
+            return vec![];
+        }
         let id = self.section_id();
         let Some(s) = self.config.custom.sections.iter().find(|s| s.id == id) else { return vec![] };
         let main = self.main_screen();
@@ -739,6 +744,17 @@ impl View {
             }
         }
     }
+    /// The monitors are others: what was in the hand was told from the ones of before.
+    pub fn edit_screens(&mut self) {
+        let (main, many) = (self.main_screen(), self.screens.len());
+        if let Some(e) = &mut self.editor {
+            (e.drag, e.hover) = (None, None);
+            e.glide.clear();
+            if e.on >= many {
+                e.on = main;
+            }
+        }
+    }
     /// Something else took the mouse while the button was held.
     pub fn edit_lost(&mut self) -> Did {
         if self.editor.is_none() {
@@ -883,7 +899,7 @@ impl View {
         let Some(o) = opt else { return Did::Nothing };
         let v = to.map_or_else(|| options::step(o, &now, up), Value::from);
         // the steps of one number are one step back
-        let kind = if matches!(o.ask, Ask::Count { .. }) { format!("opt:{target:?}:{key}") } else { String::new() };
+        let kind = if matches!(o.ask, Ask::Count { .. }) { format!("opt:{:?}:{target:?}:{key}", self.e().sel) } else { String::new() };
         match target {
             None => {
                 let (id, w) = (self.section_id(), self.e().sel.clone().unwrap_or_default());
@@ -912,7 +928,7 @@ impl View {
     fn press(&mut self, n: usize, t: &Tool, news: &News) -> Did {
         let id = self.section_id();
         match t {
-            Tool::Done => if self.changed() { Did::Save } else { Did::Leave },
+            Tool::Done => Did::Save,
             Tool::Cancel if self.changed() => {
                 self.open_panel(Panel::Leave, self.main_screen());
                 self.ed().focus = Some(Tool::Keep);
@@ -1291,6 +1307,11 @@ impl View {
         }
         self.ed().say = None;
         let n = self.e().on;
+        // the desktop waits behind the question
+        if self.e().panel == Panel::Leave && (keys.ctrl || !matches!(key, VK_TAB | VK_ESCAPE | VK_RETURN | VK_SPACE) && self.e().focus.is_none()) {
+            return Did::Nothing;
+        }
+        let over = matches!(self.e().panel, Panel::Leave | Panel::Gallery | Panel::Sections);
         if keys.ctrl {
             let tool = match key.0 {
                 0x5A if keys.shift => Tool::Redo,
@@ -1328,6 +1349,8 @@ impl View {
             VK_RIGHT => self.arrow([1, 0], keys, news),
             VK_UP => self.arrow([0, -1], keys, news),
             VK_DOWN => self.arrow([0, 1], keys, news),
+            VK_ADD | VK_OEM_PLUS | VK_SUBTRACT | VK_OEM_MINUS | VK_DELETE if over => Did::Nothing,
+            VIRTUAL_KEY(0x47) if self.e().panel == Panel::Leave => Did::Nothing,
             VK_ADD | VK_OEM_PLUS => self.resize(news, 0.1, 0.0),
             VK_SUBTRACT | VK_OEM_MINUS => self.resize(news, -0.1, 0.0),
             VK_DELETE => match self.e().focus.clone() {
@@ -1435,6 +1458,39 @@ mod tests {
     }
 
     #[test]
+    fn a_monitor_that_goes_takes_nothing_with_it() {
+        let (mut v, news) = view(vec![(screen([0, 0, 2560, 1440], true, 1), 1.0), (screen([2560, 0, 4480, 1080], false, 2), 1.25)]);
+        let base = v.config.clone();
+        let a = v.widgets_at(&news).into_iter().next().unwrap();
+        let c = [(a.px[0] + a.px[2]) / 2.0, (a.px[1] + a.px[3]) / 2.0];
+        v.edit_down(0, c, K, &news);
+        v.edit_move(0, [3200.0, 500.0], K, &news);
+        v.screens.truncate(1);
+        v.edit_screens();
+        assert_eq!(v.edit_up(&news), Did::Nothing);
+        v.edit_move(0, [3200.0, 500.0], K, &news);
+        assert!(v.config == base);
+    }
+    #[test]
+    fn nothing_is_done_behind_the_question() {
+        let (mut v, news) = one_screen();
+        v.edit_do(0, &Tool::Add("ports"), &news);
+        let was = v.config.clone();
+        v.edit_do(0, &Tool::Cancel, &news);
+        for (k, keys) in [(VK_DELETE.0, K), (VK_ADD.0, K), (0x47, K), (0x5A, CTRL), (0x44, CTRL)] {
+            v.edit_key(k, keys, &news);
+            assert!(v.config == was && v.e().panel == Panel::Leave, "{k}");
+        }
+    }
+    #[test]
+    fn one_added_while_they_are_off_leaves_the_columns() {
+        let (mut v, news) = one_screen();
+        v.put_draft("", |c| c.widgets = false);
+        v.edit_do(0, &Tool::Add("ports"), &news);
+        assert!(v.config.widgets);
+        assert_eq!(widgets(&v).iter().filter(|w| w.place.is_some()).count(), 1);
+    }
+    #[test]
     fn a_drag_moves_it_and_is_one_step_back() {
         let (mut v, news) = one_screen();
         let base = v.config.clone();
@@ -1454,7 +1510,7 @@ mod tests {
         assert_eq!(v.edit_do(0, &Tool::Undo, &news), Did::Change);
         assert_eq!(v.config, base);
         assert!(!v.e().history.can()[0]);
-        assert_eq!(v.edit_do(0, &Tool::Done, &news), Did::Leave);
+        assert!(v.edit_do(0, &Tool::Done, &news) == Did::Save && !v.changed());
         // and Esc gives up a drag without a step
         v.edit_down(0, c, K, &news);
         v.edit_move(0, [c[0] + 200.0, c[1]], K, &news);
@@ -1529,7 +1585,7 @@ mod tests {
             assert_eq!(v.edit_key(0x5A, CTRL, &news), Did::Change);
         }
         assert_eq!(v.config, base);
-        assert_eq!(v.edit_do(0, &Tool::Done, &news), Did::Leave);
+        assert!(v.edit_do(0, &Tool::Done, &news) == Did::Save && !v.changed());
         for _ in 0..40 {
             v.edit_do(0, &Tool::Add("ports"), &news);
         }

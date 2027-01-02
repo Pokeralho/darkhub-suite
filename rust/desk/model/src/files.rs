@@ -231,6 +231,11 @@ pub fn merged(mut now: Value, from: &Config, to: &Config) -> Value {
         };
         n.retain(|k, _| t.contains_key(k) || !f.contains_key(k));
         for (k, v) in t {
+            // what the file does not say and nobody changed is written as it was read, and never as nothing
+            if f.get(k) == Some(v) {
+                n.entry(k.clone()).or_insert_with(|| v.clone());
+                continue;
+            }
             go(n.entry(k.clone()).or_insert(Value::Null), f.get(k).unwrap_or(&Value::Null), v);
         }
     }
@@ -557,6 +562,29 @@ mod tests {
         assert_eq!(names(&merge(&here, &a, &b)), ["C", "A", "new", "mine"]);
         // what was taken away leaves
         assert!(merge(&both, &to, &from).custom.widgets.is_empty() && merge(&now, &from, &from) == now);
+    }
+    #[test]
+    fn what_the_file_never_said_is_not_written_as_nothing() {
+        fn nothing(v: &Value) -> bool {
+            match v {
+                Value::Null => true,
+                Value::Object(o) => o.values().any(nothing),
+                Value::Array(l) => l.iter().any(nothing),
+                _ => false,
+            }
+        }
+        let from = Config::default();
+        let mut to = from.clone();
+        to.custom.bar_size += 4.0;
+        let all = merged(serde_json::json!({ "custom": { "hide": ["clock"], "new": 1 } }), &from, &to);
+        // (an empty choice is written as `null` by itself)
+        let own = serde_json::to_value(&to).unwrap();
+        for (k, v) in all["custom"].as_object().unwrap() {
+            assert!(!nothing(v) || own["custom"].get(k) == Some(v), "{k}");
+        }
+        assert!(all["custom"]["new"] == 1 && all["custom"]["hide"] == serde_json::json!(["clock"]));
+        let c: Config = serde_json::from_value(all).unwrap();
+        assert_eq!(c.custom.bar_size, to.custom.bar_size);
     }
     #[test]
     fn a_file_of_before_is_kept_and_nothing_of_it_is_lost() {
