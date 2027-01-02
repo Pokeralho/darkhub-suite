@@ -634,7 +634,7 @@ pub fn games(ui: &mut Ui, t: &I18n, c: &mut Config, shelf: &mut Shelf) {
             ui::help(ui, t.tx("Nenhum jogo com esse nome.", "No game with that name."));
         }
         let mut act: Option<(Move, &str)> = None;
-        egui::ScrollArea::vertical().id_salt("widget-games").max_height(368.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("widget-games").max_height(368.0).min_scrolled_height(368.0).auto_shrink([false, true]).show(ui, |ui| {
             for game in list {
                 let id = game.id.as_str();
                 let hidden = g.hidden.contains(&game.id);
