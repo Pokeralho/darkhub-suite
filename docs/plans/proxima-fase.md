@@ -88,7 +88,7 @@ O que aparece: escolher o idioma, ver cada função explicada e sair com tudo do
 | Grupo | Funções | No instalador |
 |---|---|---|
 | Ligam sem mais nada | Desk, sobreposição em jogo, alertas de sensores, saves, latência de rede e quedas, captura da tela, manutenção, clicker (só o atalho) | chave, já ligada |
-| Gravam ou mudam algo sensível | replay instantâneo (grava a tela), tempo real e latência do sistema (mudam o Windows), ventoinhas, microfone | chave com aviso claro; ligada só se o dono decidir (seção 5) |
+| Gravam ou mudam algo sensível | replay instantâneo (grava a tela), tempo real e latência do sistema (mudam o Windows), ventoinhas, microfone | chave com aviso claro, desligada (seção 5) |
 | Precisam de conta ou configuração | Kakugan, túneis SSH, regras de ajuste por jogo, limitador de quadros | aparecem explicadas, com "configurar no DarkHub" |
 
 4. Como as escolhas chegam ao aplicativo: o instalador grava um arquivo de passagem por máquina (`%ProgramData%\DarkHub`), com permissão só para administradores, e o aplicativo lê uma vez na primeira abertura de cada usuário.
@@ -160,10 +160,12 @@ Cada fase audita as telas que toca, pelo método de [docs/audit/rust](../audit/r
 
 ## 5. Decisões do dono
 
-1. **Ordem das fases.** Proposta: a deste arquivo, porque a 1 e a 2 aparecem rápido e a 3 depende de um formato novo.
-2. **Desk ligado de fábrica para todos ou só em instalação nova?** Proposta: só em instalação nova; quem atualiza recebe um convite.
-3. **Replay instantâneo, microfone e funções que mudam o Windows já ligados?** Proposta: aparecem no instalador desligados, com aviso, porque um grava a tela e os outros alteram o sistema.
-4. **Driver dos sensores no instalador:** chave própria, desligada, com o aviso do anti-cheat? Proposta: sim.
-5. **Ícones dos programas:** dentro do instalador (funciona sem internet, alguns MB a mais) ou baixados ao abrir? Proposta: dentro.
-6. **Cenas do Wallpaper Engine:** controlar o programa da pessoa agora, e decidir depois sobre desenhar as nossas? Proposta: sim.
-7. **Mais idiomas além de português e inglês?** Cada um pede a tradução do aplicativo inteiro. Proposta: começar com os dois.
+Tomadas em 02/01/2027. Cada fase ainda espera o sim do dono antes de começar.
+
+1. **Ordem das fases:** a deste arquivo.
+2. **Desk ligado de fábrica:** só em instalação nova. Quem atualiza recebe um convite.
+3. **Replay instantâneo, microfone e funções que mudam o Windows:** aparecem no instalador desligados, com aviso, porque um grava a tela e os outros alteram o sistema.
+4. **Driver dos sensores no instalador:** chave própria, desligada, com o aviso do anti-cheat.
+5. **Ícones dos programas:** dentro do instalador, para funcionar sem internet.
+6. **Cenas do Wallpaper Engine:** controlar o programa da pessoa agora. Desenhar as nossas fica para decidir depois.
+7. **Idiomas:** começar com português e inglês.
