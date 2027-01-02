@@ -9,7 +9,7 @@ const NAMES: [&str; 17] = ["desk", "share", "files", "autoclicker", "settings", 
 /// What belongs to the PC and not to the person: it neither goes nor comes. `a.b` is inside `a`.
 fn here(name: &str) -> &'static [&'static str] {
     match name {
-        "settings" => &["window", "maximized", "welcomed", "crash_seen", "opened"],
+        "settings" => &["window", "maximized", "welcomed", "crash_seen", "opened", "pending", "invited"],
         // the engine is told by the page, not by the file
         "desk" => &["on", "startup", "video", "own", "projects"],
         // and nothing of who made the file may start to be sent
@@ -109,6 +109,12 @@ mod tests {
         let mut o = v(r#"{"settings":{"monitor":"X","logFolder":"D:\\log","scale":2}}"#);
         own("overlay", &mut o, &v(r#"{"settings":{"monitor":"Y","scale":1}}"#));
         assert_eq!(o, v(r#"{"settings":{"monitor":"Y","scale":2}}"#));
+        // what the installer left, and the answer about the desktop
+        let mut s = v(r#"{"pins":["ocr"],"pending":{"desk":true},"invited":true}"#);
+        own("settings", &mut s, &v(r#"{"pending":{},"invited":false}"#));
+        assert_eq!(s, v(r#"{"pins":["ocr"],"pending":{},"invited":false}"#));
+        own("settings", &mut s, &Value::Null);
+        assert_eq!(s, v(r#"{"pins":["ocr"]}"#));
         let mut p = v(r#"{"fps":60,"game":"D:\\g.exe"}"#);
         own("pacer", &mut p, &Value::Null);
         assert_eq!(p, v(r#"{"fps":60}"#));

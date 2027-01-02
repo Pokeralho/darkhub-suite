@@ -12,7 +12,7 @@ use dh_core::{Background, Cx, motion};
 use std::sync::atomic::Ordering::Relaxed;
 use eframe::egui::{self, Color32, Context, CornerRadius, FontId, Label, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How many of the Wallpaper Engine are shown before asking for more.
@@ -70,6 +70,9 @@ pub struct Page {
     /// `None`: not read yet.
     config: Option<Config>,
     load: Job<(Config, File, engine::Pc)>,
+    /// Whether it is on, as soon as the file was read: nobody polls `load` while the page was never shown, and `background`
+    /// is asked all the same.
+    told: Arc<OnceLock<bool>>,
     file: File,
     pc: engine::Pc,
     tab: Tab,
@@ -117,7 +120,8 @@ pub struct Page {
 
 impl dh_core::Page for Page {
     fn start(&mut self, ctx: &Context) {
-        self.load.start(ctx, || {
+        let told = self.told.clone();
+        self.load.start(ctx, move || {
             let (c, how) = engine::load();
             let w = c.clone();
             engine::WAKING.store(true, Relaxed);
@@ -125,7 +129,9 @@ impl dh_core::Page for Page {
                 engine::wake(&w, how);
                 engine::WAKING.store(false, Relaxed);
             });
-            (c, how, engine::pc())
+            let pc = engine::pc();
+            _ = told.set(c.on);
+            (c, how, pc)
         });
     }
     fn hidden(&mut self, _: &mut Cx) {
@@ -168,14 +174,31 @@ impl dh_core::Page for Page {
         self.config.as_ref()?.on.then(|| (t.tx("Ligado", "On").into(), P.ok))
     }
     fn background(&self, t: &I18n) -> Option<Background> {
-        Some(Background { on: self.config.as_ref()?.on, line: t.tx("Barra, dock, widgets e papel de parede do tema. Continuam com o DarkHub fechado e somem durante os jogos.", "Bar, dock, widgets and wallpaper of the theme. They go on with DarkHub closed and leave during games.").into() })
+        let on = self.config.as_ref().map(|c| c.on).or_else(|| self.told.get().copied())?;
+        Some(Background { on, line: t.tx("Barra, dock, widgets e papel de parede do tema. Continuam com o DarkHub fechado e somem durante os jogos.", "Bar, dock, widgets and wallpaper of the theme. They go on with DarkHub closed and leave during games.").into() })
     }
     fn set_background(&mut self, on: bool, ctx: &Context) {
+        self.take();
         if let Some(mut c) = self.config.clone().filter(|c| c.on != on) {
             self.turn(&mut c, on);
             self.config = Some(c);
             self.apply(ctx);
         }
+    }
+    fn choose(&mut self, on: bool, _: &I18n, ctx: &Context) -> bool {
+        self.take();
+        let Some(c) = &self.config else { return false };
+        // what `start` woke may still be giving back what an off desktop owed: it would undo a turning on made now
+        if engine::WAKING.load(Relaxed) {
+            return false;
+        }
+        // this Windows cannot have it, and the page says so
+        let old = self.pc.build != 0 && self.pc.build < OLDEST;
+        if c.on != on && !(on && old) {
+            self.set_background(on, ctx);
+        }
+        // only when the thread that writes it and opens the desktop ended
+        !self.busy()
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
@@ -232,11 +255,7 @@ impl Page {
                 (c, how, engine::pc())
             });
         }
-        if let Some(r) = self.load.poll() {
-            let (c, file, pc) = r.unwrap_or_default();
-            hold(&self.keep).known = c.clone();
-            (self.config, self.file, self.pc) = (Some(c), file, pc);
-        }
+        self.take();
         let done = hold(&self.keep).done.take().or_else(|| self.work.poll().map(|r| r.unwrap_or_else(|()| Err("stopped".into()))));
         if let Some(r) = done {
             self.error = r.err();
@@ -279,6 +298,14 @@ impl Page {
         if let Some(f) = self.folder.poll() && let Some(c) = &mut self.config && !c.projects.contains(&f) {
             c.projects.push(f);
             self.apply(ctx);
+        }
+    }
+    /// What was read, once it is there.
+    fn take(&mut self) {
+        if let Some(r) = self.load.poll() {
+            let (c, file, pc) = r.unwrap_or_default();
+            hold(&self.keep).known = c.clone();
+            (self.config, self.file, self.pc) = (Some(c), file, pc);
         }
     }
     fn busy(&self) -> bool {
@@ -1538,5 +1565,18 @@ mod tests {
                 }
             }
         }
+    }
+    /// The first opening: the page was started and never shown.
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        let _one = fake::clean();
+        let (ctx, t) = (Context::default(), I18n::new(Lang::En));
+        let mut p = Page::default();
+        assert!(!dh_core::Page::choose(&mut p, true, &t, &ctx) && p.background(&t).is_none());
+        p.start(&ctx);
+        let until = |f: &mut dyn FnMut() -> bool| assert!((0..2000).any(|_| f() || { std::thread::sleep(Duration::from_millis(5)); false }));
+        until(&mut || p.background(&t).is_some()); // without being shown
+        until(&mut || dh_core::Page::choose(&mut p, true, &t, &ctx));
+        assert!(p.background(&t).unwrap().on && written().on && written().startup && fake::now().alive && fake::now().with_windows);
     }
 }

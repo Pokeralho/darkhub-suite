@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Installer, your language and your choices**: on a PC without DarkHub, the installer asks the language and shows what can work in
+  the background, each function with what it does, what it costs and its own switch. Three shortcuts: recommended, all and minimal.
+  What records, changes Windows or needs a driver comes off, with a warning. Who updates is not asked and keeps everything as it is;
+  the home page only shows, once, that the desktop exists.
+- **Silent installation**: `--functions=` and `--lang=` go with `/S` (`docs/darkos/INTEGRATION.md`). `/S` alone is as before.
 - **Library, more stores**: the games of Ubisoft Connect, EA App and Battle.net show up by themselves. A game that also signs in
   to another launcher is listed once.
 - **Desktop, games widget**: choose the games, pin them in your order, hide the ones you do not want, and set how many and the size:

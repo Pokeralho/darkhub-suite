@@ -3,8 +3,10 @@
 //! `/S` installs without a window; `--updated` (from DarkHub, also the Electron edition) begins by itself; `--force-run` opens
 //! DarkHub at the end. `--uninstall`, as `Remove.exe` in the folder of DarkHub, is the same window the other way round.
 mod engine;
+mod functions;
 
-use dh_core::i18n::I18n;
+use dh_core::choices::{self, Choices, Preset};
+use dh_core::i18n::{I18n, Lang};
 use dh_core::theme::{self, P};
 use dh_core::tour::Tour;
 use dh_core::{eclipse, motion, settings, ui, window};
@@ -80,6 +82,9 @@ const KEEPS: Text = Text("Suas senhas, configurações e registros para desfazer
 type Shot = Option<(String, std::path::PathBuf)>;
 
 enum Step {
+    /// The two of somebody who has nothing of DarkHub: the language, then what works in the background.
+    Language,
+    Functions,
     Ask,
     /// DarkHub is in the middle of some work: it begins when that ends.
     Wait,
@@ -101,7 +106,8 @@ struct Setup {
     /// The update of a program that asked not to be opened again.
     open: bool,
     progress: Arc<Progress>,
-    installing: ui::Job<Result<bool, Failure>>,
+    /// Whether DarkHub started with Windows as asked, and whether the choices were kept.
+    installing: ui::Job<Result<(bool, bool), Failure>>,
     asking: ui::Job<bool>,
     opening: ui::Job<bool>,
     tour: Tour,
@@ -112,6 +118,16 @@ struct Setup {
     started: bool,
     /// It could not be set: said before DarkHub opens.
     no_start: bool,
+    /// Nothing of DarkHub is here: the functions are asked, and only then something is written for DarkHub to read.
+    newcomer: bool,
+    /// What works in the background, as chosen here.
+    on: choices::On,
+    /// Windows 11: on Windows 10 the desktop is experimental.
+    eleven: bool,
+    /// The language was chosen here: DarkHub opens in it.
+    picked: bool,
+    /// The choices could not be written: said before DarkHub opens.
+    no_choices: bool,
     shot: Shot,
     asked: bool,
 }
@@ -127,7 +143,7 @@ impl Setup {
         };
         let mut lang = settings::lang();
         if shot.is_some() && std::env::var_os("DARKHUB_EN").is_some() {
-            lang = dh_core::i18n::Lang::En;
+            lang = Lang::En;
         }
         let saved = settings::load::<settings::Settings>("settings");
         if shot.is_none() {
@@ -139,17 +155,27 @@ impl Setup {
             window::first_picture(&cc.egui_ctx, window);
         }
         let size = std::env::current_exe().and_then(|e| engine::payload(&e)).map_or(0, |p| p.unpacked);
-        let had = engine::installed();
-        let was = if updating || removing { None } else { engine::starts() };
+        // a picture is the same on every PC
+        let had = if shot.is_some() { None } else { engine::installed() };
+        let was = if shot.is_some() { Some(false) } else if updating || removing { None } else { engine::starts() };
+        let eleven = shot.is_some() || dh_core::sys::eleven();
+        let step = match shot.as_ref().map(|s| s.0.as_str()) {
+            Some("language") => Step::Language,
+            Some(s) if s.starts_with("functions") => Step::Functions,
+            Some(_) => Step::Ask,
+            None => first(updating, removing, had.is_some(), choices::newcomer),
+        };
         // on for who sees this for the first time; from then on, what the person chose
         let starts = was.map(|on| on || had.is_none() || !saved.welcomed);
         let mut s = Self {
             removing, starts, started: was.unwrap_or_default(), no_start: false,
-            t: I18n::new(lang), step: Step::Ask, window, had, size, open: run || !updating, progress: Default::default(), installing: Default::default(), asking: Default::default(),
+            newcomer: matches!(step, Step::Language | Step::Functions), on: Preset::Recommended.on(eleven), eleven, picked: false, no_choices: false,
+            t: I18n::new(lang), step, window, had, size, open: run || !updating, progress: Default::default(), installing: Default::default(), asking: Default::default(),
             opening: Default::default(), tour: Default::default(), licence: false, shot, asked: false,
         };
         match s.shot.as_ref().map(|s| s.0.as_str()) {
             None if updating => s.install(&cc.egui_ctx),
+            Some("functions-all") => s.on = Preset::All.on(eleven),
             Some("licence") => s.licence = true,
             Some("wait") => s.step = Step::Wait,
             Some("removed") => s.step = Step::Removed,
@@ -169,13 +195,27 @@ impl Setup {
         self.progress = Default::default();
         let p = self.progress.clone();
         if self.removing {
-            return self.installing.start(ctx, move || engine::remove(&p).map(|()| true));
+            return self.installing.start(ctx, move || engine::remove(&p).map(|()| (true, true)));
         }
         let starts = self.starts.filter(|on| *on != self.started);
+        let chosen = self.newcomer.then(|| Choices { language: Some(self.code().into()), on: self.on.clone() });
         self.installing.start(ctx, move || {
             engine::install(&p)?;
-            Ok(starts.is_none_or(|on| dh_core::autostart::set(&engine::folder().join("DarkHub.exe"), on).is_ok()))
+            let started = starts.is_none_or(|on| dh_core::autostart::set(&engine::folder().join("DarkHub.exe"), on).is_ok());
+            // the program is in: choices that cannot be kept do not undo that
+            Ok((started, chosen.is_none_or(|c| choices::write(&c).is_ok())))
         });
+    }
+
+    /// The language on screen, as DarkHub takes it.
+    fn code(&self) -> &'static str {
+        choices::LANGUAGES[usize::from(self.t.lang == Lang::En)]
+    }
+
+    fn choose(&mut self, ctx: &egui::Context, lang: Lang) {
+        self.t.lang = lang;
+        self.picked = true;
+        ctx.request_repaint();
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -186,15 +226,16 @@ impl Setup {
                     self.step = Step::Removed;
                     engine::forget();
                 }
-                Ok(started) if self.open => {
+                Ok((started, kept)) if self.open => {
                     self.step = Step::Open;
-                    self.no_start = !started;
-                    let time = if started { 900 } else { 4000 };
+                    (self.no_start, self.no_choices) = (!started, !kept);
+                    let time = if started && kept { 900 } else { 4000 };
                     let at = window::place(self.window).map(|p| p.0);
+                    let lang = (self.picked || self.newcomer).then(|| self.code());
                     // the ring closes and the iris wakes up before DarkHub covers it
                     self.opening.start(ctx, move || {
                         std::thread::sleep(std::time::Duration::from_millis(time));
-                        engine::open(at)
+                        engine::open(at, lang)
                     });
                 }
                 Ok(_) => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -225,6 +266,11 @@ impl Setup {
     fn scene(&mut self, ui: &mut Ui, r: Rect) {
         let ctx = ui.ctx().clone();
         let id = |s: &str| Id::unique(("setup", s));
+        // the list needs the room: no eclipse here
+        if matches!(self.step, Step::Functions) {
+            let e = motion::enter(&ctx, id("functions"), 0.4);
+            return motion::arriving(ui, e, 12.0, |ui| self.functions(ui, r));
+        }
         let (install, done) = (matches!(self.step, Step::Install), matches!(self.step, Step::Open));
         let turn = match self.step {
             // it opens as DarkHub does and goes out
@@ -244,6 +290,8 @@ impl Setup {
             ui.interact(eye, id("eye"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &text));
         }
         let name = match self.step {
+            Step::Language => "language",
+            Step::Functions => "functions",
             Step::Ask => "ask",
             Step::Wait => "wait",
             Step::Install => "install",
@@ -254,6 +302,8 @@ impl Setup {
         // what changes with the step arrives; the eclipse stays
         let e = motion::enter(&ctx, id(name), 0.4);
         motion::arriving(ui, e, 12.0, |ui| match self.step {
+            Step::Language => self.language(ui, r, y),
+            Step::Functions => {} // drawn above
             Step::Ask => self.ask(ui, r, y),
             Step::Wait => {
                 let line = if self.removing { self.t.tx("Ele está no meio de uma cópia, um download ou uma instalação. Quando terminar, a remoção começa sozinha. Nada foi alterado.", "It is in the middle of a copy, a download or an installation. When that ends, the removal begins by itself. Nothing was changed.") } else { self.t.tx("Ele está no meio de uma cópia, um download ou uma instalação. Quando terminar, a instalação começa sozinha. Nada foi alterado.", "It is in the middle of a copy, a download or an installation. When that ends, the installation begins by itself. Nothing was changed.") };
@@ -267,7 +317,15 @@ impl Setup {
             }
             Step::Install => self.working(ui, r, y),
             Step::Open => {
-                eclipse::words(ui, r, y, self.t.tx("Pronto", "Ready"), if self.no_start { self.t.tx("O início com o Windows não ligou. Ligue em Opções, dentro do DarkHub.", "Start with Windows could not be set. Turn it on in Settings, inside DarkHub.") } else { self.t.tx("Abrindo o DarkHub", "Opening DarkHub") });
+                let mut wrong = vec![];
+                if self.no_start {
+                    wrong.push(self.t.tx("O início com o Windows não ligou. Ligue em Opções, dentro do DarkHub.", "Start with Windows could not be set. Turn it on in Settings, inside DarkHub."));
+                }
+                if self.no_choices {
+                    wrong.push(self.t.tx("As suas escolhas não foram guardadas. Ligue as funções em Opções, dentro do DarkHub.", "Your choices were not kept. Turn the functions on in Settings, inside DarkHub."));
+                }
+                let line = if wrong.is_empty() { self.t.tx("Abrindo o DarkHub", "Opening DarkHub").to_string() } else { wrong.join(" ") };
+                eclipse::words(ui, r, y, self.t.tx("Pronto", "Ready"), &line);
             }
             Step::Removed => {
                 let y = eclipse::words(ui, r, y, self.t.tx("DarkHub removido", "DarkHub removed"), KEEPS.of(&self.t));
@@ -284,6 +342,47 @@ impl Setup {
     fn row(&mut self, ui: &mut Ui, r: Rect, y: f32, add: impl FnOnce(&mut Self, &mut Ui)) {
         let mut row = ui.new_child(UiBuilder::new().id_salt(("row", y as i32)).max_rect(Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 40.0))));
         ui::middle(&mut row, |ui| add(self, ui));
+    }
+
+    /// Both languages at once: nobody has said yet which one is theirs.
+    fn language(&mut self, ui: &mut Ui, r: Rect, y: f32) {
+        let y = eclipse::words(ui, r, y, "DarkHub", "Escolha o idioma  ·  Choose your language");
+        for (n, (lang, _, name)) in LANGUAGES.into_iter().enumerate() {
+            let at = Rect::from_min_size(pos2(r.center().x - 248.0 + 256.0 * n as f32, y + 28.0), vec2(240.0, 56.0));
+            let resp = ui.interact(at, Id::unique(("setup-language", n)), Sense::click());
+            let on = self.t.lang == lang;
+            resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+            ui::surface(ui, at, &resp, P.corona, on);
+            ui.painter().text(at.center(), egui::Align2::CENTER_CENTER, name, theme::semibold(15.0), P.strong);
+            if on {
+                ui::icon_at(ui, "Check", pos2(at.right() - 22.0, at.center().y), 15.0, P.corona);
+            }
+            if resp.clicked() {
+                self.choose(ui.ctx(), lang);
+                self.step = Step::Functions;
+            }
+        }
+    }
+
+    /// The switch of "Start with Windows" and its words, when there is something to ask.
+    fn start_with_windows(&mut self, ui: &mut Ui) {
+        let Some(mut on) = self.starts else { return };
+        let t = self.t.clone();
+        let name = t.t("settings.startupToggle");
+        let words = ui.add(egui::Label::new(egui::RichText::new(name).size(13.0).color(P.soft)).sense(Sense::click())).on_hover_text(t.tx("Ele fica pronto perto do relógio, sem janela. Dá para mudar depois em Opções.", "It stays ready near the clock, with no window. You can change it later in Settings."));
+        if words.clicked() {
+            on = !on;
+        }
+        ui::switch(ui, &mut on, name);
+        self.starts = Some(on);
+    }
+
+    /// Before installing: what is accepted by doing it.
+    fn accepts(&mut self, ui: &mut Ui) {
+        ui.label(egui::RichText::new(self.t.tx("Ao instalar, você aceita a", "By installing, you accept the")).size(12.0).color(P.muted));
+        if ui::more(ui, self.t.tx("licença GPL", "GPL licence")).clicked() {
+            self.licence = true;
+        }
     }
 
     fn ask_remove(&mut self, ui: &mut Ui, r: Rect, y: f32) {
@@ -320,26 +419,24 @@ impl Setup {
             }
         });
         let mut y = y + 30.0 + 40.0;
-        if let Some(mut on) = self.starts {
-            self.row(ui, r, y + 6.0, |s, ui| {
-                let name = t.t("settings.startupToggle");
-                let words = ui.add(egui::Label::new(egui::RichText::new(name).size(13.0).color(P.soft)).sense(Sense::click())).on_hover_text(t.tx("Ele fica pronto perto do relógio, sem janela. Dá para mudar depois em Opções.", "It stays ready near the clock, with no window. You can change it later in Settings."));
-                if words.clicked() {
-                    on = !on;
-                }
-                ui::switch(ui, &mut on, name);
-                s.starts = Some(on);
-            });
+        if self.starts.is_some() {
+            self.row(ui, r, y + 6.0, |s, ui| s.start_with_windows(ui));
             y += 40.0;
         }
         self.links(ui, r, y, r.bottom() - 128.0);
         let size = if self.size > 0 { format!("{}  ·  ", t.bytes(self.size as f64)) } else { String::new() };
         let facts = format!("{} {now}  ·  {size}{}", t.tx("Versão", "Version"), engine::folder().display());
         ui.painter().text(pos2(r.center().x, r.bottom() - 58.0), egui::Align2::CENTER_CENTER, facts, theme::mono(11.0), P.muted);
-        self.row(ui, r, r.bottom() - 46.0, |s, ui| {
-            ui.label(egui::RichText::new(t.tx("Ao instalar, você aceita a", "By installing, you accept the")).size(12.0).color(P.muted));
-            if ui::more(ui, t.tx("licença GPL", "GPL licence")).clicked() {
-                s.licence = true;
+        self.row(ui, r, r.bottom() - 46.0, |s, ui| s.accepts(ui));
+        // in a corner, out of the way of the rest; last, so that the Tab key reaches "Install" first
+        let mut corner = ui.new_child(UiBuilder::new().id_salt("language").max_rect(Rect::from_min_size(pos2(r.right() - 104.0, r.top() + 8.0), vec2(96.0, 30.0))));
+        corner.horizontal(|ui| {
+            for (lang, short, name) in LANGUAGES {
+                let b = ui::pick(ui, self.t.lang == lang, short).on_hover_text(name);
+                ui.ctx().accesskit_node_builder(b.id, |n| n.set_label(name));
+                if b.clicked() {
+                    self.choose(ui.ctx(), lang);
+                }
             }
         });
     }
@@ -393,6 +490,15 @@ impl Setup {
             }
         });
     }
+}
+
+/// In short and by name; each is written in itself.
+const LANGUAGES: [(Lang, &str, &str); 2] = [(Lang::Pt, "PT", "Português (Brasil)"), (Lang::En, "EN", "English")];
+
+/// Where the window begins. `nothing`: whether this person has nothing of DarkHub. Who updates, installs again or removes is
+/// not asked about the functions.
+fn first(updating: bool, removing: bool, had: bool, nothing: impl FnOnce() -> bool) -> Step {
+    if updating { Step::Install } else if !removing && !had && nothing() { Step::Language } else { Step::Ask }
 }
 
 /// `a` is a later version than `b`: only the numbers count, "1.2.0-beta.1" is 1.2.0.
@@ -483,8 +589,9 @@ mod tests {
         theme::install(ctx);
         motion::set(ctx, level);
         Setup {
-            t: I18n::new(dh_core::i18n::Lang::En), removing: false, step: Step::Install, window: 0, had: None, size: 0, open: false, progress: Default::default(), installing: Default::default(),
-            asking: Default::default(), opening: Default::default(), tour: Default::default(), licence: false, starts: None, started: false, no_start: false, shot: None, asked: false,
+            t: I18n::new(Lang::En), removing: false, step: Step::Install, window: 0, had: None, size: 0, open: false, progress: Default::default(), installing: Default::default(),
+            asking: Default::default(), opening: Default::default(), tour: Default::default(), licence: false, starts: None, started: false, no_start: false,
+            newcomer: false, on: Preset::Recommended.on(true), eleven: true, picked: false, no_choices: false, shot: None, asked: false,
         }
     }
 
@@ -511,6 +618,122 @@ mod tests {
         assert!(newer("1.10.0", "1.9.9") && newer("2", "1.2.0") && !newer("1.2.0", "1.2.0") && !newer("1.1.2", "1.2.0") && !newer("1.2.0-beta.1", "1.2.0") && !newer("", "1.0.0"));
     }
 
+    /// One picture, and what a screen reader finds in it.
+    fn frame(ctx: &egui::Context, s: &mut Setup, size: [f32; 2], events: Vec<egui::Event>) -> Vec<egui::accesskit::Node> {
+        let time = Some(ctx.cumulative_pass_nr() as f64 / 10.0);
+        let input = egui::RawInput { time, events, screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size.into())), ..Default::default() };
+        let mut o = ctx.run_ui(input, |ui| s.ui(ui, &mut eframe::Frame::_new_kittest()));
+        o.textures_delta.clear();
+        o.platform_output.accesskit_update.map(|u| u.nodes.into_iter().map(|n| n.1).collect()).unwrap_or_default()
+    }
+    /// The window at a scene, with nothing running.
+    fn at(step: Step, newcomer: bool, size: [f32; 2]) -> (egui::Context, Setup) {
+        let ctx = egui::Context::default();
+        let mut s = setup(&ctx, motion::Level::Off);
+        ctx.enable_accesskit();
+        (s.step, s.newcomer) = (step, newcomer);
+        frame(&ctx, &mut s, size, vec![]);
+        (ctx, s)
+    }
+    fn find(ctx: &egui::Context, s: &mut Setup, size: [f32; 2], name: &str) -> Option<egui::accesskit::Node> {
+        let all = frame(ctx, s, size, vec![]);
+        // a button or a switch first: the words of a card are only its value
+        all.iter().find(|n| n.label() == Some(name)).or_else(|| all.iter().find(|n| n.value() == Some(name))).cloned()
+    }
+    /// With the mouse, in the middle of what has that name.
+    fn click(ctx: &egui::Context, s: &mut Setup, size: [f32; 2], name: &str) {
+        let b = find(ctx, s, size, name).unwrap_or_else(|| panic!("no {name}")).bounds().unwrap();
+        let pos = pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(ctx, s, size, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(ctx, s, size, vec![button(false)]);
+    }
+    const USUAL: [f32; 2] = window::SIZE;
+    /// Every card at once, with nothing to scroll.
+    const TALL: [f32; 2] = [1366.0, 2600.0];
+
+    #[test]
+    fn the_language_changes_the_texts_and_goes_on() {
+        let (ctx, mut s) = at(Step::Language, true, USUAL);
+        click(&ctx, &mut s, USUAL, "Português (Brasil)");
+        assert!(matches!(s.step, Step::Functions) && s.picked && s.code() == "pt-BR");
+        assert!(find(&ctx, &mut s, USUAL, "Instalar").is_some() && find(&ctx, &mut s, USUAL, "Install").is_none());
+        // back and forth: what was chosen stays
+        click(&ctx, &mut s, USUAL, "Tudo");
+        click(&ctx, &mut s, USUAL, "Voltar");
+        assert!(matches!(s.step, Step::Language));
+        click(&ctx, &mut s, USUAL, "English");
+        assert!(s.code() == "en-US" && Preset::of(&s.on, true) == Some(Preset::All));
+        assert!(find(&ctx, &mut s, USUAL, "Install").is_some());
+    }
+
+    #[test]
+    fn the_shortcuts_set_the_switches_and_the_marked_one_follows() {
+        let (ctx, mut s) = at(Step::Functions, true, TALL);
+        let t = s.t.clone();
+        let marked = |s: &mut Setup| Preset::ALL.into_iter().filter(|p| find(&ctx, s, TALL, p.name().of(&t)).unwrap().is_selected() == Some(true)).collect::<Vec<_>>();
+        assert_eq!(marked(&mut s), [Preset::Recommended]);
+        for p in [Preset::All, Preset::Minimal, Preset::Recommended] {
+            click(&ctx, &mut s, TALL, p.name().of(&t));
+            assert_eq!(s.on, p.on(true));
+            assert_eq!(marked(&mut s), [p]);
+        }
+        click(&ctx, &mut s, TALL, "Instant replay");
+        assert!(s.on["clips"]);
+        assert!(marked(&mut s).is_empty());
+    }
+
+    #[test]
+    fn the_fans_bring_their_driver() {
+        let (ctx, mut s) = at(Step::Functions, true, TALL);
+        click(&ctx, &mut s, TALL, "Fans");
+        assert!(s.on[choices::FANS] && s.on[choices::DRIVER]);
+        click(&ctx, &mut s, TALL, "Driver of the sensors (PawnIO)");
+        assert!(!s.on[choices::FANS] && !s.on[choices::DRIVER]);
+    }
+
+    #[test]
+    fn only_who_has_nothing_is_asked_about_the_functions() {
+        assert!(matches!(first(false, false, false, || true), Step::Language));
+        for (removing, had, nothing) in [(false, true, true), (false, false, false), (true, false, true)] {
+            assert!(matches!(first(false, removing, had, || nothing), Step::Ask));
+        }
+        let (ctx, mut s) = at(Step::Ask, false, USUAL);
+        assert!(find(&ctx, &mut s, USUAL, "Recommended").is_none());
+        // the language changes where the person is
+        click(&ctx, &mut s, USUAL, "Português (Brasil)");
+        assert!(matches!(s.step, Step::Ask) && s.picked && find(&ctx, &mut s, USUAL, "Instalar").is_some());
+        assert!(find(&ctx, &mut s, USUAL, "Recomendado").is_none());
+    }
+
+    #[test]
+    fn an_update_begins_by_itself() {
+        assert!(matches!(first(true, false, false, || unreachable!("nothing is looked at")), Step::Install));
+        assert!(matches!(first(true, false, true, || true), Step::Install));
+    }
+
+    #[test]
+    fn every_card_fits_the_smallest_window() {
+        for lang in [Lang::Pt, Lang::En] {
+            for eleven in [true, false] {
+                // the least width of the window; tall, so that every card is drawn
+                for size in [[960.0, 540.0], [960.0, 3200.0]] {
+                    let (ctx, mut s) = at(Step::Functions, true, size);
+                    (s.t.lang, s.eleven) = (lang, eleven);
+                    let all = frame(&ctx, &mut s, size, vec![]);
+                    for f in &choices::FEATURES {
+                        let name = f.name.of(&s.t);
+                        assert!(all.iter().any(|n| n.label() == Some(name) || n.value() == Some(name)), "{name}");
+                    }
+                    for n in all.iter().filter(|n| n.label().is_some() || n.value().is_some()) {
+                        let Some(b) = n.bounds() else { continue };
+                        assert!(b.x0 >= 0.0 && b.x1 <= 960.0, "{:?} {:?} {b:?}", n.label(), n.value());
+                    }
+                }
+            }
+        }
+    }
+
     /// A minimized window gets `logic` and no `ui`.
     #[test]
     fn it_ends_minimised_too() {
@@ -526,7 +749,7 @@ mod tests {
         let (end, wait) = std::sync::mpsc::channel::<()>();
         s.installing.start(&ctx, move || {
             let _ = wait.recv();
-            Ok(true)
+            Ok((true, true))
         });
         assert!(closing(&mut s, false).is_empty());
         assert_eq!(closing(&mut s, true), [ViewportCommand::CancelClose]);

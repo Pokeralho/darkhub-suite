@@ -24,11 +24,15 @@ pub struct Settings {
     pub welcomed: bool,
     /// Time of the last crash the user was told about, in seconds.
     pub crash_seen: u64,
+    /// What was chosen in the installer and still has to be passed on to its page (`choices`). It waits for `welcomed`.
+    pub pending: std::collections::BTreeMap<String, bool>,
+    /// The person already answered about the desktop: in the installer, in the invitation, or by turning it on.
+    pub invited: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, welcomed: false, stay_in_tray: true, tray_told: false, window: None, maximized: false, crash_seen: 0 }
+        Self { language: if Lang::of_windows() == Lang::Pt { "pt-BR" } else { "en-US" }.into(), opened: vec![], pins: vec![], nav_collapsed: false, welcomed: false, stay_in_tray: true, tray_told: false, window: None, maximized: false, crash_seen: 0, pending: Default::default(), invited: false }
     }
 }
 

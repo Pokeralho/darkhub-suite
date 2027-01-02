@@ -5,7 +5,7 @@ use dh_core::i18n::I18n;
 use dh_core::sensors::Sensors;
 use dh_core::settings::{self, Settings};
 use dh_core::theme::{self, P};
-use dh_core::{Cx, Page, eclipse, guide, nav, ui};
+use dh_core::{Cx, Page, choices, eclipse, guide, nav, ui};
 use eframe::egui::{self, Align, Color32, CornerRadius, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -74,6 +74,9 @@ impl Page for Safe {
     }
     fn set_background(&mut self, on: bool, ctx: &egui::Context) {
         net(&self.stopped, || self.page.set_background(on, ctx));
+    }
+    fn choose(&mut self, on: bool, t: &I18n, ctx: &egui::Context) -> bool {
+        net(&self.stopped, || self.page.choose(on, t, ctx)).unwrap_or(true) // one that stopped is not waited for
     }
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         net(&Cell::new(false), || self.page.close()).flatten() // also one that failed gives back what it changed
@@ -146,6 +149,39 @@ fn draw_page(pages: &mut Pages, id: &'static str, ui: &mut Ui, cx: &mut Cx, tool
     }
 }
 
+/// What the installer left, on the first opening of who has nothing, and the language of the command line, which wins.
+fn hand_over(mut s: Settings, left: Option<choices::Choices>, lang: Option<&str>) -> Settings {
+    if let Some(c) = left {
+        if let Some(l) = c.language {
+            s.language = l;
+        }
+        s.invited |= !c.on.is_empty(); // the desktop was asked there
+        s.pending = c.on;
+    }
+    if let Some(l) = lang.and_then(choices::language) {
+        s.language = l.into();
+    }
+    s
+}
+
+/// Whether what was chosen goes to the pages now. Never before the welcome, nor on the run that installs the drivers.
+fn ready(s: &Settings, drivers: bool) -> bool {
+    s.welcomed && !drivers && !s.pending.is_empty()
+}
+
+/// One round: the driver first, then each to its page, which takes it (true) or is asked again.
+fn pass_on(pending: &mut choices::On, mut ask: impl FnMut(&str, bool) -> bool) {
+    if let Some(on) = pending.remove(choices::DRIVER) {
+        ask(choices::DRIVER, on);
+    }
+    pending.retain(|id, on| !ask(id, *on));
+}
+
+/// The person turned it on or off by hand: what the installer had for it is not passed on any more.
+pub fn take_over(s: &mut Settings, id: &str) -> bool {
+    s.pending.remove(id).is_some()
+}
+
 fn hue(id: &str) -> Color32 {
     if id == "settings" { P.text } else { nav::section(id).map_or(P.corona, nav::Section::tint) }
 }
@@ -216,6 +252,18 @@ pub struct App {
     ahead: Vec<&'static str>,
     /// When this frame began, for `shell::DRAWN`.
     began: std::time::Instant,
+    /// Opened to install the drivers: nothing of `pending` is passed on.
+    drivers: bool,
+    /// Since when `pending` waits for a page in this run, and when the pages were last asked.
+    passing: Option<std::time::Instant>,
+    passed: Option<std::time::Instant>,
+    /// The switches that the welcome offers: the ones chosen when it came up.
+    offered: Vec<&'static str>,
+    /// This person is new, or saw the welcome now: no invitation to the desktop in this run.
+    new_here: bool,
+    eleven: bool,
+    /// A picture of the invitation.
+    show_invite: bool,
 }
 /// What was turned on with the game that the menu of the desktop opened, to be turned off with it.
 struct Boost {
@@ -224,14 +272,17 @@ struct Boost {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, drivers: bool, at: Option<[i32; 4]>, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<Shot>, link: Option<String>, hidden: bool, drivers: bool, lang: Option<&'static str>, at: Option<[i32; 4]>, #[cfg(debug_assertions)] birth: std::time::Instant) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install(&cc.egui_ctx);
         let first = shot.is_none() && !settings::data_dir().join("settings.json").exists();
+        // asked before anything is saved: after that this person has something, and what the installer left is not read again
+        let newcomer = shot.is_none() && choices::newcomer();
         let mut settings = settings::load::<Settings>("settings");
         if first {
             shell::old_settings(&mut settings);
         }
+        settings = hand_over(settings, newcomer.then(choices::read).flatten(), lang);
         // tools that changed name or joined another one
         let mut seen = std::collections::HashSet::new();
         settings.pins = settings.pins.iter().map(|p| nav::id(p).map_or_else(|| p.clone(), Into::into)).filter(|p| seen.insert(p.clone())).collect();
@@ -239,6 +290,8 @@ impl App {
         let crashed = shot.is_none() && last > settings.crash_seen;
         if first || crashed {
             settings.crash_seen = last;
+        }
+        if first || crashed || shot.is_none() && lang.is_some() {
             settings::save_later("settings", &settings);
         }
         let ctx = cc.egui_ctx.clone();
@@ -257,6 +310,9 @@ impl App {
             // `DARKHUB_ZOOM=1.5`: everything larger, as with a larger scale in Windows
             if let Some(z) = std::env::var("DARKHUB_ZOOM").ok().and_then(|z| z.parse().ok()) {
                 cc.egui_ctx.set_zoom_factor(z);
+            }
+            if s.page == "welcome" {
+                settings.pending = choices::Preset::Recommended.on(dh_core::sys::eleven());
             }
             if std::env::var_os("DARKHUB_EN").is_some() {
                 settings.language = "en-US".into();
@@ -317,10 +373,14 @@ impl App {
             None if !settings.welcomed && link.is_none() && asked.is_none() && !drivers => Some(false),
             None => at.map(|_| true), // an update: the picture of the installer goes away over the page
         };
+        let on = |id: &str| settings.pending.get(id) == Some(&true);
+        let offered = choices::switches().map(|f| f.id).filter(|id| on(id) || *id == choices::DRIVER && on(choices::FANS)).collect();
+        let show_invite = shot.as_ref().is_some_and(|s| s.page == "home" && s.tab.as_deref() == Some("invite"));
         Self {
             #[cfg(debug_assertions)]
             film,
             intro,
+            drivers, passing: None, passed: None, offered, new_here: newcomer || intro == Some(false), eleven: dh_core::sys::eleven(), show_invite,
             t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, boost: None, past: vec![], ahead: vec![], began: std::time::Instant::now(), leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
@@ -339,6 +399,7 @@ impl App {
         if let Some(id) = o.strip_prefix("flip.").and_then(known) {
             if let Some(p) = self.pages.get_mut(id) && let Some(b) = p.background(&self.t) {
                 p.set_background(!b.on, ctx);
+                self.chosen(id);
             }
         }
         #[cfg(all(feature = "dh_desk", feature = "dh_games"))]
@@ -386,6 +447,58 @@ impl App {
             p.open_tab("hold:");
         }
         self.on = None;
+    }
+
+    /// A switch was flipped by hand.
+    fn chosen(&mut self, id: &str) {
+        if take_over(&mut self.settings, id) {
+            self.save_settings();
+        }
+    }
+
+    /// What was chosen in the installer goes to its pages, which may still be reading their files: asked again in a moment,
+    /// for two minutes. What is left then waits for the next start.
+    fn pass_choices(&mut self, ctx: &egui::Context) {
+        const AGAIN: std::time::Duration = std::time::Duration::from_millis(300);
+        if self.shot.is_some() || !ready(&self.settings, self.drivers) || self.passing.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 120 {
+            return;
+        }
+        if self.passed.is_none_or(|t| t.elapsed() >= AGAIN) {
+            self.passed = Some(std::time::Instant::now());
+            let had = self.settings.pending.len();
+            let (pages, t) = (&mut self.pages, &self.t);
+            pass_on(&mut self.settings.pending, |id, on| {
+                if id != choices::DRIVER {
+                    return pages.get_mut(id).is_none_or(|p| p.choose(on, t, ctx));
+                }
+                if on && let Some(p) = pages.get_mut(choices::FANS) {
+                    p.open_tab("pawnio");
+                }
+                true
+            });
+            if self.settings.pending.len() != had {
+                self.on = None;
+                self.save_settings();
+            }
+        }
+        if !self.settings.pending.is_empty() {
+            ctx.request_repaint_after_for(AGAIN, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// For who updated: the desktop is there and off. Gives the page to open.
+    fn invitation(&mut self, ui: &mut Ui) -> Option<&'static str> {
+        let open = self.settings.welcomed && !self.settings.invited && !self.new_here && self.eleven;
+        let desk = self.pages.get("desk").and_then(|p| p.background(&self.t)).map(|b| b.on);
+        let what = if self.show_invite { home::Invite::Show } else { home::invite(open, desk) };
+        let answer = match what {
+            home::Invite::Show => home::invitation(ui, &self.t),
+            home::Invite::Done => Some(false),
+            home::Invite::Wait => None,
+        }?;
+        self.settings.invited = true;
+        self.save_settings();
+        answer.then_some("desk")
     }
 
     fn ask_to_leave(&mut self, ctx: &egui::Context) {
@@ -1017,6 +1130,7 @@ impl eframe::App for App {
             {
                 p.set_background(!b.on, ctx);
                 self.on = None;
+                self.chosen(id);
             }
         }
         let orders = std::mem::take(&mut *shell::ORDERS.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1024,6 +1138,7 @@ impl eframe::App for App {
         if self.boost.as_ref().is_some_and(|b| b.over.load(std::sync::atomic::Ordering::Relaxed)) {
             self.unboost(ctx);
         }
+        self.pass_choices(ctx);
         // minimized, near the clock or behind a game
         let unseen = self.shot.is_none() && ctx.input(|i| i.viewport().visible()) == Some(false);
         self.sensors.unseen(unseen);
@@ -1094,6 +1209,7 @@ impl eframe::App for App {
             if let Some(p) = self.pages.get_mut(id) {
                 p.set_background(on, &ctx);
                 self.on = None;
+                self.chosen(id);
             }
         }
         *shell::PAGE.lock().unwrap_or_else(|e| e.into_inner()) = self.page;
@@ -1154,7 +1270,11 @@ impl eframe::App for App {
         egui::Panel::top("title").exact_size(40.0).show_separator_line(false).resizable(false).frame(bare).show(ui, |ui| self.title_bar(ui));
         if self.intro == Some(false) {
             let mut go = None;
-            egui::CentralPanel::default().frame(bare).show(ui, |ui| go = welcome::show(ui, &self.t));
+            let before = self.settings.pending.clone();
+            egui::CentralPanel::default().frame(bare).show(ui, |ui| go = welcome::show(ui, &self.t, &mut self.settings.pending, &self.offered));
+            if self.settings.pending != before {
+                self.save_settings();
+            }
             if let Some(go) = go {
                 if let welcome::Go::Guide(section) = go {
                     self.open("guide");
@@ -1215,7 +1335,7 @@ impl eframe::App for App {
                         ui::set_here(ui.ctx(), ui::Here { id: "settings", icon: "Settings", tint: P.text });
                         return self.settings_page(ui);
                     }
-                    let mut go = None;
+                    let mut go = if self.page == "home" { self.invitation(ui) } else { None };
                     let tools = if self.page == "home" { self.tools() } else { vec![] };
                     let mut cx = Cx { t: &self.t, sensors: &self.sensors, go: &mut go };
                     show_page(&mut self.pages, self.page, ui, &mut cx, &tools);
@@ -1364,6 +1484,66 @@ mod tests {
         }
     }
     use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+
+    #[test]
+    fn what_the_installer_left_comes_in_and_the_command_line_wins() {
+        let mine = Settings { language: "pt-BR".into(), ..Default::default() };
+        let left = |language: Option<&str>, on: &[(&str, bool)]| Some(choices::Choices { language: language.map(Into::into), on: on.iter().map(|(id, x)| (id.to_string(), *x)).collect() });
+        assert_eq!(hand_over(mine.clone(), None, None), mine);
+        let s = hand_over(mine.clone(), left(Some("en-US"), &[("desk", false)]), None);
+        assert_eq!((&*s.language, s.pending.get("desk"), s.invited), ("en-US", Some(&false), true));
+        let s = hand_over(mine.clone(), left(None, &[]), None);
+        assert_eq!((&*s.language, s.pending.len(), s.invited), ("pt-BR", 0, false));
+        assert_eq!(hand_over(mine.clone(), left(Some("en-US"), &[]), Some("pt-BR")).language, "pt-BR");
+        assert_eq!(hand_over(mine.clone(), None, Some("EN-us")).language, "en-US");
+        assert_eq!(hand_over(mine.clone(), None, Some("fr")), mine);
+    }
+
+    #[test]
+    fn what_was_chosen_waits_for_the_welcome_and_for_its_page() {
+        let mut s = Settings { pending: choices::Preset::Recommended.on(true), ..Default::default() };
+        assert!(!ready(&s, false), "not before the welcome");
+        s.welcomed = true;
+        assert!(ready(&s, false) && !ready(&s, true), "never on the run of the drivers");
+        s.pending = [("clips", true), ("desk", true), (choices::DRIVER, true), ("overlay", false)].map(|(id, x)| (id.to_string(), x)).into();
+        let mut asked = vec![];
+        pass_on(&mut s.pending, |id, on| {
+            asked.push((id.to_string(), on));
+            id == "overlay"
+        });
+        assert_eq!(asked[0], (choices::DRIVER.to_string(), true), "the driver goes first");
+        assert_eq!(s.pending.keys().collect::<Vec<_>>(), ["clips", "desk"], "the driver leaves whatever it answers");
+        assert!(take_over(&mut s, "desk") && !take_over(&mut s, "desk"));
+        asked.clear();
+        pass_on(&mut s.pending, |id, on| {
+            asked.push((id.to_string(), on));
+            true
+        });
+        assert_eq!(asked, [("clips".to_string(), true)]);
+        assert!(!ready(&s, false));
+    }
+
+    #[test]
+    fn a_page_that_stopped_is_not_waited_for() {
+        struct Never;
+        impl Page for Never {
+            fn show(&mut self, _: &mut Ui, _: &mut Cx) {}
+        }
+        let (t, ctx) = (I18n::new(Lang::En), egui::Context::default());
+        let mut page = Safe { page: Box::new(Never), stopped: Cell::new(false) };
+        assert!(!page.choose(true, &t, &ctx), "a page with nothing to say yet is asked again");
+        page.stopped.set(true);
+        assert!(page.choose(true, &t, &ctx));
+    }
+
+    /// One without a page would be dropped without a word.
+    #[cfg(all(feature = "dh_desk", feature = "dh_games", feature = "dh_hardware", feature = "dh_network", feature = "dh_system", feature = "dh_tools", feature = "dh_clips", feature = "dh_devices"))]
+    #[test]
+    fn every_switch_of_the_installer_has_its_page() {
+        let p = pages();
+        let missing: Vec<_> = choices::switches().map(|f| f.id).filter(|id| *id != choices::DRIVER && !p.contains_key(id)).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 
     fn harness(lang: Lang, page: &'static str, sensors: Sensors) -> Harness<'static, Pages> {
         dh_core::sys::keep_com();

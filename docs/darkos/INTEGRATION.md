@@ -33,11 +33,42 @@ installer left there goes in too. What a mistake does:
 | Exit code | Meaning |
 |---|---|
 | 0 | installed |
-| 2 | nothing changed: another setup open, a file in use, or a damaged installer. Without administrator Windows does not even start it |
+| 2 | nothing changed: another setup open, a file in use, a damaged installer, or a `--functions` or `--lang` that is not understood. Without administrator Windows does not even start it |
+| 3 | installed, but what `--functions` or `--lang` asked was not kept: DarkHub starts as after `/S` alone. Only when one of the two was given |
 | 1 | only with the window: closed before the end |
 
 It never returns 3010. `Install-Applications.ps1:94` accepts 0 and 3010 and stops at anything else, which is right.
 `--uninstall` removes with a window; `Uninstall.exe /S` removes in silence. `--updated` and `--force-run` are for DarkHub updating itself.
+
+Two optional arguments say how DarkHub starts for who has nothing of it yet. `/S` alone is exactly as before: nothing is written.
+
+| Argument | What it does |
+|---|---|
+| `--functions=<x>` | what works in the background: `recommended`, `all`, `minimal`, or the ids that stay on, with commas (the others go off) |
+| `--lang=<x>` | `pt-BR` or `en-US`. Without it, the language of Windows |
+
+The value may also come after a space (`--lang pt-BR`). A name that is not known, an empty value or the same argument twice ends with code 2
+before anything is unpacked or changed.
+
+```
+DarkHub-Setup-<version>.exe /S --functions=recommended --lang=pt-BR
+DarkHub-Setup-<version>.exe /S --functions=desk,overlay,share
+DarkHub-Setup-<version>.exe /S --lang=en-US
+```
+
+| Value | Turns on |
+|---|---|
+| `recommended` | `desk`, `overlay`, `monitor`, `savebackup`, `networktools`, `share`, `maintenance`, `autoclicker`. Nothing that records or needs a driver. On Windows 10, without `desk` |
+| `all` | also `clips` (records the screen), `realtime` and `sound`. Never `pawnio` nor `fans` |
+| `minimal` | nothing |
+| ids | any of those, plus `pawnio` (driver of the sensors) and `fans`, which brings `pawnio` with it |
+
+They are read at the first opening of each account that has nothing of DarkHub, and applied only after that person sees the welcome screen.
+So with `--drivers` at the first logon nothing of it is applied, and the desktop does not open while the drivers install. An account that
+already has DarkHub settings (this edition or the Electron one) neither gains nor loses anything.
+
+**Recommendation for the image** (only that; the owner decides): `/S --functions=recommended --lang=pt-BR`, the same start as somebody who
+installs by hand and accepts what is offered.
 
 ### What it leaves on the PC
 
@@ -50,6 +81,7 @@ It never returns 3010. `Install-Applications.ps1:94` accepts 0 and 3010 and stop
 | `HKLM\...\Uninstall\DarkHubNative` | name, version, how to remove |
 | `HKLM\Software\Classes\darkhub` | the address `darkhub://` |
 | `%APPDATA%\DarkHub Native` | settings, made when each person first opens it. Nothing is made by the installer |
+| `C:\ProgramData\DarkHub-Choices\choices.json` | only with `--functions` or `--lang` (or the questions of the window, on a new PC): what was chosen. Only administrators and SYSTEM write there. Removing DarkHub removes it; an update leaves it |
 
 No service and no scheduled task. The silent install does **not** make DarkHub start with Windows; the window of the installer does.
 The path `C:\Program Files\DarkHub\DarkHub.exe` is fixed: the image pins `DarkHub.lnk` (`LayoutModification.xml:16`, catalogue item
@@ -61,6 +93,7 @@ The path `C:\Program Files\DarkHub\DarkHub.exe` is fixed: the image pins `DarkHu
 |---|---|
 | `--drivers` | first logon: opens on Drivers, waits for the internet and installs what has no driver, the graphics card first. The welcome screen waits for the next opening |
 | `--tray` | opens beside the clock, no window |
+| `--lang <pt-BR\|en-US>` | opens in this language and keeps it, also over what the person had. The installer uses it when it opens DarkHub |
 
 Everything else (`--desk`, `--give-back`, `--shot`) belongs to DarkHub and may change.
 

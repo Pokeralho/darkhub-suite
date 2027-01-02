@@ -12,7 +12,7 @@ use dh_core::work::{Out, Stream};
 use dh_core::{Background, Cx, motion, nav, settings, sys};
 use eframe::egui::{self, Align, Color32, Context, FontId, Layout, Margin, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What a thread tells while it works.
@@ -55,6 +55,8 @@ pub struct Page {
     /// As they are on the disk.
     kept: Option<Settings>,
     load: Job<Settings>,
+    /// `auto_on_exit` as soon as the file was read, also while nobody polls `load`.
+    told: Arc<OnceLock<bool>>,
     save: Job<Res<()>>,
     /// Shared: a game with many copies is long, and is on the screen in every frame.
     rows: Vec<Arc<Row>>,
@@ -89,7 +91,12 @@ pub struct Page {
 
 impl dh_core::Page for Page {
     fn start(&mut self, ctx: &Context) {
-        self.load.start(ctx, saves::load);
+        let told = self.told.clone();
+        self.load.start(ctx, move || {
+            let s = saves::load();
+            _ = told.set(s.auto_on_exit);
+            s
+        });
     }
     fn hidden(&mut self, _: &mut Cx) {
         self.scanned = false; // games are played meanwhile
@@ -101,13 +108,25 @@ impl dh_core::Page for Page {
         self.s.as_ref()?.auto_on_exit.then(|| (t.tx("Automático", "Automatic").into(), P.ok))
     }
     fn background(&self, t: &I18n) -> Option<Background> {
-        Some(Background { on: self.s.as_ref()?.auto_on_exit, line: t.tx("Guarda o save quando um jogo aberto pela biblioteca fecha.", "Backs up the save when a game opened from the library closes.").into() })
+        let on = self.s.as_ref().map(|s| s.auto_on_exit).or_else(|| self.told.get().copied())?;
+        Some(Background { on, line: t.tx("Guarda o save quando um jogo aberto pela biblioteca fecha.", "Backs up the save when a game opened from the library closes.").into() })
     }
     fn set_background(&mut self, on: bool, ctx: &Context) {
+        self.take();
         if let Some(s) = &mut self.s {
             s.auto_on_exit = on;
         }
         self.keep(ctx);
+    }
+    fn choose(&mut self, on: bool, _: &I18n, ctx: &Context) -> bool {
+        self.take();
+        let Some(s) = &mut self.s else { return false };
+        s.auto_on_exit = on;
+        if let Some(r) = self.save.poll() && !matches!(r, Ok(Ok(()))) {
+            self.kept = None; // it is not on the disk: once more
+        }
+        self.keep(ctx);
+        !self.save.running() && self.s == self.kept
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
@@ -150,14 +169,17 @@ impl Page {
             self.save.start(ctx, move || Ok(settings::save("saves", &s)?));
         }
     }
-    fn news(&mut self, ctx: &Context, t: &I18n) {
-        if self.s.is_none() && !self.load.running() {
-            self.load.start(ctx, saves::load);
-        }
+    fn take(&mut self) {
         if let Some(r) = self.load.poll() {
             let s = r.unwrap_or_default();
             (self.kept, self.s) = (Some(s.clone()), Some(s));
         }
+    }
+    fn news(&mut self, ctx: &Context, t: &I18n) {
+        if self.s.is_none() && !self.load.running() {
+            self.load.start(ctx, saves::load);
+        }
+        self.take();
         if let Some(Err(e)) = self.save.poll().map(settle) {
             self.say.bad(t, &e);
         }
@@ -1037,5 +1059,22 @@ mod tests {
         assert_eq!([size(&t, 1, 2048.0, false), size(&t, 0, 0.0, true), size(&t, 0, 0.0, false)], ["1 arquivo, 2 KB", "registro do Windows", "nenhum arquivo agora"]);
         r.versions[0].info.registry = vec![Default::default()];
         assert!(before(&t, &r, 0, vec![r"C:\a".into()]).contains(":\nC:\\a\nRegistro do Windows\n\n"));
+    }
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        use dh_core::Page as _;
+        let _one = crate::testing::ONE_BACKUP.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(settings::testing());
+        let file = settings::data_dir().join("saves.json");
+        let _ = std::fs::remove_file(&file);
+        let (ctx, t) = (Context::default(), I18n::new(dh_core::i18n::Lang::En));
+        let mut p = Page::default();
+        assert!(!dh_core::Page::choose(&mut p, true, &t, &ctx) && p.background(&t).is_none());
+        p.start(&ctx);
+        let until = |f: &mut dyn FnMut() -> bool| assert!((0..2000).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(5)); false }));
+        until(&mut || p.background(&t).is_some()); // without being shown
+        until(&mut || dh_core::Page::choose(&mut p, true, &t, &ctx));
+        assert!(p.background(&t).unwrap().on && std::fs::read_to_string(&file).unwrap().contains(r#""autoOnExit": true"#));
+        std::fs::remove_file(file).unwrap();
     }
 }

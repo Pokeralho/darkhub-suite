@@ -1,5 +1,5 @@
 //! The settings page.
-use crate::app::App;
+use crate::app::{App, take_over};
 use crate::{carry, shell, update};
 use dh_core::i18n::Lang;
 use dh_core::{nav, settings};
@@ -76,6 +76,7 @@ impl App {
                 ui::setting(ui, i.icon, name, &format!("{}.", b.line.trim_end_matches('.')), |ui| ui::switch(ui, &mut on, name));
                 if on != b.on && let Some(p) = self.pages.get_mut(i.id) {
                     p.set_background(on, ui.ctx());
+                    take_over(&mut self.settings, i.id); // saved with the rest of the page
                 }
             }
         });

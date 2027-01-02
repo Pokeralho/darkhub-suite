@@ -1,6 +1,6 @@
-# Takes pictures of pages of DarkHub and of the drawn desktop on a machine of GitHub, with a made-up library: no game, no art of
+# Takes pictures of pages of DarkHub, of its installer and of the drawn desktop on a machine of GitHub, with a made-up library: no game, no art of
 # anybody and nothing of a person. It writes in the data folder of DarkHub, so it refuses to run anywhere else.
-#   powershell -File scripts\screens.ps1 <folder with DarkHub.exe and DarkHubDesk.exe> <folder for the pictures>
+#   powershell -File scripts\screens.ps1 <folder with DarkHub.exe, DarkHubDesk.exe and DarkHub-Setup.exe> <folder for the pictures>
 param([Parameter(Mandatory)][string]$Bin, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'only for the machines of GitHub: it replaces the library of DarkHub' }
@@ -46,6 +46,8 @@ $json = ConvertTo-Json -Depth 6 @{ games = @($list); imported = $true; scanned =
 $failed = @()
 function Take([string]$exe, [string[]]$arguments, [string]$file, [string]$size, [string]$english) {
   $env:DARKHUB_SIZE = $size
+  # unset when not wanted: any value means English
+  if ($english) { $env:DARKHUB_EN = '1' } else { Remove-Item Env:DARKHUB_EN -ErrorAction SilentlyContinue }
   [IO.File]::WriteAllText("$data\settings.json", $(if ($english) { '{"language":"en-US"}' } else { '{"language":"pt-BR"}' }))
   $p = Start-Process "$Bin\$exe" $arguments -PassThru
   if (-not $p.WaitForExit(90000)) { $p.Kill() }
@@ -57,10 +59,17 @@ Start-Sleep 2
 # Direct3D by software: these machines have no graphics card
 $env:DARKHUB_EGL = '1'
 foreach ($s in @(
-    @('biblioteca', 'library', '8', ''), @('programas', 'setuphub', '14', ''), @('area-de-trabalho', 'desk', '6', 'bars'), @('sensores', 'monitor', '12', 'temps'), @('ventoinhas', 'fans', '10', ''))) {
+    @('boas-vindas', 'welcome', '5', ''), @('biblioteca', 'library', '8', ''), @('programas', 'setuphub', '14', ''), @('area-de-trabalho', 'desk', '6', 'bars'), @('sensores', 'monitor', '12', 'temps'), @('ventoinhas', 'fans', '10', ''))) {
   foreach ($en in '', '1') {
     $file = "$Out\$($s[0])$(if ($en) { '-en' }).png"
     Take 'DarkHub.exe' (@('--shot', $s[1], "`"$file`"", $s[2]) + @($s[3] | Where-Object { $_ })) $file '1366x900' $en
+  }
+}
+# the installer, a development build of it: it paints one scene and installs nothing
+foreach ($s in @(@('language', '1366x820'), @('functions', '1366x820'), @('functions-end', '1366x820'), @('ask', '1366x820'), @('functions', '960x540'))) {
+  foreach ($en in '', '1') {
+    $file = "$Out\instalador-$($s[0])$(if ($s[1] -ne '1366x820') { '-' + $s[1] })$(if ($en) { '-en' }).png"
+    Take 'DarkHub-Setup.exe' @('--shot', $s[0], "`"$file`"") $file $s[1] $en
   }
 }
 # the same games on the desktop: as it comes, and with the choices of the page

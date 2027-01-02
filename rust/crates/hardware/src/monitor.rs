@@ -404,6 +404,13 @@ impl dh_core::Page for Page {
     fn set_background(&mut self, on: bool, _: &egui::Context) {
         self.failed = watch::with(|w| w.set_alerts(Alerts { on, ..w.alerts() })).err().map(|e| e.to_string());
     }
+    fn choose(&mut self, on: bool, _: &I18n, ctx: &egui::Context) -> bool {
+        if watch::with(|w| w.alerts().on) != on {
+            self.set_background(on, ctx);
+        }
+        // not written (the disk, or a file that could not be read): it is asked again
+        watch::with(|w| w.alerts().on) == on
+    }
 
     fn open_tab(&mut self, t: &str) {
         self.tab = match t {
@@ -1935,5 +1942,17 @@ mod tests {
         let (pt, en) = (I18n::new(dh_core::i18n::Lang::Pt), I18n::new(dh_core::i18n::Lang::En));
         assert_eq!((reading(&pt, "Voltage", Some(1.25)), reading(&en, "Fan", Some(900.0)), reading(&pt, "Load", None)), ("1,250 V".into(), "900 RPM".into(), "--".into()));
         assert_eq!((date(&pt, "11-28-2026"), date(&en, "11/28/2026"), date(&pt, "")), ("28/11/2026".into(), "2026-11-28".into(), "".into()));
+    }
+    #[test]
+    fn a_choice_of_the_alerts_is_written() {
+        use dh_core::Page as _;
+        assert!(dh_core::settings::testing());
+        let (ctx, t) = (egui::Context::default(), I18n::new(dh_core::i18n::Lang::En));
+        let mut p = Page::default();
+        assert!(p.choose(true, &t, &ctx) && p.background(&t).unwrap().on);
+        let file = dh_core::settings::data_dir().join("sensor-alerts.json");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(r#""on": true"#));
+        assert!(p.choose(false, &t, &ctx) && !p.background(&t).unwrap().on);
+        std::fs::remove_file(file).unwrap();
     }
 }

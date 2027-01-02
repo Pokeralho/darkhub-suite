@@ -55,6 +55,8 @@ fn main() -> eframe::Result {
         dh_tools::leave_browsers();
         return Ok(());
     }
+    // from the installer, which asked it: `--lang pt-BR`. It also wins over what was there
+    let lang = args.iter().position(|a| a == "--lang").and_then(|n| dh_core::choices::language(args.get(n + 1)?));
     // `darkhub://hub/install?id=<package>`: the "Install in DarkHub" button of the site. It only opens the preview
     let link = args.first().and_then(|a| shell::package(a)).or_else(|| shell::order(&args));
     // the installer hands over: DarkHub opens where its window is
@@ -70,7 +72,8 @@ fn main() -> eframe::Result {
             if args.iter().any(|a| a == shell::ASKED) {
                 shell::no_admin(); // Windows said yes and this copy still is not administrator: asking again would never end
             } else if !shell::call_open(link.as_deref()) {
-                shell::elevate(&link.map_or_else(|| if tray { "--tray".into() } else if drivers { shell::DRIVERS.into() } else { String::new() }, |l| if shell::is_order(&l) { format!("--desk {l}{}", if tray { " --tray" } else { "" }) } else { format!("darkhub://hub/install?id={l}") }));
+                let again = link.map_or_else(|| if tray { "--tray".into() } else if drivers { shell::DRIVERS.into() } else { String::new() }, |l| if shell::is_order(&l) { format!("--desk {l}{}", if tray { " --tray" } else { "" }) } else { format!("darkhub://hub/install?id={l}") });
+                shell::elevate(&lang.map_or_else(|| again.clone(), |l| format!("{again} --lang {l}")));
             }
             return Ok(());
         }
@@ -104,7 +107,7 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions { viewport: vp, centered: shot.is_none(), ..Default::default() };
     let r = eframe::run_native("DarkHub Native", opts, Box::new(|cc| {
         deaf();
-        Ok(Box::new(app::App::new(cc, shot, link, tray, drivers, at, #[cfg(debug_assertions)] birth)))
+        Ok(Box::new(app::App::new(cc, shot, link, tray, drivers, lang, at, #[cfg(debug_assertions)] birth)))
     }));
     if r.is_err() && !software {
         // a new process: a program can have only one window loop in its life

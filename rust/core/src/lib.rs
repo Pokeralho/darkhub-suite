@@ -1,6 +1,7 @@
 //! What every area of the app shares. Read `rust/PORTING.md` before adding a page.
 pub mod activity;
 pub mod chart;
+pub mod choices;
 pub mod drive;
 pub mod eclipse;
 pub mod guide;
@@ -61,6 +62,15 @@ pub trait Page {
     }
     /// The switch of `background` was changed there: the same as on the page.
     fn set_background(&mut self, _on: bool, _ctx: &eframe::egui::Context) {}
+    /// What the person chose for `background` in the installer, on the first opening: asked again in a moment until it answers
+    /// true. False: the page is still reading its own file, and what it set now would be lost. The page may never have been shown.
+    fn choose(&mut self, on: bool, t: &i18n::I18n, ctx: &eframe::egui::Context) -> bool {
+        let Some(b) = self.background(t) else { return false };
+        if b.on != on {
+            self.set_background(on, ctx);
+        }
+        true
+    }
     /// DarkHub is closing: the work that gives back what this page changed for a while (low latency, a capture). All pages
     /// do it at the same time, on other threads, and have nine seconds; what does not fit must be given back by the next start.
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {

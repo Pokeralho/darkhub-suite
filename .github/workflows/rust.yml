@@ -71,7 +71,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          cargo build --manifest-path rust/Cargo.toml --locked -p darkhub -p desk_engine
+          cargo build --manifest-path rust/Cargo.toml --locked -p darkhub -p desk_engine -p darkhub_setup
           if ($LASTEXITCODE) { throw 'cargo build failed' }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\screens.ps1 rust\target\debug screens
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

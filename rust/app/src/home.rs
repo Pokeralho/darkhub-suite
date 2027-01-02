@@ -170,6 +170,44 @@ fn live(ui: &mut Ui, cx: &mut Cx, s: &Snapshot) {
     });
 }
 
+#[derive(PartialEq, Debug)]
+pub enum Invite {
+    Wait,
+    Show,
+    /// Nothing to ask: it is on already.
+    Done,
+}
+/// `open`: the person is still to be asked about the desktop. `desk`: whether it is on, once its page knows.
+pub fn invite(open: bool, desk: Option<bool>) -> Invite {
+    match desk.filter(|_| open) {
+        Some(false) => Invite::Show,
+        Some(true) => Invite::Done,
+        None => Invite::Wait,
+    }
+}
+
+/// The card that asks. True: see the desktop. False: not now.
+pub fn invitation(ui: &mut Ui, t: &I18n) -> Option<bool> {
+    let mut answer = None;
+    ui::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui::glyph(ui, "Palette", nav::section("desk").map_or(P.corona, nav::Section::tint), 38.0);
+            ui.add_space(4.0);
+            ui::lines(ui, t.tx("A área de trabalho do DarkHub", "The desktop of DarkHub"), t.tx("Barra, dock, widgets e papel de parede no lugar dos do Windows. Nada muda se você não ligar.", "Bar, dock, widgets and wallpaper instead of the ones of Windows. Nothing changes unless you turn it on."));
+        });
+        ui.horizontal(|ui| {
+            if ui::primary(ui, t.tx("Conhecer", "See it"), true).clicked() {
+                answer = Some(true);
+            }
+            if ui::button(ui, t.tx("Agora não", "Not now"), true).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    ui.add_space(8.0);
+    answer
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, pages: &mut Pages, tools: &[&'static str]) {
     let s = cx.sensors.snapshot();
     let notes = notes(&s, cx.t, pages);
@@ -304,6 +342,13 @@ mod tests {
         let tools = &nav::SECTIONS.iter().find(|s| s.id == "utilities").unwrap().items;
         let for_ext = |e| tools.iter().filter(|i| takes(i.id, e)).map(|i| i.id).collect::<Vec<_>>();
         assert_eq!((for_ext("jpg"), for_ext("rs"), for_ext("exe")), (vec!["converter", "ocr", "metadata"], vec!["texteditor"], vec![]));
+    }
+
+    #[test]
+    fn the_desktop_is_only_offered_when_it_is_known_to_be_off() {
+        use Invite::{Done, Show, Wait};
+        assert_eq!((invite(true, None), invite(true, Some(false)), invite(true, Some(true))), (Wait, Show, Done));
+        assert_eq!((invite(false, Some(false)), invite(false, Some(true))), (Wait, Wait));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
 use dh_core::{Background, Cx, motion, nav};
 use eframe::egui::{self, Label, RichText, Role, Slider, Ui};
+use std::sync::{Arc, Mutex};
 
 /// What the buttons put on every fan.
 const QUIET: Points = curve([25, 30, 40, 60, 85]);
@@ -24,6 +25,31 @@ pub struct Page {
     ask: bool,
     /// The header whose name is being written.
     naming: Option<String>,
+    /// Of `start`: `open_tab` has none.
+    ctx: Option<egui::Context>,
+    /// The last sample of the sensors, for `choose`, which has no `Cx`.
+    seen: Arc<Mutex<Option<Arc<Advanced>>>>,
+}
+
+/// What the installer chose for the fans, as far as it can be done now. `coming`: the driver is on its way.
+/// `None`: ask again in a moment. `Some`: nothing more to wait for, with what to write, if anything.
+fn chosen(on: bool, a: Option<&Advanced>, mut p: Plan, coming: bool) -> Option<Option<Plan>> {
+    if !on {
+        return Some(p.on.then(|| Plan { on: false, ..p }));
+    }
+    if p.on {
+        return Some(None);
+    }
+    let a = a?;
+    if a.driver != Driver::Ok {
+        return (!coming || a.driver == Driver::Unsupported).then_some(None);
+    }
+    p.on = true;
+    if p.how.is_empty() {
+        p = all_with(&p, &a.controls, EVEN);
+    }
+    // never on with nothing to follow: the switch would say that the fans turn by the temperature, and none would
+    Some((a.ring0 && p.how.values().any(|h| *h != How::Board)).then_some(p))
 }
 
 fn turns(c: &Control) -> bool {
@@ -54,6 +80,41 @@ fn title(t: &I18n, p: &Plan, c: &Control) -> String {
 }
 
 impl Page {
+    /// The end of an installation of the driver. The sensors start again by themselves once it opens (`lhm`).
+    fn poll(&mut self) -> bool {
+        let Some(r) = self.install.poll() else { return false };
+        let r = r.unwrap_or_else(|()| Err("--".into()));
+        let ok = r.is_ok();
+        self.installed = Some(r);
+        ok
+    }
+
+    /// The driver that was chosen in the installer, which showed the warning: that was the yes to the question of the button.
+    fn bring(&mut self) {
+        let Some(ctx) = self.ctx.clone() else { return }; // a page that was not started, as in a picture, installs nothing
+        if self.install.running() || self.installed.is_some() {
+            return;
+        }
+        self.install.start(&ctx, || {
+            // already there
+            if std::fs::OpenOptions::new().read(true).write(true).open(r"\\?\GLOBALROOT\Device\PawnIO").is_ok() {
+                return Ok(false);
+            }
+            let r = installer::install_pawnio(&Default::default());
+            // the page may never be opened
+            let t = I18n::new(dh_core::settings::lang());
+            let bad = match &r {
+                Ok(true) => Some(t.t("monitor.adv.reboot").to_string()),
+                Err(e) => Some(format!("{} {e}", t.t("monitor.adv.installFail"))),
+                Ok(false) => None,
+            };
+            if let Some(body) = bad {
+                dh_core::sys::notify(t.tx("Driver dos sensores", "Driver of the sensors"), &body, true);
+            }
+            r
+        });
+    }
+
     fn blank(&mut self, ui: &mut Ui, cx: &mut Cx, a: Option<&Advanced>) -> bool {
         let (t, adv) = (cx.t, &cx.sensors.advanced);
         let Some(a) = a else {
@@ -253,12 +314,8 @@ impl Page {
 impl dh_core::Page for Page {
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
-        if let Some(r) = self.install.poll() {
-            let r = r.unwrap_or_else(|()| Err("--".into()));
-            if r.is_ok() {
-                cx.sensors.advanced.restart();
-            }
-            self.installed = Some(r);
+        if self.poll() {
+            cx.sensors.advanced.restart();
         }
         let f = self.fans.get_or_insert_with(|| cx.sensors.advanced.fans.clone()).clone();
         ui::head(ui, t, |_| {});
@@ -273,8 +330,28 @@ impl dh_core::Page for Page {
             }
         }
     }
-    fn start(&mut self, _: &egui::Context) {
+    fn start(&mut self, ctx: &egui::Context) {
         self.fans = Some(fans::mine());
+        self.ctx = Some(ctx.clone());
+        let seen = self.seen.clone();
+        dh_core::sensors::observe(move |s| *seen.lock().unwrap_or_else(|e| e.into_inner()) = s.advanced.clone());
+    }
+    fn open_tab(&mut self, tab: &str) {
+        if tab == "pawnio" {
+            self.bring();
+        }
+    }
+    fn choose(&mut self, on: bool, _: &I18n, _: &egui::Context) -> bool {
+        self.poll();
+        let Some(f) = &self.fans else { return false };
+        // installed a moment ago, the samples still say missing; and one that asks for a restart is waited for across it
+        let coming = self.install.running() || matches!(self.installed, Some(Ok(_)));
+        let a = self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(new) = chosen(on, a.as_deref(), f.plan(), coming) else { return false };
+        if let Some(p) = new {
+            f.set(p);
+        }
+        true
     }
     fn hidden(&mut self, _: &mut Cx) {
         self.naming = None;
@@ -395,5 +472,35 @@ mod tests {
         let (t, p) = (I18n::new(Lang::Pt), Plan::default());
         let of = |n: &str| title(&t, &p, &Control { name: n.into(), ..Default::default() });
         assert_eq!(["CPU Fan", "CPU Optional Fan", "Chassis Fan #2", "System Fan #3 / Pump", "Fan #4", "Power Fan"].map(of), ["Processador", "Processador", "Gabinete 2", "Bomba 3 / Pump", "Conector 4", "Power Fan"]);
+    }
+    #[test]
+    fn the_choice_of_the_installer_never_turns_on_without_a_curve() {
+        let a = |driver, controls| Advanced { driver, ring0: driver == Driver::Ok, controls, ..Default::default() };
+        let none = Plan::default;
+        // not known yet, or on its way
+        assert_eq!(chosen(true, None, none(), false), None);
+        assert_eq!(chosen(true, Some(&a(Driver::Missing, vec![])), none(), true), None);
+        // nobody is bringing it, or there is nothing to turn: off, and not asked again
+        for x in [a(Driver::Missing, vec![]), a(Driver::Blocked, vec![]), a(Driver::Unsupported, vec![]), a(Driver::Ok, vec![]), a(Driver::Ok, headers()[3..].to_vec())] {
+            assert_eq!(chosen(true, Some(&x), none(), false), Some(None), "{:?}", x.driver);
+        }
+        let p = chosen(true, Some(&a(Driver::Ok, headers())), none(), true).unwrap().unwrap();
+        assert!(p.on && p.how.get("/a") == Some(&How::Curve(Source::Cpu, EVEN)) && p.how.get("/p") == Some(&How::Board));
+        assert_eq!((chosen(false, None, none(), true), chosen(false, None, p.clone(), false).unwrap().unwrap().on), (Some(None), false));
+    }
+    #[test]
+    fn a_choice_made_before_the_sensors_answered_is_kept() {
+        use dh_core::Page as _;
+        assert!(dh_core::settings::testing());
+        let (ctx, t) = (egui::Context::default(), I18n::new(Lang::En));
+        let mut p = Page { fans: Some(Fans::default()), ..Default::default() };
+        p.open_tab("pawnio");
+        assert!(!p.install.running(), "a page that was not started installs nothing");
+        assert!(!p.choose(true, &t, &ctx));
+        *p.seen.lock().unwrap() = Some(Arc::new(Advanced { driver: Driver::Ok, ring0: true, controls: headers(), ..Default::default() }));
+        assert!(p.choose(true, &t, &ctx) && p.background(&t).unwrap().on);
+        dh_core::settings::flush();
+        assert!(dh_core::settings::load::<Plan>("fans").on);
+        std::fs::remove_file(dh_core::settings::data_dir().join("fans.json")).unwrap();
     }
 }

@@ -1671,6 +1671,14 @@ impl dh_core::Page for Tools {
     fn set_background(&mut self, on: bool, _: &egui::Context) {
         self.drops.set(on);
     }
+    fn choose(&mut self, on: bool, _: &I18n, _: &egui::Context) -> bool {
+        // `background` says off while the file is read, and `set` would lose the choice
+        if !self.drops.read() {
+            return false;
+        }
+        self.drops.set(on);
+        true
+    }
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         let d = self.drops.clone();
         Some(Box::new(move || d.keep()))
@@ -1793,5 +1801,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!s.running());
+    }
+
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        use dh_core::Page as _;
+        assert!(dh_core::settings::testing());
+        let file = dh_core::settings::data_dir().join("network-drops.json");
+        let _ = std::fs::remove_file(&file);
+        let (ctx, t) = (egui::Context::default(), I18n::new(dh_core::i18n::Lang::En));
+        let mut p = Tools::default();
+        assert!(!p.choose(true, &t, &ctx) && !p.background(&t).unwrap().on);
+        p.start(&ctx);
+        assert!((0..2000).any(|_| p.choose(true, &t, &ctx) || { std::thread::sleep(Duration::from_millis(5)); false }));
+        dh_core::settings::flush();
+        assert!(p.background(&t).unwrap().on && std::fs::read_to_string(&file).unwrap().contains(r#""on": true"#));
+        std::fs::remove_file(file).unwrap();
     }
 }
