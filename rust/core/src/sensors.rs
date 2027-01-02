@@ -866,9 +866,19 @@ mod tests {
         r.read(false, 0);
         std::thread::sleep(Duration::from_millis(1100));
         assert!(!r.read(true, 0).procs_cpu);
-        std::thread::sleep(Duration::from_millis(300));
-        let s = r.read(true, 0);
-        assert!(s.procs_cpu && s.procs.iter().any(|p| p.cpu > 0.0));
+        // somebody has to use the processor in between, and on a PC with everything in use a reading may come too late to count
+        let t = Instant::now();
+        let s = loop {
+            let busy = Instant::now();
+            while busy.elapsed() < Duration::from_millis(300) {
+                std::hint::spin_loop();
+            }
+            let s = r.read(true, 0);
+            if s.procs_cpu && s.procs.iter().any(|p| p.cpu > 0.0) {
+                break s;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "{} {}", s.procs_cpu, s.procs.len());
+        };
         println!("{s:#?}", s = Snapshot { procs: vec![], ..s.clone() });
         assert!(s.ram_total > 1 << 30 && s.ram_used < s.ram_total);
         assert!((0.0..=100.0).contains(&s.cpu_load.unwrap()));
