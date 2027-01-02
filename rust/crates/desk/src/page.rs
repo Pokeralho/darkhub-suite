@@ -569,6 +569,9 @@ impl Page {
                 let name = t.tx("Menu Iniciar do DarkHub", "Start menu of DarkHub");
                 ui::setting(ui, "Search", name, t.tx("Abre em cima da dock, pelo botão e pela tecla Windows, com busca de programas e ajustes. Desligado, abre o do Windows. Também abre por cima de jogos; os de tela cheia exclusiva são minimizados.", "It opens over the dock, with the button and with the Windows key, and looks for programs and settings. Off, the one of Windows opens. It also opens over games; the ones in exclusive full screen are minimized."), |ui| ui::switch(ui, &mut c.start, name));
                 ui.add_space(8.0);
+                let name = t.tx("Alt+Tab do DarkHub", "Alt+Tab of DarkHub");
+                ui::setting(ui, "Layers", name, t.tx("Todas as janelas ao vivo, no tom do tema, com Tab, setas ou mouse. Desligado, abre o do Windows, que também fica nos jogos em tela cheia exclusiva e com um leitor de tela ligado.", "Every window live, in the tone of the theme, with Tab, the arrows or the mouse. Off, the one of Windows opens, which also stays in games in exclusive full screen and with a screen reader on."), |ui| ui::switch(ui, &mut c.switcher, name));
+                ui.add_space(8.0);
                 let name = t.tx("Ícones no tom do tema", "Icons in the tone of the theme");
                 ui::setting(ui, "Palette", name, t.tx("Todos os programas na mesma cor. Desligado, cada um fica com o ícone de sempre.", "Every program in the same colour. Off, each one keeps its own icon."), |ui| ui::switch(ui, &mut c.tinted, name));
             });
@@ -1204,6 +1207,7 @@ mod tests {
             (Tab::Bars, Config { bars: Layout::Windows, ..on() }, R::RadioButton, "Bar and dock", |c| c.bars == Layout::Theme),
             (Tab::Bars, on(), R::Switch, "Hide the dock", |c| c.dock_hides),
             (Tab::Bars, on(), R::Switch, "Start menu of DarkHub", |c| !c.start),
+            (Tab::Bars, on(), R::Switch, "Alt+Tab of DarkHub", |c| !c.switcher),
             (Tab::Bars, on(), R::Switch, "Icons in the tone of the theme", |c| !c.tinted),
             (Tab::Bars, on(), R::Switch, "Bar only on the main monitor", |c| c.custom.bar_main),
             (Tab::Bars, on(), R::Switch, "Dock on every monitor", |c| c.custom.dock_all),

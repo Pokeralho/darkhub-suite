@@ -132,6 +132,8 @@ fn on_a_taskbar(h: HWND) -> bool {
 pub fn show(h: isize) {
     let h = HWND(h as _);
     unsafe {
+        // a question that the window is asking is what answers
+        let h = Some(GetLastActivePopup(h)).filter(|p| IsWindowVisible(*p).as_bool()).unwrap_or(h);
         if IsIconic(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_RESTORE);
         }

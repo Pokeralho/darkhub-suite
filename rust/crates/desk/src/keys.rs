@@ -1,4 +1,4 @@
-//! The Windows key while a window of an administrator is in front, this one being the first of them: Windows does not let the desktop
+//! The Windows key and Alt+Tab while a window of an administrator is in front, this one being the first of them: Windows does not let the desktop
 //! hear it there. DarkHub is an administrator, hears it, and tells the desktop.
 use desk_model::files::{KEYS, SHELL, START};
 use std::sync::atomic::Ordering::Relaxed;
@@ -33,7 +33,7 @@ fn admin(h: HWND) -> bool {
 pub fn listen() {
     static ONE: std::sync::Once = std::sync::Once::new();
     ONE.call_once(|| {
-        let on: [std::sync::Arc<std::sync::atomic::AtomicBool>; 3] = Default::default();
+        let on: [std::sync::Arc<std::sync::atomic::AtomicBool>; 4] = Default::default();
         key::watch(on.clone(), || admin(unsafe { GetForegroundWindow() }), |n| {
             let Some(h) = shell() else { return };
             let mut pid = 0;

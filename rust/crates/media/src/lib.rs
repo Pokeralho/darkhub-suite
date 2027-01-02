@@ -25,8 +25,10 @@ mod tool;
 mod youtube;
 mod ytdlp;
 mod ytlogin;
+mod ytqueue;
 
 use dh_core::Page;
+pub use recognize::read_lines;
 
 /// Menu id and page. Ids come from `dh_core::nav`.
 pub fn pages() -> Vec<(&'static str, Box<dyn Page>)> {

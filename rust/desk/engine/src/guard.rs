@@ -372,7 +372,7 @@ impl Guard {
         let c = &self.config;
         let want = theme.filter(|_| (c.bars != Layout::Windows || c.widgets) && !self.state.shell_fell && !win::high_contrast() && (!self.tested() || self.state.report.passed(Check::Bars)));
         let looks = want.map(|t| format!("{} {:?} {:?}", t.key, (c.bars, c.dock_hides, c.tinted, c.pace, self.state.power.is_some_and(Power::weak)), c.custom)).unwrap_or_default();
-        let want = want.map(|t| format!("{:?} {:?} {:?}", t.t.id, (c.bars == Layout::Windows, c.widgets, c.icons, c.start, c.files, c.menu), c.projects));
+        let want = want.map(|t| format!("{:?} {:?} {:?}", t.t.id, (c.bars == Layout::Windows, c.widgets, c.icons, c.start, c.switcher, c.files, c.menu), c.projects));
         if let Some((k, ..)) = &mut self.shell {
             // asked, as `IsHungAppWindow` only knows of who leaves clicks and keys unread
             let stuck = win::find(None, None, shell::CLASS).is_some_and(|h| unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 150, None) }.0 == 0);

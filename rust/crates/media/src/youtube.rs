@@ -2,12 +2,13 @@
 use crate::converter::{option, thumb};
 use crate::ytlogin::{self, Login};
 use crate::ytdlp::{self, AUDIO, BROWSERS, CLIENTS, CONTAINERS, Done, Fail, Info, Options, Progress, SPONSOR};
+use crate::ytqueue::{Line, Queued, unix};
 use dh_core::{Cx, i18n::I18n, proc, settings, sys, theme::{self, P}, ui::{self, Ask, Job}, work::Stream};
+use dh_network::web::{self, Web};
 use eframe::egui::{self, Color32, ColorImage, Context, FontId, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 enum How {
@@ -26,26 +27,6 @@ struct Task {
     picture: Option<TextureHandle>,
     o: Options,
     how: How,
-}
-/// What the thread of the downloads and the screen share: the queue goes on with another page on the screen or none.
-#[derive(Default)]
-struct Line {
-    waiting: Mutex<VecDeque<(u32, String, Options)>>,
-    /// The one being downloaded (0: none), and what stops it.
-    now: Mutex<(u32, Arc<AtomicBool>)>,
-    progress: Mutex<Progress>,
-}
-impl Line {
-    fn stop(&self, id: u32) {
-        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
-        if now.0 == id {
-            now.1.store(true, Relaxed);
-        }
-    }
-    fn stopping(&self, id: u32) -> bool {
-        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
-        now.0 == id && now.1.load(Relaxed)
-    }
 }
 /// The analysed address: that is what gets downloaded, even if the field changes afterwards.
 struct Found {
@@ -79,9 +60,13 @@ pub struct Page {
     error: Option<Fail>,
     tasks: Vec<Task>,
     last: u32,
-    /// Which one began, and later how it ended.
-    down: Stream<(u32, Option<Result<Done, Fail>>)>,
+    /// How each one is now.
+    down: Stream<(u32, How)>,
     line: Arc<Line>,
+    /// What the last time left behind is still being cleaned.
+    tidy: Option<std::thread::JoinHandle<()>>,
+    /// A video on YouTube's own page.
+    watch: Option<Web>,
     /// The risk of signing in is on screen.
     ask: bool,
     ask_dir: Ask<PathBuf>,
@@ -97,7 +82,7 @@ pub struct Page {
 }
 impl Default for Page {
     fn default() -> Self {
-        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, part: false, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, renew: None, renewed: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
+        Self { url: String::new(), now: false, focused: false, o: Options::default(), saved: None, login: false, found: None, part: false, look: Job::default(), looking: String::new(), cancel_look: Arc::default(), error: None, tasks: vec![], last: 0, down: Stream::default(), line: Arc::default(), tidy: None, watch: None, ask: false, ask_dir: Ask::default(), ask_cookies: Ask::default(), sign: None, renew: None, renewed: None, has: None, has_job: Job::default(), engine: None, engine_job: Job::default() }
     }
 }
 
@@ -265,28 +250,45 @@ fn more(ui: &mut Ui, t: &I18n, o: &mut Options, info: Option<&Info>) {
     switch(ui, "FileText", t.t("ytx.desc"), "", &mut o.description);
 }
 
+/// A site in place of the downloader, with where it is above it. True: back to the downloader.
+fn site(ui: &mut Ui, t: &I18n, web: &mut Web, out: bool) -> bool {
+    let mut close = false;
+    let url = web.view.url().unwrap_or_default();
+    ui.horizontal(|ui| {
+        close = ui::act(ui, "ArrowLeft", t.tx("Voltar", "Back"), true).clicked();
+        if web.loading() {
+            ui::spinner(ui);
+        }
+        ui::icon(ui, "Lock", 14.0, P.muted);
+        ui.label(RichText::new(ytlogin::host(&url)).font(theme::mono(12.0)).color(P.soft));
+        if out {
+            ui::at_right(ui, |ui| if ui::act(ui, "ExternalLink", t.tx("Abrir no navegador", "Open in the browser"), true).clicked() {
+                close = sys::open_url(&url);
+            });
+        }
+    });
+    if let Some(e) = web.failed() {
+        ui::notice(ui, P.bad, &e);
+        if ui::go(ui, "RefreshCw", t.t("common.retry"), true).clicked() {
+            web.reload();
+        }
+    }
+    let size = vec2(ui.available_width(), (ui.clip_rect().bottom() - ui.cursor().top() - 24.0).max(320.0));
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    web.place(ui.ctx(), r);
+    close
+}
+/// The hour of this PC, and the day when it is not today.
+fn hour(unix: u64) -> String {
+    use chrono::{Local, TimeZone};
+    Local.timestamp_opt(unix as i64, 0).single().map_or_else(|| "--".into(), |d| d.format(if d.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%d/%m, %H:%M" }).to_string())
+}
+
 impl Page {
     /// Google's page in place of the downloader.
     fn signing(&mut self, ui: &mut Ui, t: &I18n) {
         let Some(l) = &mut self.sign else { return };
-        let mut close = false;
-        ui.horizontal(|ui| {
-            close = ui::act(ui, "ArrowLeft", t.tx("Voltar", "Back"), true).clicked();
-            if l.web.loading() {
-                ui::spinner(ui);
-            }
-            ui::icon(ui, "Lock", 14.0, P.muted);
-            ui.label(RichText::new(l.site()).font(theme::mono(12.0)).color(P.soft));
-        });
-        if let Some(e) = l.web.failed() {
-            ui::notice(ui, P.bad, &e);
-            if ui::go(ui, "RefreshCw", t.t("common.retry"), true).clicked() {
-                l.web.reload();
-            }
-        }
-        let size = vec2(ui.available_width(), (ui.clip_rect().bottom() - ui.cursor().top() - 24.0).max(320.0));
-        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-        l.web.place(ui.ctx(), r);
+        let mut close = site(ui, t, &mut l.web, false);
         match l.done(ui.ctx(), &tools()) {
             Ok(true) => {
                 if let Some(h) = &mut self.has {
@@ -313,6 +315,7 @@ impl Page {
     }
     /// What an account was missing for goes on by itself.
     fn resume(&mut self, ctx: &Context) {
+        self.line.wake();
         let ids: Vec<u32> = self.tasks.iter().filter(|k| matches!(&k.how, How::Failed(f) if wants_login(f))).map(|k| k.id).collect();
         ids.into_iter().for_each(|id| self.again(id));
         if self.error.as_ref().is_some_and(wants_login) && !self.look.running() && ytdlp::clean_url(&self.url).is_some_and(|u| u == self.looking) {
@@ -375,8 +378,15 @@ impl Page {
             k.o.dir.clone_from(&self.o.dir);
             (k.o.cookies_browser, k.o.cookies_file, k.o.client) = (self.o.cookies_browser.clone(), self.o.cookies_file.clone(), self.o.client.clone());
             k.how = How::Waiting; // and asking YouTube again: `known` is not in `k.o`
-            self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((k.id, k.url.clone(), k.o.clone()));
+            self.line.wake();
+            self.line.add(Queued { id: k.id, url: k.url.clone(), title: k.title.clone(), what: k.what.clone(), o: k.o.clone() });
         }
+    }
+
+    /// The downloads that the last time did not finish.
+    fn back(&mut self, l: Vec<Queued>) {
+        self.last = l.last().map_or(self.last, |q| q.id);
+        self.tasks.extend(l.into_iter().map(|q| Task { id: q.id, url: q.url, title: q.title, what: q.what, picture: None, o: q.o, how: How::Waiting }));
     }
 
     fn search(&mut self, ctx: &Context) {
@@ -398,33 +408,54 @@ impl Page {
     fn add(&mut self) {
         let Some(mut f) = self.found.take() else { return };
         self.last += 1;
-        let o = Options { known: std::mem::take(&mut f.info.raw), ..self.o.clone() };
-        self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).push_back((self.last, f.url.clone(), o));
-        self.tasks.push(Task { id: self.last, url: f.url, title: f.info.title, what: what(&self.o), picture: f.picture, o: self.o.clone(), how: How::Waiting });
+        let (o, what) = (Options { known: std::mem::take(&mut f.info.raw), ..self.o.clone() }, what(&self.o));
+        self.line.add(Queued { id: self.last, url: f.url.clone(), title: f.info.title.clone(), what: what.clone(), o });
+        self.tasks.push(Task { id: self.last, url: f.url, title: f.info.title, what, picture: f.picture, o: self.o.clone(), how: How::Waiting });
         self.url.clear();
         self.focused = false;
     }
     /// Starts the thread that downloads the whole list, one after the other, when there is something and it is not at it.
     fn next(&mut self, ctx: &Context) {
-        if self.down.running() || self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        if self.down.running() || self.line.waiting() == 0 {
             return;
         }
-        let line = self.line.clone();
+        let (line, tidy) = (self.line.clone(), self.tidy.take());
         self.down.start(ctx, move |out| {
-            let _busy = proc::Busy::long("o download de vídeos", "the video download");
-            loop {
-                let (id, u, o, cancel) = {
-                    // the two locks together: what left the queue can already be stopped
-                    let mut now = line.now.lock().unwrap_or_else(|e| e.into_inner());
-                    *now = Default::default();
-                    let Some((id, u, o)) = line.waiting.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
-                    now.0 = id;
-                    (id, u, o, now.1.clone())
-                };
-                *line.progress.lock().unwrap_or_else(|e| e.into_inner()) = Progress::default();
-                out.send((id, None));
-                out.send((id, Some(ytdlp::download(&tools(), &u, &o, &cancel, &line.progress))));
+            let nap = || std::thread::sleep(Duration::from_millis(500));
+            if let Some(t) = tidy {
+                _ = t.join(); // it takes the files that a download makes
+                // opened with Windows, the network comes a little later
+                (0..40).take_while(|_| line.waiting() > 0 && !out.stopped()).for_each(|_| nap());
             }
+            let mut busy = None;
+            while let Some(one) = line.take(unix()) {
+                let Some((q, cancel)) = one else {
+                    // what is left waits for YouTube: the PC may go to sleep, and DarkHub may close
+                    busy = None;
+                    if out.stopped() {
+                        return;
+                    }
+                    nap();
+                    continue;
+                };
+                line.save();
+                busy.get_or_insert_with(|| proc::Busy::long("o download de vídeos", "the video download"));
+                *line.progress.lock().unwrap_or_else(|e| e.into_inner()) = Progress::default();
+                out.send((q.id, How::Running));
+                let (id, r) = (q.id, ytdlp::download(&tools(), &q.url, &q.o, &cancel, &line.progress));
+                let how = match r {
+                    Err(f) if ytdlp::passes(&tools(), &q.url, &q.o, &f) && line.later(q.clone(), unix()) => How::Waiting,
+                    Err(f) => How::Failed(f),
+                    Ok(d) => {
+                        if ytdlp::youtube(&q.url) && !d.files.is_empty() {
+                            line.wake();
+                        }
+                        How::Done(d)
+                    }
+                };
+                out.send((id, how));
+            }
+            line.save();
         });
     }
     fn answers(&mut self, ctx: &Context) {
@@ -438,22 +469,27 @@ impl Page {
                     self.o.playlist = i.playlist && !ytdlp::one_video(&self.looking);
                     [&mut self.o.items, &mut self.o.from, &mut self.o.to, &mut self.o.format].into_iter().for_each(String::clear);
                     (self.part, self.o.seconds) = (false, i.seconds);
+                    if i.blocked {
+                        self.line.refused(unix());
+                    } else if !i.raw.is_empty() {
+                        self.line.wake(); // it answers again
+                    }
                     self.found = Some(Found { url: std::mem::take(&mut self.looking), info: i, picture: picture.map(|p| ctx.load_texture("yt-found", p, Default::default())) });
                 }
                 // nothing was being downloaded yet
                 Err(f) => self.error = Some(Fail { code: if f.code == "unknown" { "search" } else { f.code }, ..f }),
             }
         }
-        for (id, r) in self.down.poll() {
-            if let Some(Err(f)) = &r {
+        for (id, how) in self.down.poll() {
+            if let How::Failed(f) = &how {
                 self.login |= wants_login(f);
             }
             if let Some(k) = self.tasks.iter_mut().find(|k| k.id == id) {
-                k.how = r.map_or(How::Running, |r| r.map_or_else(How::Failed, How::Done));
+                k.how = how;
             }
         }
         if !self.down.running() && self.down.died() {
-            *self.line.now.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            self.line.died();
             self.tasks.iter_mut().filter(|k| matches!(k.how, How::Running)).for_each(|k| k.how = How::Failed(broke()));
         }
         if let Some(r) = self.engine_job.poll() {
@@ -530,6 +566,11 @@ impl Page {
     fn found(&mut self, ui: &mut Ui, t: &I18n) {
         let Some(f) = &self.found else { return };
         let info = &f.info;
+        if info.blocked {
+            let at = self.line.rest().map_or_else(|| t.tx("em seguida", "in a moment").into(), hour);
+            ui::notice(ui, P.warn, &t.tx("O YouTube bloqueou esta conexão por enquanto. Dá para assistir agora. Se você mandar baixar, fica na fila e o DarkHub tenta de novo sozinho: {h}.", "YouTube has blocked this connection for now. You can watch it now. If you ask to download it, it stays in the queue and DarkHub tries again by itself: {h}.").replace("{h}", &at));
+        }
+        let mut watch = None;
         ui::card(ui, |ui| ui.horizontal_top(|ui| {
             thumb(ui, f.picture.as_ref(), "Film", vec2(208.0, 117.0));
             ui.add_space(12.0);
@@ -553,6 +594,12 @@ impl Page {
                 }
                 line.retain(|x| !x.is_empty());
                 ui::help(ui, &line.join(" · "));
+                if let Some(u) = ytdlp::watch_page(&f.url) {
+                    ui.add_space(4.0);
+                    if ui::act(ui, "PlayCircle", t.tx("Assistir", "Watch"), true).on_hover_text(t.tx("Na página do YouTube, aqui dentro e sem conta", "On the page of YouTube, in here and without an account")).clicked() {
+                        watch = Some(u);
+                    }
+                }
                 if info.playlist {
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
@@ -576,6 +623,16 @@ impl Page {
                     }
                 });
             });
+        }
+        if let Some(u) = watch {
+            self.open(ui.ctx(), &u);
+        }
+    }
+    /// shortcut: it ends with the page, as the sign-in does; keep it behind other pages if people ask to go on listening.
+    fn open(&mut self, ctx: &Context, url: &str) {
+        match Web::open(ctx, "youtube-watch", web::rule, |b| b.with_url(url)) {
+            Ok(w) => self.watch = Some(w),
+            Err(e) => self.error = Some(Fail { code: "unknown", detail: e }),
         }
     }
 
@@ -627,14 +684,17 @@ impl Page {
             }
         });
         let p = self.line.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if self.down.running() {
+        if self.line.working() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
-        let (mut gone, mut again) = (None, None);
+        let rest = self.line.rest();
+        let (mut gone, mut again, mut watch, mut wake) = (None, None, None, false);
         ui::card(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for k in &self.tasks {
+                let rests = rest.filter(|_| matches!(k.how, How::Waiting) && ytdlp::youtube(&k.url));
                 let (line, color, detail) = match &k.how {
+                    _ if let Some(at) = rests => (format!("{} · {}", k.what, t.tx("o YouTube bloqueou esta conexão por enquanto. Tenta de novo sozinho: {h}", "YouTube has blocked this connection for now. It tries again by itself: {h}").replace("{h}", &hour(at))), P.warn, String::new()),
                     How::Waiting => (k.what.clone(), P.muted, String::new()),
                     How::Running if self.line.stopping(k.id) => (t.t("conv.cancelling").into(), P.muted, String::new()),
                     How::Running => {
@@ -673,7 +733,14 @@ impl Page {
                             if ui::icon_button(ui, "X", t.t("conv.remove")).clicked() {
                                 gone = Some(k.id);
                             }
-                            ui::badge(ui, t.tx("Na fila", "Waiting"), P.muted);
+                            if rests.is_none() {
+                                ui::badge(ui, t.tx("Na fila", "Waiting"), P.muted);
+                                return;
+                            }
+                            wake |= ui::act(ui, "RotateCcw", t.tx("Tentar agora", "Try now"), true).clicked();
+                            if let Some(u) = ytdlp::watch_page(&k.url) && ui::act(ui, "PlayCircle", t.tx("Assistir", "Watch"), true).clicked() {
+                                watch = Some(u);
+                            }
                         }
                         How::Failed(f) => {
                             if ui::icon_button(ui, "X", t.t("conv.remove")).clicked() {
@@ -714,8 +781,13 @@ impl Page {
         });
         if let Some(id) = gone {
             self.tasks.retain(|k| k.id != id);
-            self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| w.0 != id);
-            self.line.stop(id); // it may have begun in this very moment
+            self.line.off(id);
+        }
+        if wake {
+            self.line.wake();
+        }
+        if let Some(u) = watch {
+            self.open(ui.ctx(), &u);
         }
         if let Some(id) = again {
             self.again(id);
@@ -724,7 +796,7 @@ impl Page {
 
     fn account(&mut self, ui: &mut Ui, t: &I18n) {
         let ctx = ui.ctx().clone();
-        let busy = self.look.running() || self.down.running();
+        let busy = self.look.running() || self.line.working();
         let title = format!("{}: {}", t.t("youtube.configureCookies"), t.tx("alguns vídeos pedem a sua conta", "some videos ask for your account"));
         ui::fold(title).id_salt("yt-login").open(std::mem::take(&mut self.login).then_some(true)).show(ui, |ui| {
             let signed = self.has.as_ref().is_some_and(|h| h.signed);
@@ -801,9 +873,8 @@ impl Page {
     /// Written when a change is finished, not at every letter; what is of one video only stays out.
     fn keep(&mut self, ui: &Ui) {
         if self.saved.as_ref() != Some(&self.o) && !ui.input(|i| i.pointer.any_down()) && ui.memory(|m| m.focused().is_none_or(|f| f == egui::Id::unique("yt-link"))) {
-            let clean = |o: &Options| Options { playlist: false, format: String::new(), from: String::new(), to: String::new(), items: String::new(), ..o.clone() };
-            let now = clean(&self.o);
-            if self.saved.as_ref().is_none_or(|s| clean(s) != now) {
+            let now = self.o.lasting();
+            if self.saved.as_ref().is_none_or(|s| s.lasting() != now) {
                 if !cfg!(test) {
                     settings::save_later("youtube", &now);
                 }
@@ -817,12 +888,14 @@ fn wants_login(f: &Fail) -> bool {
 }
 
 impl dh_core::Page for Page {
-    fn start(&mut self, _: &Context) {
-        std::thread::spawn(|| ytlogin::tidy(&tools()));
+    fn start(&mut self, ctx: &Context) {
+        self.tidy = Some(std::thread::spawn(|| ytlogin::tidy(&tools())));
+        self.back(self.line.load());
+        self.next(ctx);
     }
     /// Google's page is a window of its own: it would stay on top of the other pages.
     fn hidden(&mut self, _: &mut Cx) {
-        (self.sign, self.renew) = (None, None);
+        (self.sign, self.renew, self.watch) = (None, None, None);
         self.focused = false;
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -840,6 +913,12 @@ impl dh_core::Page for Page {
         self.answers(&ctx);
         self.renewal(&ctx);
         self.next(&ctx);
+        if let Some(w) = &mut self.watch {
+            if site(ui, t, w, true) {
+                self.watch = None;
+            }
+            return;
+        }
         self.link(ui, t);
         ui.add_space(4.0);
         if self.look.running() {
@@ -850,12 +929,15 @@ impl dh_core::Page for Page {
         }
         if self.renew.is_some() {
             ui::help(ui, t.tx("Renovando a sessão do YouTube. O que parou continua sozinho.", "Renewing the YouTube session. What stopped goes on by itself."));
-        } else if let Some(f) = &self.error {
+        } else if let Some(f) = &self.error.clone() {
             if f.code == "cancelled" {
                 ui::help(ui, t.tx("Busca cancelada.", "Search cancelled."));
             } else {
                 ui::notice(ui, P.bad, &says(t, f));
-                if wants_login(f) && self.has.as_ref().is_some_and(|h| !h.signed) && ui::go(ui, "Key", t.tx("Entrar com a conta do Google", "Sign in with Google"), true).clicked() {
+                let watch = ytdlp::watch_page(&self.looking).filter(|_| !["bad-url", "unavailable", "network"].contains(&f.code));
+                if let Some(u) = watch && ui::act(ui, "PlayCircle", t.tx("Assistir sem baixar", "Watch without downloading"), true).clicked() {
+                    self.open(&ctx, &u);
+                } else if wants_login(f) && self.has.as_ref().is_some_and(|h| !h.signed) && ui::go(ui, "Key", t.tx("Entrar com a conta do Google", "Sign in with Google"), true).clicked() {
                     self.ask = true;
                 }
                 if !f.detail.is_empty() {
@@ -900,13 +982,13 @@ impl dh_core::Page for Page {
         }
     }
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
-        let n = usize::from(self.line.now.lock().unwrap_or_else(|e| e.into_inner()).0 != 0) + self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).len();
-        (n > 0).then(|| (format!("{n} {}", t.tx("em andamento", "in progress")), P.ok))
+        let (now, n) = (self.line.working(), self.line.waiting());
+        let n = usize::from(now) + n;
+        (n > 0).then(|| if !now && self.line.rest().is_some() { (format!("{n} {}", t.tx("esperando", "waiting")), P.muted) } else { (format!("{n} {}", t.tx("em andamento", "in progress")), P.ok) })
     }
     /// yt-dlp and what it started end; the parts stay for the next time.
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
-        self.line.waiting.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.line.now.lock().unwrap_or_else(|e| e.into_inner()).1.store(true, Relaxed);
+        self.line.close();
         self.cancel_look.store(true, Relaxed);
         let (mut a, mut b) = (std::mem::take(&mut self.down), std::mem::take(&mut self.look));
         (a.running() || b.running()).then(|| Box::new(move || {
@@ -976,6 +1058,33 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().tasks[0].what, "1080p · MP4 · 1:00 - 1:24");
     }
+    /// YouTube refuses this connection: the video is still found, and waits in the queue without asking again at once.
+    #[test]
+    fn a_refused_video_waits_and_goes_on_by_itself() {
+        use egui_kittest::kittest::Queryable;
+        let url = "https://youtu.be/dQw4w9WgXcQ";
+        let mut info = Info::default();
+        (info.title, info.count, info.blocked) = ("Um vídeo".into(), 1, true);
+        let p = Page { saved: Some(Options::default()), url: url.into(), found: Some(Found { url: url.into(), info, picture: None }), ..Default::default() };
+        p.line.refused(unix());
+        let mut h = crate::harness(p, I18n::new(Lang::Pt));
+        h.run_steps(3);
+        h.get_by_label_contains("fica na fila");
+        h.get_by_label("Assistir");
+        h.get_by_label("Baixar").click();
+        h.run_steps(3);
+        std::thread::sleep(Duration::from_millis(700));
+        h.run_steps(3);
+        let p = h.state();
+        assert!(matches!(p.tasks[0].how, How::Waiting) && !p.line.working() && p.line.waiting() == 1, "nothing was asked");
+        assert_eq!(dh_core::Page::badge(p, &I18n::new(Lang::Pt)).unwrap().0, "1 esperando");
+        h.get_by_label_contains("Tenta de novo sozinho");
+        h.get_by_label("Tentar agora");
+        h.get_by_label("Remover").click();
+        h.run_steps(3);
+        assert!(h.state().tasks.is_empty() && h.state().line.waiting() == 0);
+        assert!(hour(unix()).len() == 5 && hour(unix() + 48 * 3600).len() > 5);
+    }
     /// The screen without the network: a found video goes to the list with the choices it had, and the field is free for another.
     #[test]
     fn what_was_found_goes_to_the_list() {
@@ -996,6 +1105,6 @@ mod tests {
         assert_eq!(dh_core::Page::badge(p, &I18n::new(Lang::Pt)).unwrap().0, "1 em andamento");
         h.get_by_label("Remover").click();
         h.run_steps(3);
-        assert!(h.state().tasks.is_empty() && h.state().line.waiting.lock().unwrap().is_empty());
+        assert!(h.state().tasks.is_empty() && h.state().line.waiting() == 0);
     }
 }

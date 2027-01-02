@@ -145,7 +145,7 @@ impl Drop for Known {
     }
 }
 
-fn host(url: &str) -> &str {
+pub fn host(url: &str) -> &str {
     let h = url.strip_prefix("https://").unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
     h.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("")
 }

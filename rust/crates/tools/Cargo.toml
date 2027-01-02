@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 dh_core.workspace = true
+dh_media.workspace = true
 dh_network.workspace = true
 # without "clipboard" egui keeps its own: Ctrl+V and the copy buttons never reach Windows
 eframe = { workspace = true, features = ["clipboard"] }
@@ -23,7 +24,7 @@ getrandom.workspace = true
 chrono.workspace = true
 darkhub_cleaner.workspace = true
 winreg.workspace = true
-windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_RemoteDesktop"] }
+windows = { workspace = true, features = ["Win32_System_DataExchange", "Win32_System_RemoteDesktop", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Win32_UI_HiDpi"] }
 zeroize = "1"
 scrypt = { version = "0.11", default-features = false }
 aes-gcm = "0.10"

@@ -4,6 +4,20 @@ All notable changes to the DarkHub Suite project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5] - 2027-01-01
+
+### Added
+
+- **Auto clicker, in a window**: clicks only inside the program you choose, also behind the others, with your mouse and keyboard free.
+  Each step is a position, a picture or a text to look for, and waits for it to appear. Records the steps from your own clicks, follows
+  the size of the window, and keeps several macros. For programs that ignore these clicks, it can use the mouse for an instant.
+- **Alt+Tab of DarkHub**: a panel in the tone of the theme with every window of every monitor, live. It opens at once, a quick tap goes
+  straight to the window before, and the pictures shrink until all of them fit. Tab, the arrows and the mouse choose, Delete closes, Esc
+  gives up. It can be turned off on the Desktop page, and games in exclusive full screen keep the one of Windows.
+- **YouTube, without an account**: when YouTube blocks the connection, the video stays in the queue and DarkHub tries again by itself, with
+  longer waits each time. The queue also goes on after DarkHub or the PC restarts. "Watch" opens the video on YouTube's own page, inside
+  DarkHub.
+
 ## [1.2.4] - 2027-01-01
 
 ### Added

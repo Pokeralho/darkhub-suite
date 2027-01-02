@@ -366,6 +366,29 @@ fn picture(i: &DynamicImage, o: &Options, t: &I18n, stop: &std::sync::atomic::At
     Ok(found)
 }
 
+/// The words of a picture of a program, line by line, each with left, top, width and height in its pixels. For who looks for a
+/// text in it: the auto clicker. What is far apart in the same row counts as two lines.
+pub fn read_lines(i: &RgbImage, tess: bool, stop: &std::sync::atomic::AtomicBool) -> Result<Vec<Vec<(String, [i32; 4])>>, String> {
+    static LANG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let lang = if tess { String::new() } else { LANG.get_or_init(|| languages().into_iter().next().unwrap_or_default().0).clone() };
+    let o = Options { tess, lang, flow: Flow::Rows, tess_layout: 11, ..Default::default() };
+    let f = picture(&DynamicImage::ImageRgb8(i.clone()), &o, &I18n::new(dh_core::settings::lang()), stop, |_| {})?;
+    let text: Vec<char> = f.text.chars().collect();
+    let size = vec2(i.width() as f32, i.height() as f32);
+    let (mut out, mut end): (Vec<Vec<_>>, usize) = (vec![], usize::MAX);
+    for w in f.words {
+        let near = text.get(end..w.at.start).is_some_and(|s| !s.contains(&'\n') && !s.contains(&'\t'));
+        let (a, b) = (w.r.min.to_vec2() * size, w.r.size() * size);
+        let word = (w.text, [a.x, a.y, b.x, b.y].map(|v| v.round() as i32));
+        match out.last_mut() {
+            Some(l) if near => l.push(word),
+            _ => out.push(vec![word]),
+        }
+        end = if w.at.is_empty() { usize::MAX } else { w.at.end };
+    }
+    Ok(out)
+}
+
 /// What to read.
 #[derive(Clone)]
 pub enum Source {

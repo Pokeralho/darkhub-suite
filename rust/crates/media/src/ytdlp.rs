@@ -49,23 +49,25 @@ pub struct Options {
     pub interval: u32,
     pub cookies_browser: Option<String>,
     pub cookies_file: Option<PathBuf>,
-    // of this video only
-    #[serde(skip)]
+    // of this video only: `lasting` leaves it out
     pub playlist: bool,
-    #[serde(skip)]
     pub format: String,
-    #[serde(skip)]
     pub from: String,
-    #[serde(skip)]
     pub to: String,
     /// Length of the whole video; 0 = unknown.
-    #[serde(skip)]
     pub seconds: f64,
-    #[serde(skip)]
     pub items: String,
     /// What the search already read of this video: YouTube blocks who asks too much, and the download asks for nothing again.
+    /// Its addresses last for hours and may be of the account: never on the disk.
     #[serde(skip)]
     pub known: String,
+}
+impl Options {
+    /// What counts for the next videos too.
+    pub fn lasting(&self) -> Self {
+        let s = String::new;
+        Self { playlist: false, format: s(), from: s(), to: s(), seconds: 0.0, items: s(), known: s(), ..self.clone() }
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -118,9 +120,15 @@ pub fn one_video(url: &str) -> bool {
     has("list=") && (has("v=") || base.split_once("://").and_then(|(_, r)| r.strip_prefix("youtu.be/")).is_some_and(|id| !id.is_empty()))
 }
 
-fn youtube(url: &str) -> bool {
+pub fn youtube(url: &str) -> bool {
     let h = url.split_once("://").map_or("", |(_, r)| r).split(['/', '?', '#', ':']).next().unwrap_or("").to_ascii_lowercase();
     ["youtube.com", "youtu.be"].iter().any(|d| h == *d || h.strip_suffix(d).is_some_and(|x| x.ends_with('.')))
+}
+
+/// The page of one video of YouTube, from any of its links.
+pub fn watch_page(url: &str) -> Option<String> {
+    let id = regex::Regex::new(r"(?:[?&]v=|youtu\.be/|/(?:shorts|live|embed)/)([\w-]{11})(?:[?&#/]|$)").unwrap().captures(url).filter(|_| youtube(url))?;
+    Some(format!("https://www.youtube.com/watch?v={}", &id[1]))
 }
 
 /// "1:30", "01:02:03" or "90" in seconds.
@@ -418,6 +426,8 @@ pub struct Info {
     picture_url: String,
     /// As yt-dlp wrote it, of one video of YouTube.
     pub raw: String,
+    /// YouTube refuses this connection: only what it tells everybody is known.
+    pub blocked: bool,
 }
 /// One exact stream, for who wants to choose it.
 #[derive(Clone, Debug, Default)]
@@ -525,8 +535,29 @@ fn run(exe: &Path, args: &[String], silence: Duration, cancel: &AtomicBool, line
     })
 }
 
+/// YouTube refuses who is not signed in, or who asked too much: it passes by itself after some time.
+pub fn passes(tools: &Path, url: &str, o: &Options, f: &Fail) -> bool {
+    let account = || o.cookies_browser.is_some() || o.cookies_file.is_some() || ytlogin::signed(tools);
+    youtube(url) && (f.code == "rate-limit" || f.code == "bot" && !account())
+}
+/// Name, author and cover of a video as YouTube gives them to any page that shows it (oEmbed).
+fn glimpse(url: &str) -> Option<Info> {
+    let r = web::agent(Duration::from_secs(15)).get("https://www.youtube.com/oembed").query("format", "json").query("url", watch_page(url)?).call();
+    let d: Value = serde_json::from_str(&r.ok()?.body_mut().with_config().limit(1 << 20).read_to_string().ok()?).ok()?;
+    let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
+    let i = Info { title: s("title"), author: s("author_name"), count: 1, picture_url: s("thumbnail_url"), blocked: true, ..Default::default() };
+    Some(i).filter(|i| !i.title.is_empty())
+}
+fn cover(i: &mut Info) {
+    if i.picture_url.starts_with("https://") {
+        // a cover that does not come is not a failure of the search
+        i.picture = web::agent(Duration::from_secs(15)).get(&i.picture_url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()).filter(|b| image::guess_format(b).is_ok());
+    }
+}
+
 pub fn lookup(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool) -> R<Info> {
     connected(o)?;
+    let asked = o;
     let (o, lent) = &session(tools, o)?;
     let exe = engine(tools, false, cancel)?;
     let mut a = connection(o);
@@ -535,16 +566,16 @@ pub fn lookup(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool) -> R<In
     let r = run(&exe, &a, Duration::from_secs(90), cancel, |l| out += &l)?;
     let over = note(lent, &r.stderr);
     if r.code != Some(0) {
-        return Err(if over { ENDED } else { classify(&r.stderr) });
+        let f = if over { ENDED } else { classify(&r.stderr) };
+        let mut i = Some(()).filter(|()| passes(tools, url, asked, &f)).and_then(|()| glimpse(url)).ok_or(f)?;
+        cover(&mut i);
+        return Ok(i);
     }
     let mut i = summarize(&serde_json::from_str(&out).or_else(|e| fail("unknown", e))?);
     if !i.playlist && youtube(url) {
         i.raw = out;
     }
-    if !i.picture_url.is_empty() {
-        // a cover that does not come is not a failure of the search
-        i.picture = web::agent(Duration::from_secs(15)).get(&i.picture_url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()).filter(|b| image::guess_format(b).is_ok());
-    }
+    cover(&mut i);
     Ok(i)
 }
 
@@ -609,6 +640,20 @@ pub fn download(tools: &Path, url: &str, o: &Options, cancel: &AtomicBool, progr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_page_of_a_video_is_known_from_any_link() {
+        for u in ["https://youtu.be/dQw4w9WgXcQ?si=a", "https://www.youtube.com/watch?list=x&v=dQw4w9WgXcQ&t=3", "https://music.youtube.com/watch?v=dQw4w9WgXcQ", "https://m.youtube.com/shorts/dQw4w9WgXcQ"] {
+            assert_eq!(watch_page(u).as_deref(), Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "{u}");
+        }
+        for u in ["https://www.youtube.com/playlist?list=PLx", "https://evil.net/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/@canal"] {
+            assert_eq!(watch_page(u), None, "{u}");
+        }
+        let (f, none) = (|code| Fail { code, detail: String::new() }, Path::new("Q:/nowhere"));
+        let (yt, o) = ("https://youtu.be/dQw4w9WgXcQ", Options::default());
+        assert!(passes(none, yt, &o, &f("bot")) && passes(none, yt, &o, &f("rate-limit")));
+        assert!(!passes(none, yt, &o, &f("age")) && !passes(none, "https://x.com/a", &o, &f("rate-limit")));
+        assert!(!passes(none, yt, &Options { cookies_browser: Some("firefox".into()), ..o }, &f("bot")), "with an account it is another matter");
+    }
     fn opts() -> Options {
         Options { dir: "C:\\out".into(), height: 720, ..Default::default() }
     }

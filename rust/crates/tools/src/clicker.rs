@@ -1,5 +1,6 @@
 //! Clicks, recorded macros and point lists: the engine, the `.rec` format of TinyTask and the hotkeys.
 //! Everything that touches the mouse and the keyboard goes through `Io`, which the tests replace.
+use crate::background;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -398,6 +399,9 @@ pub enum Mode {
     Click,
     Record,
     Play,
+    /// The same two, for the clicks in one window.
+    Steps,
+    Window,
 }
 
 struct Run {
@@ -451,7 +455,7 @@ impl Drop for Hands<'_> {
 }
 
 /// Sleeps until `t`; false when it must stop. Rust sleeps on Windows' high-resolution timer.
-fn wait(t: Instant, go_on: &dyn Fn() -> bool) -> bool {
+pub fn wait(t: Instant, go_on: &dyn Fn() -> bool) -> bool {
     loop {
         if !go_on() {
             return false;
@@ -667,6 +671,29 @@ impl Engine {
                 count.store(r.out.len() as u64, Relaxed);
             }
             *crate::bridge::lock(&out) = Some(r.finish());
+        });
+    }
+
+    /// The steps of one window, behind the others or not.
+    pub fn window(&self, main: background::Win, s: background::Script, only: Option<usize>, live: Arc<background::Live>) {
+        let (count, killed) = (self.count.clone(), self.killed.clone());
+        self.begin(Mode::Window, move |io, stop| {
+            let go_on = || !stop.load(Relaxed) && !panic_key(io, &killed);
+            background::play(io, main, &s, only, &live, &count, stop, &go_on);
+        });
+    }
+    /// Each click of the person in that program, as it happens.
+    pub fn steps(&self, main: background::Win, out: Arc<Mutex<Vec<Option<background::Step>>>>) {
+        let (count, killed) = (self.count.clone(), self.killed.clone());
+        self.begin(Mode::Steps, move |io, stop| {
+            let mut r = background::Recorder::new(main, io);
+            while !stop.load(Relaxed) && !panic_key(io, &killed) && background::open(main) {
+                std::thread::sleep(Duration::from_millis(4));
+                r.tick(io, |s| {
+                    count.fetch_add(u64::from(s.is_some()), Relaxed);
+                    crate::bridge::lock(&out).push(s);
+                });
+            }
         });
     }
 

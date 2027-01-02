@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// The class of the window of the guard: how the page finds it, also from an administrator.
 pub const GUARD: &str = "DarkHubDeskGuard";
 /// The class of the window of the bars. It carries `KEYS`, a number: 1 when the Windows key is for our menu, 2 when Win+E is for our
-/// explorer. Who hears the keys in its place tells it with `WM_APP + START`: 0 is the menu, 1 the explorer, and a key itself is that one with the Windows key.
+/// explorer, 4 when a window has the whole screen, 8 when Alt+Tab is for our panel. Who hears the keys in its place tells it with `WM_APP + START`: 0 is the menu, 1 the explorer, and a key itself is that one with the Windows key.
 pub const SHELL: &str = "DarkHubDeskShell";
 pub const KEYS: &str = "DarkHubKeys";
 pub const START: u32 = 13;
@@ -172,6 +172,8 @@ pub struct Config {
     pub bars: crate::shell::Layout,
     /// Our Start menu, on the button and on the Windows key.
     pub start: bool,
+    /// Our Alt+Tab.
+    pub switcher: bool,
     /// The dock leaves when a window touches it, and comes back with the mouse at the edge.
     pub dock_hides: bool,
     /// The icons of programs in the colours of the theme.
@@ -184,7 +186,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { on: false, menu: true, custom: Default::default(), pace: Pace::Auto, free: false, play: Play::default(), startup: false, theme: "pokeralho.eclipse".into(), tone: String::new(), start: true, video: None, own: None, mode: Mode::Auto, battery: false, music: true, look: Look { dark: true, accent: true, cursors: true, sounds: false }, frames: Default::default(), files: true, bars: Default::default(), dock_hides: false, tinted: true, widgets: true, icons: false, projects: vec![] }
+        Self { on: false, menu: true, custom: Default::default(), pace: Pace::Auto, free: false, play: Play::default(), startup: false, theme: "pokeralho.eclipse".into(), tone: String::new(), start: true, switcher: true, video: None, own: None, mode: Mode::Auto, battery: false, music: true, look: Look { dark: true, accent: true, cursors: true, sounds: false }, frames: Default::default(), files: true, bars: Default::default(), dock_hides: false, tinted: true, widgets: true, icons: false, projects: vec![] }
     }
 }
 /// The page and the menus of the desktop change the same file. `now`: what is in it; `from`: what who changes it had seen; `to`:

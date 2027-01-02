@@ -1,5 +1,6 @@
 //! Tools pages: passwords, decryption, auto clicker, developer tools, cleaner and disk map.
 mod autoclicker;
+mod background;
 mod bridge;
 mod ciphers;
 mod cleaner;

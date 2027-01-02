@@ -314,13 +314,17 @@ pub fn program_of(pid: u32) -> Option<String> {
     }
 }
 
+/// The program in front has the screen only for itself: it says so to Windows.
+pub fn exclusive() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
 /// Finds out whether a game is on a monitor. It only looks at windows: no game is opened, read or touched.
 #[derive(Default)]
 pub struct Games(HashMap<String, (bool, Instant)>);
 impl Games {
     pub fn playing(&mut self, monitors: &[Monitor]) -> bool {
         // a game that owns the whole screen says so to Windows itself, and only while it is in front
-        if !is_desktop(unsafe { GetForegroundWindow() }) && unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) {
+        if !is_desktop(unsafe { GetForegroundWindow() }) && exclusive() {
             return true;
         }
         holders(monitors).into_iter().filter_map(|x| x.1).filter_map(program).any(|exe| {

@@ -1,4 +1,5 @@
 mod art;
+mod window;
 
 use crate::bridge::lock;
 use crate::clicker::{self, BadRec, Button, Capture, Engine, Ev, Hotkey, Io, MAX_POINTS, Mode, Point, Rate, Trace, Watch, Win};
@@ -170,7 +171,7 @@ impl Shared {
         match what {
             0 if was == Some(Mode::Click) => self.engine.stop(),
             1 if was == Some(Mode::Record) => self.keep_recording(),
-            2 if was == Some(Mode::Play) => self.engine.stop(),
+            2 if matches!(was, Some(Mode::Play | Mode::Window)) => self.engine.stop(),
             _ => {
                 if was == Some(Mode::Record) {
                     self.keep_recording();
@@ -242,6 +243,7 @@ enum Tab {
     Click,
     Points,
     Rec,
+    Window,
 }
 
 enum Done {
@@ -296,6 +298,7 @@ pub struct Page {
     draw: ui::Job<Drawn>,
     /// Rounds done, and since when: where the macro is now.
     round: (u64, Instant),
+    window: window::Panel,
 }
 impl Default for Page {
     fn default() -> Self {
@@ -331,8 +334,9 @@ fn read_limited(f: &Path) -> Result<Vec<u8>, String> {
 
 impl Page {
     fn with(dir: PathBuf, electron: PathBuf, io: Arc<dyn Io>) -> Self {
+        let window = window::Panel::new(dir.clone());
         let s = Shared { dir, engine: Engine::new(io), cfg: Mutex::default(), rec: Mutex::default(), before: Mutex::default(), disk: Mutex::default(), unread: Mutex::default(), capture: Mutex::default(), learned: Mutex::default(), failed: Mutex::default(), ready: AtomicBool::new(false), live: AtomicBool::new(false), used: AtomicBool::new(false) };
-        Self { s: Arc::new(s), electron, booted: false, tab: Tab::Click, job: ui::Job::default(), notice: None, dirty: None, test: None, clear: false, screens: vec![], look: ui::Job::default(), looked: false, chosen: None, drawn: None, draw: ui::Job::default(), round: (0, Instant::now()) }
+        Self { s: Arc::new(s), electron, booted: false, tab: Tab::Click, job: ui::Job::default(), notice: None, dirty: None, test: None, clear: false, screens: vec![], look: ui::Job::default(), looked: false, chosen: None, drawn: None, draw: ui::Job::default(), round: (0, Instant::now()), window }
     }
 
     /// Reads the settings and then watches the hotkeys, on a thread of its own.
@@ -340,7 +344,7 @@ impl Page {
         if std::mem::replace(&mut self.booted, true) {
             return;
         }
-        let (weak, electron, ctx) = (Arc::downgrade(&self.s), self.electron.clone(), ctx.clone());
+        let (weak, electron, ctx, window) = (Arc::downgrade(&self.s), self.electron.clone(), ctx.clone(), self.window.s.clone());
         std::thread::spawn(move || {
             if let Some(s) = weak.upgrade() {
                 s.used.fetch_or([&s.dir, &electron].iter().any(|d| d.join("autoclicker.json").exists()), Relaxed);
@@ -352,6 +356,7 @@ impl Page {
                     }
                     Err(e) => *lock(&s.unread) = Some(e.to_string()),
                 }
+                window.load();
                 s.ready.store(true, Relaxed);
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
@@ -452,7 +457,8 @@ impl Page {
             Mode::Click if !self.testing() && ui.input(|i| i.pointer.has_pointer()) => t.tx("Esperando o ponteiro sair do DarkHub.", "Waiting for the pointer to leave DarkHub.").into(),
             Mode::Click => format!("{n} {} {d}", t.tx("cliques em", "clicks in")),
             Mode::Record => format!("{n} {} {d}", t.tx("eventos em", "events in")),
-            Mode::Play => format!("{n} {} {d}", t.tx("voltas completas em", "rounds done in")),
+            Mode::Steps => format!("{n} {} {d}", t.tx("cliques em", "clicks in")),
+            Mode::Play | Mode::Window => format!("{n} {} {d}", t.tx("voltas completas em", "rounds done in")),
         }
     }
     fn testing(&self) -> bool {
@@ -983,12 +989,14 @@ impl dh_core::Page for Page {
     fn hidden(&mut self, _: &mut Cx) {
         *lock(&self.s.capture) = None;
         self.looked = false;
+        self.window.hidden();
         self.save();
     }
     fn open_tab(&mut self, t: &str) {
         self.tab = match t {
             "points" => Tab::Points,
             "recorder" => Tab::Rec,
+            "window" => Tab::Window,
             _ => Tab::Click,
         };
     }
@@ -1007,6 +1015,10 @@ impl dh_core::Page for Page {
     }
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         let (s, dirty) = (self.s.clone(), self.dirty.take().is_some());
+        if self.s.engine.mode().is_some_and(|m| m.0 == Mode::Steps) {
+            self.s.engine.stop(); // quick: it only looks at the mouse
+        }
+        let (window, changed) = (self.window.s.clone(), self.window.pending());
         Some(Box::new(move || {
             if dirty {
                 s.save();
@@ -1015,6 +1027,10 @@ impl dh_core::Page for Page {
                 s.keep_recording();
                 s.store(); // now: the thread that writes would end with the app
             }
+            if changed {
+                window.save();
+            }
+            window.give_back();
             s.engine.stop(); // no key may stay held after the app closes
         }))
     }
@@ -1042,7 +1058,7 @@ impl dh_core::Page for Page {
         if let Some(Ok(s)) = self.look.poll() {
             self.screens = s;
         }
-        if self.tab != Tab::Click && !std::mem::replace(&mut self.looked, true) {
+        if !matches!(self.tab, Tab::Click | Tab::Window) && !std::mem::replace(&mut self.looked, true) {
             self.look.start(ui.ctx(), dh_core::sys::screens);
         }
         let file = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
@@ -1069,7 +1085,7 @@ impl dh_core::Page for Page {
                 ui::badge(ui, doing(t, m.0), P.ok);
             }
         });
-        ui::tabs_with(ui, &mut self.tab, &[(Tab::Click, "MousePointerClick", t.tx("Clicador", "Clicker")), (Tab::Points, "Route", t.tx("Pontos", "Points")), (Tab::Rec, "Disc", t.tx("Gravador", "Recorder"))]);
+        ui::tabs_with(ui, &mut self.tab, &[(Tab::Click, "MousePointerClick", t.tx("Clicador", "Clicker")), (Tab::Points, "Route", t.tx("Pontos", "Points")), (Tab::Rec, "Disc", t.tx("Gravador", "Recorder")), (Tab::Window, "AppWindow", t.tx("Em uma janela", "In a window"))]);
         if let Some(e) = &*lock(&self.s.unread) {
             ui::notice(ui, P.bad, &format!("{} {e}", t.tx("As configurações e a macro guardadas não puderam ser lidas, por isso o que mudar aqui não será salvo. Reabra o DarkHub para tentar de novo.", "The saved settings and macro could not be read, so changes made here are not saved. Reopen DarkHub to try again.")));
         }
@@ -1083,6 +1099,7 @@ impl dh_core::Page for Page {
             }
             Tab::Points => self.points_tab(ui, t, &mut c, mode.map(|m| m.0)),
             Tab::Rec => self.rec_tab(ui, t, &mut c, mode),
+            Tab::Window => self.window.show(ui, t, &self.s.engine, mode.map(|m| m.0)),
         }
         if self.clear {
             let text = format!("{} {}", c.waypoints.len(), t.tx("pontos saem da lista. Isto não pode ser desfeito.", "points leave the list. This cannot be undone."));
@@ -1107,8 +1124,8 @@ impl dh_core::Page for Page {
 fn doing(t: &I18n, m: Mode) -> &'static str {
     let (pt, en) = match m {
         Mode::Click => ("Clicando", "Clicking"),
-        Mode::Record => ("Gravando", "Recording"),
-        Mode::Play => ("Reproduzindo", "Playing"),
+        Mode::Record | Mode::Steps => ("Gravando", "Recording"),
+        Mode::Play | Mode::Window => ("Reproduzindo", "Playing"),
     };
     t.tx(pt, en)
 }

@@ -8,6 +8,7 @@ mod key;
 pub mod kit;
 mod start;
 mod swap;
+mod switch;
 mod tray;
 pub mod view;
 
@@ -203,6 +204,17 @@ impl Pane {
     fn come(&self) -> f32 {
         1.0 - (1.0 - (self.born.elapsed().as_secs_f32() / COME).min(1.0)).powi(3)
     }
+    /// Windows draws the window `of`, live, in the middle of a place of this one.
+    fn live(&mut self, of: isize, [x, y, w, h]: [f32; 4]) {
+        let Ok(t) = (unsafe { DwmRegisterThumbnail(self.h, HWND(of as _)) }) else { return };
+        self.thumbs.push(t);
+        let size = unsafe { DwmQueryThumbnailSourceSize(t) }.unwrap_or_default();
+        let fit = (w / size.cx.max(1) as f32).min(h / size.cy.max(1) as f32).min(1.0);
+        let (tw, th) = (size.cx as f32 * fit, size.cy as f32 * fit);
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let r = RECT { left: (cx - tw / 2.0) as i32, top: (cy - th / 2.0) as i32, right: (cx + tw / 2.0) as i32, bottom: (cy + th / 2.0) as i32 };
+        let _ = unsafe { DwmUpdateThumbnailProperties(t, &DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE, rcDestination: r, fVisible: true.into(), ..Default::default() }) };
+    }
     /// The small pictures are drawn by Windows and do not follow our window.
     fn thumbs(&self, a: f32) {
         for t in &self.thumbs {
@@ -267,8 +279,10 @@ struct Shell {
     /// The programs of the PC as they come, and when they were asked for.
     apps: (Sender<Vec<start::App>>, Receiver<Vec<start::App>>),
     listed: Option<Instant>,
-    /// If the Windows key opens our menu, and with E our explorer.
-    key: [Arc<AtomicBool>; 3],
+    /// If the Windows key opens our menu, with E our explorer, and Alt+Tab is ours.
+    key: [Arc<AtomicBool>; 4],
+    /// The windows, from the last one used on.
+    used: Vec<isize>,
     asked: HashSet<String>,
     volume: Option<IAudioEndpointVolume>,
     heard: Option<Instant>,
@@ -452,10 +466,14 @@ pub fn run(home: Home, guard: u32) -> R<()> {
     if config.icons || !config.widgets {
         taskbar::show_icons(&home);
     }
-    let view = View { kit, theme: theme.t, lang: lang(&home), memory, tiles: vec![], front: None, pc: Pc::default(), time: clock(), clips: vec![], names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: vec![], typed: Default::default(), user: std::env::var("USERNAME").unwrap_or_default(), config };
-    let key: [Arc<AtomicBool>; 3] = Default::default();
-    if bars && view.config.start || view.config.files && apps::folders().is_some() {
-        key::watch(key.clone(), || true, move |n| _ = unsafe { PostMessageW(Some(HWND(to as _)), WM_APP + START, WPARAM(n), LPARAM(0)) });
+    let view = View { kit, theme: theme.t, lang: lang(&home), memory, tiles: vec![], front: None, pc: Pc::default(), time: clock(), clips: vec![], names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, switch: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: vec![], typed: Default::default(), user: std::env::var("USERNAME").unwrap_or_default(), config };
+    let key: [Arc<AtomicBool>; 4] = Default::default();
+    if bars && (view.config.start || view.config.switcher) || view.config.files && apps::folders().is_some() {
+        let tab = key[3].clone();
+        key::watch(key.clone(), || true, move |n| {
+            tab.fetch_and(n < key::NEXT, Relaxed); // until the shell answers (`switch`)
+            _ = unsafe { PostMessageW(Some(HWND(to as _)), WM_APP + START, WPARAM(n), LPARAM(0)) };
+        });
     }
     let button = Arc::new(AtomicBool::new(false));
     if view.config.menu {
@@ -464,7 +482,7 @@ pub fn run(home: Home, guard: u32) -> R<()> {
     let hook = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
     let view_files = view.config.files;
     let s = Shell {
-        view, feed, comp, panes: vec![], leaving: vec![], before: HWND::default(), beat: None, monitors: vec![], open: Open::default(), icons: bars.then(|| tray::listen(move || post(ICONS))), ask, faces, art: (art, opened), lost: (vec![], Instant::now()), apps: channel(), listed: None, key, asked: HashSet::new(), volume: None, heard: None, hidden, hook, game: false,
+        view, feed, comp, panes: vec![], leaving: vec![], before: HWND::default(), beat: None, monitors: vec![], open: Open::default(), icons: bars.then(|| tray::listen(move || post(ICONS))), ask, faces, art: (art, opened), lost: (vec![], Instant::now()), apps: channel(), listed: None, key, used: vec![], asked: HashSet::new(), volume: None, heard: None, hidden, hook, game: false,
         full: false, carry: Default::default(), look: true, again: None, grows: Default::default(), layout: true, skipped: false, stash: vec![], sure: None, ticked: None, drawn: Instant::now(), covers: vec![], closing: None, taken: vec![], rest: None, pointed: None, left: None, still: None, held: None, pressed: None, rung: None, turned: 0, calm: win::no_animations(), weak: weak(&home), up: false, next: false, explorer: Default::default(), swap: (view_files && apps::folders().is_some()).then(swap::Swap::new), theirs: unsafe { RegisterWindowMessageW(swap::THEIRS) }, desk: [0; 2], button, there: channel(), entries: channel(), programs: None, out: None, sub_at: vec![], turn: None, home,
     };
     SWAP.set(s.swap.clone());
@@ -585,6 +603,7 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         _ if m == WM_APP + ART => with(Shell::hung),
         _ if m == WM_APP + START => with(|s| match w.0 {
             1 => s.open("explorer.exe", ""),
+            k @ key::NEXT..=key::AWAY => s.switch(k),
             k @ 0x30..=0x5A => apps::press(s.hidden, &[VK_LWIN, VIRTUAL_KEY(k as u16)]),
             THEIRS => s.instead(HWND(l.0 as _)),
             GONE => s.in_its_place(),
@@ -640,7 +659,7 @@ impl Shell {
         // a picture that took long is not a jump
         let dt = self.beat.map_or(1.0 / 120.0, |t| t.elapsed().as_secs_f32().min(1.0 / 30.0));
         let now = Instant::now();
-        let mut moving = self.wave(dt);
+        let mut moving = self.wave(dt) | self.slide(dt);
         for p in &mut self.panes {
             if (p.hot.is_some() || !p.lit.is_empty()) && p.shown && p.light(dt) {
                 (p.dirty, moving) = (true, true);
@@ -759,6 +778,8 @@ impl Shell {
         // the windows
         let open = self.open.look();
         let front = unsafe { GetForegroundWindow() };
+        self.used(front, &open);
+        self.switch_again(front, &open);
         let was = self.view.front.clone();
         if front != self.hidden && !self.panes.iter().any(|p| p.h == front) && !win::passing(front, win::fills(front, self.monitors.iter().map(|m| m.0))) {
             self.view.front = open.iter().find(|w| w.h == front.0 as isize).cloned();
@@ -868,13 +889,14 @@ impl Shell {
         self.key[0].store(self.view.config.start && self.bars(), Relaxed);
         self.key[1].store(self.view.config.files, Relaxed);
         self.key[2].store(self.full, Relaxed);
+        self.key[3].store(self.switches(), Relaxed);
         // DarkHub hears the keys in our place when an administrator is in front
         let keys = self.key.iter().enumerate().fold(0, |k, (n, on)| k | usize::from(on.load(Relaxed)) << n);
         let _ = unsafe { SetPropW(self.hidden, &HSTRING::from(files::KEYS), Some(HANDLE(keys as _))) };
         let taken = self.taken(&covers);
         let mut back = vec![];
         for p in &mut self.panes {
-            if matches!(p.part, Part::Pop | Part::Sub(_) | Part::Tip) {
+            if matches!(p.part, Part::Pop | Part::Sub(_) | Part::Tip | Part::Switch) {
                 continue;
             }
             let n = m.iter().position(|m| p.at[0] >= m.at[0] && p.at[0] < m.at[2] && p.at[1] >= m.at[1] - 1 && p.at[1] < m.at[3]).unwrap_or(main);
@@ -953,6 +975,7 @@ impl Shell {
         let Some(c) = self.home.read() else { return };
         let Ok(theme) = self.home.themed(&c) else { return };
         self.close_pop();
+        self.end_switch();
         if c.tinted != self.view.config.tinted || theme.t.tokens.color != self.view.theme.tokens.color {
             self.asked.clear(); // the icons of the programs have the colour of the theme
         }
@@ -1123,7 +1146,7 @@ impl Shell {
         let hidden = |at: [i32; 4]| ms.iter().zip(&taken).any(|(m, t)| *t && at[0] >= m.at[0] && at[0] < m.at[2] && at[1] >= m.at[1] - 1 && at[1] < m.at[3]);
         let mut old = std::mem::take(&mut self.panes);
         old.append(&mut self.stash);
-        let over: Vec<Pane> = old.extract_if(.., |p| matches!(p.part, Part::Pop | Part::Sub(_) | Part::Tip)).collect();
+        let over: Vec<Pane> = old.extract_if(.., |p| matches!(p.part, Part::Pop | Part::Sub(_) | Part::Tip | Part::Switch)).collect();
         // the bars of two monitors are the same part in two places: first the ones that already are where they should
         let mut ready: Vec<Option<Pane>> = want.iter().map(|(part, at, k)| old.iter().position(|p| p.part == *part && p.at == *at && p.scale == *k).map(|n| old.remove(n))).collect();
         self.skipped = false;
@@ -1312,7 +1335,7 @@ impl Shell {
         }
         self.look = true;
         let start = matches!(self.view.pop, Some(Pop::Start));
-        self.dirty(|p| matches!(p, Part::Bar(_) | Part::Dock(_)) || start && *p == Part::Pop);
+        self.dirty(|p| matches!(p, Part::Bar(_) | Part::Dock(_) | Part::Switch) || start && *p == Part::Pop);
     }
     fn copy_soon(&self) {
         unsafe { SetTimer(Some(self.hidden), COPIED, 400, None) };
@@ -2096,7 +2119,10 @@ impl Shell {
                 self.layout = true;
                 self.dirty(low);
             }
-            Act::Window(h) => apps::show(h),
+            Act::Window(h) => {
+                self.end_switch();
+                apps::show(h);
+            }
             Act::Shut(h) => apps::close(h),
             Act::Icon(owner, id) => {
                 if let Some(i) = self.view.icons.iter().find(|i| (i.owner, i.id) == (owner, id)) {
@@ -2263,19 +2289,11 @@ impl Shell {
         p.shown = true;
         let mut c = POINT::default();
         self.still = unsafe { GetCursorPos(&mut c) }.is_ok().then_some([c.x, c.y]);
+        for (n, s) in windows.iter().enumerate() {
+            let [x, y] = view::thumb(n, across);
+            p.live(*s, [x, y, THUMB[0], THUMB[1]].map(|x| x * k));
+        }
         unsafe {
-            for (n, s) in windows.iter().enumerate() {
-                let Ok(t) = DwmRegisterThumbnail(p.h, HWND(*s as _)) else { continue };
-                p.thumbs.push(t);
-                let size = DwmQueryThumbnailSourceSize(t).unwrap_or_default();
-                let (bw, bh) = (THUMB[0] * k, THUMB[1] * k);
-                let fit = (bw / size.cx.max(1) as f32).min(bh / size.cy.max(1) as f32).min(1.0);
-                let (tw, th) = (size.cx as f32 * fit, size.cy as f32 * fit);
-                let [x, y] = view::thumb(n, across);
-                let (cx, cy) = (x * k + bw / 2.0, y * k + bh / 2.0);
-                let r = RECT { left: (cx - tw / 2.0) as i32, top: (cy - th / 2.0) as i32, right: (cx + tw / 2.0) as i32, bottom: (cy + th / 2.0) as i32 };
-                let _ = DwmUpdateThumbnailProperties(t, &DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE, rcDestination: r, fVisible: true.into(), ..Default::default() });
-            }
             let _ = ShowWindow(p.h, SW_SHOWNA);
             if !quiet {
                 // the click on the desktop did not come to us, and Windows only lets who was pressed last come to the front.
@@ -2383,7 +2401,7 @@ fn pixels(b: &[u8], max: u32) -> Option<Pixels> {
     Some((px, size))
 }
 
-/// `picture <file.png> <width> <height> [profile] [theme|single] [scale] [hover|start|all|menu|long|many|empty|windows|typed words]`: the whole desktop on no screen, with made-up data.
+/// `picture <file.png> <width> <height> [profile] [theme|single] [scale] [hover|start|all|menu|long|many|empty|windows|switch|switch-many|typed words]`: the whole desktop on no screen, with made-up data.
 pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &str, scale: f32, more: &str) -> R<()> {
     let hover = more == "hover";
     let theme = home.themed(&home.config())?;
@@ -2462,6 +2480,15 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
         let (_, [w, h]) = room(by, m.at, scale);
         v.pop = Some(Pop::windows(l, [w, h - NAME]));
         all.push((Part::Pop, beside(by, m.at, scale, true, &v), scale));
+    } else if more.starts_with("switch") {
+        let names = [("code", "switch.rs - darkhub-suite - Visual Studio Code", 1.78), ("explorer", "Downloads", 1.5), ("windowsterminal", "cargo test", 1.9), ("discord", "#geral | DarkHub - Discord", 1.7), ("spotify", "Spotify", 1.6), ("telefone", "Um telefone espelhado", 0.5), ("darkhub", "DarkHub", 1.78)];
+        let n = if more == "switch" { names.len() } else { 34 };
+        let l: Vec<_> = (0..n).map(|n| (n, names[n % names.len()])).collect();
+        let mut s = switch::Switch::new(l.iter().map(|(n, x)| apps::Win { h: *n as isize, key: x.0.into(), exe: format!(r"C:\{}.exe", x.0), title: x.1.into() }).collect(), 1, HWND::default());
+        let [w, h] = s.place(&l.iter().map(|x| x.1.2).collect::<Vec<_>>(), size.map(|x| x as f32 / scale)).map(|x| (x * scale) as i32);
+        let (x, y) = ((size[0] as i32 - w) / 2, (size[1] as i32 - h) / 2);
+        v.switch = Some(s);
+        all.push((Part::Switch, [x, y, x + w, y + h], scale));
     } else if !hover && !more.is_empty() && !["long", "many", "empty"].contains(&more) {
         v.typed = start::Typed { query: if ["start", "all"].contains(&more) { String::new() } else { more.into() }, all: more == "all", skip: 0 };
         v.pop = Some(Pop::Start);

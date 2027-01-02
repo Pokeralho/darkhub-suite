@@ -28,6 +28,8 @@ pub enum Part {
     Sub(usize),
     /// The name of what is under the mouse.
     Tip,
+    /// Our Alt+Tab.
+    Switch,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tile {
@@ -145,6 +147,7 @@ pub struct View {
     pub calls: std::collections::HashSet<isize>,
     pub wave: Wave,
     pub pop: Option<Pop>,
+    pub switch: Option<super::switch::Switch>,
     /// The menus that are open out of it, by their names (`kids`).
     pub subs: Vec<String>,
     pub desk: Desk,
@@ -522,6 +525,7 @@ impl View {
                 self.panel([0.0, 0.0, w, h], 8.0, 0.97);
                 k.text(&self.tip, Face::Medium, 12.0, k.ink(Ink::Strong), [0.0, 4.5, w, h], Side::Center);
             }
+            Part::Switch => self.switcher(w, h, hot, &mut hits),
             Part::Pop => {
                 if matches!(self.pop, Some(Pop::Start)) {
                     self.start(w, h, hot, &mut hits);
@@ -541,7 +545,7 @@ impl View {
         }
         hits
     }
-    fn panel(&self, b: Box4, round: f32, a: f32) {
+    pub(super) fn panel(&self, b: Box4, round: f32, a: f32) {
         self.kit.fill(b, round, self.kit.ink(Ink::Panel), a);
         self.kit.edge(b, round, self.kit.ink(Ink::Line), 1.0);
     }
@@ -1336,7 +1340,7 @@ pub fn sample(kit: Kit, theme: Theme, mut config: Config, lang: Lang) -> View {
     config.widgets = true;
     config.tinted = true;
     let clips = ["cargo test --workspace", "oklch(0.925 0.029 88)", "https://docs.rs/windows"].map(String::from).into();
-    View { kit, theme, config, lang, memory: Memory { lyrics: Some(true), ..Default::default() }, tiles: vec![], front: None, pc: Pc { sound: true, volume: 0.42, net: 1, bin: true, ..Default::default() }, time: Time { year: 2026, month: 12, week: 2, day: 29, hour: 11, minute: 3 }, clips, names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: start::sample(), typed: Typed::default(), user: "Eclipse".into() }
+    View { kit, theme, config, lang, memory: Memory { lyrics: Some(true), ..Default::default() }, tiles: vec![], front: None, pc: Pc { sound: true, volume: 0.42, net: 1, bin: true, ..Default::default() }, time: Time { year: 2026, month: 12, week: 2, day: 29, hour: 11, minute: 3 }, clips, names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, switch: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: start::sample(), typed: Typed::default(), user: "Eclipse".into() }
 }
 pub fn sample_news() -> News {
     let r = |name: &str, branch: &str, changed, ahead| feed::Repo { name: name.into(), branch: branch.into(), changed: Some(changed), ahead, ..Default::default() };
