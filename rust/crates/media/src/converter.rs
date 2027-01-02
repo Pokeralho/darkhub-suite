@@ -1594,15 +1594,17 @@ mod tests {
         for (mut o, at) in [(order(Other, vec![big.clone()], &out, "zip"), 0), (order(Other, vec![big], &out, "tar.gz"), 0), (order(Archive, vec![zip], &out, "extract"), 0), (order(Document, docs.clone(), &out, "docx"), 0), (order(Document, docs, &out, "pdf"), 1)] {
             o.home = t.0.join("home");
             let (cancel, last) = (AtomicBool::new(false), Mutex::new(vec![State::Waiting; o.files.len()]));
-            let began = Instant::now();
+            let stopped = Mutex::new(None); // the time to stop, and not the one of the documents before it
             work(&o, &cancel, &|i, s| {
                 if i == at && matches!(s, State::Working { .. }) {
+                    stopped.lock().unwrap().get_or_insert_with(Instant::now);
                     cancel.store(true, Relaxed);
                 }
                 last.lock().unwrap()[i] = s;
             });
             let last = last.into_inner().unwrap();
-            assert!(cancel.load(Relaxed) && began.elapsed() < Duration::from_secs(30), "{} {:?}", o.to, began.elapsed());
+            let took = stopped.into_inner().unwrap().expect("it was stopped").elapsed();
+            assert!(took < Duration::from_secs(30), "{} {took:?}", o.to);
             assert!(!last.iter().any(|s| matches!(s, State::Failed(_))), "{}: {last:?}", o.to); // `run` calls the rest cancelled
             let whole = last.iter().filter(|s| matches!(s, State::Done { .. })).count();
             let left: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).collect();
