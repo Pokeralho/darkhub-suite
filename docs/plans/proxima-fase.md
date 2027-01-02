@@ -65,6 +65,8 @@ Código: `rust/setup/src/{main,engine}.rs`, `rust/installer.nsi`, `rust/core/src
 Cada fase fecha com instalador de teste feito no GitHub, imagens das telas e a lista do que só o PC do dono prova.
 
 ### Fase 1: capas, ícones e o defeito dos sensores
+**Escrita no PR 39; falta o teste no PC do dono.**
+
 O que aparece: nenhum jogo nem programa sem figura.
 
 1. A busca de capas vira uma só, usada pelo aplicativo e pelo widget. O aplicativo resolve e grava o resultado; o widget só lê, e cai no ícone do exe quando não há capa.

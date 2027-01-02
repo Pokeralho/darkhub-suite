@@ -107,6 +107,12 @@ impl Driver {
     }
 }
 
+/// The library of this helper never got the driver, which only opened after its start: what it says of the processor and the
+/// motherboard are placeholders, until a helper starts again. To the person it is a driver that does not open.
+fn late(born: Driver, now: Driver) -> bool {
+    now == Driver::Ok && born != Driver::Ok
+}
+
 /// One sample. Names and values of parts are pairs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Advanced {
@@ -400,16 +406,22 @@ impl Client {
             String::from_utf8_lossy(&s).lines().next().unwrap_or("").trim().to_string()
         }));
         let (mut last, mut turn) = (Instant::now(), Instant::now());
-        let mut driver = None;
+        // in the sample before, and in the first one of this helper
+        let (mut driver, mut born) = (None, None);
         let end = loop {
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(l) => {
-                    if let Some(v) = serde_json::from_str::<Value>(&l).ok().filter(|v| v["type"] == "lhm") {
+                    if let Some(mut v) = serde_json::from_str::<Value>(&l).ok().filter(|v| v["type"] == "lhm") {
                         last = Instant::now();
                         *good = true;
+                        let now = Driver::of(&v).0;
+                        let again = self.reopens(driver.replace(now), now);
+                        if late(*born.get_or_insert(now), now) {
+                            v["driver"] = "blocked".into();
+                        }
                         let a = Arc::new(summarize(&v));
                         // this sample would take the placeholders of the library for readings: it is left out
-                        if self.reopens(driver.replace(a.driver), a.driver) {
+                        if again {
                             self.restart();
                         } else {
                             *self.lock() = State { last: Some((Instant::now(), a.clone())), error: None };
@@ -600,6 +612,8 @@ mod tests {
         // one had it from its start: a later change counts again
         assert!(!c.reopens(None, Ok) && !c.reopens(Some(Ok), Blocked));
         assert!(c.reopens(Some(Blocked), Ok));
+        // and the one that was not started again does not show placeholders as readings
+        assert!(late(Blocked, Ok) && late(Missing, Ok) && !late(Ok, Ok) && !late(Blocked, Blocked));
     }
     #[test]
     fn a_page_under_test_starts_no_helper() {

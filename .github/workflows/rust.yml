@@ -39,6 +39,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          # half an hour of compiling is kept also when a test fails
+          cache-on-failure: true
+      # the programs that the tests of documents, pictures and archives run: the same, with the same key, as release.yml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vendor
+        with:
+          path: vendor
+          key: vendor-${{ hashFiles('scripts/fetch-*.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1', 'rust/crates/media/src/tesseract.sha256') }}
+      - if: steps.vendor.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          foreach ($s in 'scripts/fetch-imagetools.ps1', 'scripts/fetch-libreoffice.ps1', 'scripts/fetch-realesrgan.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $s
+            if ($LASTEXITCODE) { throw "$s failed" }
+          }
+      # TEMP comes in the short form (RUNNER~1), and Windows answers the tests with the long one
+      - shell: pwsh
+        run: |
+          foreach ($v in 'TEMP', 'TMP') { "$v=$env:LOCALAPPDATA\Temp" >> $env:GITHUB_ENV }
       - name: Compile everything
         working-directory: rust
         run: cargo test --workspace --locked --no-run

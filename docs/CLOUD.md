@@ -23,6 +23,9 @@ Para quem abre uma sessão do Claude Code na nuvem. Escrito em 2027-01-02, na 1.
 |---|---|---|
 | Sessão na nuvem (Ubuntu, cerca de 4 núcleos, 16 GB, 30 GB de disco) | escrever código, `cargo xwin check`, documentos | abrir o DarkHub, rodar os testes, ver a tela |
 | GitHub Actions `Rust` (Windows) | compilar e testar tudo, a cada PR | placa de vídeo, sensores, dois monitores |
+| `Rust`, artefato `screens` | ver as telas que `scripts/screens.ps1` fotografa, com uma biblioteca inventada | animação, cor da placa, a área de trabalho de verdade |
+| GitHub Actions `Sensor helper` (Windows) | compilar o `DarkHub.HwSensors.exe`; depois `node scripts/gen-integrity.mjs` | sensores de verdade |
+| GitHub Actions `Catalog` (Ubuntu) | conferir no winget cada programa do Post Install Hub, a cada PR que mexe nele e toda segunda | instalar os programas |
 | GitHub Actions `Release` (Windows) | gerar o instalador e o rascunho da release | |
 | PC do dono | placa, sensores, ventoinhas, luzes, jogos, dois monitores, DarkOS, VM | |
 
@@ -33,6 +36,7 @@ O que só o PC do dono prova vai escrito no PR como uma lista curta de passos pa
 - Script de preparação: [scripts/cloud-setup.sh](../scripts/cloud-setup.sh), colado no campo **Setup script** do ambiente.
 - Rede **Limited** com os gerenciadores de pacotes, mais `aka.ms` e `download.visualstudio.microsoft.com` (cabeçalhos do Windows). Úteis: `learn.microsoft.com`, `docs.rs`, `help.wallpaperengine.io`, `docs.wallpaperengine.io`.
 - Variáveis: `XWIN_ARCH=x86_64`, `CARGO_INCREMENTAL=0`, `BASH_DEFAULT_TIMEOUT_MS=600000`, `BASH_MAX_TIMEOUT_MS=1800000`.
+- A preparação leva cerca de 20 minutos na primeira vez: quase tudo é abrir os cabeçalhos do Windows, e parece parada em "Downloading MSVC CRT".
 - Faltou alguma coisa? `bash scripts/cloud-setup.sh` de novo diz o que falhou.
 
 Conferir antes de enviar, dentro de `rust/`:

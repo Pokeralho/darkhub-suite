@@ -280,6 +280,8 @@ impl Library {
                 .or_else(|| of(&|g| g.store.is_empty() && !f.app_id.is_empty() && g.steam_app_id == f.app_id));
             let i = match (i, &f.exe) {
                 (Some(i), _) => i,
+                // the store where it was bought did not tell of it this time (an update, a disk that is away): still one game
+                (None, Some(exe)) if matches!(f.store, "Ubisoft" | "EA" | "Battle.net") && self.games.iter().any(|g| there(g) && (below(g) || fsx::key(&g.exe_path) == fsx::key(exe))) => continue,
                 (None, Some(exe)) => {
                     let by_store = crate::discover::opens(f.store, &f.id);
                     let Ok(g) = (Game { store: f.store.into(), store_id: f.id.clone(), by_store, is_new: self.scanned, ..Game::from_exe(&f.name, exe) }).tidy() else { continue };
@@ -546,6 +548,16 @@ mod tests {
         assert_eq!(l.games.iter().map(|g| (g.store.as_str(), g.by_store, g.steam_app_id.as_str())).collect::<Vec<_>>(), [("Ubisoft", true, ""), ("EA", false, ""), ("Battle.net", true, ""), ("Battle.net", false, "")]);
         l.games[0].by_store = false;
         assert!(l.merge(&list, &none()).is_empty() && l.games.len() == 4 && !l.games[0].by_store);
+    }
+    #[test]
+    fn a_game_of_steam_that_steam_does_not_tell_of_does_not_come_again_from_its_maker() {
+        let mut l = Library::default();
+        l.merge(&[found("Steam", "552520", "Far Cry")], &none());
+        assert!(l.merge(&[found("Ubisoft", "1803", "Far Cry")], &none()).is_empty() && l.games.len() == 1 && l.games[0].store == "Steam");
+        // taken out of Steam and installed by the maker, with another program: a game again
+        let gone = HashSet::from([fsx::key(&l.games[0].exe_path)]);
+        let other = Found { exe: Some(PathBuf::from(r"D:\Lib\Far Cry\bin\new.exe")), ..found("Ubisoft", "1803", "Far Cry") };
+        assert_eq!(l.merge(&[other], &gone).len(), 1);
     }
     #[test]
     fn a_game_that_was_here_is_the_same_game() {

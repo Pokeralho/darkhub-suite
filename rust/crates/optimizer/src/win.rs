@@ -83,6 +83,12 @@ pub fn system32(exe: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join(exe)
 }
 
+/// Windows Server, as on the machines of GitHub: some parts of Windows are not there, nor is a graphics card.
+#[cfg(test)]
+pub fn server() -> bool {
+    text(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "InstallationType").is_some_and(|t| t != "Client")
+}
+
 /// Runs a program of Windows and fails with what it printed.
 pub fn tool(exe: &str, args: &[&str]) -> Result<String, String> {
     let mut c = proc::hidden(system32(exe));
@@ -1041,7 +1047,7 @@ mod tests {
         println!("{:?}", TCP.map(|t| (t.0, read_piece(&format!("tcp:{}", t.0)))));
         let f = e.sys.facts();
         println!("{f:?}");
-        assert!(f.build >= 10240 && f.ram_kb > 1_000_000 && !f.gpus.is_empty());
+        assert!(f.build >= 10240 && f.ram_kb > 1_000_000 && (!f.gpus.is_empty() || server()));
         assert!(s.values().filter(|s| matches!(s.state, State::On | State::Off | State::Partial(..))).count() > 80);
     }
 }

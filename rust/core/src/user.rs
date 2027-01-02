@@ -297,6 +297,24 @@ pub fn properties(p: &std::path::Path) -> windows::core::Result<()> {
     unsafe { shell.NameSpace(&VARIANT::from(&*dir.display().to_string()))?.ParseName(&BSTR::from(&*name.to_string_lossy()))?.InvokeVerb(&VARIANT::from("properties")) }
 }
 
+/// The desktop itself runs with the rights of an administrator: User Account Control is off, as on the machines of GitHub,
+/// and nobody there has fewer rights to go down to.
+#[doc(hidden)]
+pub fn desktop_is_admin() -> bool {
+    let go = || unsafe {
+        let own = |h: HANDLE| OwnedHandle::from_raw_handle(h.0);
+        let (mut pid, mut token) = (0, HANDLE::default());
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut pid));
+        let desktop = own(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
+        OpenProcessToken(HANDLE(desktop.as_raw_handle()), TOKEN_QUERY, &mut token).ok()?;
+        let token = own(token);
+        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0);
+        GetTokenInformation(HANDLE(token.as_raw_handle()), TokenElevation, Some((&raw mut e).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut n).ok()?;
+        Some(e.TokenIsElevated != 0)
+    };
+    go() == Some(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,7 +340,7 @@ mod tests {
         writeln!(k.stdin.take().unwrap(), "oi").unwrap();
         let mut s = String::new();
         k.stdout.take().unwrap().read_to_string(&mut s).unwrap();
-        assert_eq!((s.trim(), k.wait().unwrap()), (r"oi|a b|explorer|C:\Windows|False", 7));
+        assert_eq!((s.trim(), k.wait().unwrap()), (if desktop_is_admin() { r"oi|a b|explorer|C:\Windows|True" } else { r"oi|a b|explorer|C:\Windows|False" }, 7));
     }
     #[test]
     fn who_is_at_the_desktop() {

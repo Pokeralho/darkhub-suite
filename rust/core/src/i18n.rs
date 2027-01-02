@@ -11,6 +11,10 @@ impl Lang {
     /// Portuguese on a Windows in Portuguese, English on any other.
     pub fn of_windows() -> Self {
         const PORTUGUESE: u16 = 0x16;
+        // the tests look for the texts in Portuguese, on any Windows
+        if crate::settings::testing() {
+            return Self::Pt;
+        }
         if unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff == PORTUGUESE { Self::Pt } else { Self::En }
     }
 }

@@ -99,7 +99,8 @@ fn plain(name: &str) -> String {
 fn there(programs: &[Program]) -> There {
     // each name is shortened once: hundreds of programs here against hundreds in the catalogue
     let names: Vec<(String, &Program)> = programs.iter().map(|p| (plain(&p.name), p)).collect();
-    let mut l: There = CATALOG.iter().flat_map(|c| &c.apps).filter_map(|a| {
+    // Windows calls both kinds of Node.js the same: only winget tells them apart
+    let mut l: There = CATALOG.iter().flat_map(|c| &c.apps).filter(|a| !a.id.starts_with("OpenJS.NodeJS")).filter_map(|a| {
         let (called, own) = (CALLED.iter().find(|c| c.0 == a.id), plain(&a.name));
         let (_, p) = names.iter().find(|(short, p)| match called {
             Some((_, start)) => p.name.strip_prefix(start).is_some_and(|rest| !rest.trim_start().starts_with(char::is_alphabetic)),
@@ -270,6 +271,7 @@ mod tests {
         assert_eq!(ids, ["7zip.7zip", "GIMP.GIMP.3", "Microsoft.EdgeWebView2Runtime", "Microsoft.PowerToys", "Microsoft.VisualStudioCode", "Notepad++.Notepad++", "Opera.OperaGX", "Oracle.JavaRuntimeEnvironment"]);
         assert_eq!(l["7zip.7zip"], "7-Zip 26.06 (x64 edition).ico");
         assert!(named(&["Python 3.14.10 (64-bit)", "Microsoft .NET SDK 8.0.404 (x64)", "PostgreSQL 16", "Eclipse Temurin JRE with Hotspot 11.0.2 (x64)"]).is_empty());
+        assert!(named(&["Node.js"]).is_empty());
         assert!(named(&["Python 3.12.4 (64-bit)"]).contains_key("Python.Python.3.12") && named(&["Microsoft Visual Studio Code Insiders (User)"]).is_empty());
         let years = ["2005 Redistributable", "2008 Redistributable - x64 9.0", "2010  x64 Redistributable", "2012 Redistributable (x64)", "2013 Redistributable (x64)", "v14 Redistributable (x64) - 14.52"].map(|y| format!("Microsoft Visual C++ {y}"));
         let years: Vec<&str> = years.iter().map(String::as_str).collect();

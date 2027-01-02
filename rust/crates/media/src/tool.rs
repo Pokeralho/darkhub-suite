@@ -399,8 +399,11 @@ mod tests {
         let t = Temp::new().unwrap();
         assert!(as_person(|| std::fs::create_dir(t.0.join("a"))).unwrap().is_ok());
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-        let e = as_person(|| std::fs::write(system.join("darkhub-test"), "x")).unwrap().unwrap_err();
-        assert!(e.kind() == std::io::ErrorKind::PermissionDenied && denied(&e.to_string()) && !denied("No such file"));
+        if !dh_core::user::desktop_is_admin() {
+            let e = as_person(|| std::fs::write(system.join("darkhub-test"), "x")).unwrap().unwrap_err();
+            assert!(e.kind() == std::io::ErrorKind::PermissionDenied && denied(&e.to_string()));
+        }
+        assert!(!denied("No such file"));
         let mut c = gentle(&system.join("cmd.exe"));
         c.args(["/c", "more"]);
         assert!(run(c, b"oi\r\n".to_vec(), Duration::from_secs(20), &AtomicBool::new(false)).unwrap().stdout.starts_with(b"oi"));

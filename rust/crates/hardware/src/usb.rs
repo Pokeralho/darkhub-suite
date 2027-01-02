@@ -695,7 +695,8 @@ mod tests {
     fn this_pc() {
         let s = read();
         println!("{:#?}\n{:?}\n{:?}\n{:?}", s.ports, s.seen, s.drives, s.rules);
-        assert!(!s.ports.is_empty() && s.rules.on(Rule::Block).is_some());
+        // a virtual machine may have no USB at all
+        assert!((s.hubs.is_empty() || !s.ports.is_empty()) && s.rules.on(Rule::Block).is_some());
         println!("{:#?}", s.hubs);
         // every device sits in one connector that the hubs told about, and Windows gives its speed
         for p in s.ports.iter().filter(|p| p.enabled && p.problem == 0) {

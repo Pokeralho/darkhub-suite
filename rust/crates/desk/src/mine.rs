@@ -138,7 +138,10 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) 
         let games = (w.name() == "library").then(|| {
             let g = &c.custom.games;
             let n = g.many(w.number("show", 4));
-            let n = if g.only { n.min(g.pinned.len()) } else { n };
+            // a pinned one that left the library takes no place; before the library is read, all of them count
+            let all = dh_games::library_now();
+            let here = |p: &String| !g.hidden.contains(p) && all.as_ref().is_none_or(|l| l.games.iter().any(|x| x.id == *p && !x.hidden && !x.shop.gone));
+            let n = if g.only { n.min(g.pinned.iter().filter(|p| here(p)).count()) } else { n };
             let (across, high) = tiles(g.size);
             (n, across, high, if g.size == Size::Large { 18.0 } else { 0.0 })
         });

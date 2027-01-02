@@ -287,7 +287,7 @@ mod tests {
             assert!(*id == "autologon" || ACTIONS.iter().any(|a| a.0 == *id));
         }
         assert!(ACTIONS.iter().all(|a| !a.1.contains("winget.exe'") && !a.1.contains("Get-Command")), "winget only by its real place");
-        assert!(catalog().panels.iter().all(|p| t.t(&format!("wintools.panel.{}", p.0)) != format!("wintools.panel.{}", p.0) && win::system32(&p.1).is_file()));
+        assert!(catalog().panels.iter().all(|p| t.t(&format!("wintools.panel.{}", p.0)) != format!("wintools.panel.{}", p.0) && (win::system32(&p.1).is_file() || p.1 == "rstrui.exe" && win::server())), "a server has no System Restore");
     }
 
     /// A folder in use must not leave the PC without Windows Update. Every command that would touch Windows is a fake one.
