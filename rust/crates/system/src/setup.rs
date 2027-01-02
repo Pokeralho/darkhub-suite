@@ -21,6 +21,21 @@ pub struct Category {
 }
 pub static CATALOG: LazyLock<Vec<Category>> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/apps.json")).expect("checked by the tests"));
 
+/// The icons that go inside DarkHub, PNGs one after the other, and where each one is (scripts/catalog/icons.py writes both).
+const ICONS: &[u8] = include_bytes!("../assets/app-icons.bin");
+#[derive(Deserialize)]
+struct Packed {
+    offset: usize,
+    length: usize,
+}
+static PACKED: LazyLock<HashMap<String, Packed>> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/app-icons.json")).expect("checked by the tests"));
+
+/// The PNG of a program of the catalogue.
+pub fn icon(id: &str) -> Option<&'static [u8]> {
+    let p = PACKED.get(id)?;
+    ICONS.get(p.offset..p.offset.checked_add(p.length)?)
+}
+
 pub const PRESETS: [(&str, &[&str]); 4] = [
     ("essentials", &["abbodi1406.vcredist", "Microsoft.DirectX", "7zip.7zip", "Google.Chrome", "voidtools.Everything", "CrystalDewWorld.CrystalDiskInfo"]),
     ("maintenance", &["Wagnardsoft.DisplayDriverUninstaller", "AOMEI.PartitionAssistant", "Klocman.BulkCrapUninstaller", "JAMSoftware.TreeSize.Free", "CrystalDewWorld.CrystalDiskInfo", "Rufus.Rufus", "WinsiderSS.SystemInformer"]),
@@ -51,7 +66,7 @@ pub fn recommended(gpus: &str, cpu: &str) -> Vec<&'static str> {
 pub type There = HashMap<&'static str, String>;
 
 /// How Windows calls the ones it names differently, up to the number of the version.
-const CALLED: [(&str, &str); 8] = [
+const CALLED: [(&str, &str); 17] = [
     ("Microsoft.VisualStudioCode", "Microsoft Visual Studio Code"),
     ("Rustlang.Rustup", "Rustup: the Rust toolchain installer"),
     ("Oracle.JavaRuntimeEnvironment", "Java 8 Update"),
@@ -59,7 +74,17 @@ const CALLED: [(&str, &str); 8] = [
     ("Brave.Brave", "Brave"),
     ("Opera.Opera", "Opera Stable"),
     ("Opera.OperaGX", "Opera GX Stable"),
-    ("Python.Python.3.12", "Python 3.12."), // another Python is another program
+    // another version is another program
+    ("Python.Python.3.12", "Python 3.12."),
+    ("Python.Python.3.13", "Python 3.13."),
+    ("Microsoft.DotNet.SDK.10", "Microsoft .NET SDK 10."),
+    ("Microsoft.VCRedist.2015+.x64", "Microsoft Visual C++ v14 Redistributable (x64)"),
+    ("Microsoft.VCRedist.2015+.x86", "Microsoft Visual C++ v14 Redistributable (x86)"),
+    ("PostgreSQL.PostgreSQL.17", "PostgreSQL 17"),
+    ("EclipseAdoptium.Temurin.8.JRE", "Eclipse Temurin JRE with Hotspot 8."),
+    ("EclipseAdoptium.Temurin.17.JRE", "Eclipse Temurin JRE with Hotspot 17."),
+    ("EclipseAdoptium.Temurin.21.JRE", "Eclipse Temurin JRE with Hotspot 21."),
+    ("EclipseAdoptium.Temurin.21.JDK", "Eclipse Temurin JDK with Hotspot 21."),
 ];
 
 /// A name without what changes from one version to the next: "7-Zip 26.06 (x64 edition)" is "7-zip".
@@ -71,15 +96,17 @@ fn plain(name: &str) -> String {
     }
     w.join(" ")
 }
-fn same(windows: &str, a: &App) -> bool {
-    match CALLED.iter().find(|c| c.0 == a.id) {
-        Some((_, start)) => windows.strip_prefix(start).is_some_and(|rest| !rest.trim_start().starts_with(char::is_alphabetic)),
-        None => plain(windows) == plain(&a.name),
-    }
-}
-
 fn there(programs: &[Program]) -> There {
-    let mut l: There = CATALOG.iter().flat_map(|c| &c.apps).filter_map(|a| Some((a.id.as_str(), programs.iter().find(|p| same(&p.name, a))?.icon.clone()))).collect();
+    // each name is shortened once: hundreds of programs here against hundreds in the catalogue
+    let names: Vec<(String, &Program)> = programs.iter().map(|p| (plain(&p.name), p)).collect();
+    let mut l: There = CATALOG.iter().flat_map(|c| &c.apps).filter_map(|a| {
+        let (called, own) = (CALLED.iter().find(|c| c.0 == a.id), plain(&a.name));
+        let (_, p) = names.iter().find(|(short, p)| match called {
+            Some((_, start)) => p.name.strip_prefix(start).is_some_and(|rest| !rest.trim_start().starts_with(char::is_alphabetic)),
+            None => *short == own,
+        })?;
+        Some((a.id.as_str(), p.icon.clone()))
+    }).collect();
     // one download for all the years: it is here when each of them is
     let year = |years: &[&str]| programs.iter().any(|p| p.name.strip_prefix("Microsoft Visual C++ ").is_some_and(|n| years.iter().any(|y| n.starts_with(y))));
     if [&["2005"] as &[&str], &["2008"], &["2010"], &["2012"], &["2013"], &["2015", "2022", "2026", "v14"]].into_iter().all(year) {
@@ -203,17 +230,50 @@ mod tests {
         }
     }
     #[test]
+    fn every_program_has_its_icon_in_the_package() {
+        use sha2::{Digest, Sha256};
+        let index: HashMap<String, Value> = serde_json::from_str(include_str!("../assets/app-icons.json")).unwrap();
+        let mut ids = BTreeSet::new();
+        let mut end = 0;
+        for a in CATALOG.iter().flat_map(|c| &c.apps) {
+            assert!(ids.insert(a.id.as_str()), "twice: {}", a.id);
+            assert!(winget::valid_id(&a.id), "{}", a.id);
+            let png = icon(&a.id).unwrap_or_else(|| panic!("no icon: {}", a.id));
+            let pic = eframe::icon_data::from_png_bytes(png).unwrap_or_else(|e| panic!("{}: {e}", a.id));
+            assert_eq!((pic.width, pic.height), (64, 64), "{}", a.id);
+            let e = &index[&a.id];
+            assert_eq!(e["sha256"].as_str(), Some(format!("{:x}", Sha256::digest(png)).as_str()), "{}", a.id);
+            assert!(e["source"].as_str().is_some_and(|s| s.starts_with("https://")) && e["rights"].as_str().is_some_and(|s| !s.is_empty()), "{}", a.id);
+            end += png.len();
+        }
+        let orphans: Vec<_> = index.keys().filter(|k| !ids.contains(k.as_str())).collect();
+        assert!(orphans.is_empty(), "icons of programs that are not in the catalogue: {orphans:?}");
+        assert_eq!(end, ICONS.len(), "bytes that belong to no icon");
+        assert!(icon("no.such.program").is_none());
+    }
+    #[test]
+    fn no_two_programs_answer_to_the_same_name() {
+        let mut seen = HashMap::new();
+        for a in CATALOG.iter().flat_map(|c| &c.apps).filter(|a| !CALLED.iter().any(|c| c.0 == a.id)) {
+            // Windows lists the .NET runtimes under another name altogether: only winget finds them
+            if let Some(other) = seen.insert(plain(&a.name), &a.id).filter(|_| !a.id.starts_with("Microsoft.DotNet.DesktopRuntime.")) {
+                panic!("{} and {other}", a.id);
+            }
+        }
+    }
+    #[test]
     fn finds_what_is_here_by_its_name() {
         let named = |names: &[&str]| there(&names.iter().map(|n| { let mut p = Program::default(); (p.name, p.icon) = (n.to_string(), format!("{n}.ico")); p }).collect::<Vec<_>>());
         let l = named(&["7-Zip 26.06 (x64 edition)", "Microsoft Visual Studio Code (User)", "Notepad++ (x64)", "Microsoft Edge WebView2 Runtime", "Python 3.14.10 (64-bit)", "Java 8 Update 513", "Opera GX Stable 120.0.1", "GIMP 3.0.4", "PowerToys (Preview) x64", "Steam Deck Tools"]);
         let mut ids: Vec<_> = l.keys().copied().collect();
         ids.sort();
-        assert_eq!(ids, ["7zip.7zip", "GIMP.GIMP.3", "Microsoft.PowerToys", "Microsoft.VisualStudioCode", "Notepad++.Notepad++", "Opera.OperaGX", "Oracle.JavaRuntimeEnvironment"]);
+        assert_eq!(ids, ["7zip.7zip", "GIMP.GIMP.3", "Microsoft.EdgeWebView2Runtime", "Microsoft.PowerToys", "Microsoft.VisualStudioCode", "Notepad++.Notepad++", "Opera.OperaGX", "Oracle.JavaRuntimeEnvironment"]);
         assert_eq!(l["7zip.7zip"], "7-Zip 26.06 (x64 edition).ico");
+        assert!(named(&["Python 3.14.10 (64-bit)", "Microsoft .NET SDK 8.0.404 (x64)", "PostgreSQL 16", "Eclipse Temurin JRE with Hotspot 11.0.2 (x64)"]).is_empty());
         assert!(named(&["Python 3.12.4 (64-bit)"]).contains_key("Python.Python.3.12") && named(&["Microsoft Visual Studio Code Insiders (User)"]).is_empty());
         let years = ["2005 Redistributable", "2008 Redistributable - x64 9.0", "2010  x64 Redistributable", "2012 Redistributable (x64)", "2013 Redistributable (x64)", "v14 Redistributable (x64) - 14.52"].map(|y| format!("Microsoft Visual C++ {y}"));
         let years: Vec<&str> = years.iter().map(String::as_str).collect();
-        assert!(named(&years).contains_key("abbodi1406.vcredist") && named(&years[1..]).is_empty());
+        assert!(named(&years).contains_key("abbodi1406.vcredist") && !named(&years[1..]).contains_key("abbodi1406.vcredist"));
         for (id, _) in CALLED {
             assert!(app(id).is_some(), "{id}");
         }

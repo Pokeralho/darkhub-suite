@@ -11,7 +11,7 @@ use dh_core::work::Stream;
 use dh_core::{Cx, activity, motion, nav, sys, ui};
 use dh_optimizer::icon::Icons;
 use eframe::egui::{self, Align, Color32, FontId, Id, Label, Layout, Rect, Response, RichText, Role, Sense, Shape, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -53,6 +53,8 @@ pub struct Page {
     look: Stream<Seen>,
     no_winget: bool,
     icons: Icons,
+    /// The icons that came with DarkHub, each one decoded when it first shows.
+    packed: HashMap<String, Option<egui::TextureHandle>>,
     /// The round that is going on, or the last one until it is closed.
     queue: Vec<(&'static str, Step)>,
     work: Stream<News>,
@@ -79,6 +81,10 @@ struct Shop {
     until: Option<Instant>,
     tall: f32,
 }
+
+/// A program of the list, at its narrowest, and the room between two.
+const CARD: Vec2 = vec2(236.0, 70.0);
+const GAP: f32 = 10.0;
 
 /// Every category, what anybody needs after a fresh Windows first.
 const ORDER: [&str; 17] = ["browsers", "communication", "gaming", "media", "office", "cloud", "utilities", "compression", "design", "video", "audio", "cad", "dev", "runtimes", "drivers", "disks", "diagnostics"];
@@ -149,10 +155,22 @@ impl Page {
     fn has(&self, id: &str) -> bool {
         self.there.as_ref().is_some_and(|l| l.contains_key(id))
     }
-    /// The icon that Windows shows for a program that is here.
-    fn icon(&mut self, id: &str) -> Option<egui::TextureId> {
-        let file = self.there.as_ref()?.get(id)?;
-        self.icons.get(file, 0).flatten()
+    /// The icon that Windows shows for a program that is here; until it is read, and for all the others, the one of DarkHub.
+    fn icon(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureId> {
+        let own = self.there.as_ref().and_then(|l| l.get(id)).and_then(|file| self.icons.get(file, 0).flatten());
+        own.or_else(|| self.packed(ctx, id))
+    }
+    /// A 64 point PNG: cheap enough to decode while drawing, and only what is in sight asks for it.
+    fn packed(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureId> {
+        if !self.packed.contains_key(id) {
+            let t = setup::icon(id).and_then(|png| eframe::icon_data::from_png_bytes(png).ok()).map(|i| {
+                let pic = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                // drawn at a third of its size: without the smaller copies it would shimmer
+                ctx.load_texture(id, pic, egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR })
+            });
+            self.packed.insert(id.into(), t);
+        }
+        self.packed[id].as_ref().map(egui::TextureHandle::id)
     }
 
     // ---- the work
@@ -359,12 +377,23 @@ impl Page {
                     whole = Some(ids);
                 }
             }
-            ui::grid(ui, 236.0, apps.len(), |ui, n| {
-                let icon = self.icon(&apps[n].id);
-                if self.program(ui, t, apps[n], icon).clicked() {
-                    flip = Some(apps[n].id.as_str());
+            // lines of cards as `ui::grid` makes them, but only the ones in sight: there are hundreds of programs
+            let cols = (((r.width() + GAP) / (CARD.x + GAP)) as usize).clamp(1, apps.len());
+            let wide = (r.width() - GAP * (cols - 1) as f32) / cols as f32;
+            for line in apps.chunks(cols) {
+                let (_, row) = ui.allocate_space(vec2(r.width(), CARD.y));
+                ui.add_space(GAP - ui.spacing().item_spacing.y);
+                // a margin, so that the keyboard reaches the next line before it is in sight
+                if !ui.is_rect_visible(row.expand2(vec2(0.0, 160.0))) {
+                    continue;
                 }
-            });
+                for (n, &a) in line.iter().enumerate() {
+                    let at = Rect::from_min_size(row.min + vec2((wide + GAP) * n as f32, 0.0), vec2(wide, CARD.y));
+                    if self.program(ui, t, a, at).clicked() {
+                        flip = Some(a.id.as_str());
+                    }
+                }
+            }
             ui.add_space(6.0);
         }
         if let Some(ids) = whole {
@@ -383,9 +412,11 @@ impl Page {
         }
     }
 
-    /// One program of the list: all of it ticks.
-    fn program(&self, ui: &mut Ui, t: &I18n, a: &'static App, icon: Option<egui::TextureId>) -> Response {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::click());
+    /// One program of the list, at `r`: all of it ticks.
+    fn program(&mut self, ui: &mut Ui, t: &I18n, a: &'static App, r: Rect) -> Response {
+        // an id of its own: the lines above it come and go with the scroll
+        let resp = ui.interact(r, Id::unique(("setup-app", a.id.as_str())), Sense::click());
+        let icon = if ui.is_rect_visible(r) { self.icon(ui.ctx(), &a.id) } else { None };
         let (on, step) = (self.picked.contains(a.id.as_str()), self.step(&a.id));
         let enabled = ui.is_enabled();
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, format!("{}. {}", a.name, describe(t, a))));
@@ -509,7 +540,9 @@ impl Page {
         });
         ui.add_space(2.0);
         ui::grid(ui, 200.0, all, |ui, n| {
-            let (id, step) = &self.queue[n];
+            let id = self.queue[n].0;
+            let icon = self.icon(ui.ctx(), id);
+            let step = &self.queue[n].1;
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
             let (says, tone) = match step {
                 Step::Waits => (t.tx("na fila", "waiting").to_string(), P.muted),
@@ -520,8 +553,7 @@ impl Page {
             let bad = matches!(step, Step::Done(o) if !o.good());
             ui.painter().rect(r, 9.0, P.card, egui::Stroke::new(1.0, if bad { P.bad.gamma_multiply(0.4) } else { P.line }), egui::StrokeKind::Inside);
             let f = Rect::from_center_size(pos2(r.left() + 21.0, r.center().y), Vec2::splat(24.0));
-            let file = self.there.as_ref().and_then(|l| l.get(id));
-            pieces::face(ui, file.and_then(|f| self.icons.get(f, 0).flatten()), name(id), f);
+            pieces::face(ui, icon, name(id), f);
             let mark = pos2(r.right() - 19.0, r.center().y);
             match step {
                 Step::Runs(_) => _ = ui::spinner(&mut ui.new_child(UiBuilder::new().id_salt("runs").max_rect(Rect::from_center_size(mark, Vec2::splat(18.0))))),
@@ -587,7 +619,7 @@ impl Page {
             for (n, id) in ids.iter().take(shown).enumerate().rev() {
                 let f = Rect::from_min_size(r.min + vec2(21.0 * n as f32, 1.0), Vec2::splat(32.0));
                 ui.painter().rect_filled(f.expand(2.0), 11.0, P.raised);
-                let icon = self.icon(id);
+                let icon = self.icon(ui.ctx(), id);
                 pieces::face(ui, icon, name(id), f);
             }
             ui.add_space(4.0);
@@ -607,7 +639,7 @@ impl Page {
                     egui::ScrollArea::vertical().max_height(270.0).show(ui, |ui| {
                         ui::grid(ui, 160.0, ids.len(), |ui, n| {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-                            let icon = self.icon(ids[n]);
+                            let icon = self.icon(ui.ctx(), ids[n]);
                             pieces::face(ui, icon, name(ids[n]), Rect::from_min_size(r.min + vec2(0.0, 2.0), Vec2::splat(24.0)));
                             ui.new_child(UiBuilder::new().max_rect(r.with_min_x(r.left() + 32.0)).layout(egui::Layout::left_to_right(Align::Center))).add(Label::new(RichText::new(name(ids[n])).size(12.5)).truncate());
                         });

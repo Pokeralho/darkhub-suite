@@ -1,0 +1,588 @@
+{
+ "AOMEI.Backupper.Standard": {
+  "url": "https://www.ubackup.com/ab-favicon.ico"
+ },
+ "AOMEI.PartitionAssistant": {
+  "url": "https://www.aomeitech.com/images/favicon.ico"
+ },
+ "Ablaze.Floorp": {
+  "url": "https://floorp.app/icon.svg?51b46abeef3fc9d9"
+ },
+ "AntoineAflalo.SoundSwitch": {
+  "url": "https://soundswitch.aaflalo.me/favicon.ico"
+ },
+ "ArminOsaj.AutoDarkMode": {
+  "url": "https://avatars.githubusercontent.com/AutoDarkMode?size=256"
+ },
+ "Asus.ArmouryCrate": {
+  "url": "https://www.asus.com/new_asus_ico_256x256.png"
+ },
+ "Autodesk.Fusion": {
+  "plate": "#e8e8ee",
+  "url": "https://www.autodesk.com/favicon.ico"
+ },
+ "Avidemux.Avidemux": {
+  "url": "https://raw.githubusercontent.com/mean00/avidemux2/HEAD/avidemux_icon.png"
+ },
+ "BleachBit.BleachBit": {
+  "url": "https://www.bleachbit.org/images/logo-square.svg"
+ },
+ "BlenderFoundation.Blender": {
+  "url": "https://raw.githubusercontent.com/blender/blender/HEAD/release/freedesktop/icons/scalable/apps/blender.svg"
+ },
+ "Blinue.Magpie": {
+  "url": "https://raw.githubusercontent.com/Blinue/Magpie/HEAD/src/Magpie/Magpie.ico"
+ },
+ "Blizzard.BattleNet": {
+  "url": "https://d2zsxgsqjmrnrw.cloudfront.net/images/favicon-196x196.c3a4cd54fdaeec566e96c37dba35cbca5eccba52.png"
+ },
+ "Box.Box": {
+  "url": "https://www.box.com/apple-touch-icon.png?tq5tno"
+ },
+ "Brave.Brave": {
+  "url": "https://raw.githubusercontent.com/brave/brave-core/HEAD/app/theme/brave/product_logo_256.png"
+ },
+ "Bruno.Bruno": {
+  "url": "https://www.usebruno.com/favicon-48x48.png"
+ },
+ "CNRISTI.MeshLab": {
+  "url": "https://www.meshlab.net/img/meshlabjsLogo.png"
+ },
+ "CXWorld.CapFrameX": {
+  "url": "https://www.capframex.com/favicon.ico"
+ },
+ "CharlesMilette.TranslucentTB": {
+  "url": "https://avatars.githubusercontent.com/TranslucentTB?size=256"
+ },
+ "ChatterinoTeam.Chatterino": {
+  "url": "https://avatars.githubusercontent.com/Chatterino?size=256"
+ },
+ "Cisco.CiscoWebexMeetings": {
+  "url": "https://help.webex.com/images/favicon.png"
+ },
+ "CodecGuide.K-LiteCodecPack.Standard": {
+  "url": "https://codecguide.com/mpc_logo.png"
+ },
+ "Corsair.iCUE.5": {
+  "url": "https://avatars.githubusercontent.com/CorsairOfficial?size=256"
+ },
+ "Creality.CrealityPrint": {
+  "url": "https://www.creality.com/favicon.ico"
+ },
+ "Cyanfish.NAPS2": {
+  "url": "https://www.naps2.com/images/favicon.ico"
+ },
+ "DWANGO.OpenToonz": {
+  "url": "https://avatars.githubusercontent.com/opentoonz?size=256"
+ },
+ "Deezer.Deezer": {
+  "url": "https://cdn-files.dzcdn.net/cache/images/common/favicon/favicon-240x240.bb3a6a29ad16a77f10cb.png"
+ },
+ "Doist.Todoist": {
+  "url": "https://todoist.com/apple-touch-icon.png"
+ },
+ "DolphinEmulator.Dolphin": {
+  "url": "https://raw.githubusercontent.com/dolphin-emu/dolphin/HEAD/Data/dolphin-emu.svg"
+ },
+ "DominikReichl.KeePass": {
+  "url": "https://keepass.info/favicon.ico"
+ },
+ "Duplicati.Duplicati": {
+  "url": "https://framerusercontent.com/images/emM2DLeB761pYWfsj0pcGUznePg.png"
+ },
+ "EDRLab.Thorium": {
+  "url": "https://raw.githubusercontent.com/edrlab/thorium-reader/HEAD/resources/icon.png"
+ },
+ "EclipseAdoptium.Temurin.17.JRE": {
+  "url": "https://adoptium.net/images/adoptium-icon.png"
+ },
+ "EclipseAdoptium.Temurin.21.JDK": {
+  "url": "https://adoptium.net/images/adoptium-icon.png"
+ },
+ "EclipseAdoptium.Temurin.21.JRE": {
+  "url": "https://adoptium.net/images/adoptium-icon.png"
+ },
+ "EclipseAdoptium.Temurin.8.JRE": {
+  "url": "https://adoptium.net/images/adoptium-icon.png"
+ },
+ "ElectronicArts.EADesktop": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0d/Electronic-Arts-Logo.svg/250px-Electronic-Arts-Logo.svg.png"
+ },
+ "Element.Element": {
+  "url": "https://element.io/assets-32bb636196f91ed59d7a49190e26b42c/5ef25c0d30ee3108da4c25e9/5f0e1754953989c7b1ecff5d_favicon.png"
+ },
+ "EpicGames.EpicGamesLauncher": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/31/Epic_Games_logo.svg/250px-Epic_Games_logo.svg.png"
+ },
+ "Figma.Figma": {
+  "url": "https://static.figma.com/app/icon/1/icon-192.png"
+ },
+ "File-New-Project.EarTrumpet": {
+  "plate": "#e8e8ee"
+ },
+ "FilesCommunity.Files": {
+  "url": "https://files.community/branding/logo-light.svg"
+ },
+ "Flameshot.Flameshot": {
+  "url": "https://flameshot.org/apple-touch-icon.png"
+ },
+ "Foxit.FoxitReader": {
+  "url": "https://www.foxit.com/favicon.ico"
+ },
+ "FreeCAD.FreeCAD": {
+  "url": "https://www.freecad.org/favicon.svg"
+ },
+ "Freeplane.Freeplane": {
+  "url": "https://docs.freeplane.org/favicon.png"
+ },
+ "GIMP.GIMP.3": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/45/The_GIMP_icon_-_gnome.svg/250px-The_GIMP_icon_-_gnome.svg.png"
+ },
+ "GOG.Galaxy": {
+  "url": "https://www.gogalaxy.com/favicons/android-icon-192x192.png"
+ },
+ "GeekUninstaller.GeekUninstaller": {
+  "url": "https://geekuninstaller.com/favicon.ico"
+ },
+ "Geeks3D.FurMark.2": {
+  "url": "https://geeks3d.com/furmark/favicon.ico"
+ },
+ "Genymobile.scrcpy": {
+  "url": "https://raw.githubusercontent.com/Genymobile/scrcpy/HEAD/app/data/scrcpy.png"
+ },
+ "Giorgiotani.Peazip": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fe/Peazip_ico.svg/250px-Peazip_ico.svg.png"
+ },
+ "GitHub.GitHubDesktop": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ae/Github-desktop-logo-symbol.svg/250px-Github-desktop-logo-symbol.svg.png"
+ },
+ "GitHub.cli": {
+  "plate": "#e8e8ee",
+  "url": "https://github.githubassets.com/favicon.ico"
+ },
+ "GoLang.Go": {
+  "url": "https://go.dev/images/favicon-gopher.png"
+ },
+ "GodotEngine.GodotEngine": {
+  "url": "https://godotengine.org/assets/favicon.svg"
+ },
+ "Google.Chrome": {
+  "url": "https://www.google.com/chrome/static/images/favicons/android-icon-192x192.png"
+ },
+ "Google.GoogleDrive": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5f/Google_Drive_icon_%282026%29.svg/250px-Google_Drive_icon_%282026%29.svg.png"
+ },
+ "Hasleo.BackupSuiteFree": {
+  "url": "https://www.easyuefi.com/favicon.ico"
+ },
+ "Henry++.simplewall": {
+  "url": "https://raw.githubusercontent.com/henrypp/simplewall/HEAD/src/res/100.ico"
+ },
+ "HeroicGamesLauncher.HeroicGamesLauncher": {
+  "url": "https://avatars.githubusercontent.com/Heroic-Games-Launcher?size=256"
+ },
+ "Icons8.Lunacy": {
+  "url": "https://icons8.com/vue-static/landings/lunacy-new/favicon-96.png"
+ },
+ "Inkscape.Inkscape": {
+  "url": "https://media.inkscape.org/static/images/inkscape-favicon.png"
+ },
+ "Insecure.Nmap": {
+  "url": "https://nmap.org/images/sitelogo.png"
+ },
+ "Insomnia.Insomnia": {
+  "url": "https://insomnia.rest/apple-touch-icon.png"
+ },
+ "Intel.IntelDriverAndSupportAssistant": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "plate": "#e8e8ee",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6a/Intel_logo_%282020%2C_dark_blue%29.svg/250px-Intel_logo_%282020%2C_dark_blue%29.svg.png"
+ },
+ "Intel.IntelExtremeTuningUtility": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "plate": "#e8e8ee",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6a/Intel_logo_%282020%2C_dark_blue%29.svg/250px-Intel_logo_%282020%2C_dark_blue%29.svg.png"
+ },
+ "Intel.PresentMon": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "plate": "#e8e8ee",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6a/Intel_logo_%282020%2C_dark_blue%29.svg/250px-Intel_logo_%282020%2C_dark_blue%29.svg.png"
+ },
+ "IrfanSkiljan.IrfanView": {
+  "url": "https://www.irfanview.com/images/favicon.png"
+ },
+ "Jellyfin.JellyfinMediaPlayer": {
+  "url": "https://avatars.githubusercontent.com/jellyfin?size=256"
+ },
+ "Jellyfin.Server": {
+  "url": "https://avatars.githubusercontent.com/jellyfin?size=256"
+ },
+ "JetBrains.Toolbox": {
+  "url": "https://www.jetbrains.com/icon.svg?r=1234"
+ },
+ "Joplin.Joplin": {
+  "url": "https://joplinapp.org/favicon.ico"
+ },
+ "KDE.Glaxnimate": {
+  "url": "https://glaxnimate.org/apple-touch-icon.png"
+ },
+ "KDE.Okular": {
+  "url": "https://okular.kde.org/apple-touch-icon.png"
+ },
+ "KDE.digiKam": {
+  "url": "https://www.digikam.org/favicon-32x32.png"
+ },
+ "KeePassXCTeam.KeePassXC": {
+  "url": "https://keepassxc.org/assets/img/apple-touch-icon-precomposed.png"
+ },
+ "KiCad.KiCad": {
+  "url": "https://www.kicad.org/apple-touch-icon-144x144.png"
+ },
+ "Kitware.CMake": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ef/CMake_logo.svg/250px-CMake_logo.svg.png"
+ },
+ "Klocman.BulkCrapUninstaller": {
+  "url": "https://www.bcuninstaller.com/assets/favicon-96x96.png"
+ },
+ "Kopia.KopiaUI": {
+  "url": "https://raw.githubusercontent.com/kopia/kopia/HEAD/icons/kopia.svg"
+ },
+ "Kubernetes.kubectl": {
+  "url": "https://kubernetes.io/images/kubernetes.png"
+ },
+ "LibreCAD.LibreCAD": {
+  "url": "https://librecad.org/favicon.ico"
+ },
+ "LibreHardwareMonitor.LibreHardwareMonitor": {
+  "url": "https://avatars.githubusercontent.com/LibreHardwareMonitor?size=256"
+ },
+ "LibreWolf.LibreWolf": {
+  "url": "https://librewolf.net/icon.svg"
+ },
+ "Libretro.RetroArch": {
+  "plate": "#e8e8ee"
+ },
+ "LizardByte.Sunshine": {
+  "url": "https://raw.githubusercontent.com/LizardByte/Sunshine/HEAD/sunshine.svg"
+ },
+ "Logseq.Logseq": {
+  "url": "https://asset.logseq.com/static/img/logo.png"
+ },
+ "Malwarebytes.Malwarebytes": {
+  "url": "https://www.malwarebytes.com/wp-content/uploads/sites/2/2026/10/app.png?w=192"
+ },
+ "MariaDB.Server": {
+  "url": "https://mariadb.org/wp-content/uploads/2026/11/cropped-mariaDB_icon-192x192.png"
+ },
+ "Maxon.CinebenchR23": {
+  "url": "https://www.maxon.net/app-icons/favicon-196x196.png"
+ },
+ "MediaArea.MediaInfo.GUI": {
+  "url": "https://mediaarea.net/assets/bundles/app/img/apple-touch-icon-KNuvx2_.png"
+ },
+ "Meltytech.Shotcut": {
+  "url": "https://shotcut.org/assets/img/favicon.svg"
+ },
+ "Microsoft.DirectX": {
+  "url": "https://www.microsoft.com/apple-touch-icon.png"
+ },
+ "Microsoft.DotNet.SDK.10": {
+  "url": "https://dotnet.microsoft.com/favicon.ico"
+ },
+ "Microsoft.OneDrive": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e7/Microsoft_OneDrive_Icon_%282025_-_present%29.svg/250px-Microsoft_OneDrive_Icon_%282025_-_present%29.svg.png"
+ },
+ "Microsoft.Teams": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/94/Microsoft_Office_Teams_%282019%E2%80%932025%29.svg/250px-Microsoft_Office_Teams_%282019%E2%80%932025%29.svg.png"
+ },
+ "Microsoft.VisualStudioCode": {
+  "url": "https://code.visualstudio.com/assets/favicon.ico"
+ },
+ "Microsoft.WindowsAppRuntime.1.8": {
+  "url": "https://learn.microsoft.com/apple-touch-icon.png"
+ },
+ "MiniTool.PartitionWizard.Free": {
+  "url": "https://www.partitionwizard.com/favicon.ico"
+ },
+ "Mixxx.Mixxx": {
+  "url": "https://raw.githubusercontent.com/mixxxdj/mixxx/HEAD/res/images/icons/256x256/apps/mixxx.png"
+ },
+ "ModOrganizer2.modorganizer": {
+  "url": "https://raw.githubusercontent.com/ModOrganizer2/modorganizer/HEAD/src/resources/mo_icon.png"
+ },
+ "MullvadVPN.MullvadBrowser": {
+  "url": "https://mullvad.net/favicon.svg"
+ },
+ "MusicBrainz.Picard": {
+  "url": "https://raw.githubusercontent.com/metabrainz/picard/HEAD/resources/images/128x128/org.musicbrainz.Picard.png"
+ },
+ "Neovim.Neovim": {
+  "url": "https://raw.githubusercontent.com/neovim/neovim.github.io/HEAD/static/logos/neovim-mark-flat.png"
+ },
+ "Nikse.SubtitleEdit": {
+  "url": "https://avatars.githubusercontent.com/SubtitleEdit?size=256"
+ },
+ "Nvidia.GeForceNow": {
+  "crop": [
+   0,
+   0,
+   70,
+   46
+  ],
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a4/NVIDIA_logo.svg/250px-NVIDIA_logo.svg.png"
+ },
+ "OBSProject.OBSStudio": {
+  "url": "https://obsproject.com/favicon-96x96.png"
+ },
+ "OCBase.OCCT.Personal": {
+  "url": "https://www.ocbase.com/favicon.ico"
+ },
+ "OO-Software.ShutUp10": {
+  "url": "https://www.oo-software.com/favicon.ico"
+ },
+ "Ookla.Speedtest.Desktop": {
+  "url": "https://r.cdnst.net/assets/favicon-180-BbNRXvqt.png"
+ },
+ "Open-Shell.Open-Shell-Menu": {
+  "url": "https://raw.githubusercontent.com/Open-Shell/Open-Shell-Menu/HEAD/Src/Setup/OpenShell.ico"
+ },
+ "OpenShot.OpenShot": {
+  "url": "https://cdn.openshot.org/images/favicon.png"
+ },
+ "OpenTabletDriver.OpenTabletDriver": {
+  "url": "https://avatars.githubusercontent.com/OpenTabletDriver?size=256"
+ },
+ "OpenVPNTechnologies.OpenVPN": {
+  "url": "https://openvpn.net/favicon.ico"
+ },
+ "Opera.Opera": {
+  "clear": true,
+  "url": "https://cdn-production-opera-website.operacdn.com/staticfiles/assets/images/favicon/opera/apple-touch-icon.91bbceaeaa8a.png"
+ },
+ "Opera.OperaGX": {
+  "clear": true,
+  "url": "https://cdn-production-opera-website.operacdn.com/staticfiles/assets/gx/images/welcomeGx/favicon/apple-touch-icon.16b2fb5b1ecc.png"
+ },
+ "OramaInteractive.Pixelorama": {
+  "url": "https://raw.githubusercontent.com/Orama-Interactive/Pixelorama/HEAD/assets/graphics/icons/icon.png"
+ },
+ "PCSX2Team.PCSX2": {
+  "url": "https://avatars.githubusercontent.com/PCSX2?size=256"
+ },
+ "PDFsam.PDFsam": {
+  "url": "https://pdfsam.org/icns/apple-touch-icon-144x144.png"
+ },
+ "PPSSPPTeam.PPSSPP": {
+  "url": "https://www.ppsspp.org/icon-512.png"
+ },
+ "PaulPacifico.ShutterEncoder": {
+  "url": "https://www.shutterencoder.com/wp-content/uploads/2024/04/cropped-logo-192x192.png"
+ },
+ "Pencil2D.Pencil": {
+  "url": "https://avatars.githubusercontent.com/pencil2d?size=256"
+ },
+ "Pinta.Pinta": {
+  "url": "https://avatars.githubusercontent.com/PintaProject?size=256"
+ },
+ "Plex.Plex": {
+  "url": "https://watch.plex.tv/icons/plex-180.png"
+ },
+ "Plex.PlexMediaServer": {
+  "url": "https://watch.plex.tv/icons/plex-180.png"
+ },
+ "PostgreSQL.PostgreSQL.17": {
+  "url": "https://www.postgresql.org/favicon.ico"
+ },
+ "Prusa3D.PrusaSlicer": {
+  "url": "https://raw.githubusercontent.com/prusa3d/PrusaSlicer/HEAD/resources/icons/PrusaSlicer_128px.png"
+ },
+ "RProject.R": {
+  "url": "https://cloud.r-project.org/favicon.ico"
+ },
+ "Rainmeter.Rainmeter": {
+  "url": "https://www.rainmeter.net/favicon.ico?v=2"
+ },
+ "RazerInc.RazerInstaller.Synapse4": {
+  "url": "https://www.razer.com/favicon.png"
+ },
+ "RedHat.Podman-Desktop": {
+  "url": "https://raw.githubusercontent.com/podman-desktop/podman-desktop/HEAD/buildResources/icon.png"
+ },
+ "Resplendence.LatencyMon": {
+  "url": "https://www.resplendence.com/favicon.ico"
+ },
+ "RiotGames.LeagueOfLegends.BR": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d8/League_of_Legends_2019_vector.svg/250px-League_of_Legends_2019_vector.svg.png"
+ },
+ "RiotGames.Valorant.BR": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fc/Valorant_logo_-_pink_color_version.svg/250px-Valorant_logo_-_pink_color_version.svg.png"
+ },
+ "SaeraSoft.CaesiumImageCompressor": {
+  "url": "https://saerasoft.com/favicon.svg"
+ },
+ "ShareX.ShareX": {
+  "url": "https://getsharex.com/favicon.ico"
+ },
+ "SteelSeries.GG": {
+  "plate": "#e8e8ee",
+  "url": "https://steelseries.com/static/img/favicons/apple-icon-152x152.ea9323ce391e.png"
+ },
+ "Stenzek.DuckStation": {
+  "url": "https://raw.githubusercontent.com/stenzek/duckstation/HEAD/data/resources/images/duck.png"
+ },
+ "StirlingTools.StirlingPDF": {
+  "url": "https://raw.githubusercontent.com/Stirling-Tools/Stirling-PDF/HEAD/docs/stirling.png"
+ },
+ "Streamlabs.Streamlabs": {
+  "url": "https://cdn.streamlabs.com/static/imgs/streamlabs-logos/favicon/favicon.svg"
+ },
+ "SurgeSynth.SurgeXT": {
+  "url": "https://surge-synth-team.org/favicon.ico"
+ },
+ "Syncthing.Syncthing": {
+  "url": "https://syncthing.net/img/favicons/apple-touch-icon-144x144.png"
+ },
+ "Synfig.SynfigStudio": {
+  "url": "https://avatars.githubusercontent.com/synfig?size=256"
+ },
+ "TeamSpeakSystems.TeamSpeakClient": {
+  "url": "https://www.teamspeak.com/user/themes/teamspeak/images/favicon.png"
+ },
+ "TechPowerUp.ThrottleStop": {
+  "url": "https://www.techpowerup.com/favicon.ico"
+ },
+ "TenacityTeam.Tenacity": {
+  "url": "https://tenacityaudio.org/images/logo/favicon.svg"
+ },
+ "Tiled.Tiled": {
+  "clear": true,
+  "url": "https://avatars.githubusercontent.com/mapeditor?size=256"
+ },
+ "TorProject.TorBrowser": {
+  "url": "https://www.torproject.org/static/images/favicon/favicon.ico"
+ },
+ "TrackerSoftware.PDF-XChangeEditor": {
+  "url": "https://cdn.pdf-xchange.com/static/common/images/apple-touch-icon-114x114.png"
+ },
+ "Ubisoft.Connect": {
+  "plate": "#e8e8ee",
+  "url": "https://static-dm.ubisoft.com/ubisoft/prod/favicon-128x128.png"
+ },
+ "Unity.UnityHub": {
+  "url": "https://unity.com/icon-dark.svg"
+ },
+ "Upscayl.Upscayl": {
+  "url": "https://upscayl.org/logo/64x64.png"
+ },
+ "VB-Audio.Voicemeeter.Banana": {
+  "url": "https://avatars.githubusercontent.com/vburel2018?size=256"
+ },
+ "Valve.Steam": {
+  "url": "https://store.steampowered.com/favicon.ico"
+ },
+ "Wacom.WacomTabletDriver": {
+  "url": "https://www.wacom.com/assets/icons/apple-touch-icon-180x180.png"
+ },
+ "Wagnardsoft.DisplayDriverUninstaller": {
+  "clear": true,
+  "url": "https://www.wagnardsoft.com/sites/default/files/styles/large/public/field/image/ddu_logo3_17og_50.jpg"
+ },
+ "WerWolv.ImHex": {
+  "url": "https://raw.githubusercontent.com/WerWolv/ImHex/HEAD/resources/icon.svg"
+ },
+ "WhirlwindFX.SignalRgb": {
+  "url": "https://avatars.githubusercontent.com/SignalRGB?size=256"
+ },
+ "WiresharkFoundation.Wireshark": {
+  "url": "https://www.wireshark.org/favicon.ico"
+ },
+ "beeradmoore.dlss-swapper": {
+  "url": "https://beeradmoore.github.io/dlss-swapper/logo_250.png"
+ },
+ "ch.LosslessCut": {
+  "url": "https://losslesscut.app/apple-touch-icon.png"
+ },
+ "darktable.darktable": {
+  "url": "https://raw.githubusercontent.com/darktable-org/darktable/HEAD/data/pixmaps/256x256/darktable.png"
+ },
+ "eTeks.SweetHome3D": {
+  "url": "https://www.sweethome3d.com/favicon.ico"
+ },
+ "eloston.ungoogled-chromium": {
+  "note": "Logo and trademark of its maker, used only to identify the program. From Wikimedia Commons.",
+  "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fe/Chromium_Material_Icon.svg/250px-Chromium_Material_Icon.svg.png"
+ },
+ "gh:storytold/cadcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/cadcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.cadcraft.png"
+ },
+ "gh:storytold/deckcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/deckcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.deckcraft.png"
+ },
+ "gh:storytold/designcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/designcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.designcraft.png"
+ },
+ "gh:storytold/effectcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/effectcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.effectcraft.png"
+ },
+ "gh:storytold/figcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/figcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.figcraft.png"
+ },
+ "gh:storytold/filmcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/filmcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.filmcraft.png"
+ },
+ "gh:storytold/gridcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/gridcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.gridcraft.png"
+ },
+ "gh:storytold/lightcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/lightcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.lightcraft.png"
+ },
+ "gh:storytold/pdfcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/pdfcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.pdfcraft.png"
+ },
+ "gh:storytold/photocraft": {
+  "url": "https://raw.githubusercontent.com/storytold/photocraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.photocraft.png"
+ },
+ "gh:storytold/soundcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/soundcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.soundcraft.png"
+ },
+ "gh:storytold/vectorcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/vectorcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.vectorcraft.png"
+ },
+ "gh:storytold/wordcraft": {
+  "url": "https://raw.githubusercontent.com/storytold/wordcraft/HEAD/assets/app-icon/hicolor/256x256/apps/ai.storyteller.wordcraft.png"
+ },
+ "glzr-io.glazewm": {
+  "url": "https://raw.githubusercontent.com/glzr-io/glazewm/HEAD/resources/assets/icon.ico"
+ },
+ "nomacs.nomacs": {
+  "url": "https://nomacs.org/apple-touch-icon.png"
+ },
+ "pCloudAG.pCloudDrive": {
+  "url": "https://pcdn-www.pcloud.com/ZWmPQ/images/favicons/android-icon-192x192.png"
+ },
+ "qarmin.czkawka.gui": {
+  "url": "https://raw.githubusercontent.com/qarmin/czkawka/HEAD/data/icons/com.github.qarmin.czkawka.svg"
+ },
+ "rocksdanister.LivelyWallpaper": {
+  "url": "https://raw.githubusercontent.com/rocksdanister/lively/HEAD/src/Lively/Lively.UI.WinUI/appicon.ico"
+ },
+ "vim.vim": {
+  "clear": true,
+  "url": "https://avatars.githubusercontent.com/vim?size=256"
+ },
+ "xanderfrangos.twinkletray": {
+  "url": "https://raw.githubusercontent.com/xanderfrangos/twinkle-tray/master/src/assets/logo.png"
+ }
+}

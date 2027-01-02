@@ -47,6 +47,81 @@
     "id": "Intel.IntelDriverAndSupportAssistant",
     "name": "Intel Driver & Support Assistant",
     "desc": "Encontra e atualiza os drivers da Intel"
+   },
+   {
+    "id": "GlennDelahoy.SnappyDriverInstallerOrigin",
+    "name": "Snappy Driver Installer Origin",
+    "desc": "Instala drivers, também sem internet"
+   },
+   {
+    "id": "Orbmu2k.nvidiaProfileInspector",
+    "name": "NVIDIA Profile Inspector",
+    "desc": "Ajustes ocultos do driver NVIDIA por jogo"
+   },
+   {
+    "id": "Logitech.GHUB",
+    "name": "Logitech G HUB",
+    "desc": "Mouse, teclado e headset Logitech G"
+   },
+   {
+    "id": "Logitech.OptionsPlus",
+    "name": "Logi Options+",
+    "desc": "Mouses e teclados Logitech de escritório"
+   },
+   {
+    "id": "RazerInc.RazerInstaller.Synapse4",
+    "name": "Razer Synapse",
+    "desc": "Periféricos Razer: botões e luzes"
+   },
+   {
+    "id": "SteelSeries.GG",
+    "name": "SteelSeries GG",
+    "desc": "Periféricos SteelSeries e som Sonar"
+   },
+   {
+    "id": "Corsair.iCUE.5",
+    "name": "Corsair iCUE",
+    "desc": "Periféricos e coolers Corsair"
+   },
+   {
+    "id": "Asus.ArmouryCrate",
+    "name": "ASUS Armoury Crate",
+    "desc": "Luzes e perfis de aparelhos ASUS"
+   },
+   {
+    "id": "NZXT.CAM",
+    "name": "NZXT CAM",
+    "desc": "Coolers e luzes NZXT"
+   },
+   {
+    "id": "Elgato.StreamDeck",
+    "name": "Elgato Stream Deck",
+    "desc": "Configura os botões do Stream Deck"
+   },
+   {
+    "id": "Wacom.WacomTabletDriver",
+    "name": "Wacom Tablet Driver",
+    "desc": "Driver das mesas digitalizadoras Wacom"
+   },
+   {
+    "id": "OpenTabletDriver.OpenTabletDriver",
+    "name": "OpenTabletDriver",
+    "desc": "Driver aberto para mesas digitalizadoras"
+   },
+   {
+    "id": "OpenRGB.OpenRGB",
+    "name": "OpenRGB",
+    "desc": "Controla luzes RGB de várias marcas"
+   },
+   {
+    "id": "WhirlwindFX.SignalRgb",
+    "name": "SignalRGB",
+    "desc": "Efeitos de luz sincronizados entre marcas"
+   },
+   {
+    "id": "Rem0o.FanControl",
+    "name": "FanControl",
+    "desc": "Curvas de velocidade para as ventoinhas"
    }
   ]
  },
@@ -113,6 +188,56 @@
     "id": "CrystalDewWorld.CrystalDiskMark",
     "name": "CrystalDiskMark",
     "desc": "Benchmark de velocidade de leitura e escrita"
+   },
+   {
+    "id": "WinDirStat.WinDirStat",
+    "name": "WinDirStat",
+    "desc": "Mapa colorido do que ocupa o disco"
+   },
+   {
+    "id": "qarmin.czkawka.gui",
+    "name": "Czkawka",
+    "desc": "Acha arquivos duplicados e sobrando"
+   },
+   {
+    "id": "CodeSector.TeraCopy",
+    "name": "TeraCopy",
+    "desc": "Cópia de arquivos rápida e conferida"
+   },
+   {
+    "id": "Duplicati.Duplicati",
+    "name": "Duplicati",
+    "desc": "Backup criptografado para a nuvem"
+   },
+   {
+    "id": "Kopia.KopiaUI",
+    "name": "Kopia",
+    "desc": "Backup rápido, cifrado e sem repetição"
+   },
+   {
+    "id": "Rclone.Rclone",
+    "name": "Rclone",
+    "desc": "Sincroniza nuvens pela linha de comando"
+   },
+   {
+    "id": "Hasleo.BackupSuiteFree",
+    "name": "Hasleo Backup Suite",
+    "desc": "Imagem e clonagem do sistema, grátis"
+   },
+   {
+    "id": "Piriform.Recuva",
+    "name": "Recuva",
+    "desc": "Recupera arquivos apagados"
+   },
+   {
+    "id": "CGSecurity.TestDisk",
+    "name": "TestDisk e PhotoRec",
+    "desc": "Recupera partições e arquivos perdidos"
+   },
+   {
+    "id": "RaspberryPiFoundation.RaspberryPiImager",
+    "name": "Raspberry Pi Imager",
+    "desc": "Grava o sistema do Raspberry Pi no cartão"
    }
   ]
  },
@@ -179,6 +304,106 @@
     "id": "Microsoft.Sysinternals.TCPView",
     "name": "Sysinternals TCPView",
     "desc": "Monitor de conexões de rede em tempo real"
+   },
+   {
+    "id": "LibreHardwareMonitor.LibreHardwareMonitor",
+    "name": "Libre Hardware Monitor",
+    "desc": "Temperaturas e sensores, código aberto"
+   },
+   {
+    "id": "ALCPU.CoreTemp",
+    "name": "Core Temp",
+    "desc": "Temperatura de cada núcleo do processador"
+   },
+   {
+    "id": "TechPowerUp.ThrottleStop",
+    "name": "ThrottleStop",
+    "desc": "Vê e corrige a queda de clock em notebooks"
+   },
+   {
+    "id": "Piriform.Speccy",
+    "name": "Speccy",
+    "desc": "Resumo das peças do computador"
+   },
+   {
+    "id": "PrimateLabs.Geekbench.6",
+    "name": "Geekbench 6",
+    "desc": "Benchmark de processador e vídeo"
+   },
+   {
+    "id": "Unigine.HeavenBenchmark",
+    "name": "Unigine Heaven",
+    "desc": "Teste clássico para a placa de vídeo"
+   },
+   {
+    "id": "Unigine.SuperpositionBenchmark",
+    "name": "Unigine Superposition",
+    "desc": "Teste pesado para a placa de vídeo"
+   },
+   {
+    "id": "CXWorld.CapFrameX",
+    "name": "CapFrameX",
+    "desc": "Grava e compara FPS e tempos de quadro"
+   },
+   {
+    "id": "Intel.PresentMon",
+    "name": "Intel PresentMon",
+    "desc": "Mede quadros e uso durante o jogo"
+   },
+   {
+    "id": "Intel.IntelExtremeTuningUtility",
+    "name": "Intel XTU",
+    "desc": "Overclock e teste de processadores Intel"
+   },
+   {
+    "id": "Microsoft.Sysinternals.ProcessMonitor",
+    "name": "Sysinternals Process Monitor",
+    "desc": "Registra o que cada programa faz"
+   },
+   {
+    "id": "Microsoft.Sysinternals.RAMMap",
+    "name": "Sysinternals RAMMap",
+    "desc": "Mostra como a memória está sendo usada"
+   },
+   {
+    "id": "Microsoft.Sysinternals.Suite",
+    "name": "Sysinternals Suite",
+    "desc": "Todas as ferramentas Sysinternals"
+   },
+   {
+    "id": "Resplendence.LatencyMon",
+    "name": "LatencyMon",
+    "desc": "Acha o driver que causa engasgos"
+   },
+   {
+    "id": "NirSoft.BlueScreenView",
+    "name": "BlueScreenView",
+    "desc": "Lê os registros de tela azul"
+   },
+   {
+    "id": "WiresharkFoundation.Wireshark",
+    "name": "Wireshark",
+    "desc": "Analisa o tráfego da rede"
+   },
+   {
+    "id": "Insecure.Nmap",
+    "name": "Nmap",
+    "desc": "Varre redes e portas"
+   },
+   {
+    "id": "angryziber.AngryIPScanner",
+    "name": "Angry IP Scanner",
+    "desc": "Lista os aparelhos da sua rede"
+   },
+   {
+    "id": "GlassWire.GlassWire",
+    "name": "GlassWire",
+    "desc": "Mostra quem usa a sua internet"
+   },
+   {
+    "id": "Ookla.Speedtest.Desktop",
+    "name": "Speedtest",
+    "desc": "Mede a velocidade da internet"
    }
   ]
  },
@@ -215,6 +440,51 @@
     "id": "Microsoft.DirectX",
     "name": "DirectX End-User Runtimes (Web)",
     "desc": "Instalador de bibliotecas legadas DirectX 9/10/11"
+   },
+   {
+    "id": "Microsoft.VCRedist.2015+.x64",
+    "name": "Visual C++ 2015-2022 (x64)",
+    "desc": "Biblioteca pedida por programas recentes"
+   },
+   {
+    "id": "Microsoft.VCRedist.2015+.x86",
+    "name": "Visual C++ 2015-2022 (x86)",
+    "desc": "Mesma biblioteca, para programas de 32 bits"
+   },
+   {
+    "id": "Microsoft.XNARedist",
+    "name": "XNA Framework 4.0",
+    "desc": "Necessário para alguns jogos independentes"
+   },
+   {
+    "id": "Microsoft.EdgeWebView2Runtime",
+    "name": "Edge WebView2 Runtime",
+    "desc": "Mostra páginas dentro dos programas"
+   },
+   {
+    "id": "Microsoft.WindowsAppRuntime.1.8",
+    "name": "Windows App Runtime",
+    "desc": "Base dos aplicativos novos do Windows"
+   },
+   {
+    "id": "Microsoft.DotNet.DesktopRuntime.9",
+    "name": ".NET Desktop Runtime 9.0",
+    "desc": "Para programas que pedem o .NET 9"
+   },
+   {
+    "id": "EclipseAdoptium.Temurin.21.JRE",
+    "name": "Java 21 (Temurin)",
+    "desc": "Java livre e atual, para jogos e programas"
+   },
+   {
+    "id": "EclipseAdoptium.Temurin.17.JRE",
+    "name": "Java 17 (Temurin)",
+    "desc": "Java 17, pedido por muitos servidores"
+   },
+   {
+    "id": "EclipseAdoptium.Temurin.8.JRE",
+    "name": "Java 8 (Temurin)",
+    "desc": "Java 8 para programas e jogos antigos"
    }
   ]
  },
@@ -261,6 +531,41 @@
     "id": "Ablaze.Floorp",
     "name": "Floorp",
     "desc": "Navegador Firefox super veloz e customizável"
+   },
+   {
+    "id": "LibreWolf.LibreWolf",
+    "name": "LibreWolf",
+    "desc": "Firefox reforçado em privacidade"
+   },
+   {
+    "id": "Waterfox.Waterfox",
+    "name": "Waterfox",
+    "desc": "Navegador baseado no Firefox"
+   },
+   {
+    "id": "Zen-Team.Zen-Browser",
+    "name": "Zen Browser",
+    "desc": "Firefox com abas laterais e visual limpo"
+   },
+   {
+    "id": "TorProject.TorBrowser",
+    "name": "Tor Browser",
+    "desc": "Navegação anônima pela rede Tor"
+   },
+   {
+    "id": "MullvadVPN.MullvadBrowser",
+    "name": "Mullvad Browser",
+    "desc": "Navegador contra rastreamento"
+   },
+   {
+    "id": "DuckDuckGo.DesktopBrowser",
+    "name": "DuckDuckGo",
+    "desc": "Navegador privado da DuckDuckGo"
+   },
+   {
+    "id": "eloston.ungoogled-chromium",
+    "name": "Ungoogled Chromium",
+    "desc": "Chromium sem os serviços do Google"
    }
   ]
  },
@@ -287,6 +592,11 @@
     "id": "Giorgiotani.Peazip",
     "name": "PeaZip",
     "desc": "Gerenciador de arquivos compactados completo"
+   },
+   {
+    "id": "mcmilk.7zip-zstd",
+    "name": "7-Zip ZS",
+    "desc": "7-Zip com os formatos Zstandard e outros"
    }
   ]
  },
@@ -348,6 +658,221 @@
     "id": "qBittorrent.qBittorrent",
     "name": "qBittorrent",
     "desc": "Cliente BitTorrent sem anúncios"
+   },
+   {
+    "id": "AutoHotkey.AutoHotkey",
+    "name": "AutoHotkey",
+    "desc": "Atalhos e automações por script"
+   },
+   {
+    "id": "Greenshot.Greenshot",
+    "name": "Greenshot",
+    "desc": "Captura de tela com anotações"
+   },
+   {
+    "id": "Ditto.Ditto",
+    "name": "Ditto",
+    "desc": "Histórico da área de transferência"
+   },
+   {
+    "id": "Flow-Launcher.Flow-Launcher",
+    "name": "Flow Launcher",
+    "desc": "Abra programas e arquivos pelo teclado"
+   },
+   {
+    "id": "Rainmeter.Rainmeter",
+    "name": "Rainmeter",
+    "desc": "Medidores e temas na área de trabalho"
+   },
+   {
+    "id": "CharlesMilette.TranslucentTB",
+    "name": "TranslucentTB",
+    "desc": "Deixa a barra de tarefas transparente"
+   },
+   {
+    "id": "rocksdanister.LivelyWallpaper",
+    "name": "Lively Wallpaper",
+    "desc": "Papel de parede animado"
+   },
+   {
+    "id": "File-New-Project.EarTrumpet",
+    "name": "EarTrumpet",
+    "desc": "Volume de cada programa na bandeja"
+   },
+   {
+    "id": "xanderfrangos.twinkletray",
+    "name": "Twinkle Tray",
+    "desc": "Brilho dos monitores pela bandeja"
+   },
+   {
+    "id": "flux.flux",
+    "name": "f.lux",
+    "desc": "Tela mais quente à noite"
+   },
+   {
+    "id": "ArminOsaj.AutoDarkMode",
+    "name": "Auto Dark Mode",
+    "desc": "Troca tema claro e escuro por horário"
+   },
+   {
+    "id": "Open-Shell.Open-Shell-Menu",
+    "name": "Open-Shell",
+    "desc": "Menu Iniciar no estilo clássico"
+   },
+   {
+    "id": "RamenSoftware.Windhawk",
+    "name": "Windhawk",
+    "desc": "Módulos que personalizam o Windows"
+   },
+   {
+    "id": "glzr-io.glazewm",
+    "name": "GlazeWM",
+    "desc": "Organiza janelas lado a lado"
+   },
+   {
+    "id": "QL-Win.QuickLook",
+    "name": "QuickLook",
+    "desc": "Prévia do arquivo com a barra de espaço"
+   },
+   {
+    "id": "alexx2000.DoubleCommander",
+    "name": "Double Commander",
+    "desc": "Gerenciador de arquivos em dois painéis"
+   },
+   {
+    "id": "Ghisler.TotalCommander",
+    "name": "Total Commander",
+    "desc": "Gerenciador de arquivos clássico"
+   },
+   {
+    "id": "FilesCommunity.Files",
+    "name": "Files",
+    "desc": "Explorador de arquivos moderno com abas"
+   },
+   {
+    "id": "CrystalRich.LockHunter",
+    "name": "LockHunter",
+    "desc": "Descobre quem está prendendo um arquivo"
+   },
+   {
+    "id": "TGRMNSoftware.BulkRenameUtility",
+    "name": "Bulk Rename Utility",
+    "desc": "Renomeia muitos arquivos de uma vez"
+   },
+   {
+    "id": "AdrienAllard.FileConverter",
+    "name": "File Converter",
+    "desc": "Converte arquivos pelo botão direito"
+   },
+   {
+    "id": "Devolutions.UniGetUI",
+    "name": "UniGetUI",
+    "desc": "Interface para winget e outros gerenciadores"
+   },
+   {
+    "id": "DominikReichl.KeePass",
+    "name": "KeePass",
+    "desc": "Cofre de senhas local"
+   },
+   {
+    "id": "AgileBits.1Password",
+    "name": "1Password",
+    "desc": "Gerenciador de senhas por assinatura"
+   },
+   {
+    "id": "Proton.ProtonPass",
+    "name": "Proton Pass",
+    "desc": "Senhas e apelidos de e-mail da Proton"
+   },
+   {
+    "id": "Proton.ProtonVPN",
+    "name": "Proton VPN",
+    "desc": "VPN da Proton, com plano grátis"
+   },
+   {
+    "id": "MullvadVPN.MullvadVPN",
+    "name": "Mullvad VPN",
+    "desc": "VPN sem cadastro pessoal"
+   },
+   {
+    "id": "NordSecurity.NordVPN",
+    "name": "NordVPN",
+    "desc": "Cliente da VPN NordVPN"
+   },
+   {
+    "id": "OpenVPNTechnologies.OpenVPN",
+    "name": "OpenVPN",
+    "desc": "Cliente de VPN aberto"
+   },
+   {
+    "id": "WireGuard.WireGuard",
+    "name": "WireGuard",
+    "desc": "VPN moderna e rápida"
+   },
+   {
+    "id": "Tailscale.Tailscale",
+    "name": "Tailscale",
+    "desc": "Liga seus aparelhos numa rede privada"
+   },
+   {
+    "id": "Cloudflare.Warp",
+    "name": "Cloudflare WARP",
+    "desc": "Conexão protegida da Cloudflare"
+   },
+   {
+    "id": "Malwarebytes.Malwarebytes",
+    "name": "Malwarebytes",
+    "desc": "Procura e remove programas maliciosos"
+   },
+   {
+    "id": "Henry++.simplewall",
+    "name": "simplewall",
+    "desc": "Escolha quais programas usam a internet"
+   },
+   {
+    "id": "Cryptomator.Cryptomator",
+    "name": "Cryptomator",
+    "desc": "Cifra arquivos antes de irem para a nuvem"
+   },
+   {
+    "id": "IDRIX.VeraCrypt",
+    "name": "VeraCrypt",
+    "desc": "Cifra discos e pastas"
+   },
+   {
+    "id": "AnyDesk.AnyDesk",
+    "name": "AnyDesk",
+    "desc": "Acesso remoto para suporte"
+   },
+   {
+    "id": "TeamViewer.TeamViewer",
+    "name": "TeamViewer",
+    "desc": "Controle remoto de outro computador"
+   },
+   {
+    "id": "SoftDeluxe.FreeDownloadManager",
+    "name": "Free Download Manager",
+    "desc": "Gerenciador de downloads"
+   },
+   {
+    "id": "Genymobile.scrcpy",
+    "name": "scrcpy",
+    "desc": "Espelha o celular Android no PC"
+   },
+   {
+    "id": "KDE.KDEConnect",
+    "name": "KDE Connect",
+    "desc": "Une o celular e o PC"
+   },
+   {
+    "id": "NickeManarin.ScreenToGif",
+    "name": "ScreenToGif",
+    "desc": "Grava a tela em GIF ou vídeo"
+   },
+   {
+    "id": "Stellarium.Stellarium",
+    "name": "Stellarium",
+    "desc": "Planetário no computador"
    }
   ]
  },
@@ -399,6 +924,126 @@
     "id": "Guru3D.RTSS",
     "name": "RivaTuner Statistics Server (RTSS)",
     "desc": "Estatísticas e medição de quadros"
+   },
+   {
+    "id": "HeroicGamesLauncher.HeroicGamesLauncher",
+    "name": "Heroic Games Launcher",
+    "desc": "Jogos da Epic, GOG e Amazon juntos"
+   },
+   {
+    "id": "Playnite.Playnite",
+    "name": "Playnite",
+    "desc": "Biblioteca única para todos os jogos"
+   },
+   {
+    "id": "Amazon.Games",
+    "name": "Amazon Games",
+    "desc": "Loja e jogos da Amazon"
+   },
+   {
+    "id": "ItchIo.Itch",
+    "name": "itch",
+    "desc": "Jogos independentes do itch.io"
+   },
+   {
+    "id": "Roblox.Roblox",
+    "name": "Roblox",
+    "desc": "Plataforma de jogos online"
+   },
+   {
+    "id": "Mojang.MinecraftLauncher",
+    "name": "Minecraft Launcher",
+    "desc": "Inicializador oficial do Minecraft"
+   },
+   {
+    "id": "PrismLauncher.PrismLauncher",
+    "name": "Prism Launcher",
+    "desc": "Várias instalações de Minecraft com mods"
+   },
+   {
+    "id": "Modrinth.ModrinthApp",
+    "name": "Modrinth App",
+    "desc": "Mods e modpacks de Minecraft"
+   },
+   {
+    "id": "RiotGames.Valorant.BR",
+    "name": "VALORANT",
+    "desc": "Jogo de tiro tático da Riot"
+   },
+   {
+    "id": "ppy.osu",
+    "name": "osu!",
+    "desc": "Jogo de ritmo grátis"
+   },
+   {
+    "id": "NexusMods.Vortex",
+    "name": "Vortex",
+    "desc": "Gerenciador de mods do Nexus Mods"
+   },
+   {
+    "id": "ModOrganizer2.modorganizer",
+    "name": "Mod Organizer 2",
+    "desc": "Organiza mods sem mexer no jogo"
+   },
+   {
+    "id": "ebkr.r2modman",
+    "name": "r2modman",
+    "desc": "Mods dos jogos da Thunderstore"
+   },
+   {
+    "id": "Nvidia.GeForceNow",
+    "name": "GeForce NOW",
+    "desc": "Joga pela nuvem da NVIDIA"
+   },
+   {
+    "id": "Parsec.Parsec",
+    "name": "Parsec",
+    "desc": "Joga no PC de longe, com pouco atraso"
+   },
+   {
+    "id": "MoonlightGameStreamingProject.Moonlight",
+    "name": "Moonlight",
+    "desc": "Recebe os jogos de outro PC"
+   },
+   {
+    "id": "LizardByte.Sunshine",
+    "name": "Sunshine",
+    "desc": "Transmite este PC para o Moonlight"
+   },
+   {
+    "id": "Libretro.RetroArch",
+    "name": "RetroArch",
+    "desc": "Vários emuladores num só lugar"
+   },
+   {
+    "id": "DolphinEmulator.Dolphin",
+    "name": "Dolphin",
+    "desc": "Emulador de GameCube e Wii"
+   },
+   {
+    "id": "PCSX2Team.PCSX2",
+    "name": "PCSX2",
+    "desc": "Emulador de PlayStation 2"
+   },
+   {
+    "id": "PPSSPPTeam.PPSSPP",
+    "name": "PPSSPP",
+    "desc": "Emulador de PSP"
+   },
+   {
+    "id": "Stenzek.DuckStation",
+    "name": "DuckStation",
+    "desc": "Emulador de PlayStation 1"
+   },
+   {
+    "id": "Blinue.Magpie",
+    "name": "Magpie",
+    "desc": "Amplia a imagem de jogos em janela"
+   },
+   {
+    "id": "beeradmoore.dlss-swapper",
+    "name": "DLSS Swapper",
+    "desc": "Troca a versão do DLSS dos jogos"
    }
   ]
  },
@@ -435,6 +1080,111 @@
     "id": "Gyan.FFmpeg",
     "name": "FFmpeg",
     "desc": "Suíte de processamento audiovisual"
+   },
+   {
+    "id": "Plex.Plex",
+    "name": "Plex",
+    "desc": "Assista à sua coleção em qualquer lugar"
+   },
+   {
+    "id": "Plex.PlexMediaServer",
+    "name": "Plex Media Server",
+    "desc": "Servidor da sua coleção de mídia"
+   },
+   {
+    "id": "Jellyfin.Server",
+    "name": "Jellyfin Server",
+    "desc": "Servidor de mídia livre"
+   },
+   {
+    "id": "Jellyfin.JellyfinMediaPlayer",
+    "name": "Jellyfin Media Player",
+    "desc": "Cliente do Jellyfin para assistir"
+   },
+   {
+    "id": "XBMCFoundation.Kodi",
+    "name": "Kodi",
+    "desc": "Central de mídia para a TV"
+   },
+   {
+    "id": "Daum.PotPlayer",
+    "name": "PotPlayer",
+    "desc": "Reprodutor de vídeo cheio de opções"
+   },
+   {
+    "id": "SMPlayer.SMPlayer",
+    "name": "SMPlayer",
+    "desc": "Reprodutor que lembra onde você parou"
+   },
+   {
+    "id": "PeterPawlowski.foobar2000",
+    "name": "foobar2000",
+    "desc": "Reprodutor de música leve e ajustável"
+   },
+   {
+    "id": "AIMP.AIMP",
+    "name": "AIMP",
+    "desc": "Reprodutor de música clássico"
+   },
+   {
+    "id": "Apple.iTunes",
+    "name": "iTunes",
+    "desc": "Música e aparelhos da Apple"
+   },
+   {
+    "id": "Deezer.Deezer",
+    "name": "Deezer",
+    "desc": "Streaming de música da Deezer"
+   },
+   {
+    "id": "TIDALMusicAS.TIDAL",
+    "name": "TIDAL",
+    "desc": "Streaming de música em alta qualidade"
+   },
+   {
+    "id": "yt-dlp.yt-dlp",
+    "name": "yt-dlp",
+    "desc": "Baixa vídeos pela linha de comando"
+   },
+   {
+    "id": "IrfanSkiljan.IrfanView",
+    "name": "IrfanView",
+    "desc": "Visualizador de imagens veloz"
+   },
+   {
+    "id": "DuongDieuPhap.ImageGlass",
+    "name": "ImageGlass",
+    "desc": "Visualizador de imagens moderno"
+   },
+   {
+    "id": "XnSoft.XnViewMP",
+    "name": "XnView MP",
+    "desc": "Visualiza e organiza fotos"
+   },
+   {
+    "id": "nomacs.nomacs",
+    "name": "nomacs",
+    "desc": "Visualizador de imagens livre"
+   },
+   {
+    "id": "MediaArea.MediaInfo.GUI",
+    "name": "MediaInfo",
+    "desc": "Mostra os codecs de um arquivo"
+   },
+   {
+    "id": "MoritzBunkus.MKVToolNix",
+    "name": "MKVToolNix",
+    "desc": "Junta e separa faixas de arquivos MKV"
+   },
+   {
+    "id": "Nikse.SubtitleEdit",
+    "name": "Subtitle Edit",
+    "desc": "Cria e sincroniza legendas"
+   },
+   {
+    "id": "CodecGuide.K-LiteCodecPack.Standard",
+    "name": "K-Lite Codec Pack",
+    "desc": "Codecs para tocar quase tudo"
    }
   ]
  },
@@ -526,6 +1276,101 @@
     "id": "Mozilla.Thunderbird",
     "name": "Thunderbird",
     "desc": "E-mail, agenda e contatos"
+   },
+   {
+    "id": "Microsoft.Office",
+    "name": "Microsoft 365",
+    "desc": "Word, Excel e PowerPoint (assinatura)"
+   },
+   {
+    "id": "Apache.OpenOffice",
+    "name": "Apache OpenOffice",
+    "desc": "Pacote de escritório livre"
+   },
+   {
+    "id": "Adobe.Acrobat.Reader.64-bit",
+    "name": "Adobe Acrobat Reader",
+    "desc": "Leitor de PDF da Adobe"
+   },
+   {
+    "id": "Foxit.FoxitReader",
+    "name": "Foxit PDF Reader",
+    "desc": "Leitor de PDF leve com anotações"
+   },
+   {
+    "id": "geeksoftwareGmbH.PDF24Creator",
+    "name": "PDF24 Creator",
+    "desc": "Junta, divide e converte PDF sem internet"
+   },
+   {
+    "id": "TrackerSoftware.PDF-XChangeEditor",
+    "name": "PDF-XChange Editor",
+    "desc": "Lê e edita PDF"
+   },
+   {
+    "id": "Notion.Notion",
+    "name": "Notion",
+    "desc": "Notas e projetos em equipe"
+   },
+   {
+    "id": "Obsidian.Obsidian",
+    "name": "Obsidian",
+    "desc": "Notas em texto ligadas entre si"
+   },
+   {
+    "id": "Zettlr.Zettlr",
+    "name": "Zettlr",
+    "desc": "Editor de textos em Markdown"
+   },
+   {
+    "id": "Doist.Todoist",
+    "name": "Todoist",
+    "desc": "Lista de tarefas sincronizada"
+   },
+   {
+    "id": "Freeplane.Freeplane",
+    "name": "Freeplane",
+    "desc": "Mapas mentais"
+   },
+   {
+    "id": "Xmind.Xmind",
+    "name": "Xmind",
+    "desc": "Mapas mentais e planejamento"
+   },
+   {
+    "id": "GnuCash.GnuCash",
+    "name": "GnuCash",
+    "desc": "Controle de contas e finanças"
+   },
+   {
+    "id": "eMClient.eMClient",
+    "name": "eM Client",
+    "desc": "E-mail, agenda e contatos"
+   },
+   {
+    "id": "Proton.ProtonMail",
+    "name": "Proton Mail",
+    "desc": "E-mail cifrado da Proton"
+   },
+   {
+    "id": "Amazon.Kindle",
+    "name": "Kindle",
+    "desc": "Leia seus livros da Amazon"
+   },
+   {
+    "id": "EDRLab.Thorium",
+    "name": "Thorium Reader",
+    "desc": "Leitor de livros EPUB"
+   },
+   {
+    "id": "DeepL.DeepL",
+    "name": "DeepL",
+    "desc": "Tradutor de textos"
+   },
+   {
+    "id": "StirlingTools.StirlingPDF",
+    "name": "Stirling PDF",
+    "desc": "Ferramentas de PDF no seu PC"
    }
   ]
  },
@@ -607,6 +1452,71 @@
     "id": "OramaInteractive.Pixelorama",
     "name": "Pixelorama",
     "desc": "Pixel art e sprites animados"
+   },
+   {
+    "id": "dotPDN.PaintDotNet",
+    "name": "Paint.NET",
+    "desc": "Editor de imagens simples e capaz"
+   },
+   {
+    "id": "Figma.Figma",
+    "name": "Figma",
+    "desc": "Design de interfaces em equipe"
+   },
+   {
+    "id": "Canva.Affinity",
+    "name": "Affinity",
+    "desc": "Foto, vetor e diagramação profissionais"
+   },
+   {
+    "id": "JGraph.Draw",
+    "name": "draw.io",
+    "desc": "Diagramas e fluxogramas"
+   },
+   {
+    "id": "Icons8.Lunacy",
+    "name": "Lunacy",
+    "desc": "Design de interfaces grátis"
+   },
+   {
+    "id": "FontForge.FontForge",
+    "name": "FontForge",
+    "desc": "Cria e edita fontes"
+   },
+   {
+    "id": "ImageMagick.ImageMagick",
+    "name": "ImageMagick",
+    "desc": "Converte imagens pela linha de comando"
+   },
+   {
+    "id": "XnSoft.XnConvert",
+    "name": "XnConvert",
+    "desc": "Converte e redimensiona fotos em lote"
+   },
+   {
+    "id": "SaeraSoft.CaesiumImageCompressor",
+    "name": "Caesium",
+    "desc": "Reduz o tamanho de imagens"
+   },
+   {
+    "id": "OliverBetz.ExifTool",
+    "name": "ExifTool",
+    "desc": "Lê e edita os dados das fotos"
+   },
+   {
+    "id": "LibreSpriteTeam.LibreSprite",
+    "name": "LibreSprite",
+    "desc": "Pixel art e animações"
+   },
+   {
+    "id": "Tiled.Tiled",
+    "name": "Tiled",
+    "desc": "Editor de mapas para jogos"
+   },
+   {
+    "id": "Hugin.Hugin",
+    "name": "Hugin",
+    "desc": "Monta fotos panorâmicas"
    }
   ]
  },
@@ -658,6 +1568,41 @@
     "id": "Avidemux.Avidemux",
     "name": "Avidemux",
     "desc": "Cortes, filtros e conversão rápida"
+   },
+   {
+    "id": "ByteDance.CapCut",
+    "name": "CapCut",
+    "desc": "Editor de vídeo para redes sociais"
+   },
+   {
+    "id": "Streamlabs.Streamlabs",
+    "name": "Streamlabs Desktop",
+    "desc": "Transmissões ao vivo com alertas"
+   },
+   {
+    "id": "RandomEngy.VidCoder",
+    "name": "VidCoder",
+    "desc": "Converte vídeos e discos"
+   },
+   {
+    "id": "PaulPacifico.ShutterEncoder",
+    "name": "Shutter Encoder",
+    "desc": "Conversor para quem edita vídeo"
+   },
+   {
+    "id": "Synfig.SynfigStudio",
+    "name": "Synfig Studio",
+    "desc": "Animação vetorial 2D"
+   },
+   {
+    "id": "DWANGO.OpenToonz",
+    "name": "OpenToonz",
+    "desc": "Animação 2D profissional"
+   },
+   {
+    "id": "Pencil2D.Pencil",
+    "name": "Pencil2D",
+    "desc": "Animação desenhada à mão"
    }
   ]
  },
@@ -689,6 +1634,56 @@
     "id": "Musescore.Musescore",
     "name": "MuseScore",
     "desc": "Escrita de partituras"
+   },
+   {
+    "id": "Cockos.REAPER",
+    "name": "REAPER",
+    "desc": "Estúdio de gravação e mixagem"
+   },
+   {
+    "id": "Ocenaudio.Ocenaudio",
+    "name": "ocenaudio",
+    "desc": "Editor de áudio simples"
+   },
+   {
+    "id": "Mixxx.Mixxx",
+    "name": "Mixxx",
+    "desc": "Programa de DJ livre"
+   },
+   {
+    "id": "SurgeSynth.SurgeXT",
+    "name": "Surge XT",
+    "desc": "Sintetizador de código aberto"
+   },
+   {
+    "id": "VB-Audio.Voicemeeter.Banana",
+    "name": "Voicemeeter Banana",
+    "desc": "Mesa de som virtual"
+   },
+   {
+    "id": "AntoineAflalo.SoundSwitch",
+    "name": "SoundSwitch",
+    "desc": "Troca a saída de som por atalho"
+   },
+   {
+    "id": "FxSound.FxSound",
+    "name": "FxSound",
+    "desc": "Equalizador e reforço de som"
+   },
+   {
+    "id": "FlorianHeidenreich.Mp3tag",
+    "name": "Mp3tag",
+    "desc": "Edita as informações das músicas"
+   },
+   {
+    "id": "MusicBrainz.Picard",
+    "name": "MusicBrainz Picard",
+    "desc": "Identifica e organiza músicas"
+   },
+   {
+    "id": "Elgato.WaveLink",
+    "name": "Elgato Wave Link",
+    "desc": "Mesa de som para quem transmite"
    }
   ]
  },
@@ -735,6 +1730,51 @@
     "id": "GodotEngine.GodotEngine",
     "name": "Godot Engine",
     "desc": "Motor para criar jogos 2D e 3D"
+   },
+   {
+    "id": "Autodesk.Fusion",
+    "name": "Autodesk Fusion",
+    "desc": "CAD e CAM (grátis para uso pessoal)"
+   },
+   {
+    "id": "LibreCAD.LibreCAD",
+    "name": "LibreCAD",
+    "desc": "Desenho técnico 2D"
+   },
+   {
+    "id": "SoftFever.OrcaSlicer",
+    "name": "OrcaSlicer",
+    "desc": "Fatiador moderno para impressão 3D"
+   },
+   {
+    "id": "Bambulab.Bambustudio",
+    "name": "Bambu Studio",
+    "desc": "Fatiador das impressoras Bambu Lab"
+   },
+   {
+    "id": "Creality.CrealityPrint",
+    "name": "Creality Print",
+    "desc": "Fatiador das impressoras Creality"
+   },
+   {
+    "id": "CNRISTI.MeshLab",
+    "name": "MeshLab",
+    "desc": "Limpa e repara malhas 3D"
+   },
+   {
+    "id": "Unity.UnityHub",
+    "name": "Unity Hub",
+    "desc": "Versões e projetos do Unity"
+   },
+   {
+    "id": "eTeks.SweetHome3D",
+    "name": "Sweet Home 3D",
+    "desc": "Planta e decoração de casa"
+   },
+   {
+    "id": "JannisX11.Blockbench",
+    "name": "Blockbench",
+    "desc": "Modelos 3D em blocos, como no Minecraft"
    }
   ]
  },
@@ -761,6 +1801,46 @@
     "id": "Mega.MEGASync",
     "name": "MEGA",
     "desc": "Nuvem com criptografia de ponta a ponta"
+   },
+   {
+    "id": "Nextcloud.NextcloudDesktop",
+    "name": "Nextcloud",
+    "desc": "Sincroniza com o seu servidor Nextcloud"
+   },
+   {
+    "id": "pCloudAG.pCloudDrive",
+    "name": "pCloud Drive",
+    "desc": "Nuvem que aparece como um disco"
+   },
+   {
+    "id": "Box.Box",
+    "name": "Box Drive",
+    "desc": "Arquivos do Box no Explorer"
+   },
+   {
+    "id": "Proton.ProtonDrive",
+    "name": "Proton Drive",
+    "desc": "Nuvem cifrada da Proton"
+   },
+   {
+    "id": "Internxt.Drive",
+    "name": "Internxt Drive",
+    "desc": "Nuvem cifrada e de código aberto"
+   },
+   {
+    "id": "FilenCloud.FilenSync",
+    "name": "Filen",
+    "desc": "Nuvem cifrada"
+   },
+   {
+    "id": "WinSCP.WinSCP",
+    "name": "WinSCP",
+    "desc": "Envia arquivos por SFTP e FTP"
+   },
+   {
+    "id": "Iterate.Cyberduck",
+    "name": "Cyberduck",
+    "desc": "Acessa FTP e serviços de nuvem"
    }
   ]
  },
@@ -802,6 +1882,41 @@
     "id": "OpenWhisperSystems.Signal",
     "name": "Signal",
     "desc": "Mensageiro com criptografia de ponta a ponta"
+   },
+   {
+    "id": "Rakuten.Viber",
+    "name": "Viber",
+    "desc": "Mensagens e chamadas"
+   },
+   {
+    "id": "Element.Element",
+    "name": "Element",
+    "desc": "Conversa descentralizada (Matrix)"
+   },
+   {
+    "id": "TeamSpeakSystems.TeamSpeakClient",
+    "name": "TeamSpeak",
+    "desc": "Voz para jogar em grupo"
+   },
+   {
+    "id": "Ferdium.Ferdium",
+    "name": "Ferdium",
+    "desc": "Vários mensageiros numa janela"
+   },
+   {
+    "id": "Beeper.Beeper",
+    "name": "Beeper",
+    "desc": "Reúne seus mensageiros"
+   },
+   {
+    "id": "Cisco.CiscoWebexMeetings",
+    "name": "Webex Meetings",
+    "desc": "Reuniões online da Cisco"
+   },
+   {
+    "id": "ChatterinoTeam.Chatterino",
+    "name": "Chatterino",
+    "desc": "Chat da Twitch no computador"
    }
   ]
  },
@@ -863,6 +1978,211 @@
     "id": "Kitware.CMake",
     "name": "CMake",
     "desc": "Sistema de automação de compilação"
+   },
+   {
+    "id": "Microsoft.WindowsTerminal",
+    "name": "Windows Terminal",
+    "desc": "Terminal com abas da Microsoft"
+   },
+   {
+    "id": "Microsoft.PowerShell",
+    "name": "PowerShell 7",
+    "desc": "PowerShell atual"
+   },
+   {
+    "id": "Python.Python.3.13",
+    "name": "Python 3.13",
+    "desc": "Linguagem Python, versão 3.13"
+   },
+   {
+    "id": "astral-sh.uv",
+    "name": "uv",
+    "desc": "Gerenciador rápido de pacotes Python"
+   },
+   {
+    "id": "OpenJS.NodeJS.LTS",
+    "name": "Node.js LTS",
+    "desc": "Node.js com suporte longo"
+   },
+   {
+    "id": "Oven-sh.Bun",
+    "name": "Bun",
+    "desc": "Runtime rápido de JavaScript"
+   },
+   {
+    "id": "DenoLand.Deno",
+    "name": "Deno",
+    "desc": "Runtime seguro de JavaScript e TypeScript"
+   },
+   {
+    "id": "EclipseAdoptium.Temurin.21.JDK",
+    "name": "Java JDK 21 (Temurin)",
+    "desc": "Kit para programar em Java"
+   },
+   {
+    "id": "Microsoft.DotNet.SDK.10",
+    "name": ".NET SDK 10",
+    "desc": "Kit para programar em .NET"
+   },
+   {
+    "id": "JetBrains.Toolbox",
+    "name": "JetBrains Toolbox",
+    "desc": "Instala e atualiza as IDEs da JetBrains"
+   },
+   {
+    "id": "Google.AndroidStudio",
+    "name": "Android Studio",
+    "desc": "IDE para aplicativos Android"
+   },
+   {
+    "id": "SublimeHQ.SublimeText.4",
+    "name": "Sublime Text",
+    "desc": "Editor de código muito rápido"
+   },
+   {
+    "id": "Neovim.Neovim",
+    "name": "Neovim",
+    "desc": "Editor de texto para o teclado"
+   },
+   {
+    "id": "vim.vim",
+    "name": "Vim",
+    "desc": "Editor de texto clássico"
+   },
+   {
+    "id": "ZedIndustries.Zed",
+    "name": "Zed",
+    "desc": "Editor de código rápido"
+   },
+   {
+    "id": "DBeaver.DBeaver.Community",
+    "name": "DBeaver",
+    "desc": "Cliente para vários bancos de dados"
+   },
+   {
+    "id": "HeidiSQL.HeidiSQL",
+    "name": "HeidiSQL",
+    "desc": "Cliente leve de bancos de dados"
+   },
+   {
+    "id": "PostgreSQL.PostgreSQL.17",
+    "name": "PostgreSQL 17",
+    "desc": "Banco de dados PostgreSQL"
+   },
+   {
+    "id": "MariaDB.Server",
+    "name": "MariaDB Server",
+    "desc": "Banco de dados compatível com MySQL"
+   },
+   {
+    "id": "MongoDB.Compass.Full",
+    "name": "MongoDB Compass",
+    "desc": "Interface para o MongoDB"
+   },
+   {
+    "id": "Postman.Postman",
+    "name": "Postman",
+    "desc": "Testa APIs"
+   },
+   {
+    "id": "Insomnia.Insomnia",
+    "name": "Insomnia",
+    "desc": "Cliente de APIs REST e GraphQL"
+   },
+   {
+    "id": "Bruno.Bruno",
+    "name": "Bruno",
+    "desc": "Cliente de APIs que salva em arquivos"
+   },
+   {
+    "id": "Fork.Fork",
+    "name": "Fork",
+    "desc": "Interface rápida para o Git"
+   },
+   {
+    "id": "Axosoft.GitKraken",
+    "name": "GitKraken",
+    "desc": "Interface gráfica para o Git"
+   },
+   {
+    "id": "TortoiseGit.TortoiseGit",
+    "name": "TortoiseGit",
+    "desc": "Git dentro do Explorer"
+   },
+   {
+    "id": "GitHub.cli",
+    "name": "GitHub CLI",
+    "desc": "GitHub pela linha de comando"
+   },
+   {
+    "id": "Oracle.VirtualBox",
+    "name": "VirtualBox",
+    "desc": "Máquinas virtuais"
+   },
+   {
+    "id": "RedHat.Podman-Desktop",
+    "name": "Podman Desktop",
+    "desc": "Contêineres sem serviço residente"
+   },
+   {
+    "id": "Kubernetes.kubectl",
+    "name": "kubectl",
+    "desc": "Controla clusters Kubernetes"
+   },
+   {
+    "id": "PuTTY.PuTTY",
+    "name": "PuTTY",
+    "desc": "Acesso SSH e serial"
+   },
+   {
+    "id": "Mobatek.MobaXterm",
+    "name": "MobaXterm",
+    "desc": "Terminal com SSH e servidor gráfico"
+   },
+   {
+    "id": "Termius.Termius",
+    "name": "Termius",
+    "desc": "Cliente SSH com sincronização"
+   },
+   {
+    "id": "WinMerge.WinMerge",
+    "name": "WinMerge",
+    "desc": "Compara arquivos e pastas"
+   },
+   {
+    "id": "WerWolv.ImHex",
+    "name": "ImHex",
+    "desc": "Editor hexadecimal"
+   },
+   {
+    "id": "MHNexus.HxD",
+    "name": "HxD",
+    "desc": "Editor hexadecimal simples"
+   },
+   {
+    "id": "ArduinoSA.IDE.stable",
+    "name": "Arduino IDE",
+    "desc": "Programa placas Arduino"
+   },
+   {
+    "id": "MSYS2.MSYS2",
+    "name": "MSYS2",
+    "desc": "Ferramentas de compilação estilo Unix"
+   },
+   {
+    "id": "RProject.R",
+    "name": "R",
+    "desc": "Linguagem para estatística"
+   },
+   {
+    "id": "Posit.RStudio",
+    "name": "RStudio",
+    "desc": "IDE para a linguagem R"
+   },
+   {
+    "id": "ApacheFriends.Xampp.8.2",
+    "name": "XAMPP",
+    "desc": "Apache, PHP e MariaDB num pacote"
    }
   ]
  }

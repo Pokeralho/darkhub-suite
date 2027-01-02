@@ -4,6 +4,27 @@ All notable changes to the DarkHub Suite project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Library, more stores**: the games of Ubisoft Connect, EA App and Battle.net show up by themselves. A game that also signs in
+  to another launcher is listed once.
+- **Desktop, games widget**: choose the games, pin them in your order, hide the ones you do not want, and set how many and the size:
+  small, medium or large.
+- **Post Install Hub, more programs**: 417 programs instead of 153, each with its own icon, which comes inside the installer.
+  Every address in the catalogue is checked against winget.
+
+### Changed
+
+- **Desktop, game covers**: the widget shows the same cover as DarkHub, also for games outside Steam. A game without any cover shows
+  the icon of its program.
+
+### Fixed
+
+- **Sensors**: DarkHub now checks whether the PawnIO driver really opens, and not only whether it is installed. Blocked by Windows or
+  by an anti-cheat, missing and not supported by the PC each have their own message and way out.
+
 ## [1.2.7] - 2027-01-02
 
 ### Fixed
