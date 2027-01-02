@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'" />
+<title>DarkHub GPU Stress Test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070a; overflow: hidden; cursor: default; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #osd { position: fixed; top: 12px; left: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(5, 7, 10, 0.72);
+    color: #d6e2ef; font: 12px/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre; pointer-events: none;
+    border: 1px solid rgba(160, 200, 240, 0.12); }
+  #osd b { color: #9ed0ff; font-weight: 600; }
+  #bar { position: fixed; left: 0; bottom: 0; height: 2px; background: #7cc4ff; width: 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="osd"></div>
+<div id="bar"></div>
+<script src="./stress.js"></script>
+</body>
+</html>

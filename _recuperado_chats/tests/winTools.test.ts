@@ -1,0 +1,1 @@
+    expect((await eng.openPanel('calc & del C:\')).ok).toBe(false);
