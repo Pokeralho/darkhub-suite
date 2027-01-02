@@ -724,6 +724,13 @@ mod tests {
                     for f in &choices::FEATURES {
                         let name = f.name.of(&s.t);
                         assert!(all.iter().any(|n| n.label() == Some(name) || n.value() == Some(name)), "{name}");
+                        // the name begins after its icon; what it does begins under the icon
+                        let left = |text: &str| all.iter().filter(|n| n.role() == egui::accesskit::Role::Label && n.value() == Some(text)).filter_map(|n| n.bounds()).map(|b| b.x0).next();
+                        if let (Some(a), Some(b)) = (left(name), left(f.what.of(&s.t))) {
+                            assert!(a >= b + 34.0, "{name} is over its icon");
+                        } else {
+                            assert!(size[1] < 1000.0, "{name} has no words");
+                        }
                     }
                     for n in all.iter().filter(|n| n.label().is_some() || n.value().is_some()) {
                         let Some(b) = n.bounds() else { continue };

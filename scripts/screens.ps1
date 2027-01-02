@@ -59,7 +59,7 @@ Start-Sleep 2
 # Direct3D by software: these machines have no graphics card
 $env:DARKHUB_EGL = '1'
 foreach ($s in @(
-    @('boas-vindas', 'welcome', '5', ''), @('biblioteca', 'library', '8', ''), @('programas', 'setuphub', '14', ''), @('area-de-trabalho', 'desk', '6', 'bars'), @('sensores', 'monitor', '12', 'temps'), @('ventoinhas', 'fans', '10', ''))) {
+    @('boas-vindas', 'welcome', '5', ''), @('convite', 'home', '6', 'invite'), @('biblioteca', 'library', '8', ''), @('programas', 'setuphub', '14', ''), @('area-de-trabalho', 'desk', '6', 'bars'), @('sensores', 'monitor', '12', 'temps'), @('ventoinhas', 'fans', '10', ''))) {
   foreach ($en in '', '1') {
     $file = "$Out\$($s[0])$(if ($en) { '-en' }).png"
     Take 'DarkHub.exe' (@('--shot', $s[1], "`"$file`"", $s[2]) + @($s[3] | Where-Object { $_ })) $file '1366x900' $en

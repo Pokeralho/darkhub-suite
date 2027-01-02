@@ -72,7 +72,8 @@ impl Setup {
         ui::card(ui, |ui| {
             let name = f.name.of(&t);
             ui.horizontal(|ui| {
-                ui::glyph(ui, f.icon, P.corona, 34.0);
+                ui.set_min_height(34.0);
+                // first: what was before it in the line would be drawn over
                 ui::at_right(ui, |ui| {
                     if f.group == Group::Later {
                         ui::badge(ui, t.tx("configurar no DarkHub", "set up in DarkHub"), P.soft);
@@ -88,6 +89,7 @@ impl Setup {
                         choices::flip(&mut self.on, f.id, on);
                     }
                 });
+                ui::glyph(ui, f.icon, P.corona, 34.0);
                 ui.add(egui::Label::new(RichText::new(name).font(theme::medium(13.5)).color(P.strong)).wrap());
             });
             ui.add(egui::Label::new(RichText::new(f.what.of(&t)).size(12.5).color(P.soft)).wrap());
