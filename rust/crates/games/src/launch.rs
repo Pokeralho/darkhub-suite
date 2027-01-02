@@ -295,8 +295,8 @@ enum Way {
     /// Program of the store and what to tell it.
     Client(PathBuf, Vec<String>),
 }
-/// `steam`, `riot`: their programs, when they are on this PC. Without them the game's own program is opened.
-fn way(g: &Game, steam: Option<PathBuf>, riot: Option<PathBuf>) -> Way {
+/// `steam`, `riot`, `bnet`: their programs, when they are on this PC. Without them the game's own program is opened.
+fn way(g: &Game, steam: Option<PathBuf>, riot: Option<PathBuf>, bnet: Option<PathBuf>) -> Way {
     let args = split_args(&g.args);
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     match (g.store.as_str(), steam, riot) {
@@ -309,8 +309,18 @@ fn way(g: &Game, steam: Option<PathBuf>, riot: Option<PathBuf>) -> Way {
             let (product, line) = g.store_id.split_once('.').unwrap_or((&g.store_id, "live"));
             Way::Client(exe, vec![format!("--launch-product={product}"), format!("--launch-patchline={line}")])
         }
+        ("Ubisoft", ..) if number(&g.store_id) => Way::Address(format!("uplay://launch/{}/0", g.store_id)),
+        ("Battle.net", ..) => match (bnet, discover::battlenet_code(&g.store_id)) {
+            (Some(exe), Some(code)) => Way::Client(exe, vec![format!("--exec=launch {code}")]),
+            _ => Way::Program,
+        },
         _ => Way::Program,
     }
+}
+
+/// Processes of the Battle.net app that are open: it is ready when it has its five.
+fn blizzards() -> usize {
+    fsx::processes().iter().filter(|p| p.2.eq_ignore_ascii_case("Battle.net.exe")).count()
 }
 
 /// Game processes: the one opened and what it opened, inside the game's folder (launch stubs close right away).
@@ -347,7 +357,8 @@ fn play(g: &Game, _place: Place, opened: impl FnOnce(Vec<Fail>)) -> Res<Duration
         return Ok(Duration::ZERO); // while OptiScaler was brought to it
     }
     let exe = Path::new(&g.exe_path);
-    let way = way(g, steam::exe(), discover::riot_client(Path::new(&g.install_dir)));
+    let bnet = (g.store == "Battle.net").then(discover::battlenet_client).flatten();
+    let way = way(g, steam::exe(), discover::riot_client(Path::new(&g.install_dir)), bnet);
     if way == Way::Program && !exe.is_file() {
         return Err(fail("O programa do jogo não está mais aqui:", "The game's program is not here any more:").with(&g.exe_path));
     }
@@ -387,6 +398,18 @@ fn run(g: &Game, exe: &Path, way: Way, mut failed: Vec<Fail>, opened: impl FnOnc
             dh_core::user::launch(std::process::Command::new(exe).args(split_args(&g.args)).current_dir(from))?
         }
         Way::Client(p, args) => {
+            if g.store == "Battle.net" && blizzards() == 0 {
+                // closed, it does not take the order: it is opened first and given the time to be ready
+                dh_core::user::launch(&mut std::process::Command::new(&p))?;
+                let started = Instant::now();
+                while blizzards() < 5 && started.elapsed() < Duration::from_secs(30) && !left() {
+                    rest(1000);
+                }
+                rest(5000);
+                if left() {
+                    return Ok(Duration::ZERO);
+                }
+            }
             dh_core::user::launch(std::process::Command::new(p).args(args))?;
             None
         }
@@ -594,16 +617,22 @@ mod tests {
     #[test]
     fn each_store_opens_its_games() {
         let g = |store: &str, id: &str, args: &str| Game { store: store.into(), store_id: id.into(), by_store: true, args: args.into(), ..Game::from_exe("G", Path::new(r"C:\g.exe")) };
-        let to = |g: &Game| way(g, Some(r"C:\Steam\steam.exe".into()), Some(r"C:\Riot\RiotClientServices.exe".into()));
+        let to = |g: &Game| way(g, Some(r"C:\Steam\steam.exe".into()), Some(r"C:\Riot\RiotClientServices.exe".into()), Some(r"C:\Bnet\Battle.net.exe".into()));
         assert_eq!(to(&g("Steam", "620", " ")), Way::Address("steam://rungameid/620".into()));
         assert_eq!(to(&g("Steam", "620", r#"-w "a b""#)), Way::Client(r"C:\Steam\steam.exe".into(), ["-applaunch", "620", "-w", "a b"].map(String::from).to_vec()));
         assert_eq!(to(&g("Epic", "ns:item:App Name", "")), Way::Address("com.epicgames.launcher://apps/ns%3Aitem%3AApp%20Name?action=launch&silent=true".into()));
         assert_eq!(to(&g("Riot", "valorant.live", "")), Way::Client(r"C:\Riot\RiotClientServices.exe".into(), ["--launch-product=valorant", "--launch-patchline=live"].map(String::from).to_vec()));
+        assert_eq!(to(&g("Ubisoft", "1803", "-w")), Way::Address("uplay://launch/1803/0".into()));
+        assert_eq!(to(&g("Battle.net", "fenris", "-w")), Way::Client(r"C:\Bnet\Battle.net.exe".into(), vec!["--exec=launch Fen".into()]));
+        for x in [g("EA", "Origin.OFR.50.1", ""), g("Ubisoft", "1/../x", ""), g("Battle.net", "wow_classic", "")] {
+            assert_eq!(to(&x), Way::Program);
+        }
+        assert_eq!(way(&g("Battle.net", "fenris", ""), None, None, None), Way::Program);
         // as they always opened: games of before, GOG and Xbox, a strange id, and a store that is not here any more
         for x in [Game { by_store: false, ..g("Steam", "620", "") }, g("GOG", "1", ""), g("", "", ""), g("Steam", "620&x", "")] {
             assert_eq!(to(&x), Way::Program);
         }
-        assert_eq!([way(&g("Steam", "620", ""), None, None), way(&g("Riot", "valorant.live", ""), None, None)], [Way::Program, Way::Program]);
+        assert_eq!([way(&g("Steam", "620", ""), None, None, None), way(&g("Riot", "valorant.live", ""), None, None, None)], [Way::Program, Way::Program]);
     }
     #[test]
     fn the_time_of_a_session_that_was_cut() {

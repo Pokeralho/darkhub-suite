@@ -46,6 +46,13 @@ O instalador (`installer.nsi`) é a atualização do Electron: o atualizador del
 - **Extensão do navegador**: os navegadores pareados continuam pareados.
 - **Fechar para a bandeja e idioma** são mantidos. As outras telas leem os dados antigos na primeira vez.
 
+### O que o instalador pergunta
+
+- Só em um PC sem o DarkHub e sem dados dele: a janela pergunta o idioma e depois o que fica em segundo plano, com uma chave para cada função e três atalhos (recomendado, tudo, mínimo). O que grava ou muda o Windows vem desligado, com aviso.
+- Em atualização, reinstalação ou com dados antigos, as funções não são perguntadas e nada é gravado: quem atualiza não ganha nem perde nada. O idioma ainda pode mudar na janela, e vai só por `--lang`.
+- As respostas ficam em `%ProgramData%\DarkHub-Choices`, onde só administradores escrevem. O DarkHub lê na primeira abertura de cada pessoa que não tem nada dele, e só aplica depois das boas-vindas. A desinstalação apaga.
+- Silencioso: `/S` continua igual. `--functions=` e `--lang=` gravam o mesmo arquivo (`docs/darkos/INTEGRATION.md`).
+
 Para publicar, os três arquivos de `dist` vão juntos na versão do GitHub: `DarkHub-Setup-x.y.z.exe`, `latest.yml` e `SHA256SUMS.txt`. Sem o `latest.yml` a edição Electron não instala.
 
 ## Ainda em executáveis à parte
@@ -74,6 +81,7 @@ Sem volta garantida: `removeCapabilities` não terminou de desfazer (o app avisa
 
 ## Ainda não testado de verdade
 
+- **Perguntas do instalador**: o job `try` do `Release` (`scripts/try-installer.ps1`) ensaia no Windows Server o silencioso, a primeira abertura e a atualização da 1.2.7. A janela com as chaves, a área de trabalho desenhada e o consumo com placa de vídeo só em um PC de verdade.
 - **DarkOS**: a imagem do DarkOS; no Windows comum, cerca de 116 mods, perfis e snapshot; Edge; gravação de USB.
 - **Placa de vídeo e sensores reais**: pontuação do benchmark, efeito do DLSS e do OptiScaler, camada Vulkan, codificadores AMD e Intel, temperaturas, ventoinhas, SMART.
 - **FPS máximo**: ler o chip dos módulos de memória pelo SPD (precisa de administrador e do PawnIO; só a interpretação da resposta foi testada); reiniciar direto na BIOS.

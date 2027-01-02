@@ -262,6 +262,10 @@ impl Drops {
     pub fn on(&self) -> bool {
         lock(&self.0.log).on
     }
+    /// The file was read: before that `set` does nothing.
+    pub fn read(&self) -> bool {
+        self.0.read.load(Relaxed)
+    }
     /// Nothing outside answers now.
     pub fn out(&self) -> bool {
         self.on() && matches!(*lock(&self.0.now), Some(Look::Out(_)))
@@ -280,7 +284,8 @@ impl Drops {
             self.0.turn.fetch_add(1, Relaxed) + 1
         };
         *lock(&self.0.now) = None;
-        if on {
+        // a test never asks the network
+        if on && !cfg!(test) {
             let me = self.0.clone();
             std::thread::spawn(move || me.watch(mine));
         }

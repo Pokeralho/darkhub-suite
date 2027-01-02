@@ -1,130 +1,130 @@
-# Builds a release on GitHub's machines instead of a developer's PC, attests where every file came from and
-# attaches the files to a draft release. Run it by hand: Actions -> Release -> Run workflow, with the tag (vX.Y.Z).
-#
-# Anyone can then check a download with:  gh attestation verify "DarkHub-Setup-X.Y.Z.exe" --repo Pokeralho/darkhub-suite
-#
-# Needs two repository variables (Settings -> Secrets and variables -> Actions -> Variables), because the PGE Portable
-# bundle is not in Git: PGE_PORTABLE_URL (a direct download of PGEPortable.zip) and PGE_PORTABLE_SHA256 (its SHA-256).
+# Builds the installer of the Rust edition on GitHub's machines, without the PC of the owner.
+# Actions -> Release -> Run workflow, on the branch to build. The setup stays 14 days as a file of the run.
+# With "draft" marked, on main, it also prepares a draft release: the owner reads it and presses Publish, which creates
+# the tag. Nothing reaches a user before that.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Tag to build (vX.Y.Z, must match package.json)
-        required: true
+      draft:
+        description: Also prepare a draft release (main only, and the version in rust/Cargo.toml must be new)
+        type: boolean
+        default: false
 
 permissions:
-  contents: write       # create the draft release and upload files
-  id-token: write       # sign the build attestations
-  attestations: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 90
-    env:
-      # passed through the environment, never pasted into a script (a crafted tag would run as code)
-      TAG: ${{ inputs.tag }}
+    timeout-minutes: 150
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.tag }}
-          # npm ci and the cargo builds run third-party code: do not leave the write token in .git/config
           persist-credentials: false
-
-      - name: Tag matches package.json
+      - id: version
         shell: pwsh
         run: |
-          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ("v$v" -ne $env:TAG) { throw "tag $($env:TAG) does not match package.json $v" }
-          "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-
+          $v = [regex]::Match((Get-Content rust/Cargo.toml -Raw), '(?m)^version = "([\w.-]+)"').Groups[1].Value
+          if (-not $v) { throw 'no version in rust/Cargo.toml' }
+          "version=$v" >> $env:GITHUB_OUTPUT
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          # the frame limiter hook is built for 64-bit and 32-bit games (npm run build:pacer)
-          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
-
-      - name: PGE Portable (pinned download)
-        shell: pwsh
-        env:
-          URL: ${{ vars.PGE_PORTABLE_URL }}
-          SHA: ${{ vars.PGE_PORTABLE_SHA256 }}
-        run: |
-          if (-not $env:URL -or -not $env:SHA) { throw 'Set the PGE_PORTABLE_URL and PGE_PORTABLE_SHA256 repository variables.' }
-          Invoke-WebRequest -UseBasicParsing -Uri $env:URL -OutFile PGEPortable.zip
-          $got = (Get-FileHash PGEPortable.zip -Algorithm SHA256).Hash
-          if ($got -ne $env:SHA.ToUpper()) { throw "PGEPortable.zip SHA-256 $got does not match $($env:SHA)" }
-          Expand-Archive PGEPortable.zip -DestinationPath . -Force
-          if (-not (Test-Path 'PGE Portable\Pokeralho Games Launcher.bat')) { throw 'PGEPortable.zip must contain the "PGE Portable" folder' }
-
       - run: npm ci
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Checks
-        run: |
-          npx tsc --noEmit -p .
-          npx vitest run
-
-      # every native helper is rebuilt here from its source, so the release does not depend on the committed binaries
-      - run: npm run build:native
-      - run: npm run build:pacer
-      - name: Pacer binaries have the right bitness
-        shell: pwsh
-        run: |
-          foreach ($f in @(@('DarkHub.PacerHook.x64.dll', 0x8664), @('DarkHub.PacerHook.x86.dll', 0x14c), @('DarkHub.PacerInject.x86.exe', 0x14c))) {
-            $b = [IO.File]::ReadAllBytes("electron/services/$($f[0])"); $o = [BitConverter]::ToInt32($b, 0x3c)
-            if ([BitConverter]::ToUInt16($b, $o + 4) -ne $f[1]) { throw "$($f[0]) has the wrong machine type" }
-          }
-      - run: npm run build:disk
-      - run: npm run build:cleaner
-      - run: npm run build:sysops
-      - run: cargo build --release --manifest-path native_gpubench/Cargo.toml
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
-      - run: Copy-Item native_gpubench/target/release/DarkHub_GpuBench.exe electron/services/DarkHub.GpuBench.exe -Force
-        shell: pwsh
-      # Vulkan low-latency layer (C++, MSVC + CMake from the runner's Visual Studio)
-      - run: call native_lowlatency\build-windows.cmd
-        shell: cmd
-      # Real-ESRGAN AI upscaler shipped in resources/realesrgan (pinned release, SHA-256 checked)
-      - run: npm run build:upscaler
-      # vendor/ is gitignored: without these the release ships without the Office/RAW/DDS converters
-      - run: npm run build:libreoffice
-      - run: npm run build:imagetools
-      - run: npm run build:renderer
-      # the helpers were just rebuilt from source: their hashes are the ones the installed app will check
-      - run: node scripts/gen-integrity.mjs
-      - run: npx electron-builder --win --publish never
-
-      - name: Release files
-        shell: pwsh
-        run: |
-          $v = $env:VERSION
-          New-Item -ItemType Directory out | Out-Null
-          Copy-Item "dist_release\DarkHub Setup $v.exe" "out\DarkHub-Setup-$v.exe"
-          # older install.ps1 versions look for this name
-          Copy-Item "dist_release\DarkHub Setup $v.exe" "out\DarkHub.Setup.$v.exe"
-          Copy-Item "dist_release\DarkHub $v-portable.exe" "out\DarkHub.$v-portable.exe"
-          Copy-Item dist_release\latest.yml out\latest.yml
-          Get-ChildItem out | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content out\SHA256SUMS.txt
-
-      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+      # LibreOffice, Real-ESRGAN, texconv, LibRaw, Tesseract and 7-Zip: pinned downloads, SHA-256 checked by each script
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vendor
         with:
-          subject-path: |
-            out/*.exe
-            out/latest.yml
-
-      - name: Draft release
+          path: vendor
+          key: vendor-${{ hashFiles('scripts/fetch-*.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1', 'rust/crates/media/src/tesseract.sha256') }}
+      - if: steps.vendor.outputs.cache-hit != 'true'
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:TAG
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -ne 0) { gh release create $tag --draft --title "DarkHub Suite $tag" --notes "Built by GitHub Actions. Verify with: gh attestation verify <file> --repo ${{ github.repository }}" }
-          gh release upload $tag (Get-ChildItem out).FullName --clobber
+          foreach ($s in 'scripts/fetch-imagetools.ps1', 'scripts/fetch-libreoffice.ps1', 'scripts/fetch-realesrgan.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $s
+            if ($LASTEXITCODE) { throw "$s failed" }
+          }
+      # the makensis of electron-builder, where package.ps1 looks for it (same file and hash as app-builder-lib)
+      - name: NSIS
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/electron-userland/electron-builder-binaries/releases/download/nsis-3.0.4.1/nsis-3.0.4.1.7z -OutFile nsis.7z
+          if ((Get-FileHash nsis.7z).Hash -ne '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa') { throw 'unexpected SHA-256 for NSIS' }
+          7z x nsis.7z "-o$env:LOCALAPPDATA\electron-builder\Cache\nsis-3.0.4.1" -y | Out-Null
+          if ($LASTEXITCODE) { throw '7z failed' }
+
+      - name: Installer
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File rust\package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DarkHub-Setup-${{ steps.version.outputs.version }}
+          path: |
+            rust/dist/DarkHub-Setup-*.exe
+            rust/dist/latest.yml
+            rust/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  # the installer that was just built, installed and opened for real on a clean machine. Only for a run that is not for a draft:
+  # the draft job needs only the build, so nothing here holds a publication
+  try:
+    needs: build
+    if: ${{ !inputs.draft }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: DarkHub-Setup-${{ needs.build.outputs.version }}
+          path: out
+      - name: Install, open, measure, update
+        shell: pwsh
+        run: |
+          $setup = (Get-Item out/DarkHub-Setup-*.exe).FullName
+          ./scripts/try-installer.ps1 $setup try-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: try-installer
+          path: try-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  draft:
+    needs: build
+    if: inputs.draft && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: DarkHub-Setup-${{ needs.build.outputs.version }}
+          path: out
+      - name: Draft release
+        run: |
+          (cd out && sha256sum -c SHA256SUMS.txt)
+          if gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1; then echo "v$VERSION already exists"; exit 1; fi
+          awk -v v="## [$VERSION]" 'index($0, "## [") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has nothing for $VERSION"; exit 1; }
+          gh release create "v$VERSION" out/* --draft --target "$GITHUB_SHA" --title "DarkHub $VERSION" --notes-file notes.md

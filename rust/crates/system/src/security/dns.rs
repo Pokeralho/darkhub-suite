@@ -173,6 +173,8 @@ mod tests {
             fixed6: Some(crate::text(c, "fixed6").into()),
         }).collect();
         let mut ours: Vec<Card> = ours.into_iter().map(|c| Card { guid: c.guid.to_uppercase(), ..c }).collect();
+        // the hidden half of a virtual card has no addresses at all: PowerShell lists it, and nothing can be changed there
+        theirs.retain(|c| c.v6 || !c.servers.is_empty() || !c.servers6.is_empty() || ours.iter().any(|o| o.guid == c.guid));
         theirs.sort_by(|a, b| a.guid.cmp(&b.guid));
         ours.sort_by(|a, b| a.guid.cmp(&b.guid));
         assert_eq!(ours, theirs);

@@ -702,6 +702,12 @@ impl Engine {
         drop(l);
         self.send(Order::Changed);
     }
+    /// Writes what there is now, without waiting for the worker: for a choice that is not asked for again.
+    pub fn keep(&self) {
+        if let Some(c) = self.config() {
+            settings::save_later(FILE, &*c);
+        }
+    }
     /// Without a thread, in a picture or a test, nobody hears it.
     pub fn send(&self, o: Order) {
         let gone = held(&self.orders).as_ref().is_some_and(|tx| tx.send(o).is_err());

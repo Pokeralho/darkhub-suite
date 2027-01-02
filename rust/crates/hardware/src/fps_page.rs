@@ -786,16 +786,23 @@ impl Page {
                 Some(Err(dies::Why::Driver)) => ui::setting(ui, "Search", t.tx("Ler dos módulos", "Read from the modules"), t.tx("Precisa do driver dos sensores (PawnIO). O Monitor instala, com o seu sim.", "It needs the driver of the sensors (PawnIO). Monitor installs it, with your yes."), |ui| if ui::act(ui, "ArrowRight", t.tx("Abrir o Monitor", "Open Monitor"), true).clicked() {
                     nav::go_to(cx, "monitor", "");
                 }),
+                Some(Err(dies::Why::Unsupported)) => ui::setting(ui, "Search", t.tx("Ler dos módulos", "Read from the modules"), crate::monitor::unsupported(t), |_| {}),
                 r => {
+                    let blocked = match r {
+                        Some(Err(dies::Why::Blocked(e))) => Some(e.map_or_else(|| crate::monitor::blocked(t).to_string(), |e| format!("{} ({})", crate::monitor::blocked(t), crate::monitor::code(t, e)))),
+                        _ => None,
+                    };
                     let help = match r {
+                        Some(Err(dies::Why::Blocked(_))) => blocked.as_deref().unwrap_or_default(),
                         Some(Err(dies::Why::Admin)) => t.tx("Só funciona com o DarkHub aberto como administrador.", "It only works with DarkHub opened as administrator."),
                         Some(Err(_)) => t.tx("O controlador desta placa-mãe não respondeu. A etiqueta do módulo também diz qual é o chip.", "The controller of this motherboard did not answer. The label of the module also says which chip it is."),
                         _ => t.tx("Cada módulo guarda quem fez os chips dele. O DarkHub só lê, não grava nada.", "Each module keeps who made its chips. DarkHub only reads it and writes nothing."),
                     };
                     let busy = self.asking.running();
+                    let word = if blocked.is_some() { t.tx("Tentar de novo", "Try again") } else { t.tx("Ler", "Read") };
                     ui::setting(ui, "Search", t.tx("Ler dos módulos", "Read from the modules"), help, |ui| if busy {
                         ui::spinner(ui);
-                    } else if ui::act(ui, "Search", t.tx("Ler", "Read"), true).clicked() {
+                    } else if ui::act(ui, "Search", word, true).clicked() {
                         self.ask(ui.ctx());
                     });
                 }

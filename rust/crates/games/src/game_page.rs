@@ -641,13 +641,13 @@ impl Page {
                     pick = Some(Field::Program);
                 }
             });
-            if matches!(g.store.as_str(), "Steam" | "Epic" | "Riot") && !g.store_id.is_empty() {
+            if crate::discover::opens(&g.store, &g.store_id) {
                 ui::setting(ui, "Plug", t.tx("Como abrir", "How it opens"), t.tx("Pela loja o jogo entra na sua conta e se atualiza sozinho.", "Through the store the game signs in to your account and updates itself."), |ui| {
                     ui::choice(ui, &mut g.by_store, false, t.tx("Direto pelo programa", "Its program directly"));
                     ui::choice(ui, &mut g.by_store, true, t.tx("Pela {s}", "Through {s}").replace("{s}", &g.store));
                 });
             }
-            let deaf = g.by_store && matches!(g.store.as_str(), "Epic" | "Riot");
+            let deaf = g.by_store && matches!(g.store.as_str(), "Epic" | "Riot" | "Ubisoft" | "Battle.net");
             let name = t.tx("Argumentos", "Arguments");
             ui::setting(ui, "Terminal", name, if deaf { t.tx("A loja abre este jogo sem argumentos. Para usar os seus, abra direto pelo programa.", "The store opens this game without arguments. To use yours, open its program directly.") } else { "" }, |ui| text(ui, &mut g.args, name, "-windowed -novid", !deaf));
             let name = t.tx("Pasta inicial", "Start folder");

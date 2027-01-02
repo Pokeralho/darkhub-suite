@@ -1,5 +1,6 @@
 //! What really installs is the setup made by `installer.nsi`: it swaps the versions, goes back when something fails and
 //! registers DarkHub in Windows. `package.ps1` puts it at the end of this program, and it runs without a window of its own.
+use dh_core::choices::{self, Choices};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -307,28 +308,76 @@ pub fn forget() {
     }
 }
 
-/// With no window: the arguments go on to the setup (`/S`, `--updated`, `--force-run`), and its answer comes back.
+/// `--functions=<x>` and `--lang=<x>` (the value may also come after a space) are for DarkHub, and the others for the setup
+/// inside. None: one of the two has a name that is not known, has no value or comes twice.
+fn asked(args: &[String], eleven: bool) -> Option<(Option<Choices>, Vec<String>)> {
+    let (mut on, mut language, mut rest) = (None, None, vec![]);
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let (flag, value) = a.split_once('=').map_or((a.as_str(), None), |(f, v)| (f, Some(v)));
+        if flag.eq_ignore_ascii_case("--functions") {
+            let value = value.or_else(|| args.next().map(String::as_str))?;
+            if on.replace(choices::parse(value, eleven)?).is_some() {
+                return None;
+            }
+        } else if flag.eq_ignore_ascii_case("--lang") {
+            let value = value.or_else(|| args.next().map(String::as_str))?;
+            if language.replace(choices::language(value)?.to_string()).is_some() {
+                return None;
+            }
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let choices = (on.is_some() || language.is_some()).then(|| Choices { language, on: on.unwrap_or_default() });
+    Some((choices, rest))
+}
+
+/// With no window: the arguments go on to the setup (`/S`, `--updated`, `--force-run`), and its answer comes back. 2 also for
+/// a `--functions` or `--lang` that is not understood, before anything is unpacked; 3: installed, but those were not kept.
 pub fn pass_on(args: &[String]) -> i32 {
-    let p = Progress::default();
-    let Ok((engine, _)) = unpack(&p) else {
-        // as with a full disk: DarkHub closed itself to be updated, and comes back as it was
-        if args.iter().any(|a| a == "--force-run") {
+    let run = |a: &String| a.eq_ignore_ascii_case("--force-run");
+    // DarkHub closed itself to be updated, and comes back also when nothing changed
+    let come_back = || {
+        if args.iter().any(run) {
             let _ = Command::new(folder().join("DarkHub.exe")).spawn();
         }
+    };
+    let Some((chosen, mut rest)) = asked(args, dh_core::sys::eleven()) else {
+        come_back();
         return 2;
     };
-    let code = Command::new(&engine).args(args).status().ok().and_then(|s| s.code()).unwrap_or(2);
+    let p = Progress::default();
+    let Ok((engine, _)) = unpack(&p) else {
+        // as with a full disk
+        come_back();
+        return 2;
+    };
+    // the setup would open DarkHub before the choices are written: with them, it is opened here
+    if chosen.is_some() {
+        rest.retain(|a| !run(a));
+    }
+    let mut code = Command::new(&engine).args(&rest).status().ok().and_then(|s| s.code()).unwrap_or(2);
     clean(&engine);
+    if let Some(c) = chosen {
+        if code == 0 && choices::write(&c).is_err() {
+            code = 3;
+        }
+        come_back();
+    }
     code
 }
 
-/// Opens DarkHub where this window is. True when its window is on the screen.
-pub fn open(at: Option<[i32; 4]>) -> bool {
+/// Opens DarkHub where this window is, in `lang` when one was chosen here. True when its window is on the screen.
+pub fn open(at: Option<[i32; 4]>, lang: Option<&str>) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, FindWindowExW};
     const DETACHED_PROCESS: u32 = 8;
     let mut c = Command::new(folder().join("DarkHub.exe"));
     if let Some(at) = at {
         c.args([dh_core::window::AT, &at.map(|n| n.to_string()).join(",")]);
+    }
+    if let Some(lang) = lang {
+        c.args(["--lang", lang]);
     }
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     if c.env_remove(dh_core::window::SOFTWARE).creation_flags(DETACHED_PROCESS).spawn().is_err() {
@@ -461,6 +510,31 @@ mod tests {
         super::leave_folder();
         std::fs::rename(d.join("a"), d.join("b")).unwrap();
         std::fs::remove_dir_all(d).unwrap();
+    }
+    fn given(args: &str) -> Option<(Option<Choices>, Vec<String>)> {
+        asked(&args.split_whitespace().map(String::from).collect::<Vec<_>>(), true)
+    }
+    #[test]
+    fn without_the_new_arguments_nothing_changes() {
+        let all = "/S --updated --force-run";
+        assert_eq!(given(all), Some((None, all.split(' ').map(String::from).collect())));
+    }
+    #[test]
+    fn what_is_asked_stays_here() {
+        let (c, rest) = given("/S --Functions=desk,share --updated --LANG en-us").unwrap();
+        let c = c.unwrap();
+        assert_eq!((c.language.as_deref(), rest), (Some("en-US"), vec!["/S".to_string(), "--updated".to_string()]));
+        assert!(c.on["desk"] && c.on["share"] && c.on.values().filter(|x| **x).count() == 2);
+        let (c, _) = given("--functions recommended").unwrap();
+        assert_eq!(c, Some(Choices { language: None, on: choices::Preset::Recommended.on(true) }));
+        let (c, _) = given("--lang=pt-BR").unwrap();
+        assert_eq!(c, Some(Choices { language: Some("pt-BR".into()), on: Default::default() }));
+    }
+    #[test]
+    fn what_is_not_understood_stops_it() {
+        for bad in ["--functions=nothing-like-this", "--functions=", "--functions", "--functions /S", "--lang=fr", "--lang=", "--lang", "--functions=all --functions=all", "--lang en-US --lang=en-US"] {
+            assert_eq!(given(&format!("/S {bad}")), None, "{bad}");
+        }
     }
     #[test]
     fn how_much_is_gone() {

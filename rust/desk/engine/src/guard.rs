@@ -341,9 +341,9 @@ impl Guard {
     }
     /// The bar of Windows comes back, and stays until the person chooses ours again.
     fn no_bars(&mut self) {
-        let mut c = self.home.read().unwrap_or_else(|| self.config.clone());
-        c.bars = Layout::Windows;
-        if files::save(&self.home.data.join(files::CONFIG), &c).is_ok() {
+        let from = self.home.read().unwrap_or_else(|| self.config.clone());
+        let c = Config { bars: Layout::Windows, ..from.clone() };
+        if files::change(&self.home.data, &from, &c).is_ok() {
             self.config = c;
         }
         self.tick();

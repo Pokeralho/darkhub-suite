@@ -109,6 +109,15 @@ impl dh_core::Page for Page {
     fn set_background(&mut self, on: bool, _: &egui::Context) {
         self.engine.change(|c| c.settings.on = on);
     }
+    fn choose(&mut self, on: bool, _: &I18n, _: &egui::Context) -> bool {
+        // the worker is still reading: until then `change` does nothing, and `background` says off
+        let Some(c) = self.engine.config() else { return false };
+        if c.settings.on != on {
+            self.engine.change(|c| c.settings.on = on);
+            self.engine.keep();
+        }
+        true
+    }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         self.engine.watch(t);
@@ -1586,5 +1595,18 @@ mod tests {
             });
             shots::save(&format!("page-{name}"), size, &px);
         }
+    }
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        assert!(dh_core::settings::testing());
+        let (ctx, t) = (egui::Context::default(), I18n::new(dh_core::i18n::Lang::En));
+        let mut p = Page::new(Arc::new(Engine::default()));
+        assert!(!dh_core::Page::choose(&mut p, true, &t, &ctx) && p.engine.config().is_none());
+        p.engine.set(Config::default()); // the worker read the file
+        assert!(dh_core::Page::choose(&mut p, true, &t, &ctx) && p.background(&t).unwrap().on);
+        dh_core::settings::flush();
+        let file = dh_core::settings::data_dir().join("overlay.json");
+        assert!(dh_core::settings::load::<Config>("overlay").settings.on && file.is_file());
+        std::fs::remove_file(file).unwrap();
     }
 }

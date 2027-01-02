@@ -4,6 +4,43 @@ All notable changes to the DarkHub Suite project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Installer, your language and your choices**: on a PC without DarkHub, the installer asks the language and shows what can work in
+  the background, each function with what it does, what it costs and its own switch. Three shortcuts: recommended, all and minimal.
+  What records, changes Windows or needs a driver comes off, with a warning. Who updates is not asked and keeps everything as it is;
+  the home page only shows, once, that the desktop exists.
+- **Silent installation**: `--functions=` and `--lang=` go with `/S` (`docs/darkos/INTEGRATION.md`). `/S` alone is as before.
+- **Library, more stores**: the games of Ubisoft Connect, EA App and Battle.net show up by themselves. A game that also signs in
+  to another launcher is listed once.
+- **Desktop, games widget**: choose the games, pin them in your order, hide the ones you do not want, and set how many and the size:
+  small, medium or large.
+- **Desktop, edited on itself**: "Edit desktop", in the menu of the desktop and in DarkHub. The widgets come loose: drag them, pull a
+  corner for the size, duplicate, delete, undo and redo, all of it with the keyboard too. New ones come from a gallery that shows
+  them alive. Leaving without saving gives back what there was, and so does "Go back to the previous one" later.
+- **Desktop, any widget anywhere**: on any monitor, and more than one of the same kind. Each has its own options: clock with another
+  time zone, seconds, ring and font; the machine as rings, bars or graph; player with or without cover, lyrics and visualizer.
+- **Desktop, your sets of widgets**: create, rename, duplicate and delete them, and say when each comes by itself: at some hours, while
+  a program is open or when a monitor is connected.
+- **Desktop, bar and dock**: drag the items into your order, and put the dock at the left or at the right.
+- **Post Install Hub, more programs**: 417 programs instead of 153, each with its own icon, which comes inside the installer.
+  Every address in the catalogue is checked against winget.
+
+### Changed
+
+- **Desktop, its file**: `desk.json` has a new format. The old one is converted by itself, with a copy kept beside it (`desk-1.json`).
+- **Desktop, game covers**: the widget shows the same cover as DarkHub, also for games outside Steam. A game without any cover shows
+  the icon of its program.
+
+### Fixed
+
+- **Sensors**: DarkHub now checks whether the PawnIO driver really opens, and not only whether it is installed. Blocked by Windows or
+  by an anti-cheat, missing and not supported by the PC each have their own message and way out.
+- **Clips and replay, without the encoder of a graphics card**: the file marked pictures as places to cut that were not, so a cut
+  without encoding could begin with a broken picture. Now there is one whole picture each second and only those are offered.
+
 ## [1.2.7] - 2027-01-02
 
 ### Fixed

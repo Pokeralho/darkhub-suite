@@ -193,6 +193,12 @@ pub fn show_in_folder(path: &Path) {
     open("explorer.exe", &format!("/select,\"{}\"", path.display()), false);
 }
 
+/// Windows 11. Where the number cannot be read it counts as the older one.
+pub fn eleven() -> bool {
+    let nt = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    nt.and_then(|k| k.get_value::<String, _>("CurrentBuildNumber")).ok().and_then(|b| b.parse::<u32>().ok()).unwrap_or(0) >= 22000
+}
+
 /// DarkOS, the owner's Windows. Its features hide or explain themselves elsewhere.
 pub fn is_darkos() -> bool {
     std::env::var_os("ProgramData").is_some_and(|d| darkos_in(&Path::new(&d).join("DarkOS")))
@@ -323,6 +329,11 @@ pub fn admin_dir(name: &str) -> Result<PathBuf, String> {
     let dir = root.join(format!("DarkHub-{name}"));
     let made = make_admin_dir(&dir);
     if admin_only(&dir) { Ok(dir) } else { Err(made.err().unwrap_or_else(|| format!("{}: {}", dir.display(), I18n::new(settings::lang()).tx("outra pessoa pode escrever nela", "somebody else can write in it")))) }
+}
+/// The same folder when it is there and can be trusted, without making it: for who only reads.
+pub fn known_admin_dir(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("ProgramData").map_or(PathBuf::from(r"C:\ProgramData"), PathBuf::from);
+    Some(root.join(format!("DarkHub-{name}"))).filter(|d| admin_only(d))
 }
 const ADMIN_ONLY: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 fn make_admin_dir(dir: &Path) -> Result<(), String> {

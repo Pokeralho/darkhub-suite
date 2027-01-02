@@ -1,7 +1,7 @@
 //! Real time screen: the check of the files that arrive, the optimizer, the quarantine and what happened.
 use crate::quarantine::{self, Item};
 use crate::pulse::{Heavy, State};
-use crate::realtime::{Config, ENGINE, Event, Guard, Optimizer, Problem, Protection, Rule, defender, rule_name};
+use crate::realtime::{Config, ENGINE, Engine, Event, Guard, Optimizer, Problem, Protection, Rule, defender, rule_name};
 use crate::security::look::{self, Known};
 use crate::{Msg, Task, clam, memory, pieces};
 use dh_core::i18n::I18n;
@@ -140,6 +140,21 @@ const SUGGESTED: [&str; 6] = ["OneDrive.exe", "ms-teams.exe", "Spotify.exe", "Ep
 
 /// What the optimizer does by itself, in the history.
 const OPTIMIZER: [&str; 7] = ["trim", "lowered", "closed", "hog", "leak", "commit", "cache"];
+
+/// The choice of the installer. True: the protection was turned on, and what it compares with is still to be brought.
+fn chosen(e: &Engine, on: bool) -> bool {
+    let c = e.config();
+    if on && !c.protection.enabled {
+        // on the disk before any download: without internet it stays on, and the page says what is missing
+        e.set(|c| c.protection.enabled = true);
+        return true;
+    }
+    // with both off nothing is touched: `turn_all` would forget what was on before
+    if !on && (c.protection.enabled || c.optimizer.enabled) {
+        drop(e.turn_all(false)); // off never fails
+    }
+    false
+}
 
 /// A line of `look::group` with the first letter of a program.
 fn program(ui: &mut Ui, name: &str, about: &str, right: impl FnOnce(&mut Ui)) {
@@ -804,6 +819,23 @@ impl dh_core::Page for Page {
         }
     }
 
+    fn choose(&mut self, on: bool, t: &I18n, ctx: &egui::Context) -> bool {
+        if chosen(&ENGINE, on) {
+            let title = t.tx("Proteção ligada, mas sem listas", "Protection on, but without lists").to_string();
+            let body = t.tx("As listas de vírus não foram baixadas. Abra o Tempo real no DarkHub e tente de novo.", "The virus lists were not downloaded. Open Real time in DarkHub and try again.").to_string();
+            // not waited for: the download takes as long as the internet does
+            self.turning.start(ctx, move || {
+                let r = ENGINE.turn_on();
+                if r.is_err() {
+                    ENGINE.look();
+                    sys::notify(&title, &body, true);
+                }
+                r
+            });
+        }
+        true
+    }
+
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let t = cx.t;
         let (ctx, now) = (ui.ctx().clone(), ui.input(|i| i.time));
@@ -868,5 +900,21 @@ mod tests {
             assert_eq!((w.as_str(), c == P.ok), (word, green));
         }
         assert_eq!(guard_words(&t, Some(Guard::On), &p, Some("C:\\b")).2, P.warn);
+    }
+
+    /// The choice itself, without the download that follows it.
+    #[test]
+    fn a_choice_of_the_protection_is_written_at_once() {
+        assert!(dh_core::settings::testing());
+        let read = || dh_core::settings::load::<Config>("realtime");
+        let was = ENGINE.config();
+        ENGINE.set(|c| (c.protection.enabled, c.optimizer.enabled) = (false, false));
+        assert!(chosen(&ENGINE, true) && read().protection.enabled);
+        assert!(!chosen(&ENGINE, true), "one download");
+        assert!(!chosen(&ENGINE, false) && !read().protection.enabled);
+        let off = serde_json::to_string(&ENGINE.config()).unwrap();
+        assert!(!chosen(&ENGINE, false));
+        assert_eq!(serde_json::to_string(&ENGINE.config()).unwrap(), off, "both off: nothing changes");
+        ENGINE.set(|c| *c = was);
     }
 }

@@ -207,15 +207,18 @@ impl Shared {
         std::mem::swap(&mut *lock(&self.rec), &mut *lock(&self.before));
         self.store_soon();
     }
-    fn save(&self) {
+    /// False: it is not on the disk.
+    fn save(&self) -> bool {
         if lock(&self.unread).is_some() {
-            return;
+            return false;
         }
         let _one = lock(&self.disk);
         let c = lock(&self.cfg).clone();
-        if let Err(e) = serde_json::to_vec_pretty(&c).map_err(Into::into).and_then(|b| settings::write_atomic(&self.dir.join("autoclicker.json"), &b)) {
+        let r = serde_json::to_vec_pretty(&c).map_err(Into::into).and_then(|b| settings::write_atomic(&self.dir.join("autoclicker.json"), &b));
+        if let Err(e) = &r {
             *lock(&self.failed) = Some(e.to_string());
         }
+        r.is_ok()
     }
     fn store_soon(self: &Arc<Self>) {
         let me = self.clone();
@@ -1013,6 +1016,16 @@ impl dh_core::Page for Page {
         self.dirty = Some(Instant::now());
         self.save();
     }
+    fn choose(&mut self, on: bool, _: &I18n, _: &egui::Context) -> bool {
+        // before the file was read, the reading would write over the choice; one that could not be read is never replaced, and
+        // the choice waits for a start that reads it
+        if !self.s.ready.load(Relaxed) || lock(&self.s.unread).is_some() {
+            return false;
+        }
+        lock(&self.s.cfg).on = on;
+        self.s.used.fetch_or(on, Relaxed); // the hotkey answers a quick tap from now on
+        self.s.save()
+    }
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         let (s, dirty) = (self.s.clone(), self.dirty.take().is_some());
         if self.s.engine.mode().is_some_and(|m| m.0 == Mode::Steps) {
@@ -1262,5 +1275,18 @@ mod tests {
         wait(&mut h, "Start points");
         h.get_by_label("Recorder").click();
         h.run_steps(3);
+    }
+
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        use dh_core::Page as _;
+        let d = Dir::new("acchoose");
+        let (ctx, t) = (egui::Context::default(), I18n::new(Lang::En));
+        let mut page = Page::with(d.0.clone(), d.0.join("none"), Arc::new(Fake::default()));
+        assert!(!page.choose(false, &t, &ctx) && !d.0.join("autoclicker.json").exists());
+        dh_core::Page::start(&mut page, &ctx);
+        assert!((0..500).any(|_| page.choose(false, &t, &ctx) || { std::thread::sleep(Duration::from_millis(10)); false }));
+        assert!(!page.background(&t).unwrap().on && !read(&d.0, &d.0.join("none")).unwrap().0.on);
+        assert!(page.choose(true, &t, &ctx) && read(&d.0, &d.0.join("none")).unwrap().0.on);
     }
 }

@@ -1,0 +1,99 @@
+# The published edition (rust/). `windows` is the real proof: it compiles and tests where the program runs.
+# `cloud` proves that scripts/cloud-setup.sh still prepares a Claude Code cloud machine.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+    paths: ['rust/**', 'native_*/**', 'electron/services/**', 'docs/hub/**', 'scripts/cloud-setup.sh', 'scripts/screens.ps1', '.github/workflows/rust.yml']
+  pull_request:
+    paths: ['rust/**', 'native_*/**', 'electron/services/**', 'docs/hub/**', 'scripts/cloud-setup.sh', 'scripts/screens.ps1', '.github/workflows/rust.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      # ffmpeg and ExifTool, which the tests of clips and media run
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          # half an hour of compiling is kept also when a test fails
+          cache-on-failure: true
+      # the programs that the tests of documents, pictures and archives run: the same, with the same key, as release.yml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vendor
+        with:
+          path: vendor
+          key: vendor-${{ hashFiles('scripts/fetch-*.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1', 'rust/crates/media/src/tesseract.sha256') }}
+      - if: steps.vendor.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          foreach ($s in 'scripts/fetch-imagetools.ps1', 'scripts/fetch-libreoffice.ps1', 'scripts/fetch-realesrgan.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1') {
+            powershell -NoProfile -ExecutionPolicy Bypass -File $s
+            if ($LASTEXITCODE) { throw "$s failed" }
+          }
+      # TEMP comes in the short form (RUNNER~1), and Windows answers the tests with the long one
+      - shell: pwsh
+        run: |
+          foreach ($v in 'TEMP', 'TMP') { "$v=$env:LOCALAPPDATA\Temp" >> $env:GITHUB_ENV }
+      - name: Compile everything
+        working-directory: rust
+        run: cargo test --workspace --locked --no-run
+      # the vm_* tests stay out (#[ignore]): they change Windows and need the laboratory of the owner
+      - name: Tests
+        working-directory: rust
+        run: cargo test --workspace --locked --no-fail-fast
+      # what changed on the screen, to look at without installing anything
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked -p darkhub -p desk_engine -p darkhub_setup
+          if ($LASTEXITCODE) { throw 'cargo build failed' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\screens.ps1 rust\target\debug screens
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screens
+          path: screens/
+          if-no-files-found: warn
+          retention-days: 14
+
+  cloud:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: bash scripts/cloud-setup.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - working-directory: rust
+        run: cargo xwin check --workspace --all-targets --locked --target x86_64-pc-windows-msvc
+        env:
+          XWIN_ARCH: x86_64

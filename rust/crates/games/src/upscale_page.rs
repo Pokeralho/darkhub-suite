@@ -757,7 +757,7 @@ impl Page {
                 ui::grid(ui, 420.0, 2, |ui, _| _ = ui::skeleton(ui, vec2(ui.available_width(), 285.0)));
             } else {
                 let mut add = 0;
-                ui::empty(ui, "Gamepad2", t.tx("Nenhum jogo encontrado", "No games found"), t.tx("O DarkHub procura na Steam, Epic, GOG, Xbox, Riot e na sua Biblioteca. Um jogo de outro lugar entra por aqui.", "DarkHub looks in Steam, Epic, GOG, Xbox, Riot and your Library. A game from elsewhere goes in here."), |ui| {
+                ui::empty(ui, "Gamepad2", t.tx("Nenhum jogo encontrado", "No games found"), t.tx("O DarkHub procura na Steam, Epic, GOG, Xbox, Riot, Ubisoft, EA, Battle.net e na sua Biblioteca. Um jogo de outro lugar entra por aqui.", "DarkHub looks in Steam, Epic, GOG, Xbox, Riot, Ubisoft, EA, Battle.net and your Library. A game from elsewhere goes in here."), |ui| {
                     if ui::go(ui, "Gamepad2", t.tx("Escolher o programa do jogo", "Choose the game's program"), true).clicked() {
                         add = 1;
                     }

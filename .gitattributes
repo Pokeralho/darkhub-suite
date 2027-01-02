@@ -28,6 +28,7 @@
 *.pdb binary
 *.obj binary
 *.dxil binary
+*.bin binary
 
 # Images
 *.png binary

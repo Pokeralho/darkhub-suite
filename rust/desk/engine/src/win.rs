@@ -71,8 +71,14 @@ pub struct Monitor {
     /// Without the taskbar.
     pub work: Rect,
     pub main: bool,
+    /// The same one each time it is plugged in the same place. 0: Windows did not say.
+    pub id: u64,
 }
 impl Monitor {
+    /// As `Place` and the sections write it.
+    pub fn name(&self) -> String {
+        if self.id == 0 { String::new() } else { format!("{:016x}", self.id) }
+    }
     pub fn size(&self) -> [u32; 2] {
         [(self.at[2] - self.at[0]).max(1) as u32, (self.at[3] - self.at[1]).max(1) as u32]
     }
@@ -80,11 +86,37 @@ impl Monitor {
 fn rect(r: RECT) -> Rect {
     [r.left, r.top, r.right, r.bottom]
 }
+/// From the path that Windows gives to what is plugged there: the model and the connector. Asked once for each: this is looked
+/// at every second, and another monitor in the same place has another handle.
+fn id_of(h: HMONITOR, device: &[u16; 32]) -> u64 {
+    thread_local!(static KNOWN: std::cell::RefCell<Vec<(isize, u64)>> = const { std::cell::RefCell::new(vec![]) });
+    KNOWN.with_borrow_mut(|l| {
+        if let Some(x) = l.iter().find(|x| x.0 == h.0 as isize) {
+            return x.1;
+        }
+        let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        // 1: the path of the device, and not its name in the registry
+        let id = if unsafe { EnumDisplayDevicesW(PCWSTR(device.as_ptr()), 0, &mut d, 1) }.as_bool() {
+            let of = d.DeviceID.iter().take_while(|c| **c != 0);
+            // FNV-1a: the same number in every version
+            of.fold(0xcbf2_9ce4_8422_2325, |n: u64, c| (n ^ u64::from(*c)).wrapping_mul(0x0100_0000_01b3)).max(1)
+        } else {
+            0
+        };
+        if l.len() > 32 {
+            l.clear();
+        }
+        l.push((h.0 as isize, id));
+        id
+    })
+}
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
-        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if unsafe { GetMonitorInfoW(h, &mut i) }.as_bool() {
-            unsafe { (*(l.0 as *mut Vec<Monitor>)).push(Monitor { at: rect(i.rcMonitor), work: rect(i.rcWork), main: i.dwFlags & MONITORINFOF_PRIMARY != 0 }) };
+        let mut x = MONITORINFOEXW::default();
+        x.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(h, (&raw mut x).cast()) }.as_bool() {
+            let i = x.monitorInfo;
+            unsafe { (*(l.0 as *mut Vec<Monitor>)).push(Monitor { at: rect(i.rcMonitor), work: rect(i.rcWork), main: i.dwFlags & MONITORINFOF_PRIMARY != 0, id: id_of(h, &x.szDevice) }) };
         }
         true.into()
     }
@@ -420,7 +452,7 @@ mod tests {
             }
         }
         let p = Place { parent: desk, icons: Some(icons), worker: Some(worker), layered: true };
-        let m = |x| Monitor { at: [x, 0, x + 50, 50], work: [x, 0, x + 50, 50], main: x == 0 };
+        let m = |x| Monitor { at: [x, 0, x + 50, 50], work: [x, 0, x + 50, 50], main: x == 0, id: 0 };
         let all = [p.put(&m(0)).unwrap(), p.put(&m(50)).unwrap(), p.put(&m(100)).unwrap()];
         assert!(all.iter().all(|h| above(icons, *h) && !above(worker, *h)));
         // Windows changed its picture

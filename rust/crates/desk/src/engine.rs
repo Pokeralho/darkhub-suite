@@ -9,7 +9,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Power::{GetPwrCapabilities, POWER_PLATFORM_ROLE_V2, PowerDeterminePlatformRoleEx, SYSTEM_POWER_CAPABILITIES};
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, IsHungAppWindow, PostMessageW, WM_APP};
 use windows::core::HSTRING;
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -151,8 +151,11 @@ pub fn apply(from: &Config, to: &Config) -> Result<(), String> {
 }
 fn keep(from: &Config, to: &Config) -> Result<(), String> {
     let _one = KEEP.lock().unwrap_or_else(|e| e.into_inner());
-    let now = files::load(&settings::data_dir().join(files::CONFIG)).map_or_else(|| to.clone(), |now| files::merge(&now, from, to));
-    settings::save(NAME, &now).map_err(|e| e.to_string())
+    let dir = settings::data_dir();
+    // another program holds it: what cannot be read is not written over
+    settings::read(&dir.join(files::CONFIG)).map_err(|e| e.to_string())?;
+    // only what changed goes over what is there, and what this version does not know stays
+    files::change(&dir, from, to).map_err(|e| e.to_string())
 }
 /// Off is when it left: until then Windows is not back, and turning it on again would find the old one going away.
 fn left() -> Result<(), String> {
@@ -165,6 +168,27 @@ fn left() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     Ok(())
+}
+/// The window of the bars and widgets: who begins to edit.
+fn shell() -> Option<HWND> {
+    #[cfg(test)]
+    if fake::HERE {
+        let p = fake::now();
+        return (p.alive && p.shell).then(|| HWND(2 as _));
+    }
+    unsafe { FindWindowW(&HSTRING::from(files::SHELL), None) }.ok().filter(|h| !h.is_invalid())
+}
+/// Asks the desktop to let the person edit it. An answer means that the message was delivered.
+pub fn edit() -> Result<(), String> {
+    let h = shell().ok_or("no-shell")?;
+    if !cfg!(test) {
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let _ = AllowSetForegroundWindow(pid); // it hears the keys of the editor
+        }
+    }
+    tell(h, files::EDIT)
 }
 pub fn test_again() -> Result<(), String> {
     guard().map_or(Ok(()), |h| tell(h, files::TEST))
@@ -311,6 +335,10 @@ pub struct Seen {
     /// What is chosen, when the file is there.
     pub config: Option<Config>,
     pub alive: bool,
+    /// The window of the bars and widgets is there.
+    pub shell: bool,
+    /// The desktop that "go back" would bring.
+    pub previous: Option<Config>,
     /// Something of Windows is still to be given back.
     pub owes: bool,
     /// It is there and does not answer, now and the last time.
@@ -335,7 +363,7 @@ pub fn look(before: Option<&Seen>) -> Seen {
     let state = state();
     let config: Option<Config> = files::load(&settings::data_dir().join(files::CONFIG));
     let lost = config.as_ref().and_then(|c| c.video.as_ref()).is_some_and(|v| !v.is_file());
-    let mut s = Seen { alive, owes: owed(), hung, stuck: hung && before.is_some_and(|b| b.hung), lost, config, with_windows: with_windows(), rival: RIVALS.iter().find(|(c, _)| !cfg!(test) && unsafe { FindWindowW(&HSTRING::from(*c), None) }.is_ok()).map(|r| r.1), ..Default::default() };
+    let mut s = Seen { alive, shell: alive && shell().is_some(), previous: files::previous(&settings::data_dir()), owes: owed(), hung, stuck: hung && before.is_some_and(|b| b.hung), lost, config, with_windows: with_windows(), rival: RIVALS.iter().find(|(c, _)| !cfg!(test) && unsafe { FindWindowW(&HSTRING::from(*c), None) }.is_ok()).map(|r| r.1), ..Default::default() };
     if alive {
         s.out = files::load(&data().join(files::OUT)).unwrap_or_default();
         let all: Vec<(u64, u64)> = [state.guard, state.scene, state.shell].into_iter().filter(|p| *p != 0).filter_map(used).collect();
@@ -420,13 +448,15 @@ pub mod fake {
         pub alive: bool,
         pub opens: bool,
         pub answers: bool,
+        /// The window of the bars is there while it is on.
+        pub shell: bool,
         /// How long it takes to open.
         pub slow: Duration,
         pub with_windows: bool,
         pub told: Vec<u32>,
         pub opened: u32,
     }
-    static PC: Mutex<Pc> = Mutex::new(Pc { there: true, alive: false, opens: true, answers: true, slow: Duration::ZERO, with_windows: false, told: vec![], opened: 0 });
+    static PC: Mutex<Pc> = Mutex::new(Pc { there: true, alive: false, opens: true, answers: true, shell: true, slow: Duration::ZERO, with_windows: false, told: vec![], opened: 0 });
     static ONE: Mutex<()> = Mutex::new(());
     fn pc() -> MutexGuard<'static, Pc> {
         PC.lock().unwrap_or_else(|e| e.into_inner())
@@ -445,7 +475,7 @@ pub mod fake {
         while WORK.load(std::sync::atomic::Ordering::Relaxed) > 0 {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        *pc() = Pc { there: true, alive: false, opens: true, answers: true, slow: Duration::ZERO, with_windows: false, told: vec![], opened: 0 };
+        *pc() = Pc { there: true, alive: false, opens: true, answers: true, shell: true, slow: Duration::ZERO, with_windows: false, told: vec![], opened: 0 };
         // the folder of a person is never emptied, whatever the name of the program is
         let dir = settings::data_dir();
         assert!(dir.starts_with(std::env::temp_dir().join("DarkHub-tests")), "not a folder of tests: {}", dir.display());
@@ -508,6 +538,19 @@ mod tests {
         t.join().unwrap();
         let c = load().0;
         assert_eq!((c.on, c.startup, c.tone.as_str()), (true, true, IVORY));
+    }
+    #[test]
+    fn what_is_not_known_stays_in_the_file_and_the_old_one_is_kept() {
+        let _one = fake::clean();
+        let f = fake::file();
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let old = r#"{"on":false,"later":{"x":1},"custom":{"soon":2}}"#;
+        std::fs::write(&f, old).unwrap();
+        let was = load().0;
+        keep(&was, &Config { tone: IVORY.into(), ..was.clone() }).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        assert_eq!((&v["later"]["x"], &v["custom"]["soon"], &v["tone"], &v["version"]), (&1.into(), &2.into(), &IVORY.into(), &files::VERSION.into()));
+        assert_eq!(std::fs::read_to_string(data().join(files::OLD)).unwrap(), old);
     }
     #[test]
     fn a_desktop_on_a_ups_is_not_a_laptop() {

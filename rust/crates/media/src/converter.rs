@@ -1594,15 +1594,18 @@ mod tests {
         for (mut o, at) in [(order(Other, vec![big.clone()], &out, "zip"), 0), (order(Other, vec![big], &out, "tar.gz"), 0), (order(Archive, vec![zip], &out, "extract"), 0), (order(Document, docs.clone(), &out, "docx"), 0), (order(Document, docs, &out, "pdf"), 1)] {
             o.home = t.0.join("home");
             let (cancel, last) = (AtomicBool::new(false), Mutex::new(vec![State::Waiting; o.files.len()]));
-            let began = Instant::now();
+            // counted from the button: on a slow PC LibreOffice takes half a minute for the document before it
+            let asked = std::sync::OnceLock::new();
             work(&o, &cancel, &|i, s| {
                 if i == at && matches!(s, State::Working { .. }) {
+                    asked.get_or_init(Instant::now);
                     cancel.store(true, Relaxed);
                 }
                 last.lock().unwrap()[i] = s;
             });
             let last = last.into_inner().unwrap();
-            assert!(cancel.load(Relaxed) && began.elapsed() < Duration::from_secs(30), "{} {:?}", o.to, began.elapsed());
+            let took = asked.get().map(Instant::elapsed);
+            assert!(took.is_some_and(|d| d < Duration::from_secs(30)), "{} {took:?}", o.to);
             assert!(!last.iter().any(|s| matches!(s, State::Failed(_))), "{}: {last:?}", o.to); // `run` calls the rest cancelled
             let whole = last.iter().filter(|s| matches!(s, State::Done { .. })).count();
             let left: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).collect();

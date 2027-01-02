@@ -398,6 +398,15 @@ Section Uninstall
   DeleteRegValue HKLM "SOFTWARE\Khronos\Vulkan\ImplicitLayers" "$PROGRAMFILES64\DarkHubVkLayer\VkLayer_KORTHOS_LowLatency.json"
   RMDir /r "$PROGRAMFILES64\DarkHubVkLayer"
   RMDir /r /REBOOTOK "$PROGRAMFILES64\DarkHubPointer"
+  ; what the installer asked (core/src/choices.rs) goes, so that a new installation asks again and nobody gets the answers of
+  ; another time. Only here: an update never runs this section. $APPDATA is the ProgramData with "all" (above). Not with /r,
+  ; and not through a link: before the installer made the folder, anybody could have left one there that points elsewhere
+  System::Call 'kernel32::GetFileAttributesW(w "$APPDATA\DarkHub-Choices") i.R0'
+  IntOp $R0 $R0 & 0x400
+  ${If} $R0 = 0
+    Delete "$APPDATA\DarkHub-Choices\choices.json"
+  ${EndIf}
+  RMDir "$APPDATA\DarkHub-Choices"
   ; settings, vault and undo records in %APPDATA% stay
   ${For} $2 1 20
     RMDir /r "$INSTDIR.old"

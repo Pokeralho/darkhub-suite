@@ -1357,6 +1357,20 @@ impl dh_core::Page for Page {
         let c = Config { watch: on, ..lock(&e.s).d.config.clone() };
         e.set(c);
     }
+    fn choose(&mut self, on: bool, _: &I18n, _: &egui::Context) -> bool {
+        // nobody else polls it while the page was never shown
+        if let Some(Ok(e)) = self.load.poll() {
+            self.e = Some(e);
+        }
+        let Some(e) = &self.e else { return false };
+        // a file that could not be read is never replaced: the choice waits for a start that reads it
+        if e.unread {
+            return false;
+        }
+        let c = Config { watch: on, ..lock(&e.s).d.config.clone() };
+        e.set(c); // writes the file also when nothing changed
+        true
+    }
     fn badge(&self, t: &I18n) -> Option<(String, Color32)> {
         let s = self.e.as_ref()?.s.try_lock().ok()?;
         (!s.sending.is_empty()).then(|| (t.tx("Enviando", "Sending").into(), P.corona))
@@ -1571,5 +1585,24 @@ mod tests {
         assert_eq!(c.send(&f, 3600, &sent, &no).unwrap_err(), cancelled());
         assert_eq!(lock(&log).last().unwrap().0, "DELETE /api/uploads/up1");
         std::fs::remove_file(f).unwrap();
+    }
+
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        use dh_core::Page as _;
+        let d = std::env::temp_dir().join(format!("dh-share-choose-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // no key to watch: no program and no hook starts here
+        std::fs::write(d.join("share.json"), r#"{"config":{"watch":true,"printKeys":false,"hotkey":"","regionHotkey":"","folder":"none"},"imported":true}"#).unwrap();
+        let (ctx, t) = (egui::Context::default(), I18n::new(dh_core::i18n::Lang::En));
+        let mut p = Page::default();
+        assert!(!dh_core::Page::choose(&mut p, false, &t, &ctx) && p.background(&t).is_none());
+        let (file, none) = (d.join("share.json"), d.clone());
+        p.load.start(&ctx, move || Share::open(file, &none, false, || {}));
+        assert!((0..2000).any(|_| dh_core::Page::choose(&mut p, false, &t, &ctx) || { std::thread::sleep(Duration::from_millis(5)); false }));
+        assert!(!p.background(&t).unwrap().on);
+        p.close().unwrap()();
+        assert!(std::fs::read_to_string(d.join("share.json")).unwrap().contains(r#""watch": false"#));
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

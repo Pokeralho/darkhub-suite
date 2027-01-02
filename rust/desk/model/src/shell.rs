@@ -13,12 +13,21 @@ pub enum Kind {
     Bar,
     Dock,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Edge {
     #[default]
     Top,
     Bottom,
+    /// Only a dock stands at the sides.
+    Left,
+    Right,
+}
+impl Edge {
+    /// The programs are one under the other.
+    pub fn side(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +66,15 @@ impl Default for Surface {
         Self { id: String::new(), kind: Kind::Bar, edge: Edge::Top, size: 32.0, monitors: On::All, fill: "ground/0.72".into(), float: 10.0, icon: 48.0, magnify: Magnify::default(), start: vec![], center: vec![], end: vec![], items: vec![] }
     }
 }
+impl Surface {
+    /// The items of a dock, or the three groups of a bar.
+    pub fn groups(&self) -> Vec<&Vec<Item>> {
+        if self.kind == Kind::Dock { vec![&self.items] } else { vec![&self.start, &self.center, &self.end] }
+    }
+    pub fn groups_mut(&mut self) -> Vec<&mut Vec<Item>> {
+        if self.kind == Kind::Dock { vec![&mut self.items] } else { vec![&mut self.start, &mut self.center, &mut self.end] }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Magnify {
@@ -76,17 +94,37 @@ pub struct Profile {
     pub name: BTreeMap<String, String>,
     pub widgets: Vec<Widget>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+/// How large one widget may be beside the others, and how wide.
+pub const ZOOM: std::ops::RangeInclusive<f32> = 0.6..=2.0;
+pub const WIDE: std::ops::RangeInclusive<f32> = 180.0..=900.0;
+
+/// Of a theme, and of the person in `custom.sections`: the same one, written in the same way.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Widget {
-    #[serde(rename = "use")]
+    /// Its name in its section: there may be more than one of the same kind.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(rename = "use", skip_serializing_if = "String::is_empty")]
     pub what: String,
     /// A file of the theme, in place of one of ours.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub script: String,
-    /// `left`, `right` or `bottom`, one below the other in the order of the file.
+    /// `left`, `right` or `bottom`, one below the other in the order of the file. It counts while there is no `place`.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub at: String,
+    /// Where the person put it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<crate::place::Place>,
     pub size: [f32; 2],
+    /// In times of the size of all of them; 0 is the same as 1.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub scale: f32,
+    /// What `options::of` says that may be chosen.
     pub props: serde_json::Map<String, serde_json::Value>,
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 impl Widget {
     /// One that the theme does not have in this profile, with nothing asked of it.
@@ -95,11 +133,17 @@ impl Widget {
         if name == "player" {
             props.extend([("visualizer".to_string(), true.into()), ("bars".to_string(), 48.into())]);
         }
-        Self { what: name.into(), size: [if name == "player" { 460.0 } else { 320.0 }, 0.0], props, ..Default::default() }
+        Self { id: name.into(), what: name.into(), size: [if name == "player" { 460.0 } else { 320.0 }, 0.0], props, ..Default::default() }
     }
     /// The player of a theme is a file of it.
     pub fn name(&self) -> &str {
         if self.script.rsplit('/').next() == Some("player.luau") { "player" } else { &self.what }
+    }
+    pub fn zoom(&self) -> f32 {
+        if self.scale.is_finite() && self.scale > 0.0 { self.scale.clamp(*ZOOM.start(), *ZOOM.end()) } else { 1.0 }
+    }
+    pub fn wide(&self) -> f32 {
+        if self.size[0].is_finite() && self.size[0] > 0.0 { self.size[0].clamp(*WIDE.start(), *WIDE.end()) } else { 320.0 }
     }
     pub fn number(&self, name: &str, or: usize) -> usize {
         self.props.get(name).and_then(|v| v.as_u64()).map_or(or, |n| n.min(200) as usize)
@@ -146,7 +190,7 @@ pub fn check(surfaces: &[Surface], profiles: &[Profile], colours: &BTreeMap<Stri
         ask(fill(&s.fill).is_some_and(|(n, _)| colours.contains_key(n)), format!("surfaces.{id}.fill: {:?} is not colour/opacity", s.fill));
         ask((20.0..=96.0).contains(&s.size) && (16.0..=96.0).contains(&s.icon) && (0.0..=64.0).contains(&s.float), format!("surfaces.{id}: size is from 20 to 96, icon from 16 to 96, float up to 64"));
         ask((1.0..=2.0).contains(&s.magnify.to) && (0.5..=8.0).contains(&s.magnify.reach), format!("surfaces.{id}.magnify: to is from 1 to 2, reach from 0.5 to 8"));
-        ask(s.kind == Kind::Bar || s.edge == Edge::Bottom, format!("surfaces.{id}.edge: a dock stands at the bottom"));
+        ask(if s.kind == Kind::Bar { !s.edge.side() } else { s.edge != Edge::Top }, format!("surfaces.{id}.edge: a dock does not stand at the top, and a bar not at the sides"));
         for i in s.start.iter().chain(&s.center).chain(&s.end).chain(&s.items) {
             ask(ITEMS.contains(&i.what.as_str()), format!("surfaces.{id}: {:?} does not exist", i.what));
         }

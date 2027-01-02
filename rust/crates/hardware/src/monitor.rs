@@ -6,6 +6,7 @@ use crate::{disk_map, installer};
 use dh_core::chart::{self, Line, Look};
 use dh_core::history::{Bucket, Metric, stats};
 use dh_core::i18n::{I18n, Lang};
+use dh_core::sensors::lhm::Driver;
 use dh_core::sensors::{Drive, Gpu, Heat, Of, Sensors, Snapshot, State, short_name};
 use dh_core::theme::{self, P, part};
 use dh_core::ui::{self, Ask, Job};
@@ -340,11 +341,25 @@ fn limits(t: &I18n, h: &Heat) -> String {
     format!("{} {} °C, {} {} °C\n{}", t.tx("Quente a partir de", "Hot from"), t.num(h.warm.into(), 0), t.tx("crítico a partir de", "critical from"), t.num(h.hot.into(), 0), if h.own { t.tx("Limites informados pela própria peça.", "Limits given by the part itself.") } else { t.tx("Limites usuais para este tipo de peça.", "Usual limits for this kind of part.") })
 }
 
+/// The driver is there and does not open: what may be in the way, and the way out.
+pub(crate) fn blocked(t: &I18n) -> &str {
+    t.tx("O driver PawnIO está instalado, mas o Windows ou um anticheat não o deixa abrir. Feche o jogo e o anticheat ou reinicie o PC. A Integridade da memória também pode barrar drivers.", "The PawnIO driver is installed, but Windows or an anti-cheat does not let it open. Close the game and the anti-cheat or restart the PC. Memory integrity may also block drivers.")
+}
+pub(crate) fn unsupported(t: &I18n) -> &str {
+    t.tx("Este PC não consegue usar o driver PawnIO: ele pede um processador Intel ou AMD e o Windows 10 1809 ou mais novo. O resto continua funcionando.", "This PC cannot use the PawnIO driver: it needs an Intel or AMD processor and Windows 10 1809 or newer. Everything else goes on working.")
+}
+/// The code of Windows, for who asks for help.
+pub(crate) fn code(t: &I18n, error: u32) -> String {
+    t.tx("erro {n}", "error {n}").replace("{n}", &error.to_string())
+}
+
 /// Why there is no temperature of the processor.
 enum Blind {
     Off,
     Waiting,
     Driver,
+    Blocked(Option<u32>),
+    Unsupported,
     Failed(String),
     NoSensor,
 }
@@ -357,7 +372,9 @@ fn blind(s: &Snapshot, x: &Sensors) -> Option<Blind> {
     } else {
         match &s.advanced {
             None => x.advanced.error().map_or(Blind::Waiting, Blind::Failed),
-            Some(a) if !a.pawnio => Blind::Driver,
+            Some(a) if a.driver == Driver::Missing => Blind::Driver,
+            Some(a) if a.driver == Driver::Blocked => Blind::Blocked(a.driver_error),
+            Some(a) if a.driver == Driver::Unsupported => Blind::Unsupported,
             Some(a) if !a.ring0 => Blind::Failed(String::new()),
             Some(_) => Blind::NoSensor,
         }
@@ -369,6 +386,8 @@ impl Blind {
             Blind::Off => t.tx("Os sensores avançados estão desligados.", "The advanced sensors are off.").into(),
             Blind::Waiting => t.tx("Lendo a temperatura...", "Reading the temperature...").into(),
             Blind::Driver => t.tx("O processador só conta a temperatura a um driver, o PawnIO.", "The processor only tells its temperature to a driver, PawnIO.").into(),
+            Blind::Blocked(_) => blocked(t).into(),
+            Blind::Unsupported => unsupported(t).into(),
             Blind::Failed(e) => format!("{} {e}", t.tx("O leitor de sensores não respondeu.", "The sensor reader did not answer.")).trim_end().into(),
             Blind::NoSensor => t.tx("Este processador não informa a temperatura.", "This processor does not tell its temperature.").into(),
         }
@@ -384,6 +403,13 @@ impl dh_core::Page for Page {
     }
     fn set_background(&mut self, on: bool, _: &egui::Context) {
         self.failed = watch::with(|w| w.set_alerts(Alerts { on, ..w.alerts() })).err().map(|e| e.to_string());
+    }
+    fn choose(&mut self, on: bool, _: &I18n, ctx: &egui::Context) -> bool {
+        if watch::with(|w| w.alerts().on) != on {
+            self.set_background(on, ctx);
+        }
+        // not written (the disk, or a file that could not be read): it is asked again
+        watch::with(|w| w.alerts().on) == on
     }
 
     fn open_tab(&mut self, t: &str) {
@@ -593,7 +619,7 @@ impl Page {
         }
         let text = match &self.installed {
             Some(Ok(true)) => t.t("monitor.adv.reboot").into(),
-            Some(Err(e)) if matches!(why, Blind::Driver) => format!("{} {e}", t.t("monitor.adv.installFail")),
+            Some(Err(e)) if matches!(why, Blind::Driver | Blind::Blocked(_)) => format!("{} {e}", t.t("monitor.adv.installFail")),
             _ => why.text(t),
         };
         c.add(egui::Label::new(RichText::new(text).size(12.5).color(P.soft)).wrap());
@@ -618,6 +644,17 @@ impl Page {
                 if ui::act(c, "RefreshCw", t.tx("Tentar de novo", "Try again"), true).clicked() {
                     cx.sensors.advanced.restart();
                 }
+            }
+            Blind::Blocked(error) => {
+                c.horizontal_wrapped(|ui| {
+                    if ui::act(ui, "RefreshCw", t.tx("Tentar de novo", "Try again"), true).clicked() {
+                        cx.sensors.advanced.restart();
+                    }
+                    self.install_ask |= ui::act(ui, "Download", t.tx("Reinstalar o driver", "Reinstall the driver"), true).clicked();
+                    if let Some(e) = error {
+                        ui.label(RichText::new(code(t, e)).size(11.0).color(P.muted));
+                    }
+                });
             }
             _ => {}
         }
@@ -704,9 +741,9 @@ impl Page {
 
     fn advanced(&mut self, ui: &mut Ui, t: &I18n, x: &Sensors) {
         ui::card(ui, |ui| {
-            let (was, driver) = (x.advanced.enabled(), x.advanced.sample().map(|a| a.pawnio));
+            let (was, driver) = (x.advanced.enabled(), x.advanced.sample().map(|a| a.driver));
             let mut on = was;
-            let help = t.t(if !was { "monitor.adv.off2" } else if driver == Some(true) { "monitor.adv.onFull" } else { "monitor.adv.onPartial" });
+            let help = t.t(if !was { "monitor.adv.off2" } else if driver == Some(Driver::Ok) { "monitor.adv.onFull" } else { "monitor.adv.onPartial" });
             ui::setting(ui, "Settings2", t.t("monitor.adv.title"), help, |ui| ui::switch(ui, &mut on, t.t("monitor.adv.title")));
             if on != was {
                 x.advanced.set_enabled(on);
@@ -1458,7 +1495,12 @@ impl Page {
                 ui::at_right(ui, |ui| if ui::more(ui, t.tx("Ver Temperaturas", "See Temperatures")).clicked() {
                     self.tab = Tab::Temps;
                 });
-                note(ui, "AlertTriangle", P.warn, if a.pawnio { t.tx("Faltam os sensores do processador e da placa-mãe: o driver PawnIO está instalado, mas não respondeu.", "The sensors of the processor and the motherboard are missing: the PawnIO driver is installed, but did not answer.") } else { t.tx("Faltam os sensores do processador e da placa-mãe: eles só respondem com o driver PawnIO.", "The sensors of the processor and the motherboard are missing: they only answer with the PawnIO driver.") });
+                note(ui, "AlertTriangle", P.warn, match a.driver {
+                    Driver::Ok => t.tx("Faltam os sensores do processador e da placa-mãe: o driver PawnIO está instalado, mas não respondeu.", "The sensors of the processor and the motherboard are missing: the PawnIO driver is installed, but did not answer."),
+                    Driver::Missing => t.tx("Faltam os sensores do processador e da placa-mãe: eles só respondem com o driver PawnIO.", "The sensors of the processor and the motherboard are missing: they only answer with the PawnIO driver."),
+                    Driver::Blocked => blocked(t),
+                    Driver::Unsupported => unsupported(t),
+                });
             }));
         }
         let all = watch::flat(s);
@@ -1824,6 +1866,28 @@ mod tests {
         on(Tab::Procs, s).get_by_label("game.exe, PID 1000, CPU --, 4,7 GB");
     }
     #[test]
+    fn each_state_of_the_driver_has_its_own_words_and_way_out() {
+        use dh_core::sensors::lhm::Advanced;
+        let with = |driver, driver_error| {
+            let mut s = pc();
+            (s.cpu_temp, s.advanced) = (None, Some(std::sync::Arc::new(Advanced { driver, driver_error, ring0: driver == Driver::Ok, ..Default::default() })));
+            s
+        };
+        for tab in [Tab::Overview, Tab::Temps, Tab::Cpu] {
+            let h = on(tab, with(Driver::Missing, None));
+            assert!(h.query_all_by_label_contains("a um driver, o PawnIO").next().is_some() && h.query_by_label("Ativar a temperatura").is_some(), "{tab:?}");
+            let h = on(tab, with(Driver::Blocked, Some(1275)));
+            assert!(h.query_all_by_label_contains("anticheat não o deixa abrir").next().is_some(), "{tab:?}");
+            assert!(["Tentar de novo", "Reinstalar o driver", "erro 1275"].iter().all(|l| h.query_by_label(l).is_some()), "{tab:?}");
+            let h = on(tab, with(Driver::Unsupported, None));
+            assert!(h.query_all_by_label_contains("Este PC não consegue usar o driver PawnIO").next().is_some(), "{tab:?}");
+            assert!(h.query_by_label("Ativar a temperatura").is_none() && h.query_by_label("Reinstalar o driver").is_none(), "{tab:?}");
+            let h = on(tab, with(Driver::Ok, None));
+            assert!(h.query_all_by_label_contains("Este processador não informa a temperatura").next().is_some(), "{tab:?}");
+        }
+        assert!(on(Tab::Sensors, with(Driver::Blocked, None)).query_all_by_label_contains("anticheat").next().is_some());
+    }
+    #[test]
     fn a_long_name_does_not_cover_the_numbers() {
         let mut s = pc();
         s.procs[0].name = "Microsoft.Management.Services.IntuneWindowsAgent.AgentExecutor.With.A.Very.Long.Name.That.Never.Ends.And.Goes.On.exe".into();
@@ -1878,5 +1942,17 @@ mod tests {
         let (pt, en) = (I18n::new(dh_core::i18n::Lang::Pt), I18n::new(dh_core::i18n::Lang::En));
         assert_eq!((reading(&pt, "Voltage", Some(1.25)), reading(&en, "Fan", Some(900.0)), reading(&pt, "Load", None)), ("1,250 V".into(), "900 RPM".into(), "--".into()));
         assert_eq!((date(&pt, "11-28-2026"), date(&en, "11/28/2026"), date(&pt, "")), ("28/11/2026".into(), "2026-11-28".into(), "".into()));
+    }
+    #[test]
+    fn a_choice_of_the_alerts_is_written() {
+        use dh_core::Page as _;
+        assert!(dh_core::settings::testing());
+        let (ctx, t) = (egui::Context::default(), I18n::new(dh_core::i18n::Lang::En));
+        let mut p = Page::default();
+        assert!(p.choose(true, &t, &ctx) && p.background(&t).unwrap().on);
+        let file = dh_core::settings::data_dir().join("sensor-alerts.json");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(r#""on": true"#));
+        assert!(p.choose(false, &t, &ctx) && !p.background(&t).unwrap().on);
+        std::fs::remove_file(file).unwrap();
     }
 }

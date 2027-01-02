@@ -1,0 +1,62 @@
+# Builds DarkHub.HwSensors.exe, the only part of the sensors that cannot be compiled outside Windows. The file of the run is
+# what goes into the repository, together with its SHA-256 in electron/services/integrity.json.
+name: Sensor helper
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - electron/services/hwsensors/DarkHub.HwSensors.cs
+      - .github/workflows/helper.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # the csc line of `build:native` in package.json. Backslashes: this csc drops the folder of a path written with forward slashes
+      - name: Compile
+        shell: pwsh
+        run: |
+          & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:exe /platform:x64 /optimize+ /out:electron\services\hwsensors\DarkHub.HwSensors.exe /r:electron\services\hwsensors\LibreHardwareMonitorLib.dll /r:electron\services\hwsensors\RAMSPDToolkit-NDD.dll /r:System.Management.dll electron\services\hwsensors\DarkHub.HwSensors.cs
+          if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
+      # This machine has no PawnIO: both ways of running it must say so. Its input is closed after the first line, which is how
+      # DarkHub ends it.
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path electron\services\hwsensors\DarkHub.HwSensors.exe).Path
+          $start = [Diagnostics.ProcessStartInfo]::new($exe, '1000 lean')
+          $start.UseShellExecute = $false
+          $start.RedirectStandardInput = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $p = [Diagnostics.Process]::Start($start)
+          $errors = $p.StandardError.ReadToEndAsync()
+          $first = $p.StandardOutput.ReadLineAsync()
+          if (-not $first.Wait(60000)) { $p.Kill(); throw 'no line in 60 s' }
+          $rest = $p.StandardOutput.ReadToEndAsync()
+          Start-Sleep -Seconds 4
+          $p.StandardInput.Close()
+          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'it did not end when its input closed' }
+          Write-Host $errors.Result
+          if (-not $first.Result) { throw "no output, exit code $($p.ExitCode)" }
+          $line = $first.Result | ConvertFrom-Json
+          Write-Host "driver=$($line.driver) driverError=$($line.driverError) admin=$($line.admin)"
+          if ($line.type -ne 'lhm' -or $line.driver -ne 'missing') { throw "unexpected: $($first.Result)" }
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+          $memory = & $exe --memory
+          Write-Host $memory
+          if (($memory | ConvertFrom-Json).driver -ne 'missing') { throw 'unexpected --memory line' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DarkHub.HwSensors
+          path: electron/services/hwsensors/DarkHub.HwSensors.exe
+          if-no-files-found: error
+          retention-days: 14

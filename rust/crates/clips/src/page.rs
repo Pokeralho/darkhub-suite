@@ -653,6 +653,17 @@ impl dh_core::Page for Page {
         let c = Config { replay: on, ..lock(&e.s).c.clone() };
         e.set(c);
     }
+    fn choose(&mut self, on: bool, _: &I18n, ctx: &egui::Context) -> bool {
+        // nobody else polls it while the page was never shown
+        if let Some(Ok(e)) = self.load.poll() {
+            self.e = Some(e);
+        }
+        let Some(e) = &self.e else { return false };
+        if lock(&e.s).c.replay != on {
+            self.set_background(on, ctx);
+        }
+        true
+    }
     /// Ends the file that is being written as it should.
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
         let e = self.e.clone()?;
@@ -747,5 +758,23 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        assert!(settings::testing());
+        let (ctx, t) = (egui::Context::default(), I18n::new(Lang::En));
+        let mut p = Page::default();
+        assert!(!p.choose(true, &t, &ctx) && p.background(&t).is_none());
+        let e = Engine::with(Config::default(), false, std::env::temp_dir(), None, || {});
+        e.close(); // closing: nothing is recorded, and what is chosen is still written
+        let read = e.clone();
+        p.load.start(&ctx, move || read);
+        assert!((0..2000).any(|_| p.choose(true, &t, &ctx) || { std::thread::sleep(Duration::from_millis(5)); false }));
+        assert!(p.background(&t).unwrap().on);
+        settings::flush();
+        let file = settings::data_dir().join("clips.json");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(r#""replay": true"#));
+        std::fs::remove_file(file).unwrap();
     }
 }

@@ -46,6 +46,10 @@ pub struct Spd {
 pub enum Why {
     /// PawnIO is not installed.
     Driver,
+    /// It is, and something does not let it open; with the code of Windows.
+    Blocked(Option<u32>),
+    /// This PC cannot use it.
+    Unsupported,
     Admin,
     /// The controller of this board did not answer.
     Silent,
@@ -62,8 +66,11 @@ pub fn read() -> Result<Vec<Spd>, Why> {
 }
 fn parse(text: &str) -> Result<Vec<Spd>, Why> {
     let v = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["type"] == "spd").ok_or(Why::Silent)?;
-    if v["pawnio"] != true {
-        return Err(Why::Driver);
+    match lhm::Driver::of(&v) {
+        (lhm::Driver::Ok, _) => {}
+        (lhm::Driver::Missing, _) => return Err(Why::Driver),
+        (lhm::Driver::Blocked, error) => return Err(Why::Blocked(error)),
+        (lhm::Driver::Unsupported, _) => return Err(Why::Unsupported),
     }
     if v["admin"] != true {
         return Err(Why::Admin);
@@ -301,6 +308,10 @@ mod tests {
         assert_eq!(parse(r#"{"type":"spd","pawnio":false,"admin":true,"modules":[]}"#), Err(Why::Driver));
         assert_eq!(parse(r#"{"type":"spd","pawnio":true,"admin":false,"modules":[]}"#), Err(Why::Admin));
         assert_eq!(parse(r#"{"type":"spd","pawnio":true,"admin":true,"modules":[]}"#), Err(Why::Silent));
+        for (said, want) in [("missing", Why::Driver), ("blocked", Why::Blocked(Some(1275))), ("unsupported", Why::Unsupported)] {
+            assert_eq!(parse(&format!(r#"{{"type":"spd","pawnio":true,"admin":true,"driver":"{said}","driverError":1275,"modules":[]}}"#)), Err(want), "{said}");
+        }
+        assert_eq!(parse(r#"{"type":"spd","pawnio":false,"admin":true,"driver":"ok","modules":[]}"#), Err(Why::Silent));
         assert_eq!(parse(""), Err(Why::Silent));
     }
     #[test]

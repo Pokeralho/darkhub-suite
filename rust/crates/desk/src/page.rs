@@ -2,7 +2,7 @@
 use crate::engine::{self, ECLIPSE, File, IVORY, Seen};
 use crate::mine;
 use crate::pictures::{self, Album, Found};
-use desk_model::files::{Border, Check, Config, Corners, Frames, Mode, Show, Why};
+use desk_model::files::{self, Border, Check, Config, Corners, Frames, Mode, Show, Why};
 use desk_model::shell::Layout;
 use desk_model::{ELEVEN, OLDEST};
 use dh_core::i18n::I18n;
@@ -12,7 +12,7 @@ use dh_core::{Background, Cx, motion};
 use std::sync::atomic::Ordering::Relaxed;
 use eframe::egui::{self, Color32, Context, CornerRadius, FontId, Label, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How many of the Wallpaper Engine are shown before asking for more.
@@ -70,6 +70,9 @@ pub struct Page {
     /// `None`: not read yet.
     config: Option<Config>,
     load: Job<(Config, File, engine::Pc)>,
+    /// Whether it is on, as soon as the file was read: nobody polls `load` while the page was never shown, and `background`
+    /// is asked all the same.
+    told: Arc<OnceLock<bool>>,
     file: File,
     pc: engine::Pc,
     tab: Tab,
@@ -82,6 +85,21 @@ pub struct Page {
     before: Option<desk_model::custom::Custom>,
     /// The set of widgets that is being changed.
     profile: String,
+    /// The block of the widget of games.
+    shelf: mine::Shelf,
+    /// It was asked for, and is far down the page.
+    to_games: bool,
+    /// The same for the button that edits the desktop.
+    to_edit: bool,
+    /// The sets of widgets, when the person has their own.
+    sets: mine::Sets,
+    /// The edit was asked for and waits for what is still being saved.
+    edit_asked: bool,
+    edit: Job<Result<(), String>>,
+    /// The desktop of before, being read.
+    back: Job<Result<Config, String>>,
+    /// What going back left, while it is what is chosen.
+    returned: Option<Config>,
     error: Option<String>,
     /// Whether it opens with Windows, to be written with the next change.
     startup: Option<bool>,
@@ -113,7 +131,8 @@ pub struct Page {
 
 impl dh_core::Page for Page {
     fn start(&mut self, ctx: &Context) {
-        self.load.start(ctx, || {
+        let told = self.told.clone();
+        self.load.start(ctx, move || {
             let (c, how) = engine::load();
             let w = c.clone();
             engine::WAKING.store(true, Relaxed);
@@ -121,7 +140,9 @@ impl dh_core::Page for Page {
                 engine::wake(&w, how);
                 engine::WAKING.store(false, Relaxed);
             });
-            (c, how, engine::pc())
+            let pc = engine::pc();
+            _ = told.set(c.on);
+            (c, how, pc)
         });
     }
     fn hidden(&mut self, _: &mut Cx) {
@@ -151,6 +172,14 @@ impl dh_core::Page for Page {
             "wallpaper" => Tab::Wallpaper,
             "style" => Tab::Style,
             "bars" => Tab::Bars,
+            "widgets" => {
+                self.to_edit = true;
+                Tab::Bars
+            }
+            "games" => {
+                self.to_games = true;
+                Tab::Bars
+            }
             "windows" => Tab::Windows,
             "test" => Tab::Test,
             _ => return,
@@ -160,14 +189,50 @@ impl dh_core::Page for Page {
         self.config.as_ref()?.on.then(|| (t.tx("Ligado", "On").into(), P.ok))
     }
     fn background(&self, t: &I18n) -> Option<Background> {
-        Some(Background { on: self.config.as_ref()?.on, line: t.tx("Barra, dock, widgets e papel de parede do tema. Continuam com o DarkHub fechado e somem durante os jogos.", "Bar, dock, widgets and wallpaper of the theme. They go on with DarkHub closed and leave during games.").into() })
+        let on = self.config.as_ref().map(|c| c.on).or_else(|| self.told.get().copied())?;
+        Some(Background { on, line: t.tx("Barra, dock, widgets e papel de parede do tema. Continuam com o DarkHub fechado e somem durante os jogos.", "Bar, dock, widgets and wallpaper of the theme. They go on with DarkHub closed and leave during games.").into() })
     }
     fn set_background(&mut self, on: bool, ctx: &Context) {
+        self.take();
         if let Some(mut c) = self.config.clone().filter(|c| c.on != on) {
             self.turn(&mut c, on);
             self.config = Some(c);
             self.apply(ctx);
         }
+    }
+    fn choose(&mut self, on: bool, t: &I18n, ctx: &Context) -> bool {
+        self.take();
+        let Some(c) = &self.config else { return false };
+        // what `start` woke may still be giving back what an off desktop owed: it would undo a turning on made now
+        if engine::WAKING.load(Relaxed) {
+            return false;
+        }
+        // this Windows cannot have it, and the page says so
+        let old = self.pc.build != 0 && self.pc.build < OLDEST;
+        if c.on != on && !(on && old) {
+            self.set_background(on, ctx);
+        }
+        // only when the thread that writes it and opens the desktop ended
+        if self.busy() {
+            return false;
+        }
+        // the page may never be opened: what failed is said here, and left there for the page to show
+        let failed = match &hold(&self.keep).done {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = failed {
+            // the switch says what the file says, which is nothing new when it failed before writing
+            let file: Config = desk_model::files::load(&dh_core::settings::data_dir().join(desk_model::files::CONFIG)).unwrap_or_default();
+            if let Some(c) = &mut self.config {
+                (c.on, c.startup) = (file.on, file.startup);
+            }
+            (self.startup, self.asked) = (None, None);
+            if !cfg!(test) {
+                dh_core::sys::notify(t.tx("Área de trabalho", "Desktop"), &plain(t, &e), true);
+            }
+        }
+        true
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
@@ -193,7 +258,10 @@ impl dh_core::Page for Page {
         match self.tab {
             Tab::Wallpaper => self.wallpaper(ui, t, &mut c),
             Tab::Style => mine::style(ui, t, &mut c, &mut self.before),
-            Tab::Bars => self.bars(ui, t, &mut c),
+            Tab::Bars => {
+                self.bars(ui, t, &mut c);
+                *cx.go = self.go.take().or(cx.go.take());
+            }
             Tab::Windows => {
                 self.windows(ui, t, &mut c);
                 *cx.go = self.go.take().or(cx.go.take());
@@ -204,7 +272,8 @@ impl dh_core::Page for Page {
             // what is being read now is of before
             (self.config, self.held, self.fresh) = (Some(c), true, false);
         }
-        if self.held && !ctx.input(|i| i.pointer.any_down()) {
+        // a name half typed is not worth a desktop drawn again
+        if !std::mem::take(&mut self.sets.typing) && self.held && !ctx.input(|i| i.pointer.any_down()) {
             self.held = false;
             self.apply(&ctx);
         }
@@ -221,15 +290,34 @@ impl Page {
                 (c, how, engine::pc())
             });
         }
-        if let Some(r) = self.load.poll() {
-            let (c, file, pc) = r.unwrap_or_default();
-            hold(&self.keep).known = c.clone();
-            (self.config, self.file, self.pc) = (Some(c), file, pc);
-        }
+        self.take();
         let done = hold(&self.keep).done.take().or_else(|| self.work.poll().map(|r| r.unwrap_or_else(|()| Err("stopped".into()))));
         if let Some(r) = done {
             self.error = r.err();
             self.looked = None;
+            self.edit_asked &= self.error.is_none();
+        }
+        // after what was changed is there: the desktop would begin to edit the one of before
+        if self.edit_asked && !self.held && !self.busy() && !self.edit.running() {
+            self.edit_asked = false;
+            self.edit.start(ctx, engine::edit);
+        }
+        if let Some(r) = self.edit.poll() {
+            match r.unwrap_or_else(|()| Err("stopped".into())) {
+                // out of the way, so that the desktop is seen
+                Ok(()) => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(true)),
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if let Some(r) = self.back.poll() {
+            match r.unwrap_or_else(|()| Err("stopped".into())) {
+                Ok(was) => if let Some(c) = &mut self.config {
+                    *c = files::back(c, &was);
+                    self.returned = Some(c.clone());
+                    self.apply(ctx);
+                }
+                Err(e) => self.error = Some(e),
+            }
         }
         if let Some(Ok(s)) = self.look.poll() {
             if self.fresh {
@@ -268,6 +356,14 @@ impl Page {
         if let Some(f) = self.folder.poll() && let Some(c) = &mut self.config && !c.projects.contains(&f) {
             c.projects.push(f);
             self.apply(ctx);
+        }
+    }
+    /// What was read, once it is there.
+    fn take(&mut self) {
+        if let Some(r) = self.load.poll() {
+            let (c, file, pc) = r.unwrap_or_default();
+            hold(&self.keep).known = c.clone();
+            (self.config, self.file, self.pc) = (Some(c), file, pc);
         }
     }
     fn busy(&self) -> bool {
@@ -563,7 +659,7 @@ impl Page {
             ui::card(ui, |ui| {
                 if matches!(c.bars, Layout::Theme | Layout::Dock) {
                     let name = t.tx("Esconder a dock", "Hide the dock");
-                    ui::setting(ui, "ChevronDown", name, t.tx("Sai quando uma janela precisa do lugar e volta com o mouse na borda de baixo.", "It leaves when a window needs its place and comes back with the mouse at the bottom edge."), |ui| ui::switch(ui, &mut c.dock_hides, name));
+                    ui::setting(ui, "ChevronDown", name, t.tx("Sai quando uma janela precisa do lugar e volta com o mouse na borda onde ela fica.", "It leaves when a window needs its place and comes back with the mouse at the edge where it is."), |ui| ui::switch(ui, &mut c.dock_hides, name));
                     ui.add_space(8.0);
                 }
                 let name = t.tx("Menu Iniciar do DarkHub", "Start menu of DarkHub");
@@ -582,9 +678,15 @@ impl Page {
         ui.add_space(16.0);
         ui::section(ui, t.tx("Widgets na área de trabalho", "Widgets on the desktop"));
         ui.add_space(4.0);
+        if std::mem::take(&mut self.to_edit) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        self.editor(ui, t, c);
+        ui.add_space(8.0);
         ui::card(ui, |ui| {
             let name = t.tx("Mostrar os widgets", "Show the widgets");
-            ui::setting(ui, "LayoutGrid", name, t.tx("Código: repositórios, portas, PC e copiados. Jogo: biblioteca, última sessão e placa de vídeo. Foco: só a hora.", "Code: repositories, ports, PC and copied texts. Play: library, last session and graphics card. Focus: only the hour."), |ui| ui::switch(ui, &mut c.widgets, name));
+            let line = if c.custom.sections.is_empty() { t.tx("Código: repositórios, portas, PC e copiados. Jogo: biblioteca, última sessão e placa de vídeo. Foco: só a hora.", "Code: repositories, ports, PC and copied texts. Play: library, last session and graphics card. Focus: only the hour.") } else { t.tx("Os do conjunto que está na tela. Os seus conjuntos estão logo abaixo.", "The ones of the set on the screen. Your sets are right below.") };
+            ui::setting(ui, "LayoutGrid", name, line, |ui| ui::switch(ui, &mut c.widgets, name));
             if !c.widgets {
                 return;
             }
@@ -610,11 +712,64 @@ impl Page {
         });
         if c.widgets {
             ui.add_space(8.0);
-            mine::widgets(ui, t, c, &mut self.profile, &self.seen.as_ref().map(|s| s.out.clone()).unwrap_or_default());
+            mine::widgets(ui, t, c, &mut self.profile, &self.seen.as_ref().map(|s| s.out.clone()).unwrap_or_default(), &mut self.sets);
+            if std::mem::take(&mut self.to_games) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            mine::games(ui, t, c, &mut self.shelf);
+            if std::mem::take(&mut self.shelf.open_library) {
+                self.go = Some("library");
+            }
         }
         if !c.on {
             ui.add_space(8.0);
             ui::notice(ui, P.muted, t.tx("Vale quando você ligar a área de trabalho.", "It counts when you turn the desktop on."));
+        }
+    }
+    /// The way into the editor, which is on the desktop itself, and back from what was done there.
+    fn editor(&mut self, ui: &mut Ui, t: &I18n, c: &mut Config) {
+        let seen = self.seen.as_ref();
+        let why = if !c.on {
+            Some(t.tx("Ligue a área de trabalho para editar nela.", "Turn the desktop on to edit on it."))
+        } else if c.bars == Layout::Windows && !c.widgets {
+            Some(t.tx("Com a barra do Windows e sem widgets não há o que editar. Mostre os widgets ou escolha uma barra.", "With the bar of Windows and no widgets there is nothing to edit. Show the widgets or choose a bar."))
+        } else if seen.is_some_and(|s| s.alive && s.state.shell_fell) {
+            Some(t.tx("A barra e os widgets caíram e estão fechados. Mude qualquer opção aqui para abrir de novo.", "The bar and the widgets fell and are closed. Change any option here to open them again."))
+        } else if !seen.is_some_and(|s| s.shell) {
+            Some(t.tx("A área de trabalho está abrindo. O botão acende quando ela estiver pronta; com um tema de alto contraste ela fica fechada.", "The desktop is starting. The button lights up when it is ready; with a high contrast theme it stays closed."))
+        } else {
+            None
+        };
+        // what "go back" would bring, when it is not what there is
+        let previous = seen.and_then(|s| s.previous.as_ref()).is_some_and(|p| files::back(c, p) != *c);
+        let (waiting, going) = (self.edit_asked || self.edit.running(), self.back.running());
+        ui::card(ui, |ui| {
+            let line = why.unwrap_or_else(|| t.tx("Lá você arrasta os widgets, muda o tamanho, adiciona e tira. Esta janela se recolhe para você ver.", "There you drag the widgets, change their size, add and take out. This window gets out of the way so you can see."));
+            ui::setting(ui, "Move", t.tx("Editar na própria área de trabalho", "Edit on the desktop itself"), line, |_| {});
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui::primary(ui, t.tx("Editar área de trabalho", "Edit the desktop"), why.is_none() && !waiting).on_disabled_hover_text(why.unwrap_or_else(|| t.tx("Salvando o que você mudou.", "Saving what you changed."))).clicked() {
+                    self.edit_asked = true;
+                    ui.ctx().request_repaint();
+                }
+                if ui::act(ui, "RotateCcw", t.tx("Voltar ao anterior", "Go back to the previous one"), previous && !going).on_disabled_hover_text(t.tx("Ainda não há um desenho diferente deste para voltar.", "There is no desktop different from this one to go back to yet.")).clicked() {
+                    let now = c.clone();
+                    self.back.start(ui.ctx(), move || {
+                        let data = dh_core::settings::data_dir();
+                        // read before this one takes its place: pressing again comes back here
+                        let was = files::previous(&data).ok_or("no-previous")?;
+                        files::remember(&data, &now).map_err(|e| e.to_string())?;
+                        Ok(was)
+                    });
+                }
+                if waiting || going {
+                    ui::spinner(ui);
+                }
+            });
+        });
+        if self.returned.as_ref() == Some(&*c) {
+            ui.add_space(8.0);
+            ui::notice(ui, P.ok, t.tx("Voltou ao que era antes da última edição. Aperte Voltar ao anterior outra vez para desfazer.", "It is back to what it was before the last edit. Press Go back again to undo it."));
         }
     }
     /// Something to put on the desktop, by its picture.
@@ -931,6 +1086,8 @@ fn plain(t: &I18n, e: &str) -> String {
         "gone" => t.tx("Não foi possível abrir este arquivo. Ele pode ter saído do lugar ou estar em um disco desligado.", "This file could not be opened. It may have moved, or be on a disk that is not plugged in.").into(),
         "no-room" => t.tx("Falta espaço no disco do Windows para preparar o vídeo. Libere pelo menos 2 GB e escolha o vídeo de novo.", "There is no room on the disk of Windows to get the video ready. Free at least 2 GB and choose the video again.").into(),
         "stopped" => t.tx("A tarefa parou no meio. Tente de novo.", "The task stopped halfway. Try again.").into(),
+        "no-shell" => t.tx("A área de trabalho ainda não está pronta para ser editada. Espere um instante e tente de novo.", "The desktop is not ready to be edited yet. Wait a moment and try again.").into(),
+        "no-previous" => t.tx("Não há um anterior para voltar.", "There is no previous one to go back to.").into(),
         e => t.tx("Não deu certo: {e}", "It did not work: {e}").replace("{e}", e),
     }
 }
@@ -950,6 +1107,7 @@ fn said<'a>(t: &'a I18n, c: Check) -> (&'a str, &'a str) {
 mod tests {
     use super::*;
     use crate::engine::fake;
+    use desk_model::sections::When;
     use dh_core::Page as _;
     use dh_core::i18n::Lang;
     use dh_core::sensors::Sensors;
@@ -980,6 +1138,7 @@ mod tests {
     /// A page that looks at nothing real.
     fn made(c: Config, mut s: Seen, tab: Tab) -> Page {
         s.alive &= c.on;
+        s.shell = s.alive;
         // what the page reads later says the same
         desk_model::files::save(&engine::data().join(desk_model::files::STATE), &s.state).unwrap();
         engine::fake::change(|p| (p.alive, p.with_windows) = (s.alive, s.with_windows));
@@ -1248,7 +1407,7 @@ mod tests {
             let mut h = page(Config { on: true, ..Default::default() }, Tab::Bars);
             h.get_by_label(set).click();
             h.run_steps(3);
-            h.get_all_by_label("Right").nth(1).unwrap().click();
+            h.get_all_by_label("Right").nth(2).unwrap().click(); // the dock, the repositories, the ports
             h.run_steps(3);
             wait(&mut h, |p| !written().custom.widgets.is_empty() && p.config.as_ref() == Some(&written()));
             written().custom.theme(&mut theme);
@@ -1419,7 +1578,7 @@ mod tests {
         assert!(h.query_by_label_contains("The chosen video is not where it was").is_some() && h.query_by_label("Choose another video").is_some());
         assert!(h.query_by_label_contains("With a video there is no ring").is_some() && h.query_by_label("Strength of the lines").is_none());
         let t = I18n::new(Lang::En);
-        for e in ["kind", "empty", "gone", "stuck", "closed", "account", "missing", "stopped", "missing-files", "no-room"] {
+        for e in ["kind", "empty", "gone", "stuck", "closed", "account", "missing", "stopped", "missing-files", "no-room", "no-shell", "no-previous"] {
             assert!(!plain(&t, e).starts_with("It did not work"), "{e}");
         }
         let mut s = seen(Show::Still(Why::Failed));
@@ -1452,7 +1611,7 @@ mod tests {
             h.run_steps(3);
             h.get_by_label(set).click();
             h.run_steps(3);
-            h.get_all_by_label("Right").nth(1).unwrap().click();
+            h.get_all_by_label("Right").nth(2).unwrap().click();
             h.run_steps(3);
             assert_eq!(h.query_by_label_contains("It did not fit on the main monitor").is_some(), there, "{set}");
         }
@@ -1503,9 +1662,15 @@ mod tests {
             (full.tone, full.projects, full.frames.except) = ("#3b82f6".into(), vec![format!("C:/{long}").into()], vec![long.clone()]);
             let mut full = made(full, Seen { alive: true, cost: Some((1.2, 90 << 20)), ..seen(Show::Still(Why::Calm)) }, tab);
             full.current = true;
-            let mut closed = made(on, seen(Show::Off), tab);
+            let mut closed = made(on.clone(), seen(Show::Off), tab);
             (closed.current, closed.error) = (true, Some("closed".into()));
-            vec![made(Config::default(), seen(Show::Off), tab), lost, full, closed]
+            let mut sets = own(on);
+            let s = &mut sets.custom.sections[0];
+            s.name = "A name that is long enough".into();
+            s.when = vec![When::Hours { from: 0, to: 60 }, When::Program { exe: "game.exe".into() }, When::Monitor { id: "ab".into() }];
+            let mut sets = made(sets, Seen { alive: true, ..seen(Show::Live) }, tab);
+            sets.current = true;
+            vec![made(Config::default(), seen(Show::Off), tab), lost, full, closed, sets]
         };
         for (lang, wide) in [(Lang::Pt, 826.0), (Lang::En, 826.0), (Lang::Pt, 1026.0), (Lang::En, 1026.0)] {
             for tab in [Tab::Wallpaper, Tab::Style, Tab::Bars, Tab::Windows, Tab::Test] {
@@ -1520,5 +1685,185 @@ mod tests {
                 }
             }
         }
+    }
+    /// The sets of the person, as the editor of the desktop leaves them.
+    fn own(mut c: Config) -> Config {
+        c.custom.own(&desk_model::theme::Theme::read(include_str!("../../../desk/themes/pokeralho.eclipse/darkhub-theme.json")).unwrap());
+        c
+    }
+    fn names(c: &Config) -> Vec<&str> {
+        c.custom.sections.iter().map(|s| s.name.as_str()).collect()
+    }
+    #[test]
+    fn a_change_of_the_page_keeps_what_it_does_not_know_and_the_old_file() {
+        let _one = fake::clean();
+        let old = r#"{"on":true,"later":{"x":1},"custom":{"soon":[1]}}"#;
+        let mut h = page(Config { on: true, ..Default::default() }, Tab::Windows);
+        std::fs::write(fake::file(), old).unwrap();
+        h.get_by_role_and_label(R::Switch, "Windows sounds").click();
+        h.run_steps(3);
+        wait(&mut h, |p| p.current && written().look.sounds);
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(fake::file()).unwrap()).unwrap();
+        assert_eq!((&v["later"]["x"], &v["custom"]["soon"][0], &v["version"]), (&1.into(), &1.into(), &files::VERSION.into()));
+        assert_eq!(std::fs::read_to_string(engine::data().join(files::OLD)).unwrap(), old);
+    }
+    #[test]
+    fn going_back_and_back_again() {
+        let _one = fake::clean();
+        let now = Config { on: true, dock_hides: true, tone: IVORY.into(), ..Default::default() };
+        let was = Config { dock_hides: false, tone: String::new(), widgets: false, ..now.clone() };
+        files::remember(&dh_core::settings::data_dir(), &was).unwrap();
+        let mut h = page(now.clone(), Tab::Bars);
+        let there = |h: &mut Harness<'static, Page>| {
+            h.state_mut().looked = None;
+            // the one read before the last change says what is there already
+            wait(h, |p| p.seen.as_ref().and_then(|s| s.previous.as_ref()).zip(p.config.as_ref()).is_some_and(|(was, c)| was.dock_hides != c.dock_hides));
+            h.get_by_label("Go back to the previous one").click();
+            h.run_steps(3);
+        };
+        there(&mut h);
+        // only what an edit changes goes back
+        wait(&mut h, |p| !p.back.running() && !written().dock_hides);
+        assert_eq!((written().widgets, written().tone.as_str()), (false, IVORY));
+        assert!(h.query_by_label_contains("before the last edit").is_some());
+        there(&mut h);
+        wait(&mut h, |p| !p.back.running() && written().dock_hides);
+        assert!(written().widgets && written().tone == IVORY);
+    }
+    #[test]
+    fn the_button_that_edits_says_why_it_cannot() {
+        let _one = fake::clean();
+        for (c, s, why) in [
+            (Config::default(), seen(Show::Off), "Turn the desktop on to edit"),
+            (Config { on: true, ..Default::default() }, Seen { alive: false, ..seen(Show::Off) }, "The desktop is starting"),
+            (Config { on: true, bars: Layout::Windows, widgets: false, ..Default::default() }, seen(Show::Live), "nothing to edit"),
+        ] {
+            let mut h = screen(made(c, s, Tab::Bars), Lang::En);
+            h.set_size(vec2(1100.0, 3600.0));
+            h.run_steps(3);
+            assert!(h.get_by_label("Edit the desktop").accesskit_node().is_disabled(), "{why}");
+            assert!(h.query_by_label_contains(why).is_some(), "{why}");
+        }
+        assert!(!fake::now().told.contains(&files::EDIT));
+    }
+    #[test]
+    fn the_button_that_edits_asks_the_desktop_and_leaves_the_way() {
+        let _one = fake::clean();
+        let mut h = page(Config { on: true, ..Default::default() }, Tab::Bars);
+        h.get_by_label("Edit the desktop").click();
+        let mut left = false;
+        for _ in 0..2000 {
+            h.step();
+            left |= h.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Minimized(true)));
+            if left {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(left && fake::now().told == [files::EDIT], "{:?}", fake::now().told);
+    }
+    #[test]
+    fn sets_are_added_renamed_duplicated_and_deleted() {
+        let _one = fake::clean();
+        let mut h = page(own(Config { on: true, ..Default::default() }), Tab::Bars);
+        h.set_size(vec2(1100.0, 5000.0));
+        h.run_steps(3);
+        let count = |h: &Harness<'static, Page>| h.state().config.as_ref().unwrap().custom.sections.len();
+        let was = count(&h);
+        h.get_by_label("New set").click();
+        h.run_steps(3);
+        wait(&mut h, |_| written().custom.sections.len() == was + 1);
+        assert_eq!(names(&written()).last(), Some(&"New set"));
+        h.get_by_role_and_label(R::TextInput, "Name of the set").focus();
+        h.run_steps(3);
+        h.get_by_role_and_label(R::TextInput, "Name of the set").type_text(" x");
+        h.run_steps(3);
+        assert_eq!(names(h.state().config.as_ref().unwrap()).last(), Some(&"New set x"));
+        assert_eq!(names(&written()).last(), Some(&"New set"), "written while it was being typed");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        wait(&mut h, |_| names(&written()).last() == Some(&"New set x"));
+        h.get_by_label("Duplicate").click();
+        h.run_steps(3);
+        wait(&mut h, |_| written().custom.sections.len() == was + 2);
+        assert_eq!(names(&written()).last(), Some(&"New set x 2"));
+        h.get_by_label("Delete").click();
+        h.run_steps(3);
+        h.get_by_label("Delete the set").click();
+        h.run_steps(3);
+        wait(&mut h, |_| written().custom.sections.len() == was + 1);
+        assert_eq!(names(&written()).last(), Some(&"New set x"));
+        assert!(written().custom.widgets.is_empty());
+        // what brings it
+        h.get_by_label("Add hours").click();
+        h.run_steps(3); // the other button moves down
+        h.get_by_label("Add a program").click();
+        h.run_steps(3);
+        wait(&mut h, |_| written().custom.sections.iter().any(|s| s.when.len() == 2));
+    }
+    #[test]
+    fn the_switches_of_a_set_of_the_person_put_and_take_widgets() {
+        let _one = fake::clean();
+        let mut c = own(Config { on: true, ..Default::default() });
+        let s = &mut c.custom.sections[0];
+        s.widgets.retain(|w| w.name() != "gpu");
+        s.put("ports", Default::default()).unwrap();
+        let mut h = page(c, Tab::Bars);
+        h.set_size(vec2(1100.0, 5000.0));
+        h.run_steps(3);
+        let of = |kind: &str| written().custom.sections[0].widgets.iter().filter(|w| w.name() == kind).cloned().collect::<Vec<_>>();
+        assert!(h.query_by_label_contains("2 of this kind").is_some());
+        h.get_by_role_and_label(R::Switch, "Ports in use").click();
+        h.run_steps(3);
+        wait(&mut h, |_| of("ports").is_empty());
+        h.get_by_role_and_label(R::Switch, "Graphics card").click();
+        h.run_steps(3);
+        wait(&mut h, |_| of("gpu").len() == 1);
+        let w = &of("gpu")[0];
+        assert!(w.place.is_none() && w.at == "right" && !w.id.is_empty(), "{w:?}");
+        assert!(written().custom.widgets.is_empty());
+    }
+    #[test]
+    fn the_dock_and_the_start_menu_have_their_new_choices() {
+        let _one = fake::clean();
+        let mut h = page(Config { on: true, ..Default::default() }, Tab::Bars);
+        h.get_all_by_label("Left").next().unwrap().click(); // the dock comes before the widgets
+        h.run_steps(3);
+        wait(&mut h, |_| written().custom.dock_side == Some(desk_model::shell::Edge::Left));
+        for name in ["Programs in a line", "Lines"] {
+            let r = h.get_by_role_and_label(R::Slider, name).rect();
+            let at = pos2(r.right() - 2.0, r.center().y);
+            h.event(egui::Event::PointerMoved(at));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                h.step();
+            }
+        }
+        wait(&mut h, |_| written().custom.start_size == Some([9, 6]));
+    }
+    /// The first opening: the page was started and never shown.
+    #[test]
+    fn a_choice_made_before_the_file_was_read_is_kept() {
+        let _one = fake::clean();
+        let (ctx, t) = (Context::default(), I18n::new(Lang::En));
+        let mut p = Page::default();
+        assert!(!dh_core::Page::choose(&mut p, true, &t, &ctx) && p.background(&t).is_none());
+        p.start(&ctx);
+        let until = |f: &mut dyn FnMut() -> bool| assert!((0..2000).any(|_| f() || { std::thread::sleep(Duration::from_millis(5)); false }));
+        until(&mut || p.background(&t).is_some()); // without being shown
+        until(&mut || dh_core::Page::choose(&mut p, true, &t, &ctx));
+        assert!(p.background(&t).unwrap().on && written().on && written().startup && fake::now().alive && fake::now().with_windows);
+    }
+    #[test]
+    fn a_desktop_that_could_not_be_turned_on_is_not_said_to_be_on() {
+        let _one = fake::clean();
+        fake::change(|p| p.there = false);
+        let (ctx, t) = (Context::default(), I18n::new(Lang::En));
+        let mut p = Page::default();
+        p.start(&ctx);
+        assert!((0..2000).any(|_| dh_core::Page::choose(&mut p, true, &t, &ctx) || { std::thread::sleep(Duration::from_millis(5)); false }));
+        assert!(!p.background(&t).unwrap().on && !p.config.as_ref().unwrap().startup && !written().on && !fake::now().alive);
+        assert!(matches!(&hold(&p.keep).done, Some(Err(e)) if e == "missing"), "the page still has it to show");
     }
 }
