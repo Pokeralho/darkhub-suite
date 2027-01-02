@@ -2,15 +2,20 @@
 //! a position, a piece of the window to look for, or a text that the recognizers of the OCR page read.
 use crate::clicker::{Act, Button, Io, wait};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use dh_core::i18n::I18n;
+use dh_core::i18n::{I18n, Lang};
 use image::{RgbImage, imageops};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use sha1::Digest;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, POINT, RECT, WPARAM};
+use windows::Win32::Security::{Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1}, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
 
 // ---- what is kept ----
 
@@ -96,6 +101,31 @@ impl Script {
         self.steps.truncate(MAX_STEPS);
         self.steps.iter_mut().for_each(Step::fix);
     }
+    /// To give to somebody else. The title of the window stays out: it may have the name of a file or of a person.
+    pub fn export(&self) -> Vec<u8> {
+        let mut s = self.clone();
+        s.target.title.clear();
+        serde_json::to_vec_pretty(&File { darkhub_macro: 1, script: s }).expect("only texts and numbers")
+    }
+    /// Only what `export` made, with everything in its limits.
+    pub fn import(b: &[u8]) -> Option<Self> {
+        let mut s = serde_json::from_slice::<File>(dh_core::settings::no_bom(b)).ok().filter(|f| f.darkhub_macro == 1)?.script;
+        s.fix();
+        // a picture that does not open would only fail in the middle of the run
+        (!s.steps.is_empty() && s.steps.iter().all(|s| !matches!(&s.seek, Seek::Picture(p) if unpack(p).is_none()))).then_some(s)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct File {
+    darkhub_macro: u32,
+    script: Script,
+}
+/// Games ask Windows where the pointer is and do not read the place that comes in the click. Proven in Unity (Duel Links, behind the
+/// other windows); the other engines read the pointer too, and for them it changes nothing where it was not needed.
+fn asks_the_pointer(class: &str) -> bool {
+    ["UnityWndClass", "UnrealWindow", "GLFW30", "SDL_app", "YYGameMakerYY", "Engine"].contains(&class)
 }
 
 // ---- why not ----
@@ -510,7 +540,7 @@ fn control(h: HWND, p: POINT) -> Option<HWND> {
     }
 }
 
-/// The messages of a click, straight to the control that is there.
+/// The messages of a click, straight to the control that is there. The window stays where it is, also behind the others.
 fn post(h: HWND, button: Button, (x, y): (i32, i32)) -> Result<(), Why> {
     let [cx, cy] = inside(h);
     if !(0..cx).contains(&x) || !(0..cy).contains(&y) {
@@ -528,6 +558,15 @@ fn post(h: HWND, button: Button, (x, y): (i32, i32)) -> Result<(), Why> {
     if matches!(button, Button::Left | Button::Double) && class(c).to_ascii_uppercase().ends_with(".BUTTON") {
         return (0..times).try_for_each(|_| send(BM_CLICK, 0, LPARAM(0)));
     }
+    let game = asks_the_pointer(&class(h)).then(|| Pointer::of(pid(h))).transpose()?;
+    // a game reads the pointer once per picture: it has to know where it is before the button goes down
+    let mut told = false;
+    if let Some(g) = &game {
+        g.at(p);
+        // Unity shows the touch but runs no button unless it takes itself for the window in use; the window stays where it is
+        // SAFETY: no pointers.
+        told = unsafe { GetForegroundWindow() != h && PostMessageW(Some(h), WM_ACTIVATE, WPARAM(1), LPARAM(0)).is_ok() };
+    }
     // SAFETY: a local.
     let _ = unsafe { ScreenToClient(c, &mut p) };
     let at = pair(p.x, p.y);
@@ -536,24 +575,135 @@ fn post(h: HWND, button: Button, (x, y): (i32, i32)) -> Result<(), Why> {
         Button::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDBLCLK, 0x10),
         Button::Left | Button::Double => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, 1),
     };
+    let mut screen = p;
+    // SAFETY: a local.
+    let _ = unsafe { ClientToScreen(c, &mut screen) };
+    let pause = |ms| {
+        if let Some(g) = &game {
+            g.at(screen);
+        }
+        std::thread::sleep(Duration::from_millis(ms));
+    };
     send(WM_MOUSEMOVE, 0, at)?;
+    if game.is_some() {
+        pause(50);
+    }
     for n in 0..times {
         // Windows makes the second press a double click only for a real mouse
         send(if n == 0 { down } else { twice }, held, at)?;
-        std::thread::sleep(Duration::from_millis(40));
+        pause(if game.is_some() { 80 } else { 40 });
         send(WM_MOUSEMOVE, held, at)?;
         send(up, 0, at)?;
+        if game.is_some() {
+            pause(80); // until the game drew again and saw the release in the same place
+        }
+    }
+    if told {
+        // SAFETY: no pointers.
+        let front = || unsafe { GetForegroundWindow() } == h;
+        let say = |v| unsafe { PostMessageW(Some(h), WM_ACTIVATE, WPARAM(v), LPARAM(0)) };
+        if !front() {
+            let _ = say(0);
+            pause(60); // while it leaves, it is still answered
+        }
+        // the person may have come to the game meanwhile: "you are not in use" must not be the last thing it hears, or it
+        // ignores them until they leave and come back
+        if front() {
+            let _ = say(1);
+        }
     }
     Ok(())
+}
+#[path = "../../../pointer/src/shared.rs"]
+mod shared;
+
+/// A game is told where the pointer is from inside it (rust/pointer): nothing moves on the screen, nor does the person's mouse.
+struct Pointer {
+    map: HANDLE,
+    page: MEMORY_MAPPED_VIEW_ADDRESS,
+}
+impl Pointer {
+    fn of(pid: u32) -> Result<Self, Why> {
+        let (name, size) = (shared::name(pid), size_of::<shared::Shared>());
+        // DarkHub is an administrator and the game is not: without saying so, the game may not write its "ready" there
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: a text that ends in zero; the descriptor is given back below.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"), SDDL_REVISION_1, &mut sd, None) }?;
+        let who = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+        // SAFETY: a name that ends in zero and a local; the view and the handle are given back by `Drop`.
+        let map = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, Some(&who), PAGE_READWRITE, 0, size as u32, PCWSTR(name.as_ptr())) };
+        unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+        let map = map?;
+        let page = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size) };
+        let me = Self { map, page };
+        if page.Value.is_null() {
+            return Err(windows::core::Error::from_thread().into());
+        }
+        if me.page().ready.load(Acquire) != 1 {
+            let t = I18n::new(dh_core::settings::lang());
+            let no = |e: &str| Why::Windows(format!("{} {e}", t.tx("Não deu para clicar em segundo plano neste jogo.", "Could not click in the background in this game.")));
+            dh_games::load_dll(pid, &exe(pid), &component().map_err(|e| no(&e.to_string()))?).map_err(|e| no(&e[usize::from(t.lang == Lang::En)]))?;
+            let end = Instant::now() + Duration::from_secs(3);
+            while me.page().ready.load(Acquire) == 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if me.page().ready.load(Acquire) != 1 {
+                return Err(no(""));
+            }
+        }
+        Ok(me)
+    }
+    fn page(&self) -> &shared::Shared {
+        // SAFETY: not null (`of`), of that size, and mapped while `self` lives.
+        unsafe { &*self.page.Value.cast() }
+    }
+    /// `p`: on the screen, as the game counts. For a second, also if nothing more is said.
+    fn at(&self, p: POINT) {
+        self.page().at.store(u64::from(p.x as u32) | (u64::from(p.y as u32) << 32), Release);
+        // SAFETY: no arguments.
+        self.page().until.store(unsafe { GetTickCount64() } + 1000, Release);
+    }
+}
+impl Drop for Pointer {
+    fn drop(&mut self) {
+        // SAFETY: made in `of`.
+        unsafe {
+            if !self.page.Value.is_null() {
+                self.page().until.store(0, Release);
+                let _ = UnmapViewOfFile(self.page);
+            }
+            let _ = CloseHandle(self.map);
+        }
+    }
+}
+/// The component, copied out of the folder of DarkHub: a game keeps the file open until it closes, and an update of DarkHub must
+/// not have to wait for that. Named after what is in it, in a folder only an administrator writes to.
+fn component() -> std::io::Result<std::path::PathBuf> {
+    let src = match std::env::var_os("DH_POINTER_DLL").filter(|_| cfg!(test)) {
+        Some(p) => p.into(),
+        None => std::env::current_exe()?.with_file_name("DarkHubPointer.dll"),
+    };
+    let bytes = std::fs::read(&src)?;
+    let sum: String = sha1::Sha1::digest(&bytes).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let dir = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or(r"C:\Program Files".into())).join("DarkHubPointer");
+    let copy = dir.join(format!("DarkHubPointer-{sum}.dll"));
+    let there = std::fs::read(&copy).is_ok_and(|b| b == bytes);
+    Ok(if there || std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&copy, &bytes)).is_ok() { copy } else { src })
+}
+/// Waits while the person is in the middle of a drag or a shortcut: buttons of the mouse, Shift, Ctrl, Alt. False: stopped.
+fn free(io: &dyn Io, go_on: &dyn Fn() -> bool) -> bool {
+    while [1, 2, 4, 0x10, 0x11, 0x12].iter().any(|k| io.down(*k)) {
+        if !wait(Instant::now() + Duration::from_millis(20), go_on) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The real mouse: the window comes to the front, is clicked, and the pointer and the window in use come back.
 fn flash(io: &dyn Io, h: HWND, button: Button, (x, y): (i32, i32), go_on: &dyn Fn() -> bool) -> Result<(), Why> {
-    // not in the middle of a drag or a shortcut of the person: buttons of the mouse, Shift, Ctrl, Alt
-    while [1, 2, 4, 0x10, 0x11, 0x12].iter().any(|k| io.down(*k)) {
-        if !wait(Instant::now() + Duration::from_millis(20), go_on) {
-            return Ok(());
-        }
+    if !free(io, go_on) {
+        return Ok(());
     }
     let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     let back = { let _s = Scale::real(); io.cursor() };
@@ -573,6 +723,7 @@ fn flash(io: &dyn Io, h: HWND, button: Button, (x, y): (i32, i32), go_on: &dyn F
             let b = match button { Button::Right => 1, Button::Middle => 2, _ => 0 };
             for _ in 0..if button == Button::Double { 2 } else { 1 } {
                 io.send(Act::Button(b, true));
+                std::thread::sleep(Duration::from_millis(30)); // a game looks once per picture
                 io.send(Act::Button(b, false));
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -601,6 +752,16 @@ fn flash(io: &dyn Io, h: HWND, button: Button, (x, y): (i32, i32), go_on: &dyn F
     }
 }
 
+/// To the front, for the person to use it.
+pub fn front(w: Win) {
+    // SAFETY: no pointers.
+    unsafe {
+        if IsIconic(hwnd(w)).as_bool() {
+            let _ = ShowWindow(hwnd(w), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd(w));
+    }
+}
 /// Off every monitor: still open and still drawing, so it goes on taking clicks.
 pub fn away(w: Win) -> bool {
     // SAFETY: no pointers.
@@ -618,9 +779,10 @@ pub fn place(w: Win) -> Option<(i32, i32)> {
 pub fn hide(w: Win) {
     let Some((x, _)) = place(w) else { return };
     let _s = Scale::real();
-    // below the monitors, not beside them: on the side it could take the scale of another one
+    // below the monitors, not beside them: on the side it could take the scale of another one. NOSENDCHANGING: a full screen game
+    // that is asked first stays where it was
     // SAFETY: no pointers.
-    let _ = unsafe { SetWindowPos(hwnd(w), Some(HWND_BOTTOM), x, GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) + 50, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE) };
+    let _ = unsafe { SetWindowPos(hwnd(w), Some(HWND_BOTTOM), x, GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) + 50, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
 }
 /// The hidden window back to its place, unless the person already took it from there. Minimized, it would open off the screen.
 pub fn give_back(w: Win, at: (i32, i32)) {
@@ -633,7 +795,7 @@ pub fn show(w: Win, at: Option<(i32, i32)>) {
     let _s = Scale::real();
     let (x, y) = at.unwrap_or((40, 40));
     // SAFETY: no pointers.
-    let _ = unsafe { SetWindowPos(hwnd(w), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    let _ = unsafe { SetWindowPos(hwnd(w), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING) };
 }
 
 // ---- playing and recording ----
@@ -813,6 +975,75 @@ mod tests {
         s = serde_json::from_str(r#"{"loops":0,"steps":[{"waitMs":1,"x":3}]}"#).unwrap();
         s.fix();
         assert_eq!((s.loops, s.steps[0].wait_ms, s.steps[0].x, s.steps[0].enabled), (1, 10, 3, true));
+    }
+    #[test]
+    fn a_macro_goes_to_another_pc_and_nothing_else_comes_in() {
+        let mut s = Script { name: "farm".into(), target: Target { exe: "game.exe".into(), class: "UnityWndClass".into(), title: "Ana - save 3".into() }, steps: vec![Step { seek: Seek::Picture(pack(&page(200, 120, 0)).unwrap()), ..Default::default() }, Step { wait_ms: 1, ..Default::default() }], loops: 0, ..Default::default() };
+        let b = s.export();
+        assert!(!String::from_utf8_lossy(&b).contains("Ana"));
+        let got = Script::import(&b).unwrap();
+        s.target.title.clear();
+        s.fix();
+        assert_eq!(got, s);
+        let text = |s: &str| Script::import(s.as_bytes());
+        assert!(text("").is_none() && text(r#"{"steps":[{}]}"#).is_none() && text(r#"{"darkhubMacro":1,"script":{}}"#).is_none());
+        assert!(text(r#"{"darkhubMacro":1,"script":{"steps":[{"seek":{"picture":"AAAA"}}]}}"#).is_none());
+    }
+
+    /// `DH_WINDOW=game.exe DH_AT=x,y,width,height`: one real click there, in a program that is open on this PC.
+    #[test]
+    #[ignore = "clicks in a program that is open: only where the owner asked for it"]
+    fn one_click_in_an_open_program() {
+        let exe = std::env::var("DH_WINDOW").unwrap();
+        let at: Vec<i32> = std::env::var("DH_AT").unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+        let (w, target) = windows().into_iter().find(|w| w.1.exe.eq_ignore_ascii_case(&exe)).unwrap();
+        let s = Script { target, steps: vec![Step { x: at[0], y: at[1], size: [at[2], at[3]], wait_ms: 10, ..Default::default() }], ..Default::default() };
+        // SAFETY: no arguments.
+        let state = || unsafe { (GetForegroundWindow().0 as isize, crate::clicker::Win.cursor()) };
+        let (hide_it, home) = (std::env::var("DH_HIDE").is_ok(), place(w));
+        if hide_it {
+            hide(w);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let (live, before, was) = (Live::default(), shot(w).unwrap(), state());
+        play(&crate::clicker::Win, w, &s, None, &live, &AtomicU64::new(0), &AtomicBool::new(false), &|| true);
+        println!("window in front and pointer {was:?} -> {:?}", state());
+        std::thread::sleep(Duration::from_millis(900));
+        let after = shot(w).unwrap();
+        if hide_it {
+            assert!(away(w));
+            show(w, home);
+        }
+        assert_eq!(place(w), home);
+        let n = before.pixels().zip(after.pixels()).filter(|(a, b)| apart(a.0, b.0) > 40).count();
+        println!("stopped {:?}, pixels that changed {n}", crate::bridge::lock(&live.failed));
+    }
+
+    /// Loads the component into a program of our own that reads the pointer like a game, and asks it what it was told.
+    /// `cargo build --release -p dh_pointer --lib --examples` first.
+    #[test]
+    #[ignore = "starts a program and loads a DLL into it: needs the two built"]
+    fn a_program_is_told_where_the_pointer_is() {
+        use std::io::{BufRead, BufReader};
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release");
+        // SAFETY: before any other thread of this test reads the variables.
+        unsafe { std::env::set_var("DH_POINTER_DLL", built.join("DarkHubPointer.dll")) };
+        let mut game = std::process::Command::new(built.join("examples/victim.exe")).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut said = BufReader::new(game.stdout.take().unwrap()).lines().map(Result::unwrap);
+        said.next().unwrap();
+        let pointer = Pointer::of(game.id()).map_err(|e| e.text(&I18n::new(Lang::En)));
+        let told = pointer.as_ref().map(|p| {
+            p.at(POINT { x: -30_000, y: -20_000 });
+            // what it said while the component was being loaded comes first
+            said.by_ref().take(200).any(|l| l == "-30000 -20000")
+        });
+        let told = told.map_err(Clone::clone);
+        drop(pointer);
+        let after = said.by_ref().take(200).find(|l| l != "-30000 -20000");
+        let _ = game.kill();
+        let _ = game.wait();
+        assert_eq!(told, Ok(true));
+        assert!(after.is_some(), "the real pointer again");
     }
 
     /// Real clicks in a program of Windows that is behind another one, minimized or off the screen: the pointer and the window in use stay.

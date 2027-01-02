@@ -397,6 +397,7 @@ Section Uninstall
   DeleteRegKey HKLM "Software\Classes\darkhub"
   DeleteRegValue HKLM "SOFTWARE\Khronos\Vulkan\ImplicitLayers" "$PROGRAMFILES64\DarkHubVkLayer\VkLayer_KORTHOS_LowLatency.json"
   RMDir /r "$PROGRAMFILES64\DarkHubVkLayer"
+  RMDir /r /REBOOTOK "$PROGRAMFILES64\DarkHubPointer"
   ; settings, vault and undo records in %APPDATA% stay
   ${For} $2 1 20
     RMDir /r "$INSTDIR.old"

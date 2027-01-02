@@ -43,15 +43,13 @@ struct Config {
     region_monitor: String,
     region_upscale: String,
     upscale_method: String,
-    /// off, region, all
-    ai_enhance: String,
     ai_quality: String,
     ai_style: String,
 }
 impl Default for Config {
     fn default() -> Self {
         let s = String::from;
-        Self { watch: true, replace: true, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: crate::home().join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_enhance: s("region"), ai_quality: s("fast"), ai_style: s("photo") }
+        Self { watch: true, replace: true, hotkey: s("Ctrl+Shift+F12"), region_hotkey: s("Ctrl+Shift+F11"), folder: crate::home().join(r"Pictures\DarkHub Screenshots"), auto_upload: false, clip: s("image"), sound: true, ttl: 3600, monitor: s("cursor"), region_monitor: s("all"), region_upscale: s("auto"), upscale_method: s("sharp"), ai_quality: s("fast"), ai_style: s("photo") }
     }
 }
 
@@ -442,10 +440,10 @@ fn upscaler() -> Option<PathBuf> {
     // installed beside the app; in the repository, where scripts/fetch-realesrgan.ps1 puts it
     ["realesrgan", "vendor/realesrgan"].iter().filter_map(|d| sys::bundled(&format!("{d}/realesrgan-ncnn-vulkan.exe"))).find(|e| e.with_file_name("models").join("realesrgan-x4plus.param").is_file())
 }
-/// Model, what it multiplies by, and the size to keep. Areas come out at 4x, whole screens at 2x.
-fn plan(w: u32, h: u32, region: bool, max: bool, anime: bool) -> (&'static str, u32, u32) {
+/// Model, what it multiplies by, and the size to keep. Small pictures come out at 4x, whole screens at 2x.
+fn plan(w: u32, h: u32, max: bool, anime: bool) -> (&'static str, u32, u32) {
     let long = w.max(h);
-    let out = if (region || long <= 1200) && long * 4 <= 8192 { 4 } else { 2 };
+    let out = if long <= 1200 { 4 } else { 2 };
     match (max, out) {
         (true, _) => (if anime { "realesrgan-x4plus-anime" } else { "realesrgan-x4plus" }, 4, out),
         (_, 4) => ("realesr-animevideov3-x4", 4, 4),
@@ -459,6 +457,9 @@ fn settle(tmp: &Path, end: &Path, size: Option<(u32, u32)>) -> Result<image::Rgb
     let go = || -> Result<image::RgbaImage, Say> {
         let bad = |e: image::ImageError| Say::from(e.to_string());
         let mut i = image::open(tmp).map_err(bad)?.to_rgba8();
+        if shot::black(&i) {
+            return Err(say!("A IA devolveu uma imagem preta, que foi descartada. O print original continua na pasta.", "The AI gave back a black picture, which was thrown away. The original screenshot is still in the folder."));
+        }
         if let Some((w, h)) = size {
             i = image::imageops::resize(&i, w, h, image::imageops::FilterType::Lanczos3);
             i.save(tmp).map_err(bad)?;
@@ -640,41 +641,19 @@ impl Share {
         if !region && shot::black(&i) {
             return Err(say!("O print saiu todo preto e não foi salvo. Alguns jogos em tela cheia exclusiva e vídeos protegidos não deixam copiar a tela. No jogo, use a tela cheia sem bordas.", "The screenshot came out all black and was not saved. Some games in exclusive full screen and protected videos do not let the screen be copied. In the game, use borderless full screen."));
         }
-        let ai = upscaler().is_some() && (c.ai_enhance == "all" || c.ai_enhance == "region" && region);
         if c.sound {
             std::thread::spawn(shot::shutter);
         }
-        let n = if region && !ai { shot::factor(i.width(), i.height(), &c.region_upscale) } else { 1 };
+        let n = if region { shot::factor(i.width(), i.height(), &c.region_upscale) } else { 1 };
         let i = shot::enlarge(i, n, c.upscale_method == "smooth");
         let f = shot::save(&c.folder, &i)?;
         let copies = matches!(c.clip.as_str(), "image" | "both") || c.clip == "link" && !c.auto_upload;
         // the picture is saved by now: a busy clipboard is said at the end, and stops nothing
-        let (stamp, mut lost) = match copies.then(|| shot::clipboard(Some(&i), None)) {
-            Some(Ok(n)) => (Some(n), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
-        };
+        let lost = copies.then(|| shot::clipboard(Some(&i), None)).and_then(Result::err);
         let uncopied = |e: &Say| Say::new(format!("O print foi salvo, mas não foi copiado: {}", e.pt), format!("The screenshot was saved, but not copied: {}", e.en));
         let (w, h) = i.dimensions();
         let name = f.file_name().expect("has a name").to_string_lossy().into_owned();
         self.look();
-        if ai {
-            self.tell(Ok(say!("Print {}x{} salvo; aprimorando com IA...", "Screenshot {}x{} saved; enhancing with AI...", w, h)));
-            let (f, i, better) = match self.enhance(&f, region) {
-                Ok((f, i)) => {
-                    // only if it is still the picture this put there
-                    if stamp.is_some() && stamp == Some(shot::clipboard_now()) {
-                        lost = shot::clipboard(Some(&i), None).err();
-                    }
-                    (f, i, true)
-                }
-                Err(e) => {
-                    self.tell(Err(e));
-                    (f, i, false)
-                }
-            };
-            return if c.auto_upload { self.post(&f, &i, &c, turn, lost) } else if let Some(e) = &lost { Err(uncopied(e)) } else { notify(self.say(&if better { say!("Print aprimorado", "Screenshot enhanced") } else { say!("Print salvo sem aprimorar", "Screenshot saved, not enhanced") }), &f.file_name().unwrap_or_default().to_string_lossy()); Ok(()) };
-        }
         if c.auto_upload {
             return self.post(&f, &i, &c, turn, lost);
         }
@@ -756,21 +735,27 @@ impl Share {
         });
     }
 
-    fn enhance(&self, f: &Path, region: bool) -> Result<(PathBuf, image::RgbaImage), Say> {
+    /// Only when the person asks for it: it takes the whole graphics card for seconds, also away from a game.
+    fn enhance(&self, f: &Path) -> Result<(PathBuf, image::RgbaImage), Say> {
         let exe = upscaler().ok_or_else(|| say!("O aprimorador por IA não está instalado nesta cópia do DarkHub.", "The AI enhancer is not installed in this copy of DarkHub."))?;
         let c = lock(&self.s).d.config.clone();
         lock(&self.s).ai.push((f.into(), 0.0));
         (self.wake)();
         let _one = lock(&self.gpu);
+        let plain = std::env::temp_dir().join(format!("darkhub-ai-{}.png", std::process::id()));
         let go = || -> Result<(PathBuf, image::RgbaImage), Say> {
             let bad = |e: image::ImageError| Say::from(e.to_string());
-            let (w, h) = image::image_dimensions(f).map_err(bad)?;
-            let (model, scale, out) = plan(w, h, region, c.ai_quality == "max", c.ai_style == "anime");
+            // without transparency: with it the program loses the graphics card (RTX 5060: "vkQueueSubmit failed -4"), the screen
+            // freezes and the picture comes out black
+            let i = image::open(f).map_err(bad)?.to_rgb8();
+            let (w, h) = i.dimensions();
+            let (model, scale, out) = plan(w, h, c.ai_quality == "max", c.ai_style == "anime");
             let stem = f.file_stem().unwrap_or_default().to_string_lossy();
             let (tmp, end) = (f.with_file_name(format!("{stem}{HALF}")), f.with_file_name(format!("{stem}_ultra.png")));
+            i.save(&plain).map_err(bad)?;
             let mut cmd = proc::hidden(&exe);
             std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000 | 0x4000); // hidden, and the game keeps the processor
-            cmd.current_dir(exe.parent().expect("has a folder")).arg("-i").arg(f).arg("-o").arg(&tmp).args(["-n", model, "-s", &scale.to_string(), "-f", "png", "-m"]).arg(exe.with_file_name("models"));
+            cmd.current_dir(exe.parent().expect("has a folder")).arg("-i").arg(&plain).arg("-o").arg(&tmp).args(["-n", model, "-s", &scale.to_string(), "-f", "png", "-m"]).arg(exe.with_file_name("models"));
             cmd.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
             let mut child = cmd.spawn()?;
             let _group = proc::Group::new(&child);
@@ -786,7 +771,8 @@ impl Share {
                 }
             }
             let ok = child.wait()?.success();
-            if !ok || !tmp.is_file() {
+            // it says that it went well even when the card refused the work
+            if !ok || !tmp.is_file() || tail.contains("failed") {
                 _ = std::fs::remove_file(&tmp);
                 return Err(say!("A IA não terminou a imagem: {}", "The AI did not finish the picture: {}", tail));
             }
@@ -794,6 +780,7 @@ impl Share {
             Ok((end, i))
         };
         let r = go();
+        _ = std::fs::remove_file(&plain);
         lock(&self.s).ai.retain(|x| x.0 != f);
         self.look();
         r
@@ -1169,7 +1156,7 @@ impl Page {
             Do::Open => _ = sys::open_path(&f),
             Do::Send => e.send(vec![f]),
             Do::Enhance => _ = std::thread::spawn(move || {
-                let r = e.enhance(&f, false);
+                let r = e.enhance(&f);
                 e.tell(r.map(|(_, i)| say!("Aprimorado: {}x{}", "Enhanced: {}x{}", i.width(), i.height())));
             }),
         }
@@ -1209,25 +1196,17 @@ impl Page {
             });
             ui::setting(ui, "Volume", t.t("share.sound"), "", |ui| ui::switch(ui, &mut c.sound, t.t("share.sound")));
             if ai {
-                ui::setting(ui, "Sparkles", t.t("share.ai"), t.tx("Real-ESRGAN na sua placa de vídeo, sem internet. A captura sai na hora e a melhorada vem depois.", "Real-ESRGAN on your graphics card, without internet. The capture is ready at once and the better one comes later."), |ui| {
-                    list(ui, "share-ai", &mut c.ai_enhance, &[("region", t.t("share.ai.region")), ("all", t.t("share.ai.all")), ("off", t.t("share.ai.off"))]);
-                    ui::tip(ui, t.t("share.aiHelp"));
-                });
-                if c.ai_enhance != "off" {
-                    ui::setting(ui, "Image", t.t("share.aiStyle"), "", |ui| list(ui, "share-style", &mut c.ai_style, &[("photo", t.t("share.aiStyle.photo")), ("anime", t.t("share.aiStyle.anime"))]));
-                    ui::setting(ui, "Gauge", t.t("share.aiQuality"), "", |ui| list(ui, "share-quality", &mut c.ai_quality, &[("fast", t.t("share.aiQuality.fast")), ("max", t.t("share.aiQuality.max"))]));
-                }
+                ui::setting(ui, "Sparkles", t.t("share.aiStyle"), t.tx("Para o botão Aprimorar com IA das últimas capturas. Usa a placa de vídeo por alguns segundos, só quando você pede.", "For the Enhance with AI button of the latest captures. It uses the graphics card for a few seconds, only when you ask."), |ui| list(ui, "share-style", &mut c.ai_style, &[("photo", t.t("share.aiStyle.photo")), ("anime", t.t("share.aiStyle.anime"))]));
+                ui::setting(ui, "Gauge", t.t("share.aiQuality"), "", |ui| list(ui, "share-quality", &mut c.ai_quality, &[("fast", t.t("share.aiQuality.fast")), ("max", t.t("share.aiQuality.max"))]));
             } else if self.screens.is_some() {
                 ui::help(ui, t.tx("O aprimorador por IA (Real-ESRGAN) não veio nesta cópia do DarkHub.", "The AI enhancer (Real-ESRGAN) did not come with this copy of DarkHub."));
             }
-            if !ai || c.ai_enhance == "off" {
-                ui::setting(ui, "Expand", t.t("share.upscale"), t.tx("Um recorte pequeno fica borrado quando o Discord o estica. Ampliado aqui, não.", "A small cut gets blurry when Discord stretches it. Enlarged here, it does not."), |ui| {
-                    list(ui, "share-upscale", &mut c.region_upscale, &[("auto", t.t("share.upscale.auto")), ("off", t.t("share.upscale.off")), ("2", "2x"), ("3", "3x"), ("4", "4x")]);
-                    ui::tip(ui, t.t("share.upscaleHelp"));
-                });
-                if c.region_upscale != "off" {
-                    ui::setting(ui, "Image", t.t("share.upscaleMethod"), "", |ui| list(ui, "share-method", &mut c.upscale_method, &[("sharp", t.t("share.upscaleMethod.sharp")), ("smooth", t.t("share.upscaleMethod.smooth"))]));
-                }
+            ui::setting(ui, "Expand", t.t("share.upscale"), t.tx("Um recorte pequeno fica borrado quando o Discord o estica. Ampliado aqui, não.", "A small cut gets blurry when Discord stretches it. Enlarged here, it does not."), |ui| {
+                list(ui, "share-upscale", &mut c.region_upscale, &[("auto", t.t("share.upscale.auto")), ("off", t.t("share.upscale.off")), ("2", "2x"), ("3", "3x"), ("4", "4x")]);
+                ui::tip(ui, t.t("share.upscaleHelp"));
+            });
+            if c.region_upscale != "off" {
+                ui::setting(ui, "Image", t.t("share.upscaleMethod"), "", |ui| list(ui, "share-method", &mut c.upscale_method, &[("sharp", t.t("share.upscaleMethod.sharp")), ("smooth", t.t("share.upscaleMethod.smooth"))]));
             }
         });
     }
@@ -1398,9 +1377,9 @@ mod tests {
         for (a, b) in [("ctrl+shift+f12", Some("Ctrl+Shift+F12")), ("shift + CONTROL + x", Some("Ctrl+Shift+X")), ("printscreen", Some("PrintScreen")), ("Num5", Some("Num5")), ("mouse4", Some("Mouse4")), ("Alt+;", Some("Alt+;")), ("ctrl+abnt/", Some("Ctrl+Abnt/")), ("num.", Some("Num.")), ("F25", None), ("Ctrl", None), ("A+B", None), ("Esc", None), ("Ctrl+F1\nSET x", None), ("", None)] {
             assert_eq!(hotkey(a).as_deref(), b, "{a}");
         }
-        assert_eq!(plan(2560, 1440, false, false, false), ("realesr-animevideov3-x2", 2, 2));
-        assert_eq!(plan(600, 300, true, false, true), ("realesr-animevideov3-x4", 4, 4));
-        assert_eq!(plan(3000, 300, true, true, true), ("realesrgan-x4plus-anime", 4, 2));
+        assert_eq!(plan(2560, 1440, false, false), ("realesr-animevideov3-x2", 2, 2));
+        assert_eq!(plan(600, 300, false, true), ("realesr-animevideov3-x4", 4, 4));
+        assert_eq!(plan(3000, 300, true, true), ("realesrgan-x4plus-anime", 4, 2));
         assert_eq!((percent("98,08%"), percent("12.50%"), percent("abc"), percent("%")), (Some(98.08), Some(12.5), None, None));
         assert!(good_id("aB-9_") && !good_id("../x") && !good_id(""));
     }
@@ -1413,7 +1392,9 @@ mod tests {
         let (tmp, end) = (d.join(format!("a{HALF}")), d.join("a_ultra.png"));
         std::fs::write(&tmp, "cut in the middle").unwrap();
         assert!(settle(&tmp, &end, None).is_err() && !tmp.exists() && !end.exists());
-        image::RgbaImage::new(8, 4).save(&tmp).unwrap();
+        image::RgbaImage::new(8, 4).save(&tmp).unwrap(); // black: the card refused the work
+        assert!(settle(&tmp, &end, None).is_err() && !tmp.exists() && !end.exists());
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([9, 9, 9, 255])).save(&tmp).unwrap();
         assert_eq!(settle(&tmp, &end, Some((4, 2))).unwrap().dimensions(), (4, 2));
         assert!(!tmp.exists() && image::image_dimensions(&end).unwrap() == (4, 2));
         std::fs::remove_dir_all(d).unwrap();

@@ -1,0 +1,13 @@
+[package]
+name = "dh_pointer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# loaded by DarkHub into a game (auto clicker, in a window): see src/lib.rs
+[lib]
+name = "DarkHubPointer"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_SystemServices"] }

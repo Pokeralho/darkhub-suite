@@ -515,9 +515,6 @@ pub fn clipboard(i: Option<&RgbaImage>, s: Option<&str>) -> Result<u32, Say> {
         r.map(|()| GetClipboardSequenceNumber())
     }
 }
-pub fn clipboard_now() -> u32 {
-    unsafe { GetClipboardSequenceNumber() }
-}
 
 /// A camera shutter: a burst of noise for each curtain. Made here, no sound file is shipped.
 fn shutter_wav() -> Vec<u8> {

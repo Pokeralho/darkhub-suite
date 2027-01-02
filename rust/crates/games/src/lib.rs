@@ -41,6 +41,11 @@ mod upscale_page;
 use dh_core::Page;
 
 /// Menu id and page. Ids come from `dh_core::nav`.
+/// Loads a DLL into a running program, unless it is protected or has an anti-cheat. The error in Portuguese and English.
+pub fn load_dll(pid: u32, name: &str, dll: &std::path::Path) -> Result<(), [String; 2]> {
+    use dh_core::i18n::{I18n, Lang};
+    injector::inject(pid, name, dll).map_err(|e| [Lang::Pt, Lang::En].map(|l| e.text(&I18n::new(l))))
+}
 /// Programs with a window now, by the name of their file. On a thread.
 pub fn open_programs() -> Vec<String> {
     overlay::programs().into_iter().map(|p| p.1).collect()

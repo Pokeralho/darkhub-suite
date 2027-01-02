@@ -4,6 +4,27 @@ All notable changes to the DarkHub Suite project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.6] - 2027-01-02
+
+### Added
+
+- **Auto clicker, macros in files**: Export saves a macro to keep or to send, and Import, or dropping the file on the page, brings it
+  back. The title of the window stays out of the file.
+- **Auto clicker, easier macros**: "Also click in the program" does each new step at once and takes a new picture, so a macro is made by
+  just using the picture. Recording brings the program to the front and Pause finishes it. A step can be duplicated.
+
+### Changed
+
+- **Screenshots**: the AI no longer runs by itself on each selection. It is only the button of each screenshot.
+- **Auto clicker**: "Until stopped" is now called "Loop until stopped".
+
+### Fixed
+
+- **Auto clicker, in a window**: games made with Unity ignored the clicks. DarkHub now loads a small component into the game
+  that tells it where the click is: nothing moves on the screen and your mouse and keyboard stay free. Online games may punish the
+  account for it; games with a known anti-cheat are refused.
+- **Screenshots**: enhancing with AI could bring down the graphics driver, freeze the PC and give back a black picture.
+
 ## [1.2.5] - 2027-01-01
 
 ### Added

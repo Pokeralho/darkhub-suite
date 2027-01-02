@@ -128,13 +128,25 @@ pub struct Panel {
     chosen: Option<usize>,
     dirty: Option<Instant>,
     delete: bool,
+    /// Each new step is also done in the program, and the picture follows: the macro is made by just using the picture.
+    live: bool,
+    /// The new step to do.
+    now: Option<usize>,
+    /// A run or a recording was going on, and when to take the picture after it.
+    was: bool,
+    again: Option<Instant>,
+    /// The picture comes by itself: what was said before stays.
+    quiet: bool,
+    /// Macros read from files, each one or the name of what was not one.
+    bring: ui::Ask<Vec<Result<Script, String>>>,
+    give: ui::Ask<Result<PathBuf, String>>,
     pub notice: Option<(bool, String)>,
 }
 
 impl Panel {
     pub fn new(dir: PathBuf) -> Self {
         let s = Shared { file: dir.join(FILE), set: Mutex::default(), unread: Mutex::default(), failed: Mutex::default(), disk: Mutex::default(), ready: AtomicBool::new(false), live: Arc::default(), fresh: Arc::default() };
-        Self { s: Arc::new(s), windows: vec![], list: ui::Job::default(), main: None, looked: false, shot: None, take: ui::Job::default(), kind: Kind::Spot, typed: String::new(), seek: ui::Job::default(), drag: None, chosen: None, dirty: None, delete: false, notice: None }
+        Self { s: Arc::new(s), windows: vec![], list: ui::Job::default(), main: None, looked: false, shot: None, take: ui::Job::default(), kind: Kind::Spot, typed: String::new(), seek: ui::Job::default(), drag: None, chosen: None, dirty: None, delete: false, live: false, now: None, was: false, again: None, quiet: false, bring: ui::Ask::default(), give: ui::Ask::default(), notice: None }
     }
     pub fn hidden(&mut self) {
         self.looked = false;
@@ -193,8 +205,10 @@ impl Panel {
     }
     fn picture(&mut self, ctx: &egui::Context, dialog: Option<(String, String)>) {
         let Some(w) = self.main.filter(|_| !self.take.running()) else { return };
+        let quiet = self.quiet;
         self.take.start(ctx, move || {
             let others = background::dialogs(w);
+            let dialog = dialog.filter(|d| !quiet || others.iter().any(|o| o.1 == *d)); // the last click may have closed it
             let from = match &dialog {
                 None => w,
                 Some(d) => others.iter().find(|o| o.1 == *d).ok_or_else(|| Why::NoDialog(d.1.clone()))?.0,
@@ -217,11 +231,18 @@ impl Panel {
         match self.take.poll() {
             Some(Ok(Ok((i, dialog, others)))) => {
                 // a good one also takes away what was said of the one before
-                self.notice = background::plain(&i).then(|| (false, t.tx("A foto saiu vazia: este programa não mostra a tela dele em segundo plano. Use posição, ou a gravação.", "The picture came out empty: this program does not show its screen in the background. Use positions, or the recording.").into()));
+                let plain = background::plain(&i);
+                if plain || !self.quiet {
+                    self.notice = plain.then(|| (false, t.tx("A foto saiu vazia: este programa não mostra a tela dele em segundo plano. Use posição, ou a gravação.", "The picture came out empty: this program does not show its screen in the background. Use positions, or the recording.").into()));
+                }
+                self.quiet = false;
                 let shown = ctx.load_texture("autoclicker-window", ColorImage::from_rgb([i.width() as usize, i.height() as usize], &i), TextureOptions::LINEAR);
                 self.shot = Some(Shot { image: Arc::new(i), shown, dialog, others });
             }
-            Some(Ok(Err(e))) => self.notice = Some((false, e.text(t))),
+            Some(Ok(Err(e))) => {
+                self.quiet = false;
+                self.notice = Some((false, e.text(t)));
+            }
             _ => {}
         }
         match self.seek.poll() {
@@ -240,6 +261,7 @@ impl Panel {
             let i = self.chosen.map_or(c.steps.len(), |i| (i + 1).min(c.steps.len()));
             c.steps.insert(i, s);
             self.chosen = Some(i);
+            self.now = self.live.then_some(i);
             self.notice = None;
         }
     }
@@ -264,6 +286,17 @@ impl Panel {
             ui::notice(ui, if *ok { P.ok } else { P.bad }, s);
         }
         let busy = matches!(mode, Some(Mode::Window | Mode::Steps));
+        if std::mem::replace(&mut self.was, busy) && !busy {
+            self.again = Some(Instant::now() + Duration::from_millis(900)); // what the clicks changed had time to appear
+        }
+        if let Some(at) = self.again.filter(|_| !busy) {
+            if Instant::now() < at {
+                ui.ctx().request_repaint_after(at - Instant::now());
+            } else if !self.take.running() {
+                (self.again, self.quiet) = (None, true);
+                self.picture(ui.ctx(), self.shot.as_ref().and_then(|s| s.dialog.clone()));
+            }
+        }
         ui::card(ui, |ui| ui.add_enabled_ui(!busy, |ui| {
             self.programs(ui, t, &mut set);
             self.macros(ui, t, &mut set);
@@ -284,6 +317,9 @@ impl Panel {
                 ui::card(ui, |ui| self.steps(ui, t, set.now(), engine, mode));
             });
         });
+        if let Some(i) = self.now.take() {
+            self.start(set.now(), engine, Some(i));
+        }
         if self.delete {
             let c = &set.scripts[set.chosen];
             let text = format!("\"{}\": {} {}", named(t, c, set.chosen), c.steps.len(), t.tx("passos. Isto não pode ser desfeito.", "steps. This cannot be undone."));
@@ -358,6 +394,7 @@ impl Panel {
     fn macros(&mut self, ui: &mut Ui, t: &I18n, set: &mut Set) {
         choices(ui, "Macro", |ui| {
             let mut to = set.chosen;
+            let at = to;
             let now = named(t, &set.scripts[to], to);
             let r = ui::combo("macro").width(200.0).selected_text(now).truncate().show_ui(ui, |ui| {
                 for (i, s) in set.scripts.iter().enumerate() {
@@ -378,7 +415,53 @@ impl Panel {
                 self.changed_macro();
             }
             self.delete |= ui::icon_button(ui, "Trash2", t.tx("Apagar macro", "Delete macro")).clicked();
+            if ui::act(ui, "Download", t.tx("Importar", "Import"), !self.bring.running()).on_hover_text(t.tx("Abre macros salvas por Exportar. Também dá para soltar os arquivos nesta página.", "Opens macros saved by Export. The files can also be dropped on this page.")).clicked() {
+                self.bring.open(ui.ctx(), |d| Some(load(d.add_filter("Macro", &["json"]).pick_files()?)));
+            }
+            let c = set.now();
+            if ui::act(ui, "Upload", t.tx("Exportar", "Export"), !c.steps.is_empty() && !self.give.running()).on_hover_text(t.tx("Salva esta macro em um arquivo para guardar ou mandar para alguém. Os pedaços de foto e os textos dos passos vão junto.", "Saves this macro in a file to keep or to send to somebody. The pieces of picture and the texts of the steps go along.")).clicked() {
+                let name = named(t, c, at).replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
+                let b = c.export();
+                self.give.open(ui.ctx(), move |d| {
+                    let f = d.add_filter("Macro", &["json"]).set_file_name(format!("{}.json", name.trim_end_matches(['.', ' ']))).save_file()?;
+                    Some(settings::write_atomic(&f, &b).map(|()| f).map_err(|e| e.to_string()))
+                });
+            }
         });
+        let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            self.bring.open(ui.ctx(), move |_| Some(load(dropped)));
+        }
+        match self.give.poll() {
+            Some(Ok(f)) => self.notice = Some((true, format!("{} {}", t.tx("Macro salva em", "Macro saved in"), f.display()))),
+            Some(Err(e)) => self.notice = Some((false, e)),
+            None => {}
+        }
+        if let Some(l) = self.bring.poll() {
+            self.brought(t, set, l);
+        }
+    }
+    fn brought(&mut self, t: &I18n, set: &mut Set, l: Vec<Result<Script, String>>) {
+        let (good, bad): (Vec<_>, Vec<_>) = l.into_iter().partition(Result::is_ok);
+        let (good, bad): (Vec<Script>, Vec<String>) = (good.into_iter().flatten().collect(), bad.into_iter().filter_map(Result::err).collect());
+        let n = good.len();
+        if n > 0 {
+            // the empty one of the start gives its place
+            set.scripts.retain(|s| !s.steps.is_empty() || !s.name.is_empty());
+            set.scripts.extend(good);
+            set.chosen = set.scripts.len() - 1;
+            self.changed_macro();
+        }
+        let mut say = vec![];
+        if n > 0 {
+            say.push(format!("{} {n}. {}", t.tx("Macros importadas:", "Macros imported:"), t.tx("Confira os passos antes de iniciar.", "Check the steps before you start.")));
+        }
+        if !bad.is_empty() {
+            say.push(format!("{} {}", t.tx("Não é uma macro exportada pelo DarkHub:", "Not a macro exported by DarkHub:"), bad.join(", ")));
+        }
+        if !say.is_empty() {
+            self.notice = Some((bad.is_empty(), say.join(" ")));
+        }
     }
 
     /// The picture of the window: a click or a rectangle on it makes a step.
@@ -458,6 +541,7 @@ impl Panel {
             if ui::act(ui, "Camera", t.tx("Nova foto", "New picture"), !self.take.running()).clicked() {
                 self.picture(ui.ctx(), dialog.clone());
             }
+            ui::check(ui, &mut self.live, t.tx("Clicar também no programa", "Also click in the program")).on_hover_text(t.tx("Cada passo novo já é feito no programa e a foto se atualiza: monte a macro só clicando na foto.", "Each new step is done in the program at once and the picture follows: make the macro just by clicking the picture."));
             if !others.is_empty() || dialog.is_some() {
                 let mut to = dialog.clone();
                 let label = |d: &Option<(String, String)>| d.as_ref().map_or(t.tx("Janela principal", "Main window").to_string(), |d| if d.1.is_empty() { t.tx("(sem título)", "(no title)").into() } else { d.1.clone() });
@@ -540,22 +624,21 @@ impl Panel {
                 if ui::stop(ui, if playing { t.tx("Parar", "Stop") } else { t.tx("Parar gravação", "Stop recording") }).clicked() {
                     engine.stop();
                 }
+                if recording {
+                    ui::help(ui, t.tx("Use o programa normalmente. Pause termina sem voltar aqui.", "Use the program as usual. Pause finishes without coming back here."));
+                }
                 return;
             }
             if ui::play(ui, t.tx("Iniciar na janela", "Start in the window"), can).clicked() {
                 self.start(c, engine, None);
             }
             ui.add_space(8.0);
-            if ui::act(ui, "Disc", t.tx("Gravar cliques", "Record clicks"), self.main.is_some()).on_hover_text(t.tx("Use o programa normalmente: cada clique nele vira um passo, com o tempo entre eles. Depois volte aqui e pare.", "Use the program as usual: each click in it becomes a step, with the time between them. Then come back here and stop.")).clicked() && let Some(w) = self.main {
-                self.notice = None;
-                self.s.give_back(); // it has to be seen
-                engine.steps(w, self.s.fresh.clone());
-            }
+            self.record(ui, t, engine);
         });
         ui.add_space(3.0);
         ui.add_enabled_ui(!playing, |ui| {
             choices(ui, t.tx("Repetir", "Repeat"), |ui| {
-                ui::choice(ui, &mut c.continuous, true, t.tx("Até parar", "Until stopped"));
+                ui::choice(ui, &mut c.continuous, true, t.tx("Sem parar (loop)", "Loop until stopped"));
                 ui::choice(ui, &mut c.continuous, false, t.tx("Contar", "Count"));
                 if !c.continuous {
                     crate::named(&ui.add(DragValue::new(&mut c.loops).range(1..=99_999).suffix("x")), t.tx("Vezes", "Times"));
@@ -564,11 +647,19 @@ impl Panel {
             choices(ui, t.tx("Jeito", "Way"), |ui| {
                 ui::choice(ui, &mut c.flash, false, t.tx("Segundo plano", "Background"));
                 ui::choice(ui, &mut c.flash, true, t.tx("Mouse por um instante", "Mouse for an instant"));
-                ui::tip(ui, t.tx("Em segundo plano o mouse e o teclado ficam livres. Alguns jogos e programas ignoram esses cliques: para eles, o outro jeito traz a janela para a frente, clica com o mouse de verdade e devolve tudo em seguida.", "In the background the mouse and the keyboard stay free. Some games and programs ignore these clicks: for them, the other way brings the window to the front, clicks with the real mouse and gives everything back right after."));
+                ui::tip(ui, t.tx("Em segundo plano a janela fica onde está, mesmo atrás das outras. Seu mouse e teclado ficam livres. Jogos feitos com Unity precisam de um componente do DarkHub dentro do jogo enquanto ele estiver aberto; nada aparece na tela. Jogo online pode punir a conta, e jogos com anti-cheat são recusados. Se o programa ignorar esses cliques, o outro jeito traz a janela para a frente, clica com o mouse de verdade e devolve tudo.", "In the background the window stays where it is, also behind the others. Your mouse and keyboard stay free. Games made with Unity need a DarkHub component inside the game while it is open; nothing shows on the screen. Online games may punish the account, and games with anti-cheat are refused. If the program ignores these clicks, the other way brings the window to the front, clicks with the real mouse and gives everything back."));
             });
         });
         ui::help(ui, t.tx("Muitos jogos online proíbem cliques automáticos e podem banir a sua conta. Não use neles.", "Many online games forbid automatic clicks and may ban your account. Do not use it in them."));
         ui::help(ui, t.tx("Pause ou Scroll Lock param na hora. A janela pode ficar coberta, mas não minimizada: se estiver, ela abre atrás das outras.", "Pause or Scroll Lock stop it at once. The window can be covered, but not minimized: if it is, it opens behind the others."));
+    }
+    fn record(&mut self, ui: &mut Ui, t: &I18n, engine: &Engine) {
+        if ui::act(ui, "Disc", t.tx("Gravar cliques", "Record clicks"), self.main.is_some()).on_hover_text(t.tx("O programa vem para a frente: use normalmente, e cada clique vira um passo, com o tempo entre eles. Pause termina.", "The program comes to the front: use it as usual, and each click becomes a step, with the time between them. Pause finishes.")).clicked() && let Some(w) = self.main {
+            self.notice = None;
+            self.s.give_back(); // it has to be seen
+            background::front(w);
+            engine.steps(w, self.s.fresh.clone());
+        }
     }
     fn start(&mut self, c: &Script, engine: &Engine, only: Option<usize>) {
         let Some(w) = self.main else { return };
@@ -584,7 +675,7 @@ impl Panel {
         ui::section(ui, t.tx("Passos", "Steps"));
         let n = c.steps.len();
         if n == 0 {
-            ui::empty(ui, "Route", t.tx("Nenhum passo ainda", "No steps yet"), t.tx("Clique na foto ou grave os cliques.", "Click the picture or record the clicks."), |_| {});
+            ui::empty(ui, "Route", t.tx("Nenhum passo ainda", "No steps yet"), t.tx("O jeito mais fácil: grave os cliques usando o programa. Ou clique na foto.", "The easiest way: record the clicks while you use the program. Or click the picture."), |ui| if mode.is_none() { self.record(ui, t, engine) });
             return;
         }
         let playing = (mode == Some(Mode::Window)).then(|| self.s.live.step.load(Relaxed));
@@ -618,6 +709,11 @@ impl Panel {
             if i == to {
                 c.steps.remove(i);
                 self.chosen = None;
+            } else if to >= n {
+                if n < MAX_STEPS {
+                    c.steps.insert(i + 1, c.steps[i].clone());
+                    self.chosen = Some(i + 1);
+                }
             } else {
                 c.steps.swap(i, to);
                 self.chosen = Some(to);
@@ -626,6 +722,17 @@ impl Panel {
     }
 }
 
+/// Each file as a macro, or its name when it is not one. A macro without a name gets the one of the file.
+fn load(files: Vec<PathBuf>) -> Vec<Result<Script, String>> {
+    files.into_iter().map(|f| {
+        let small = f.metadata().is_ok_and(|m| m.is_file() && m.len() <= 32 << 20);
+        let mut s = small.then(|| std::fs::read(&f).ok()).flatten().and_then(|b| Script::import(&b)).ok_or_else(|| f.file_name().unwrap_or_default().to_string_lossy().into_owned())?;
+        if s.name.trim().is_empty() {
+            s.name = f.file_stem().unwrap_or_default().to_string_lossy().chars().take(48).collect();
+        }
+        Ok(s)
+    }).collect()
+}
 fn named(t: &I18n, s: &Script, i: usize) -> String {
     if s.name.trim().is_empty() { format!("Macro {}", i + 1) } else if s.steps.is_empty() { format!("{} {}", s.name, t.tx("(vazia)", "(empty)")) } else { s.name.clone() }
 }
@@ -637,7 +744,7 @@ fn what(t: &I18n, s: &Step) -> String {
     }
 }
 
-/// What a step does. `go`: where it goes in the list, its own place meaning out of it.
+/// What a step does. `go`: where it goes in the list, its own place meaning out of it, and past the end a copy right after it.
 fn fields(ui: &mut Ui, t: &I18n, s: &mut Step, i: usize, n: usize, go: &mut Option<(usize, usize)>, test: &mut Option<usize>) {
     let name = |r: &egui::Response, what: &str| crate::named(r, &format!("{what} {}", i + 1));
     fn over(ui: &mut Ui, what: &str) {
@@ -695,7 +802,7 @@ fn fields(ui: &mut Ui, t: &I18n, s: &mut Step, i: usize, n: usize, go: &mut Opti
             if ui::act(ui, "Target", t.tx("Testar", "Test"), true).on_hover_text(t.tx("Faz só este passo, agora.", "Does only this step, now.")).clicked() {
                 *test = Some(i);
             }
-            for (icon, what, ok, to) in [("ChevronUp", t.tx("Subir", "Move up"), i > 0, i.wrapping_sub(1)), ("ChevronDown", t.tx("Descer", "Move down"), i + 1 < n, i + 1), ("Trash2", t.tx("Remover", "Remove"), true, i)] {
+            for (icon, what, ok, to) in [("ChevronUp", t.tx("Subir", "Move up"), i > 0, i.wrapping_sub(1)), ("ChevronDown", t.tx("Descer", "Move down"), i + 1 < n, i + 1), ("Copy", t.tx("Duplicar", "Duplicate"), n < MAX_STEPS, n), ("Trash2", t.tx("Remover", "Remove"), true, i)] {
                 ui.add_enabled_ui(ok, |ui| {
                     if ui::icon_button(ui, icon, what).clicked() {
                         *go = Some((i, to));
@@ -822,6 +929,26 @@ mod tests {
         h.get_by_label("Apagar").click();
         h.run_steps(2);
         assert!(steps(&h).len() == 2 && lock(&s.set).scripts.len() == 1);
+    }
+    #[test]
+    fn macros_come_from_files_and_steps_are_copied() {
+        let d = Dir::new("acwin4");
+        let (good, other) = (d.0.join("farm.json"), d.0.join("list.json"));
+        std::fs::write(&good, Script { steps: vec![Step { x: 7, size: [400, 300], ..Default::default() }], ..Default::default() }.export()).unwrap();
+        std::fs::write(&other, b"[1, 2]").unwrap();
+        let mut h = open(&d, vec2(1100.0, 1000.0));
+        let (t, s) = (I18n::new(Lang::Pt), h.state().s.clone());
+        h.state_mut().brought(&t, &mut lock(&s.set), load(vec![good, other, d.0.join("none.json")]));
+        // the empty macro of the start gave its place, and the file gave the name
+        assert!(lock(&s.set).scripts.iter().map(|s| s.name.as_str()).eq(["farm"]));
+        assert!(h.state().notice.as_ref().is_some_and(|n| !n.0 && n.1.contains("list.json") && n.1.contains("none.json")));
+        h.state_mut().looked = true;
+        h.state_mut().chosen = Some(0);
+        h.run_steps(3);
+        h.get_by_label("Duplicar").click();
+        h.run_steps(2);
+        assert_eq!(steps(&h).iter().map(|s| s.x).collect::<Vec<_>>(), [7, 7]);
+        assert_eq!(h.state().chosen, Some(1));
     }
     #[test]
     fn a_broken_file_is_kept_aside() {

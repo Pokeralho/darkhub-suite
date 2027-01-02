@@ -7,13 +7,13 @@ $root = Split-Path $PSScriptRoot
 if (-not $Vendor) { $Vendor = Join-Path $root 'vendor' }
 Push-Location $PSScriptRoot
 try {
-  cargo build --release -p darkhub -p darkhub_setup -p desk_engine -p dh_files --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
+  cargo build --release -p darkhub -p darkhub_setup -p desk_engine -p dh_files -p dh_pointer --target-dir target # whatever CARGO_TARGET_DIR says: the exe is taken from here
   if ($LASTEXITCODE) { throw 'cargo build failed' }
   $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([\w.-]+)"').Groups[1].Value
   $stage = Join-Path $PSScriptRoot 'dist\DarkHub'
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   $res = New-Item -ItemType Directory -Force (Join-Path $stage 'resources')
-  Copy-Item target\release\DarkHub.exe, target\release\DarkHubDesk.exe, target\release\DarkHubFiles.exe $stage
+  Copy-Item target\release\DarkHub.exe, target\release\DarkHubDesk.exe, target\release\DarkHubFiles.exe, target\release\DarkHubPointer.dll $stage
   Copy-Item target\release\DarkHub-Setup.exe (Join-Path $stage 'Remove.exe') # the window of the uninstaller
   Copy-Item angle\*.dll, angle\ANGLE-LICENSE.txt $stage # drawing where Windows has no OpenGL 2 (no graphics driver, virtual machine)
   Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $root 'NOTICE') $stage

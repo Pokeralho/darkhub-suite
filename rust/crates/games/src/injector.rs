@@ -74,7 +74,7 @@ fn small(program: Option<u16>, dll: u16) -> Res<bool> {
     }
 }
 
-fn inject(pid: u32, name: &str, dll: &Path) -> Res<()> {
+pub fn inject(pid: u32, name: &str, dll: &Path) -> Res<()> {
     let kind = check_dll(dll)?;
     let path = check(pid, name)?;
     if small(fsx::pe_machine(&path)?, kind)? { inject_x86(&fsx::shipped(&["DarkHub.PacerInject.x86.exe"])?, pid, dll) } else { inject_x64(pid, dll) }

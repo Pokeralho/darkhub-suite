@@ -629,7 +629,7 @@ impl Page {
                 crate::named(&r, t.tx("Velocidade", "Speed"));
             });
             choices(ui, t.tx("Repetir", "Repeat"), |ui| {
-                ui::choice(ui, &mut c.rec.continuous, true, t.tx("Até parar", "Until stopped"));
+                ui::choice(ui, &mut c.rec.continuous, true, t.tx("Sem parar (loop)", "Loop until stopped"));
                 ui::choice(ui, &mut c.rec.continuous, false, t.tx("Contar", "Count"));
                 if !c.rec.continuous {
                     let r = ui.add(DragValue::new(&mut c.rec.loops).range(1..=99_999).suffix("x"));
