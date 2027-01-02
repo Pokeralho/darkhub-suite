@@ -386,6 +386,9 @@ pub fn faces(told: impl Fn(Face) + Send + 'static) -> Sender<Ask> {
 pub fn icon_of(file: &Path) -> Option<(Vec<u8>, [u32; 2])> {
     face(&file.to_string_lossy(), 128).1.map(|(p, s)| filled(p, s))
 }
+pub fn has_icon(file: &Path) -> bool {
+    unsafe { ExtractIconExW(&HSTRING::from(file), -1, None, None, 0) > 0 }
+}
 fn face(target: &str, size: i32) -> (String, Option<(Vec<u8>, [u32; 2])>) {
     unsafe {
         let i: IShellItem2 = match SHCreateItemFromParsingName(&HSTRING::from(target), None) {

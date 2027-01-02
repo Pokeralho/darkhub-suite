@@ -2408,7 +2408,8 @@ fn order(o: &str) {
 /// A picture file, or the icon of a program or of an `.ico`, which Windows gives.
 fn of_file(f: &Path, max: u32) -> Option<Pixels> {
     if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("ico")) {
-        return apps::icon_of(f);
+        // for a program without one Windows gives a white window, the same for all: the letter of the game says more
+        return if apps::has_icon(f) { apps::icon_of(f) } else { None };
     }
     pixels(&std::fs::read(f).ok()?, max)
 }

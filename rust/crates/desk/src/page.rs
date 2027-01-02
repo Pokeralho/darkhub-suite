@@ -84,6 +84,8 @@ pub struct Page {
     profile: String,
     /// The block of the widget of games.
     shelf: mine::Shelf,
+    /// It was asked for, and is far down the page.
+    to_games: bool,
     error: Option<String>,
     /// Whether it opens with Windows, to be written with the next change.
     startup: Option<bool>,
@@ -153,6 +155,10 @@ impl dh_core::Page for Page {
             "wallpaper" => Tab::Wallpaper,
             "style" => Tab::Style,
             "bars" => Tab::Bars,
+            "games" => {
+                self.to_games = true;
+                Tab::Bars
+            }
             "windows" => Tab::Windows,
             "test" => Tab::Test,
             _ => return,
@@ -616,6 +622,9 @@ impl Page {
         if c.widgets {
             ui.add_space(8.0);
             mine::widgets(ui, t, c, &mut self.profile, &self.seen.as_ref().map(|s| s.out.clone()).unwrap_or_default());
+            if std::mem::take(&mut self.to_games) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
             mine::games(ui, t, c, &mut self.shelf);
             if std::mem::take(&mut self.shelf.open_library) {
                 self.go = Some("library");

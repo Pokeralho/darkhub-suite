@@ -46,12 +46,14 @@ $json = ConvertTo-Json -Depth 6 @{ games = @($list); imported = $true; scanned =
 $failed = @()
 function Take([string]$exe, [string[]]$arguments, [string]$file, [string]$size, [string]$english) {
   $env:DARKHUB_SIZE = $size
-  $env:DARKHUB_EN = $english
-  if (-not $english) { Remove-Item Env:DARKHUB_EN -ErrorAction SilentlyContinue }
+  [IO.File]::WriteAllText("$data\settings.json", $(if ($english) { '{"language":"en-US"}' } else { '{"language":"pt-BR"}' }))
   $p = Start-Process "$Bin\$exe" $arguments -PassThru
   if (-not $p.WaitForExit(90000)) { $p.Kill() }
   if (Test-Path $file) { "ok      $file" } else { "FAILED  $file ($($p.ExitCode))"; $script:failed += $file }
 }
+# the pages get no more than the screen has
+Set-DisplayResolution -Width 1920 -Height 1080 -Force
+Start-Sleep 2
 # Direct3D by software: these machines have no graphics card
 $env:DARKHUB_EGL = '1'
 foreach ($s in @(
@@ -67,9 +69,9 @@ foreach ($s in @(@('medio', '{}'), @('pequeno', '{"size":"small","count":8}'), @
   $file = "$Out\widget-$($s[0]).png"
   Take 'DarkHubDesk.exe' @('picture', "`"$file`"", '1920', '1080', 'play', 'theme', '100', 'shelf', '--data', "`"$data`"") $file '' ''
 }
-# the block of the page that makes those choices is far down: a tall window
+# the block of the page that makes those choices
 foreach ($en in '', '1') {
   $file = "$Out\jogos-do-widget$(if ($en) { '-en' }).png"
-  Take 'DarkHub.exe' @('--shot', 'desk', "`"$file`"", '8', 'bars') $file '1366x3200' $en
+  Take 'DarkHub.exe' @('--shot', 'desk', "`"$file`"", '8', 'games') $file '1366x900' $en
 }
 if ($failed) { Write-Output "::warning::$($failed.Count) pictures were not taken" }

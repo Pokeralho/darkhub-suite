@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Sensors**: DarkHub now checks whether the PawnIO driver really opens, and not only whether it is installed. Blocked by Windows or
   by an anti-cheat, missing and not supported by the PC each have their own message and way out.
+- **Clips and replay, without the encoder of a graphics card**: the file marked pictures as places to cut that were not, so a cut
+  without encoding could begin with a broken picture. Now there is one whole picture each second and only those are offered.
 
 ## [1.2.7] - 2027-01-02
 

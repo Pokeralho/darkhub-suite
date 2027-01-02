@@ -105,7 +105,9 @@ pub fn encoder(name: &str, rate: u64, fps: u32, q: Quality) -> Vec<String> {
     } else if name.ends_with("_mf") {
         add(&["-hw_encoding", "1", "-b:v", &k(rate * 8 / 10)]);
     } else {
-        add(&["-preset", "superfast", "-crf", &n([25, 22, 19]), "-maxrate", &k(rate), "-bufsize", &k(rate)]);
+        // no whole picture out of its time: where the scene changes, libx264 puts one that the pictures after it do not obey, and
+        // the file would call it a place to cut
+        add(&["-sc_threshold", "0", "-preset", "superfast", "-crf", &n([25, 22, 19]), "-maxrate", &k(rate), "-bufsize", &k(rate)]);
     }
     if name.starts_with("h264_nvenc") || name == "libx264" {
         add(&["-profile:v", "high"]);
@@ -175,6 +177,18 @@ mod tests {
         assert_eq!(i, Info { seconds: 90.5, width: 2560, height: 1440, fps: 59.94, audio: 2 });
         assert_eq!(parse("nope"), Info::default());
         assert_eq!(last_line("a\n b: failed\nConversion failed!\n\n"), "b: failed");
+    }
+    /// A drawing that turns white twice a second: what the file calls whole is once a second and nowhere else.
+    #[test]
+    fn whole_pictures_come_only_at_their_time() {
+        let f = dh_core::settings::data_dir().join("whole.ts");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let mut c = command().unwrap();
+        c.args(["-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4,drawbox=t=fill:c=white:enable='lt(mod(t,0.5),0.1)',format=yuv420p"]).args(encoder("libx264", 2_000_000, 30, 1)).arg(&f);
+        let o = run(c, Duration::from_secs(60), &AtomicBool::new(false), |_| {}).unwrap();
+        assert!(o.ok, "{}", o.stderr);
+        let k = crate::trim::keys(&f);
+        assert!(k.len() == 4 && k.windows(2).all(|w| (w[1] - w[0] - 1.0).abs() < 0.01), "{k:?}");
     }
     #[test]
     fn a_sharper_or_larger_video_takes_more() {
