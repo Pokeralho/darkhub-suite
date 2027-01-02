@@ -14,7 +14,7 @@ State read on 2026-12-31: DarkHub 1.2.1 (`f9c228b`) with the changes of audit cy
 | SHA-256 | `8EB1299C...55BC21` | the line of `rust\dist\SHA256SUMS.txt` |
 | Written in | `Build-Config.json:153` and `Payload\OEM\$1\ProgramData\DarkOS\Apps\apps.json:34-44` | the same two places, both (what each one stops is below) |
 
-Embed 1.2.4: `DarkHub-Setup-1.2.4.exe`, `78cdd8c220507b41ceaa081f8254d24de94228533a6311386b94844a9ab4a8ea`, 260497831 bytes. 1.2.2 is the first
+Embed 1.2.5: `DarkHub-Setup-1.2.5.exe`, `cb10e029ce3c7c03a7d2fb9b0d16f9db2c6474b71db6e81f7dde3288db27a7b2`, 260673921 bytes. 1.2.2 is the first
 with the DarkOS fixes of cycles 2 and 3 (module 14, home card, own place in the menu); 1.2.1 does **not** have them.
 
 Only the folder `Apps\DarkHubSuite` holds the installer. `Build-Golden-Media.ps1:73` copies the whole of `Apps` to the media, so an old
