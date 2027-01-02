@@ -45,12 +45,7 @@ jobs:
           path: vendor
           key: vendor-${{ hashFiles('scripts/fetch-*.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1', 'rust/crates/media/src/tesseract.sha256') }}
       - if: steps.vendor.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          foreach ($s in 'scripts/fetch-imagetools.ps1', 'scripts/fetch-libreoffice.ps1', 'scripts/fetch-realesrgan.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1') {
-            powershell -NoProfile -ExecutionPolicy Bypass -File $s
-            if ($LASTEXITCODE) { throw "$s failed" }
-          }
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-vendor.ps1
       # the makensis of electron-builder, where package.ps1 looks for it (same file and hash as app-builder-lib)
       - name: NSIS
         shell: pwsh

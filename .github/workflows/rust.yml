@@ -39,13 +39,34 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          cache-on-failure: true
+      # 7-Zip, LibreOffice, texconv and the others that the tests run
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vendor
+        with:
+          path: vendor
+          key: vendor-${{ hashFiles('scripts/fetch-*.ps1', 'rust/files/fetch-7zip.ps1', 'rust/crates/media/fetch-tesseract.ps1', 'rust/crates/media/src/tesseract.sha256') }}
+      - if: steps.vendor.outputs.cache-hit != 'true'
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-vendor.ps1
+      # the one of the runner is a short name (RUNNER~1), and Windows answers with the long one
+      - name: Long name for the temporary folder
+        shell: pwsh
+        run: '"TEMP=$env:LOCALAPPDATA\Temp", "TMP=$env:LOCALAPPDATA\Temp" >> $env:GITHUB_ENV'
       - name: Compile everything
         working-directory: rust
         run: cargo test --workspace --locked --no-run
-      # the vm_* tests stay out (#[ignore]): they change Windows and need the laboratory of the owner
+      # The vm_* tests stay out (#[ignore]): they change Windows and need the laboratory of the owner.
+      # The ones skipped here ask for a real PC; they run on the one of the owner:
+      #   a graphics card that encodes video in time; UAC turned on (the runner has it off, everything is administrator);
+      #   USB ports, a graphics card and the tools of Windows 11 (the runner is a virtual Windows Server)
       - name: Tests
         working-directory: rust
-        run: cargo test --workspace --locked --no-fail-fast
+        shell: pwsh
+        run: |
+          $skip = 'engine::tests::replay_and_recording_together',
+            'user::tests::a_program_runs_as_a_child_of_the_desktop', 'tool::tests::the_person_writes_only_where_they_may',
+            'usb::tests::this_pc', 'win::tests::reads_this_pc', 'wintools::tests::update_findings_have_texts', 'security::dns::tests::reads_dns_of_this_pc'
+          cargo test --workspace --locked --no-fail-fast -- ($skip | ForEach-Object { '--skip', $_ })
 
   cloud:
     runs-on: ubuntu-24.04

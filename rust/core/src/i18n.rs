@@ -10,6 +10,10 @@ pub enum Lang {
 impl Lang {
     /// Portuguese on a Windows in Portuguese, English on any other.
     pub fn of_windows() -> Self {
+        // the tests read the screens in Portuguese, on a Windows of any language
+        if crate::settings::testing() {
+            return Self::Pt;
+        }
         const PORTUGUESE: u16 = 0x16;
         if unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff == PORTUGUESE { Self::Pt } else { Self::En }
     }
