@@ -54,6 +54,10 @@ describe('installUpdate', () => {
     svc._downloadedFilePath = file;
     svc._downloadedSha256 = sha;
   };
+  // by the clock, not by a number of turns: a busy disk may take longer than 500 of them
+  const spawned = async () => {
+    for (const end = Date.now() + 4000; !spawnMock.mock.calls.length && Date.now() < end;) await new Promise((r) => setImmediate(r));
+  };
   beforeEach(() => { quit.mockClear(); spawnMock.mockClear(); spawnBehavior = 'spawn'; });
 
   it('runs the verified installer and quits only after it started', async () => {
@@ -62,7 +66,7 @@ describe('installUpdate', () => {
       arm('installer');
       const p = svc.installUpdate();
       // the re-hash streams the file (real I/O): wait for it to reach spawn before moving the fake clock
-      for (let i = 0; i < 500 && !spawnMock.mock.calls.length; i++) await new Promise((r) => setImmediate(r));
+      await spawned();
       await vi.advanceTimersByTimeAsync(10);
       expect(await p).toEqual({ ok: true });
       await vi.advanceTimersByTimeAsync(600);
@@ -91,7 +95,7 @@ describe('installUpdate', () => {
     fs.writeFileSync(downloaded, 'swapped in the cache afterwards'); // has no effect: the cache file is never run
     svc._state = 'downloaded';
     const p = svc.installUpdate();
-    for (let i = 0; i < 500 && !spawnMock.mock.calls.length; i++) await new Promise((r) => setImmediate(r));
+    await spawned();
     expect(await p).toEqual({ ok: true });
     expect((spawnMock.mock.calls[0] as unknown[])[0]).toBe(staged.file);
     expect((spawnMock.mock.calls[0] as unknown[])[1]).toEqual(['--updated', '--force-run']);

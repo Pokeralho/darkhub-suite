@@ -8,7 +8,7 @@ use std::io::Read;
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, TryLockError};
 use std::time::Duration;
 
 type R<T> = Result<T, String>;
@@ -693,7 +693,14 @@ fn secret(f: &Path) -> bool {
 /// Returns what the program said, for when a file is missing.
 fn office<'a>(files: impl Iterator<Item = &'a Path>, open: &str, out: &str, dir: &Path, home: &Path, cancel: &AtomicBool) -> Result<String, String> {
     static ONE: Mutex<()> = Mutex::new(()); // one at a time for each profile
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = loop {
+        match ONE.try_lock() {
+            Ok(g) => break g,
+            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(_) if cancel.load(Relaxed) => return Err("cancelled".into()),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
     let mut c = tool::gentle(&tool::soffice().ok_or("office-missing")?);
     c.arg(format!("-env:UserInstallation={}", page::url(&home.join("lo-profile"))));
     c.args(["--headless", "--invisible", "--nologo", "--norestore", "--nolockcheck", "--nodefault", "--nofirststartwizard"]);
