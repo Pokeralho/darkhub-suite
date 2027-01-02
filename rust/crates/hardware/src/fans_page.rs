@@ -5,7 +5,7 @@ use crate::fps_page::small;
 use crate::{installer, monitor};
 use dh_core::i18n::I18n;
 use dh_core::sensors::fans::{self, FIND, Fans, How, Plan, Points, Source, curve, is_cpu, is_pump, least, pumps};
-use dh_core::sensors::lhm::{Advanced, Control};
+use dh_core::sensors::lhm::{Advanced, Control, Driver};
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
 use dh_core::{Background, Cx, motion, nav};
@@ -66,17 +66,33 @@ impl Page {
             }
             return true;
         };
-        if !a.pawnio {
+        if a.driver == Driver::Unsupported {
+            ui::empty(ui, "Fan", t.tx("Este PC não deixa o DarkHub cuidar das ventoinhas", "This PC does not let DarkHub take care of the fans"), monitor::unsupported(t), |_| {});
+            return true;
+        }
+        if a.driver != Driver::Ok {
+            let blocked = a.driver == Driver::Blocked;
             let busy = self.install.running();
-            let text = match &self.installed {
+            let mut text = match &self.installed {
                 Some(Ok(true)) => t.t("monitor.adv.reboot").to_string(),
                 Some(Err(e)) => format!("{} {e}", t.t("monitor.adv.installFail")),
+                _ if blocked => monitor::blocked(t).into(),
                 _ => t.tx("O chip que gira as ventoinhas só responde através do PawnIO, um driver assinado e aberto. Sem ele o DarkHub não vê nem muda a velocidade.", "The chip that turns the fans only answers through PawnIO, a signed and open driver. Without it DarkHub neither sees nor changes the speed.").into(),
             };
-            ui::empty(ui, "Fan", t.tx("Falta o driver das ventoinhas", "The driver of the fans is missing"), &text, |ui| if busy {
+            if let Some(e) = a.driver_error.filter(|_| blocked) {
+                text = format!("{text} ({})", monitor::code(t, e));
+            }
+            let head = if blocked { t.tx("O driver das ventoinhas não abre", "The driver of the fans does not open") } else { t.tx("Falta o driver das ventoinhas", "The driver of the fans is missing") };
+            ui::empty(ui, "Fan", head, &text, |ui| if busy {
                 ui::spinner(ui);
-            } else if self.installed != Some(Ok(true)) && ui::go(ui, "Download", t.tx("Instalar o driver", "Install the driver"), true).clicked() {
-                self.ask = true;
+            } else {
+                if blocked && ui::go(ui, "RefreshCw", t.tx("Tentar de novo", "Try again"), true).clicked() {
+                    adv.restart();
+                }
+                if self.installed != Some(Ok(true)) {
+                    let clicked = if blocked { ui::act(ui, "Download", t.tx("Reinstalar o driver", "Reinstall the driver"), true) } else { ui::go(ui, "Download", t.tx("Instalar o driver", "Install the driver"), true) }.clicked();
+                    self.ask |= clicked;
+                }
             });
             return true;
         }
@@ -289,25 +305,37 @@ mod tests {
         let c = |id: &str, name: &str, rpm: Option<f32>| Control { id: id.into(), part: "ITE IT8613E".into(), name: name.into(), rpm, percent: Some(45.0), lost: false };
         vec![c("/a", "CPU Fan", Some(1420.0)), c("/b", "System Fan #1", Some(880.0)), c("/p", "AIO Pump", Some(2800.0)), c("/c", "System Fan #2", Some(0.0))]
     }
-    fn on(controls: Vec<Control>, pawnio: bool, lang: Lang) -> Harness<'static, Page> {
+    fn on(controls: Vec<Control>, driver: Driver, lang: Lang) -> Harness<'static, Page> {
         let mut s = testkit::pc();
-        let a = Advanced { pawnio, controls, cards: vec![dh_core::sensors::lhm::Card { temp: Some(71.0), ..Default::default() }], cpu_temp: Some(62.0), ..(**s.advanced.as_ref().unwrap()).clone() };
+        let a = Advanced { driver, driver_error: (driver == Driver::Blocked).then_some(1275), ring0: driver == Driver::Ok, controls, cards: vec![dh_core::sensors::lhm::Card { temp: Some(71.0), ..Default::default() }], cpu_temp: Some(62.0), ..(**s.advanced.as_ref().unwrap()).clone() };
         s.advanced = Some(Arc::new(a));
         testkit::screen_with(Page { fans: Some(Fans::default()), ..Default::default() }, lang, testkit::still(s))
     }
     #[test]
     fn says_what_is_missing() {
-        testkit::wait(&mut on(vec![], true, Lang::Pt), "Nenhuma ventoinha para controlar");
-        let mut h = on(vec![], false, Lang::En);
+        testkit::wait(&mut on(vec![], Driver::Ok, Lang::Pt), "Nenhuma ventoinha para controlar");
+        let mut h = on(vec![], Driver::Missing, Lang::En);
         testkit::wait(&mut h, "The driver of the fans is missing");
         h.get_by_label("Install the driver").click();
         testkit::wait(&mut h, "PawnIO 2.2.0");
         assert!(!h.state().install.running(), "not without a yes");
+
+        let mut h = on(vec![], Driver::Blocked, Lang::Pt);
+        testkit::wait(&mut h, "O driver das ventoinhas não abre");
+        testkit::wait(&mut h, "(erro 1275)");
+        h.get_by_label("Tentar de novo");
+        h.get_by_label("Reinstalar o driver").click();
+        testkit::wait(&mut h, "PawnIO 2.2.0");
+        assert!(!h.state().install.running(), "not without a yes");
+
+        let mut h = on(vec![], Driver::Unsupported, Lang::En);
+        testkit::wait(&mut h, "This PC does not let DarkHub take care of the fans");
+        assert!(h.query_by_label("Install the driver").is_none() && h.query_by_label("Reinstall the driver").is_none());
     }
     #[test]
     fn the_first_time_everything_that_turns_gets_a_curve() {
         for lang in [Lang::Pt, Lang::En] {
-            let mut h = on(headers(), true, lang);
+            let mut h = on(headers(), Driver::Ok, lang);
             let (switch, pump) = if lang == Lang::Pt { ("Controlar as ventoinhas", "Bomba") } else { ("Control the fans", "Pump") };
             testkit::wait(&mut h, pump);
             assert!(!h.state().fans.as_ref().unwrap().driving(), "nothing moves before the switch");
@@ -320,7 +348,7 @@ mod tests {
     }
     #[test]
     fn each_fan_has_its_own_way() {
-        let mut h = on(headers()[..1].to_vec(), true, Lang::Pt);
+        let mut h = on(headers()[..1].to_vec(), Driver::Ok, Lang::Pt);
         let f = h.state().fans.clone().unwrap();
         f.put(Plan { on: true, how: [("/a".to_string(), How::Curve(Source::Cpu, EVEN))].into(), ..Default::default() });
         testkit::wait(&mut h, "Agora: 62 °C, então 59%");

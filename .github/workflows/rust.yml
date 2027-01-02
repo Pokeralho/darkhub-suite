@@ -5,9 +5,9 @@ name: Rust
 on:
   push:
     branches: [main]
-    paths: ['rust/**', 'native_*/**', 'electron/services/**', 'docs/hub/**', 'scripts/cloud-setup.sh', '.github/workflows/rust.yml']
+    paths: ['rust/**', 'native_*/**', 'electron/services/**', 'docs/hub/**', 'scripts/cloud-setup.sh', 'scripts/screens.ps1', '.github/workflows/rust.yml']
   pull_request:
-    paths: ['rust/**', 'native_*/**', 'electron/services/**', 'docs/hub/**', 'scripts/cloud-setup.sh', '.github/workflows/rust.yml']
+    paths: ['rust/**', 'native_*/**', 'electron/services/**', 'docs/hub/**', 'scripts/cloud-setup.sh', 'scripts/screens.ps1', '.github/workflows/rust.yml']
   workflow_dispatch:
 
 permissions:
@@ -46,6 +46,22 @@ jobs:
       - name: Tests
         working-directory: rust
         run: cargo test --workspace --locked --no-fail-fast
+      # what changed on the screen, to look at without installing anything
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked -p darkhub -p desk_engine
+          if ($LASTEXITCODE) { throw 'cargo build failed' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\screens.ps1 rust\target\debug screens
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screens
+          path: screens/
+          if-no-files-found: warn
+          retention-days: 14
 
   cloud:
     runs-on: ubuntu-24.04

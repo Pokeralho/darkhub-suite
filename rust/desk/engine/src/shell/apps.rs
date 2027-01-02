@@ -382,6 +382,10 @@ pub fn faces(told: impl Fn(Face) + Send + 'static) -> Sender<Ask> {
     });
     tx
 }
+/// The icon of a program or of an `.ico` file, without the empty frame. COM must be started on the thread.
+pub fn icon_of(file: &Path) -> Option<(Vec<u8>, [u32; 2])> {
+    face(&file.to_string_lossy(), 128).1.map(|(p, s)| filled(p, s))
+}
 fn face(target: &str, size: i32) -> (String, Option<(Vec<u8>, [u32; 2])>) {
     unsafe {
         let i: IShellItem2 = match SHCreateItemFromParsingName(&HSTRING::from(target), None) {

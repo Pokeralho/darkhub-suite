@@ -3,6 +3,7 @@
 use super::{Lang, tx};
 use crate::{Home, ear, win};
 use desk_model::files;
+use desk_model::games::{Games, PICTURES, Pictures};
 use desk_model::shell::lyrics;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::windows::process::CommandExt;
@@ -54,10 +55,19 @@ pub struct Game {
     /// In the library.
     pub id: String,
     pub name: String,
+    /// Files of this PC, seen to be there when they were read. Empty: none.
     pub cover: PathBuf,
+    /// A picture, an `.ico` or the program: for a game without a cover.
+    pub icon: PathBuf,
     /// What opens it, and its arguments.
     pub open: (String, String),
     pub last: i64,
+}
+impl Game {
+    /// The names of its two pictures among the pictures of the desktop: by file, so that no game shows that of another.
+    pub fn keys(&self) -> [String; 2] {
+        [format!("game:{}", self.cover.display()), format!("icon:{}", self.icon.display())]
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Played {
@@ -92,7 +102,10 @@ pub struct News {
     pub machine: Machine,
     pub ports: Vec<(String, u16)>,
     pub repos: Vec<Repo>,
+    /// The last played, for the menus.
     pub games: Vec<Game>,
+    /// What the widget of games shows, as the person chose: a pinned one may have been played long ago.
+    pub picks: Vec<Game>,
     pub played: Option<Played>,
     pub song: Option<Song>,
     /// The picture of the song, still packed, until it is put on the card.
@@ -100,6 +113,12 @@ pub struct News {
     pub sound: Vec<f32>,
     /// The way out to the network (`view::Pc::net`), and if there is something in the recycle bin.
     pub pc: (u8, bool),
+}
+impl News {
+    /// A game that was on the screen, in the widget or in a menu.
+    pub fn game(&self, id: &str) -> Option<&Game> {
+        self.picks.iter().chain(&self.games).find(|g| g.id == id)
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Press {
@@ -114,6 +133,8 @@ struct Wanted {
     still: AtomicBool,
     sound: AtomicBool,
     lyrics: AtomicBool,
+    /// The choice of the widget of games, with its count already decided.
+    games: Mutex<Games>,
 }
 pub struct Feed {
     news: Arc<Mutex<News>>,
@@ -141,7 +162,8 @@ impl Feed {
     pub fn news(&self) -> MutexGuard<'_, News> {
         lock(&self.news)
     }
-    pub fn want(&self, names: impl Iterator<Item = String>, lyrics: bool) {
+    pub fn want(&self, names: impl Iterator<Item = String>, lyrics: bool, games: Games) {
+        *self.wanted.games.lock().unwrap_or_else(|e| e.into_inner()) = games;
         *self.wanted.all.lock().unwrap_or_else(|e| e.into_inner()) = names.collect();
         self.wanted.lyrics.store(lyrics, Relaxed);
     }
@@ -161,7 +183,8 @@ fn slow(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), data: &Path, projects:
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut m = Meter::default();
     let mut next: HashMap<&str, Instant> = HashMap::new();
-    let (mut library, mut found): (Option<SystemTime>, Vec<PathBuf>) = (None, vec![]);
+    // what was read last: the times of the two files, and the choice it was read for
+    let (mut library, mut found): (Option<([Option<SystemTime>; 2], Games)>, Vec<PathBuf>) = (None, vec![]);
     let mut walked = None::<Instant>;
     loop {
         if !w.still.load(Relaxed) {
@@ -194,14 +217,16 @@ fn slow(news: &Mutex<News>, w: &Wanted, told: &impl Fn(), data: &Path, projects:
                 new |= n.ports != x;
                 n.ports = x;
             }
-            if has(&["library", "last-session"]) && due("library", 5) {
-                let f = data.join("library.json");
-                let at = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
-                if at.is_some() && at != library && let Some(v) = files::load::<serde_json::Value>(&f) {
-                    library = at;
-                    let (g, p) = games(&v, now());
-                    let mut n = lock(news);
-                    (n.games, n.played, new) = (g, p, true);
+            if has(&["library", "last-session"]) {
+                let choice = w.games.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                // a choice made on the page is seen at once, also when no file changed
+                if due("library", 5) || library.as_ref().is_some_and(|l| l.1 != choice) {
+                    let at = (["library.json", PICTURES].map(|f| std::fs::metadata(data.join(f)).and_then(|m| m.modified()).ok()), choice);
+                    if at.0[0].is_some() && Some(&at) != library.as_ref() && let Some((g, picks, p)) = shelf(data, now(), &at.1) {
+                        library = Some(at);
+                        let mut n = lock(news);
+                        (n.games, n.picks, n.played, new) = (g, picks, p, true);
+                    }
                 }
             }
             if has(&["repos"]) && due("repos", 45) {
@@ -417,24 +442,40 @@ fn repo(d: &Path) -> Repo {
     r
 }
 
-/// The library that DarkHub keeps, only read here.
-fn games(v: &serde_json::Value, now: i64) -> (Vec<Game>, Option<Played>) {
+/// The library and the pictures that DarkHub found, as they are on the disk now. Without the pictures the games still come.
+pub fn shelf(data: &Path, now: i64, choice: &Games) -> Option<(Vec<Game>, Vec<Game>, Option<Played>)> {
+    let v = files::load::<serde_json::Value>(&data.join("library.json"))?;
+    Some(games(&v, &files::load(&data.join(PICTURES)).unwrap_or_default(), choice, now))
+}
+/// The library that DarkHub keeps, only read here: the last played, what the widget shows and the last session.
+fn games(v: &serde_json::Value, pictures: &Pictures, choice: &Games, now: i64) -> (Vec<Game>, Vec<Game>, Option<Played>) {
     let empty = vec![];
     let all = v["games"].as_array().unwrap_or(&empty);
     let s = |g: &serde_json::Value, k: &str| g[k].as_str().unwrap_or_default().to_string();
-    let mut l: Vec<Game> = all.iter().filter(|g| g["hidden"] != true && g["shop"]["gone"] != true).map(|g| {
+    let mut l: Vec<(Game, &serde_json::Value)> = all.iter().filter(|g| g["hidden"] != true && g["shop"]["gone"] != true).map(|g| {
         let (exe, store, id) = (s(g, "exePath"), s(g, "store"), s(g, "storeId"));
         let steam = store == "Steam" && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
-        Game {
+        (Game {
             id: s(g, "id"),
             name: s(g, "name"),
-            cover: s(g, "coverPath").into(),
             open: if steam { (format!("steam://rungameid/{id}"), String::new()) } else { (exe, s(g, "args")) },
             last: g["lastPlayedAt"].as_i64().unwrap_or(0).max(g["shop"]["last"].as_i64().unwrap_or(0)),
-        }
-    }).filter(|g| !g.open.0.is_empty()).collect();
-    l.sort_by_key(|g| std::cmp::Reverse(g.last));
-    l.truncate(8);
+            ..Default::default()
+        }, g)
+    }).filter(|g| !g.0.open.0.is_empty()).collect();
+    l.sort_by_key(|g| std::cmp::Reverse(g.0.last));
+    // the disk is asked only for the ones that are shown, and here: never while something is drawn
+    let there = |p: &str| Path::new(p).is_file().then(|| PathBuf::from(p));
+    let shown = |(game, g): &(Game, &serde_json::Value)| {
+        let mut game = game.clone();
+        let found = pictures.games.get(&game.id);
+        game.cover = found.and_then(|p| there(&p.cover)).or_else(|| there(&s(g, "coverPath"))).unwrap_or_default();
+        game.icon = found.and_then(|p| there(&p.icon)).or_else(|| there(g["shop"]["icon"].as_str().unwrap_or_default())).unwrap_or_else(|| s(g, "exePath").into());
+        game
+    };
+    // chosen among all of them, before the list of the menus is cut: a pinned one may be far down
+    let picks = choice.pick(&l, |x| x.0.id.as_str(), 4).into_iter().map(&shown).collect();
+    let recent = l.iter().take(8).map(&shown).collect();
     let sessions = v["sessions"].as_array().unwrap_or(&empty);
     let last = sessions.iter().max_by_key(|s| s["start"].as_i64());
     let played = last.and_then(|x| {
@@ -442,7 +483,7 @@ fn games(v: &serde_json::Value, now: i64) -> (Vec<Game>, Option<Played>) {
         let week = sessions.iter().filter(|s| s["start"].as_i64().is_some_and(|t| now - t < 7 * 86_400_000)).filter_map(|s| s["seconds"].as_u64()).sum();
         Some(Played { name, start: x["start"].as_i64()?, seconds: x["seconds"].as_u64()?, week })
     });
-    (l, played)
+    (recent, picks, played)
 }
 /// `3 h 20 min`.
 pub fn time(secs: u64) -> String {
@@ -592,11 +633,65 @@ mod tests {
             {"id": "c", "name": "Bad", "exePath": "", "store": "Steam", "storeId": "1&x"},
             {"id": "d", "name": "Hidden", "exePath": "C:/x.exe", "hidden": true, "lastPlayedAt": 99}],
             "sessions": [{"game": "a", "start": 1000, "seconds": 90}, {"game": "b", "start": 700_000_000, "seconds": 4000}]});
-        let (g, p) = games(&v, 700_100_000);
+        let (g, picks, p) = games(&v, &Pictures::default(), &Games::default(), 700_100_000);
+        assert_eq!(picks, g);
         assert_eq!(g.iter().map(|g| (g.name.as_str(), g.open.0.as_str())).collect::<Vec<_>>(), [("Hades", "C:/h.exe"), ("Rust", "steam://rungameid/252490")]);
         let p = p.unwrap();
         assert_eq!((p.name.as_str(), p.seconds, p.week), ("Rust", 4000, 4000));
         assert_eq!((time(30), time(4000), ago(90_000_000, Lang::Pt), ago(3_700_000, Lang::En)), ("1 min".into(), "1 h 06 min".into(), "ontem".into(), "1 h ago".into()));
+    }
+    #[test]
+    fn games_come_with_pictures_with_or_without_the_file_of_them() {
+        let d = std::env::temp_dir().join(format!("desk-feed-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = |n: &str| {
+            let f = d.join(n);
+            std::fs::write(&f, b"x").unwrap();
+            f.to_string_lossy().into_owned()
+        };
+        let (own, art, ico, exe) = (file("own.png"), file("art.img"), file("g.ico"), file("g.exe"));
+        let gone = d.join("gone.png").to_string_lossy().into_owned();
+        let v = serde_json::json!({"games": [
+            {"id": "a", "name": "A", "exePath": exe, "coverPath": own, "lastPlayedAt": 3},
+            {"id": "b", "name": "B", "exePath": exe, "coverPath": gone, "shop": {"icon": ico}, "lastPlayedAt": 2},
+            {"id": "c", "name": "C", "exePath": exe, "lastPlayedAt": 1}]});
+        std::fs::write(d.join("library.json"), v.to_string()).unwrap();
+        let read = || shelf(&d, 0, &Games::default()).unwrap().0.into_iter().map(|g| [g.cover, g.icon].map(|p| p.to_string_lossy().into_owned())).collect::<Vec<_>>();
+        let without = [[own.clone(), exe.clone()], [String::new(), ico.clone()], [String::new(), exe.clone()]];
+        assert_eq!(read(), without);
+        for broken in ["", "{\"games\":", "[1]"] {
+            std::fs::write(d.join(PICTURES), broken).unwrap();
+            assert_eq!(read(), without, "{broken}");
+        }
+        // what it says counts while its files are there
+        let p = serde_json::json!({"games": {"b": {"cover": art, "icon": exe}, "c": {"cover": gone, "icon": gone}}});
+        std::fs::write(d.join(PICTURES), p.to_string()).unwrap();
+        assert_eq!(read(), [[own, exe.clone()], [art, exe.clone()], [String::new(), exe]]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn the_widget_has_what_was_chosen_and_the_menus_the_last_played() {
+        // twenty games, the first one the last played
+        let all: Vec<_> = (0..20).map(|n| serde_json::json!({"id": format!("g{n}"), "name": format!("G{n}"), "exePath": "C:/g.exe", "lastPlayedAt": 100 - n})).collect();
+        let v = serde_json::json!({ "games": all });
+        let ids = |l: &[Game]| l.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
+        let list = |l: &[&str]| l.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let read = |c: &Games| {
+            let (recent, picks, _) = games(&v, &Pictures::default(), c, 0);
+            assert_eq!(ids(&recent), (0..8).map(|n| format!("g{n}")).collect::<Vec<_>>(), "{c:?}");
+            ids(&picks)
+        };
+        assert_eq!(read(&Games::default()), ["g0", "g1", "g2", "g3"]);
+        let mut c = Games { pinned: list(&["g19", "gone"]), hidden: list(&["g0"]), ..Default::default() };
+        assert_eq!(read(&c), ["g19", "g1", "g2", "g3"]);
+        c.count = Some(12);
+        assert_eq!(read(&c).len(), 12);
+        c.only = true;
+        assert_eq!(read(&c), ["g19"]);
+        // what the person presses is found also when it is not among the last played
+        let (recent, picks, _) = games(&v, &Pictures::default(), &c, 0);
+        let news = News { games: recent, picks, ..Default::default() };
+        assert!(news.game("g19").is_some() && news.game("g7").is_some() && news.game("g15").is_none());
     }
     #[test]
     fn the_readings_of_this_pc_make_sense() {

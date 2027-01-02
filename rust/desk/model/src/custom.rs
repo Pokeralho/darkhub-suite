@@ -57,6 +57,8 @@ pub struct Custom {
     pub widgets: BTreeMap<String, BTreeMap<String, String>>,
     pub widget_size: f32,
     pub widget_fill: Option<f32>,
+    /// The widget of games.
+    pub games: crate::games::Games,
 }
 impl Default for Custom {
     fn default() -> Self {
@@ -64,7 +66,7 @@ impl Default for Custom {
             ring: 1.0, place: None, lines: 1.0, clock: Clock::Main, half_day: false,
             bar_size: 1.0, bar_fill: None, bar_main: false, bar_top: false, bar_center: false, hide: vec![],
             dock_size: 1.0, dock_grow: None, dock_fill: None, dock_all: false,
-            widgets: BTreeMap::new(), widget_size: 1.0, widget_fill: None,
+            widgets: BTreeMap::new(), widget_size: 1.0, widget_fill: None, games: Default::default(),
         }
     }
 }
@@ -202,7 +204,7 @@ impl Set {
     pub fn wear(self, c: &mut Config) {
         let was = std::mem::take(&mut c.custom);
         // only what is of the bars is of the set
-        c.custom = Custom { ring: was.ring, place: was.place, lines: was.lines, clock: was.clock, half_day: was.half_day, widgets: was.widgets, widget_size: was.widget_size, widget_fill: was.widget_fill, ..Default::default() };
+        c.custom = Custom { ring: was.ring, place: was.place, lines: was.lines, clock: was.clock, half_day: was.half_day, widgets: was.widgets, widget_size: was.widget_size, widget_fill: was.widget_fill, games: was.games, ..Default::default() };
         (c.bars, c.dock_hides) = (Layout::Theme, false);
         let hide = |l: &[&str]| l.iter().map(|x| (*x).to_string()).collect();
         let u = &mut c.custom;

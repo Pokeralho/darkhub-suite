@@ -82,6 +82,8 @@ pub struct Page {
     before: Option<desk_model::custom::Custom>,
     /// The set of widgets that is being changed.
     profile: String,
+    /// The block of the widget of games.
+    shelf: mine::Shelf,
     error: Option<String>,
     /// Whether it opens with Windows, to be written with the next change.
     startup: Option<bool>,
@@ -193,7 +195,10 @@ impl dh_core::Page for Page {
         match self.tab {
             Tab::Wallpaper => self.wallpaper(ui, t, &mut c),
             Tab::Style => mine::style(ui, t, &mut c, &mut self.before),
-            Tab::Bars => self.bars(ui, t, &mut c),
+            Tab::Bars => {
+                self.bars(ui, t, &mut c);
+                *cx.go = self.go.take().or(cx.go.take());
+            }
             Tab::Windows => {
                 self.windows(ui, t, &mut c);
                 *cx.go = self.go.take().or(cx.go.take());
@@ -611,6 +616,10 @@ impl Page {
         if c.widgets {
             ui.add_space(8.0);
             mine::widgets(ui, t, c, &mut self.profile, &self.seen.as_ref().map(|s| s.out.clone()).unwrap_or_default());
+            mine::games(ui, t, c, &mut self.shelf);
+            if std::mem::take(&mut self.shelf.open_library) {
+                self.go = Some("library");
+            }
         }
         if !c.on {
             ui.add_space(8.0);

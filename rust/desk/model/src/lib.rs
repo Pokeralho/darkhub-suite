@@ -3,6 +3,7 @@
 pub mod colour;
 pub mod custom;
 pub mod files;
+pub mod games;
 pub mod motion;
 pub mod rules;
 pub mod shell;

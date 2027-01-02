@@ -1,4 +1,5 @@
-//! Installed games of Steam, Epic, GOG, Xbox and Riot, read from the files and registry those launchers keep. Read-only.
+//! Installed games of Steam, Epic, GOG, Xbox, Riot, Ubisoft Connect, EA App and Battle.net, read from the files and
+//! registry those launchers keep. Read-only.
 use crate::fsx::{self, is_link};
 use crate::steam;
 use dh_core::settings;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use winreg::RegKey;
 use winreg::enums::*;
 
-pub const STORES: [&str; 5] = ["Steam", "Epic", "GOG", "Xbox", "Riot"];
+pub const STORES: [&str; 8] = ["Steam", "Epic", "GOG", "Xbox", "Riot", "Ubisoft", "EA", "Battle.net"];
 /// Its own name, or serde would want to borrow it from the file.
 type Store = &'static str;
 fn store<'d, D: Deserializer<'d>>(d: D) -> Result<Store, D::Error> {
@@ -157,11 +158,15 @@ fn drives() -> Vec<char> {
     ('C'..='Z').filter(|c| unsafe { GetDriveTypeW(&windows::core::HSTRING::from(format!(r"{c}:\"))) } == 3).collect()
 }
 
+fn unxml(s: &str) -> String {
+    s.trim().replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"")
+}
+
 /// Name and program that the game itself declares to Xbox.
 fn xbox_config(text: &str) -> (Option<String>, Option<String>) {
     static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"DefaultDisplayName\s*=\s*"([^"]*)""#).expect("fixed pattern"));
     static EXE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<Executable\b[^>]*?\bName\s*=\s*"([^"]+)""#).expect("fixed pattern"));
-    let get = |r: &Regex| r.captures(text).map(|c| c[1].trim().replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\""));
+    let get = |r: &Regex| r.captures(text).map(|c| unxml(&c[1]));
     (get(&NAME).filter(|n| !n.is_empty() && !n.starts_with("ms-resource:")), get(&EXE))
 }
 fn xbox_in(folder: &Path) -> Option<Found> {
@@ -233,6 +238,257 @@ fn riot_client_in(v: &Value, dir: &Path) -> Option<PathBuf> {
 }
 pub fn riot_client(dir: &Path) -> Option<PathBuf> {
     riot_client_in(&serde_json::from_slice(&std::fs::read(riot_notes().join("RiotClientInstalls.json")).ok()?).ok()?, dir).filter(|p| p.is_file())
+}
+
+// ------------------------------------------------ Ubisoft Connect, EA App and Battle.net
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A folder as the registry or a file of a store writes it: on a disk of this PC, not the disk itself, without `..`.
+fn folder_of(s: &str) -> Option<PathBuf> {
+    let s = s.trim().trim_matches('"').replace('/', "\\");
+    let p = PathBuf::from(s.trim_end_matches('\\'));
+    (s.as_bytes().get(1) == Some(&b':') && p.is_absolute() && p.parent().is_some() && !p.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))).then_some(p)
+}
+
+/// What Windows lists in "installed apps", as far as these stores need it.
+#[derive(Default)]
+struct Uninstall {
+    key: String,
+    name: String,
+    publisher: String,
+    command: String,
+    location: String,
+    icon: String,
+    kb: u64,
+}
+fn uninstalls() -> Vec<Uninstall> {
+    let mut v = vec![];
+    for root in [r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"] {
+        let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(root) else { continue };
+        for key in k.enum_keys().flatten() {
+            let Ok(e) = k.open_subkey(&key) else { continue };
+            let s = |n: &str| e.get_value::<String, _>(n).unwrap_or_default();
+            v.push(Uninstall { name: s("DisplayName").trim().into(), publisher: s("Publisher"), command: s("UninstallString"), location: s("InstallLocation"), icon: s("DisplayIcon"), kb: e.get_value::<u32, _>("EstimatedSize").unwrap_or(0).into(), key });
+        }
+    }
+    v
+}
+
+/// The icon that "installed apps" shows, when it is an icon file or a program of the game (never the uninstaller of the store).
+fn shown_icon(s: &str, dir: &Path) -> Option<PathBuf> {
+    let s = s.trim();
+    let s = s.rsplit_once(',').filter(|(_, n)| n.trim().parse::<i32>().is_ok()).map_or(s, |x| x.0);
+    let p = PathBuf::from(s.trim().trim_matches('"').replace('/', "\\"));
+    let is = |x: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
+    (p.is_absolute() && (is("ico") || is("exe") && fsx::inside(&p, dir))).then_some(p)
+}
+
+/// One entry of `Ubisoft\Launcher\Installs`, with what "installed apps" says of it (empty when it has no entry there).
+fn ubisoft_found(id: &str, install_dir: &str, app: &Uninstall) -> Option<Found> {
+    if !digits(id) || id.len() > 12 {
+        return None;
+    }
+    let dir = folder_of(install_dir)?;
+    let name = if app.name.is_empty() { dir.file_name()?.to_string_lossy().into_owned() } else { app.name.clone() };
+    Some(Found { name, store: "Ubisoft", id: id.into(), size: app.kb * 1024, icon: shown_icon(&app.icon, &dir), dir, ..Default::default() })
+}
+fn ubisoft() -> Vec<Found> {
+    let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs") else { return vec![] };
+    let apps = uninstalls();
+    let none = Uninstall::default();
+    k.enum_keys().flatten().filter_map(|id| {
+        let at: String = k.open_subkey(&id).ok()?.get_value("InstallDir").ok()?;
+        let key = format!("Uplay Install {id}");
+        let mut f = ubisoft_found(&id, &at, apps.iter().find(|a| a.key.eq_ignore_ascii_case(&key)).unwrap_or(&none)).filter(|f| f.dir.is_dir())?;
+        f.icon = f.icon.filter(|i| i.is_file());
+        f.stamp = stamp(&f.dir);
+        Some(f)
+    }).collect()
+}
+
+/// Text of a file that may be UTF-8 or UTF-16, as its first bytes say.
+fn text_of(b: &[u8]) -> String {
+    let wide = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    match b {
+        [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => wide(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)).into_owned(),
+    }
+}
+/// Title, content id and programs of the full game in `__Installer\installerdata.xml`. A program is written as
+/// `[HKEY_...\Install Dir]folder\game.exe`: the key in brackets names the folder the file is already in.
+fn installer_data(text: &str) -> (Option<String>, Option<String>, Vec<String>) {
+    static TITLE: LazyLock<[Regex; 3]> = LazyLock::new(|| [r#"<gameTitle\b[^>]*\blocale="en_US"[^>]*>([^<]*)<"#, r"<gameTitle\b[^>]*>([^<]*)<", r"<title>([^<]*)<"].map(|p| Regex::new(p).expect("fixed pattern")));
+    static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<contentID>\s*([A-Za-z0-9_.:\-]{1,80})\s*</contentID>").expect("fixed pattern"));
+    static LAUNCHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<launcher\b[^>]*>(.*?)</launcher>").expect("fixed pattern"));
+    static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<filePath>\s*(?:\[[^\]<]*\])?[\\/]*([^<\[\]]+?)\s*</filePath>").expect("fixed pattern"));
+    static TRIAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<trial>\s*(1|true)\s*</trial>").expect("fixed pattern"));
+    let title = TITLE.iter().find_map(|r| r.captures(text).map(|c| unxml(&c[1])).filter(|t| !t.is_empty()));
+    let id = ID.captures(text).map(|c| c[1].to_string());
+    let programs = LAUNCHER.captures_iter(text).take(20).filter(|c| !TRIAL.is_match(&c[1])).filter_map(|c| PATH.captures(&c[1]).map(|p| unxml(&p[1]).replace('/', "\\"))).filter(|p| p.to_lowercase().ends_with(".exe")).collect();
+    (title, id, programs)
+}
+/// A game of EA is a folder with its installer data: the launcher and other folders of EA have none.
+fn ea_in(dir: &Path) -> Option<Found> {
+    use std::io::Read;
+    let file = dir.join(r"__Installer\installerdata.xml");
+    let mut b = vec![];
+    std::fs::File::open(&file).ok()?.take(1 << 20).read_to_end(&mut b).ok()?;
+    let (title, id, programs) = installer_data(&text_of(&b));
+    let folder = dir.file_name()?.to_string_lossy().into_owned();
+    let exe = programs.iter().map(|p| dir.join(p)).find(|e| fsx::inside(e, dir) && e.is_file());
+    Some(Found { name: title.unwrap_or_else(|| folder.clone()), store: "EA", id: id.unwrap_or(folder), exe, stamp: stamp(&file), dir: dir.into(), ..Default::default() })
+}
+fn ea() -> Vec<Found> {
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WOW6432Node\EA Games") {
+        dirs.extend(k.enum_keys().flatten().filter_map(|n| folder_of(&k.open_subkey(n).ok()?.get_value::<String, _>("Install Dir").ok()?)));
+    }
+    dirs.extend(uninstalls().iter().filter(|a| a.publisher.to_lowercase().contains("electronic arts")).filter_map(|a| folder_of(&a.location)));
+    for c in drives() {
+        for d in [r"Program Files\EA Games", r"Program Files (x86)\Origin Games", r"EA Games", r"Origin Games"] {
+            dirs.extend(std::fs::read_dir(format!(r"{c}:\{d}")).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    dirs.into_iter().filter(|d| seen.insert(fsx::key(d))).filter_map(|d| ea_in(&d)).collect()
+}
+
+/// Battle.net's name of a game and the code that `Battle.net.exe --exec="launch CODE"` takes (case matters). Only codes
+/// that open-source launchers agree on; the others open by their program.
+const BATTLENET: [(&str, &str); 19] = [
+    ("wow", "WoW"), ("fenris", "Fen"), ("diablo3", "D3"), ("osi", "OSI"), ("prometheus", "Pro"), ("hs_beta", "WTCG"), ("heroes", "Hero"),
+    ("s1", "S1"), ("s2", "S2"), ("w3", "W3"), ("anbs", "ANBS"), ("viper", "VIPR"), ("odin", "ODIN"), ("lazarus", "LAZR"), ("zeus", "ZEUS"),
+    ("fore", "FORE"), ("auks", "AUKS"), ("wlby", "WLBY"), ("rtro", "RTRO"),
+];
+/// Place in the table. Older installs add the language to the name (`s2_enus`).
+fn blizzard(uid: &str) -> Option<usize> {
+    let at = |u: &str| BATTLENET.iter().position(|(k, _)| *k == u);
+    const LANGUAGES: [&str; 18] = ["enus", "engb", "frfr", "dede", "eses", "esmx", "itit", "kokr", "plpl", "ptbr", "ruru", "zhcn", "zhtw", "jajp", "thth", "trtr", "ptpt", "arsa"];
+    at(uid).or_else(|| uid.rsplit_once('_').filter(|(_, l)| LANGUAGES.contains(l)).and_then(|(u, _)| at(u)))
+}
+pub fn battlenet_code(uid: &str) -> Option<&'static str> {
+    blizzard(uid).map(|i| BATTLENET[i].1)
+}
+/// The store has an address or an order that opens this very game.
+pub fn opens(store: &str, id: &str) -> bool {
+    match store {
+        "Steam" | "Epic" | "Riot" => !id.is_empty(),
+        "Ubisoft" => digits(id),
+        "Battle.net" => battlenet_code(id).is_some(),
+        _ => false,
+    }
+}
+
+fn varint(b: &mut &[u8]) -> Option<u64> {
+    let mut v = 0;
+    for shift in (0..64).step_by(7) {
+        let (&x, rest) = b.split_first()?;
+        *b = rest;
+        v |= u64::from(x & 0x7F) << shift;
+        if x < 0x80 {
+            return Some(v);
+        }
+    }
+    None
+}
+/// The fields of a protobuf message that carry bytes (texts and messages), by number. Stops at what it cannot read.
+fn fields(mut b: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+    std::iter::from_fn(move || loop {
+        let tag = varint(&mut b)?;
+        let skip = match tag & 7 {
+            0 => {
+                varint(&mut b)?;
+                continue;
+            }
+            1 => 8,
+            2 => usize::try_from(varint(&mut b)?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        let (v, rest) = (b.get(..skip)?, b.get(skip..)?);
+        b = rest;
+        if tag & 7 == 2 {
+            return Some((tag >> 3, v));
+        }
+    })
+}
+fn field(b: &[u8], n: u64) -> Option<&[u8]> {
+    fields(b).find(|f| f.0 == n).map(|f| f.1)
+}
+/// Name and folder of each install in the Agent's `product.db`: installs are field 1, each with its name in 1 and, in 3,
+/// settings that begin with the folder.
+fn product_db(b: &[u8]) -> Vec<(String, String)> {
+    let text = |v: Option<&[u8]>| v.and_then(|v| std::str::from_utf8(v).ok()).unwrap_or("").to_string();
+    fields(b).filter(|f| f.0 == 1).take(200).map(|(_, p)| (text(field(p, 1)), text(field(p, 3).and_then(|s| field(s, 1))))).filter(|(uid, path)| !uid.is_empty() && !path.is_empty()).collect()
+}
+/// `--uid=` of Blizzard's uninstaller.
+fn blizzard_uid(command: &str) -> Option<&str> {
+    if !command.to_ascii_lowercase().contains("battle.net") {
+        return None;
+    }
+    let rest = &command[command.find("--uid=")? + 6..];
+    rest.split(|c: char| c.is_whitespace() || c == '"').next().filter(|u| !u.is_empty())
+}
+/// The Battle.net app and its agent are in both lists too.
+fn client_part(uid: &str) -> bool {
+    uid == "bna" || uid.starts_with("agent") || uid.starts_with("battle.net")
+}
+/// The games of both lists. Several may share a folder (the kinds of World of Warcraft): the known ones come first, so
+/// that `add_once` keeps the main one.
+fn battlenet_games(db: &[(String, String)], apps: &[Uninstall]) -> Vec<Found> {
+    let listed = apps.iter().filter_map(|a| Some((blizzard_uid(&a.command)?, a.location.as_str())));
+    let all = listed.chain(db.iter().map(|(u, p)| (u.as_str(), p.as_str())));
+    let mut v: Vec<Found> = vec![];
+    for (uid, path) in all.filter(|(u, _)| !client_part(u) && u.len() <= 40 && u.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))) {
+        let Some(dir) = folder_of(path) else { continue };
+        if v.iter().any(|f| f.id == uid) {
+            continue;
+        }
+        let app = apps.iter().find(|a| blizzard_uid(&a.command) == Some(uid));
+        let Some(name) = app.map(|a| a.name.clone()).filter(|n| !n.is_empty()).or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned())) else { continue };
+        v.push(Found { name, store: "Battle.net", id: uid.into(), size: app.map_or(0, |a| a.kb * 1024), icon: app.and_then(|a| shown_icon(&a.icon, &dir)), dir, ..Default::default() });
+    }
+    v.sort_by_key(|f| blizzard(&f.id).unwrap_or(usize::MAX));
+    v
+}
+fn battlenet() -> Vec<Found> {
+    use std::io::Read;
+    let file = PathBuf::from(std::env::var_os("ProgramData").unwrap_or_default()).join(r"Battle.net\Agent\product.db");
+    let mut b = vec![];
+    if let Ok(f) = std::fs::File::open(file) {
+        // a cut or half read file only gives fewer games
+        let _ = f.take(4 << 20).read_to_end(&mut b);
+    }
+    let mut v = battlenet_games(&product_db(&b), &uninstalls());
+    v.retain_mut(|f| {
+        f.icon = f.icon.take().filter(|i| i.is_file());
+        // `.build.info` is rewritten by each update
+        f.stamp = Some(stamp(&f.dir.join(".build.info"))).filter(|s| *s > 0).unwrap_or_else(|| stamp(&f.dir));
+        f.dir.is_dir()
+    });
+    v
+}
+/// Battle.net itself, to give it orders.
+pub fn battlenet_client() -> Option<PathBuf> {
+    uninstalls().iter().filter(|a| blizzard_uid(&a.command).is_some_and(|u| u == "battle.net")).filter_map(|a| folder_of(&a.location)).map(|d| d.join("Battle.net.exe")).find(|p| p.is_file())
+}
+
+/// The program of a store's own launcher is right in this folder.
+fn is_launcher(dir: &Path) -> bool {
+    ["UbisoftConnect.exe", "upc.exe", "EADesktop.exe", "Origin.exe", "Battle.net.exe"].iter().any(|x| dir.join(x).is_file())
+}
+/// A game of Steam or Epic that needs the launcher of its maker is registered there too: it is one game, of the store
+/// where it was found first.
+fn add_once(v: &mut Vec<Found>, more: Vec<Found>) {
+    for f in more {
+        if !v.iter().any(|x| fsx::key(&x.dir) == fsx::key(&f.dir) || fsx::inside(&x.dir, &f.dir) || fsx::inside(&f.dir, &x.dir)) {
+            v.push(f);
+        }
+    }
 }
 
 fn alnum(s: &str) -> String {
@@ -310,6 +566,10 @@ pub fn main_exe(root: &Path) -> Option<PathBuf> {
 /// What the stores say, without looking inside the folders of the games.
 fn stores() -> Vec<Found> {
     let mut v = [steam(), epic(), gog(), xbox(), riot()].concat();
+    for mut more in [ubisoft(), ea(), battlenet()] {
+        more.retain(|f| !is_launcher(&f.dir));
+        add_once(&mut v, more);
+    }
     v.iter_mut().for_each(|f| f.name = crate::upscale::legible(&f.name));
     v.sort_by_key(|f| f.name.to_lowercase());
     v
@@ -489,6 +749,125 @@ mod tests {
         assert!(riot_client_in(&serde_json::json!({}), &f.dir).is_none());
         let of = |d: &str| riots(&f.dir, Path::new(d));
         assert!(of(r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64") && of(r"c:\riot games\valorant") && !of(r"C:\Riot Games") && !of(r"C:\Riot Games\VALORANT 2"));
+    }
+    #[test]
+    fn ubisoft_installs() {
+        let app = Uninstall { name: "Far Cry 5".into(), icon: r"C:\Ubisoft\Ubisoft Game Launcher\data\games\0a1b.ico".into(), kb: 2048, ..Default::default() };
+        let f = ubisoft_found("1803", "D:/Ubisoft/FarCry5/", &app).unwrap();
+        assert_eq!((f.name.as_str(), f.store, f.id.as_str(), f.dir.as_path(), f.size), ("Far Cry 5", "Ubisoft", "1803", Path::new(r"D:\Ubisoft\FarCry5"), 2 << 20));
+        assert_eq!(f.icon.unwrap(), Path::new(&app.icon));
+        assert_eq!(ubisoft_found("1803", "D:/Ubisoft/FarCry5/", &Uninstall::default()).unwrap().name, "FarCry5");
+        for (id, dir) in [("x&y", r"D:\G"), ("", r"D:\G"), ("1", ""), ("1", r"D:\"), ("1", "G"), ("1", r"\\server\share\G"), ("1", r"D:\a\..\b")] {
+            assert!(ubisoft_found(id, dir, &app).is_none(), "{id} {dir}");
+        }
+        // the icon may be of a program of the game, never of something outside it
+        let game = Path::new(r"D:\G");
+        assert_eq!(shown_icon(r#""D:\G\g.exe",0"#, game).unwrap(), Path::new(r"D:\G\g.exe"));
+        assert!(shown_icon(r"C:\Ubisoft\uninstaller.exe,0", game).is_none() && shown_icon("", game).is_none() && shown_icon("g.ico", game).is_none());
+    }
+    const INSTALLER_DATA: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<DiPManifest version="4.0">
+  <contentIDs><contentID>Origin.OFR.50.0000001</contentID><contentID>1026023</contentID></contentIDs>
+  <gameTitles>
+    <gameTitle locale="fr_FR">Le Jeu</gameTitle>
+    <gameTitle locale="en_US">Fire &amp; Ash</gameTitle>
+  </gameTitles>
+  <runtime>
+    <launcher uid="1">
+      <name locale="en_US">Trial</name>
+      <filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Maker\Fire\Install Dir]Game_trial.exe</filePath>
+      <trial>1</trial>
+    </launcher>
+    <launcher uid="2">
+      <name locale="en_US">Fire &amp; Ash</name>
+      <filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Maker\Fire\Install Dir]Bin\Game.exe</filePath>
+      <trial>0</trial>
+    </launcher>
+  </runtime>
+</DiPManifest>"#;
+    #[test]
+    fn ea_installer_data() {
+        assert_eq!(installer_data(INSTALLER_DATA), (Some("Fire & Ash".into()), Some("Origin.OFR.50.0000001".into()), vec![r"Bin\Game.exe".into()]));
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(INSTALLER_DATA.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(installer_data(&text_of(&wide)), installer_data(INSTALLER_DATA));
+        let old = "<game><metadata><localeInfo locale=\"en_US\"><title>Old One</title></localeInfo></metadata></game>";
+        assert_eq!(installer_data(old), (Some("Old One".into()), None, vec![]));
+        let d = temp("ea").join("Fire and Ash");
+        std::fs::create_dir_all(d.join("__Installer")).unwrap();
+        std::fs::create_dir_all(d.join("Bin")).unwrap();
+        assert!(ea_in(&d).is_none(), "no installer data: not a game");
+        std::fs::write(d.join(r"__Installer\installerdata.xml"), INSTALLER_DATA).unwrap();
+        std::fs::write(d.join(r"Bin\Game.exe"), b"x").unwrap();
+        let f = ea_in(&d).unwrap();
+        assert_eq!((f.name.as_str(), f.store, f.id.as_str(), f.exe.unwrap()), ("Fire & Ash", "EA", "Origin.OFR.50.0000001", d.join(r"Bin\Game.exe")));
+        // a program outside the folder is not taken, and the folder names what has no title
+        std::fs::write(d.join(r"__Installer\installerdata.xml"), r"<DiPManifest><launcher><filePath>[K]..\x.exe</filePath></launcher><launcher><filePath>C:\Windows\notepad.exe</filePath></launcher></DiPManifest>").unwrap();
+        let f = ea_in(&d).unwrap();
+        assert_eq!((f.name.as_str(), f.id.as_str(), f.exe), ("Fire and Ash", "Fire and Ash", None));
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
+    }
+    /// A protobuf field that carries bytes.
+    fn part(n: u8, v: &[u8]) -> Vec<u8> {
+        assert!(n < 16 && v.len() < 128);
+        [&[n << 3 | 2, v.len() as u8][..], v].concat()
+    }
+    fn install(uid: &str, path: &str) -> Vec<u8> {
+        let settings = [part(1, path.as_bytes()), part(2, b"us")].concat();
+        // field 4 holds the state; field 5, a number, is only there to be skipped
+        part(1, &[part(1, uid.as_bytes()), part(2, b"code"), part(3, &settings), part(4, &part(1, &[8, 1, 16, 1])), vec![40, 0xAC, 2]].concat())
+    }
+    #[test]
+    fn battlenet_lists() {
+        let db = [install("agent", "C:/ProgramData/Battle.net/Agent"), install("battle.net", "C:/Program Files (x86)/Battle.net"), install("wow_classic", "D:/WoW"), install("wow", "D:/WoW"), install("fenris", "D:/Diablo IV")].concat();
+        let read = product_db(&db);
+        assert_eq!(read.len(), 5);
+        assert_eq!(read[4], ("fenris".into(), "D:/Diablo IV".into()));
+        let command = r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --lang=enUS --uid=hs_beta --displayname="Hearthstone""#;
+        let apps = [
+            Uninstall { name: "Hearthstone".into(), command: command.into(), location: r"D:\Hearthstone".into(), kb: 1, ..Default::default() },
+            Uninstall { name: "Battle.net".into(), command: command.replace("hs_beta", "battle.net"), location: r"C:\Battle.net".into(), ..Default::default() },
+            Uninstall { name: "Other".into(), command: r"C:\x\unins.exe --uid=zz".into(), location: r"D:\Other".into(), ..Default::default() },
+        ];
+        let v = battlenet_games(&read, &apps);
+        assert_eq!(v.iter().map(|f| (f.id.as_str(), f.name.as_str(), f.size)).collect::<Vec<_>>(), [("wow", "WoW", 0), ("fenris", "Diablo IV", 0), ("hs_beta", "Hearthstone", 1024), ("wow_classic", "WoW", 0)]);
+        // the two kinds of one folder are one game, the main one
+        let mut once = vec![];
+        add_once(&mut once, v);
+        assert_eq!(once.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["wow", "fenris", "hs_beta"]);
+        assert_eq!([battlenet_code("hs_beta"), battlenet_code("s2_enus"), battlenet_code("fenris"), battlenet_code("wow_classic"), battlenet_code("")], [Some("WTCG"), Some("S2"), Some("Fen"), None, None]);
+    }
+    #[test]
+    fn garbage_is_read_without_harm() {
+        let whole = install("fenris", "D:/Diablo IV");
+        for n in 0..whole.len() {
+            product_db(&whole[..n]);
+        }
+        for n in [0, 1, 7, 100, 5000] {
+            for _ in 0..50 {
+                let mut b = vec![0; n];
+                getrandom::fill(&mut b).unwrap();
+                product_db(&b);
+                installer_data(&text_of(&b));
+            }
+        }
+        // a length far past the end, and a number that never ends
+        assert!(product_db(&[10, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1]).is_empty() && product_db(&[0xFF; 30]).is_empty());
+        for n in (0..INSTALLER_DATA.len()).step_by(7) {
+            installer_data(&text_of(&INSTALLER_DATA.as_bytes()[..n]));
+        }
+        assert!(blizzard_uid("battle.net --uid=").is_none() && blizzard_uid("ação battle.net --uid=x é").is_some());
+    }
+    #[test]
+    fn a_game_of_two_stores_is_listed_once() {
+        let at = |store: &'static str, dir: &str| Found { store, dir: dir.into(), ..Default::default() };
+        let mut v = vec![at("Steam", r"D:\Steam\steamapps\common\Anno"), at("Epic", r"E:\Epic\FarCry\game")];
+        add_once(&mut v, vec![at("Ubisoft", r"d:\steam\steamapps\common\anno"), at("Ubisoft", r"E:\Epic\FarCry"), at("EA", r"D:\Steam\steamapps\common\Anno\sub"), at("EA", r"D:\Steam\steamapps\common\Anno 2"), at("Battle.net", r"D:\Diablo IV")]);
+        assert_eq!(v.iter().map(|f| f.store).collect::<Vec<_>>(), ["Steam", "Epic", "EA", "Battle.net"]);
+        let d = temp("launcher");
+        assert!(!is_launcher(&d));
+        std::fs::write(d.join("UbisoftConnect.exe"), b"x").unwrap();
+        assert!(is_launcher(&d));
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn a_folder_is_walked_only_once() {

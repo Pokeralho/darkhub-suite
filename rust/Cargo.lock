@@ -1743,6 +1743,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "darkhub_gpubench",
+ "desk_model",
  "dh_core",
  "eframe",
  "egui_extras",

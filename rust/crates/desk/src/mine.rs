@@ -1,11 +1,13 @@
 //! What the person changes over the theme, and a small desktop that shows it before it is on the real one.
 use desk_model::custom::{self, Clock, Custom, SETS, Set};
 use desk_model::files::{Config, Pace};
+use desk_model::games::{COUNT, Games, Size};
 use desk_model::shell::{Edge, Item, Kind, Layout, Surface, WIDGETS};
 use desk_model::theme::Theme;
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
-use dh_core::ui;
+use dh_core::ui::{self, Job};
+use dh_games::Game;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Label, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use std::sync::LazyLock;
 
@@ -132,7 +134,19 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) 
     let mut down = [top + 34.0 * k; 2];
     for w in &w.widgets {
         let wide = if w.size[0] > 0.0 { w.size[0] } else { 320.0 } * u;
-        let tall = if w.name() == "player" { 116.0 } else { 150.0 } * u;
+        // the widget of games as it was chosen: its lines, and in each the pictures of that size
+        let games = (w.name() == "library").then(|| {
+            let g = &c.custom.games;
+            let n = g.many(w.number("show", 4));
+            let n = if g.only { n.min(g.pinned.len()) } else { n };
+            let (across, high) = tiles(g.size);
+            (n, across, high, if g.size == Size::Large { 18.0 } else { 0.0 })
+        });
+        let tall = match games {
+            Some((n, across, high, named)) => 50.0 + n.div_ceil(across).max(1) as f32 * (high + named + 8.0),
+            None if w.name() == "player" => 116.0,
+            None => 150.0,
+        } * u;
         let b = match w.at.split(' ').next().unwrap_or_default() {
             "bottom" => Rect::from_min_size(pos2(r.center().x - wide / 2.0, bottom - tall - 24.0 * k), vec2(wide, tall)),
             side => {
@@ -144,9 +158,29 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) 
             }
         };
         p.rect(b, 14.0 * k, ink("panel").gamma_multiply(a), Stroke::new(1.0, ink("line")), StrokeKind::Inside);
-        for (n, long) in [0.45, 0.8, 0.65].into_iter().enumerate() {
+        let lines: &[f32] = if games.is_some() { &[0.45] } else { &[0.45, 0.8, 0.65] };
+        for (n, long) in lines.iter().enumerate() {
             p.rect_filled(Rect::from_min_size(b.min + vec2(16.0 * u, 20.0 * u + 38.0 * u * n as f32), vec2((wide - 32.0 * u) * long, (10.0 * u).max(1.0))), 1.0, if n == 0 { ink("text") } else { ink("line") });
         }
+        if let Some((n, across, high, named)) = games {
+            let one = (wide - 32.0 * u - 8.0 * u * (across - 1) as f32) / across as f32;
+            for i in 0..n {
+                let at = b.min + vec2(16.0 * u + (one + 8.0 * u) * (i % across) as f32, 40.0 * u + (high + named + 8.0) * u * (i / across) as f32);
+                p.rect_filled(Rect::from_min_size(at, vec2(one, high * u)), 8.0 * u, ink("line"));
+                if named > 0.0 {
+                    p.rect_filled(Rect::from_min_size(at + vec2(one * 0.15, (high + 5.0) * u), vec2(one * 0.7, (8.0 * u).max(1.0))), 1.0, ink("muted"));
+                }
+            }
+        }
+    }
+}
+
+/// Pictures in a line of the widget of games and how tall each is, as the desktop draws them.
+fn tiles(s: Size) -> (usize, f32) {
+    match s {
+        Size::Small => (5, 56.0),
+        Size::Medium => (4, 92.0),
+        Size::Large => (3, 128.0),
     }
 }
 
@@ -451,4 +485,257 @@ pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String, out:
             }
         }
     });
+}
+
+/// What the block of the widget of games keeps while the page is open.
+#[derive(Default)]
+pub struct Shelf {
+    find: String,
+    /// The library being read for the first time.
+    read: Job<bool>,
+    failed: bool,
+    /// The person asked to go to the library.
+    pub open_library: bool,
+}
+/// The games that the desktop can show, the last played first, as it reads them.
+fn listed(l: &[Game]) -> Vec<&Game> {
+    let steam = |g: &Game| g.store == "Steam" && !g.store_id.is_empty() && g.store_id.bytes().all(|b| b.is_ascii_digit());
+    let mut l: Vec<&Game> = l.iter().filter(|g| !g.hidden && !g.shop.gone && (!g.exe_path.is_empty() || steam(g))).collect();
+    l.sort_by_key(|g| std::cmp::Reverse(g.last().max(0)));
+    l
+}
+/// The order of the block: the pinned ones first, as they are on the widget, then the others.
+fn ordered<'a>(c: &Games, all: &[&'a Game]) -> Vec<&'a Game> {
+    let mut l: Vec<&'a Game> = vec![];
+    for p in c.pinned.iter().filter(|p| !c.hidden.contains(p)) {
+        if !l.iter().any(|g| g.id == *p) {
+            l.extend(all.iter().find(|g| g.id == *p).copied());
+        }
+    }
+    let rest: Vec<&'a Game> = all.iter().filter(|g| !l.iter().any(|x| x.id == g.id)).copied().collect();
+    l.extend(rest);
+    l
+}
+/// Pins it, last of the pinned, or lets it go. A pinned one is not hidden.
+fn pin(c: &mut Games, id: &str) {
+    if c.pinned.iter().any(|p| p == id) && !c.hidden.iter().any(|h| h == id) {
+        c.pinned.retain(|p| p != id);
+    } else {
+        c.hidden.retain(|h| h != id);
+        c.pinned.retain(|p| p != id);
+        c.pinned.push(id.into());
+    }
+}
+/// Hides it, or shows it again. A hidden one is not pinned.
+fn hide(c: &mut Games, id: &str) {
+    if c.hidden.iter().any(|h| h == id) {
+        c.hidden.retain(|h| h != id);
+    } else {
+        c.pinned.retain(|p| p != id);
+        c.hidden.push(id.into());
+    }
+}
+/// One place up or down among the pinned ones that are seen: an id that is not in the library now keeps its own.
+fn shift(c: &mut Games, id: &str, up: bool, here: impl Fn(&str) -> bool) {
+    let Some(at) = c.pinned.iter().position(|p| p == id) else { return };
+    let seen = |p: &String| here(p) && !c.hidden.contains(p);
+    let with = if up { c.pinned[..at].iter().rposition(seen) } else { c.pinned[at + 1..].iter().position(seen).map(|n| at + 1 + n) };
+    if let Some(with) = with {
+        c.pinned.swap(at, with);
+    }
+}
+#[derive(Clone, Copy)]
+enum Move {
+    Pin,
+    Hide,
+    Up,
+    Down,
+}
+
+/// Which games the widget of games has, how many and how large. Only while some set has the widget.
+pub fn games(ui: &mut Ui, t: &I18n, c: &mut Config, shelf: &mut Shelf) {
+    let u = &mut c.custom;
+    if ECLIPSE.profiles.iter().all(|p| u.side(&ECLIPSE, &p.id, "library").is_empty()) {
+        return;
+    }
+    let of_theme = ECLIPSE.profiles.iter().flat_map(|p| &p.widgets).find(|w| w.name() == "library").map_or(4, |w| w.number("show", 4));
+    let g = &mut u.games;
+    ui.add_space(16.0);
+    ui::section(ui, t.tx("Jogos do widget", "Games of the widget"));
+    ui.add_space(4.0);
+    ui::card(ui, |ui| {
+        ui::setting(ui, "Expand", t.tx("Tamanho das capas", "Size of the covers"), t.tx("Nas grandes aparece o nome de cada jogo.", "The large ones show the name of each game."), |ui| {
+            // added from the right
+            for (v, s) in [(Size::Large, t.tx("Grandes", "Large")), (Size::Medium, t.tx("Médias", "Medium")), (Size::Small, t.tx("Pequenas", "Small"))] {
+                ui::choice(ui, &mut g.size, v, s);
+            }
+        });
+        gap(ui);
+        let name = t.tx("Quantos jogos", "How many games");
+        ui::setting(ui, "Hash", name, t.tx("Se não couberem na tela, ficam os primeiros.", "When they do not fit on the screen, the first ones stay."), |ui| {
+            if ui::pick(ui, g.count.is_none(), t.tx("Do tema ({n})", "Of the theme ({n})").replace("{n}", &of_theme.to_string())).clicked() {
+                g.count = None;
+            }
+            let mut n = g.many(of_theme);
+            ui.add_sized(vec2(28.0, 18.0), Label::new(RichText::new(n.to_string()).font(theme::mono(12.5)).color(P.text)));
+            ui.spacing_mut().slider_width = 150.0;
+            let s = ui.add(egui::Slider::new(&mut n, COUNT).show_value(false));
+            s.widget_info(|| WidgetInfo::labeled(Role::Slider, true, name));
+            if s.changed() {
+                g.count = Some(n);
+            }
+        });
+        flag(ui, "Pin", t.tx("Só os que eu fixar", "Only the ones I pin"), t.tx("Desligado, os últimos jogados completam os lugares.", "Off, the last played fill the places that are left."), &mut g.only);
+    });
+    ui.add_space(8.0);
+    if let Some(r) = shelf.read.poll() {
+        shelf.failed = r != Ok(true);
+    }
+    // only what is already in memory is looked at here: the file is read on a thread
+    let Some(library) = dh_games::library_now() else {
+        if !shelf.failed && !shelf.read.running() {
+            shelf.read.start(ui.ctx(), || dh_games::read_library().is_ok());
+        }
+        let error = shelf.failed.then(|| t.tx("A biblioteca de jogos não pôde ser lida.", "The game library could not be read."));
+        if ui::waiting(ui, t, error, 3, 48.0) {
+            shelf.failed = false;
+        }
+        return;
+    };
+    let all = listed(&library.games);
+    if all.is_empty() {
+        ui::empty(ui, "Gamepad2", t.tx("Nenhum jogo na biblioteca", "No game in the library"), t.tx("Abra a biblioteca para o DarkHub procurar os jogos deste PC.", "Open the library so DarkHub looks for the games of this PC."), |ui| {
+            if ui::act(ui, "LibraryBig", t.tx("Abrir a biblioteca de jogos", "Open the game library"), true).clicked() {
+                shelf.open_library = true;
+            }
+        });
+        return;
+    }
+    ui::card(ui, |ui| {
+        ui::lines(ui, t.tx("Escolha e ordene", "Choose and order"), t.tx("Os fixados vêm primeiro, nesta ordem. Os escondidos nunca aparecem no widget.", "The pinned ones come first, in this order. The hidden ones are never on the widget."));
+        if g.only && !all.iter().any(|x| g.pinned.contains(&x.id) && !g.hidden.contains(&x.id)) {
+            ui.add_space(4.0);
+            ui::notice(ui, P.warn, t.tx("Nenhum jogo fixado: o widget fica vazio até você fixar um.", "No game is pinned: the widget stays empty until you pin one."));
+        }
+        if all.len() > 8 {
+            ui.add_space(6.0);
+            ui::search(ui, &mut shelf.find, t.tx("Buscar jogo", "Look for a game"), 260.0);
+        }
+        ui.add_space(6.0);
+        let find = if all.len() > 8 { shelf.find.trim().to_lowercase() } else { String::new() };
+        let on: Vec<&str> = g.pick(&all, |x| x.id.as_str(), of_theme).into_iter().map(|x| x.id.as_str()).collect();
+        let mut list = ordered(g, &all);
+        let pinned: Vec<&str> = list.iter().filter(|x| g.pinned.contains(&x.id) && !g.hidden.contains(&x.id)).map(|x| x.id.as_str()).collect();
+        list.retain(|x| x.name.to_lowercase().contains(&find));
+        if list.is_empty() {
+            ui::help(ui, t.tx("Nenhum jogo com esse nome.", "No game with that name."));
+        }
+        let mut act: Option<(Move, &str)> = None;
+        egui::ScrollArea::vertical().id_salt("widget-games").max_height(368.0).auto_shrink([false, true]).show(ui, |ui| {
+            for game in list {
+                let id = game.id.as_str();
+                let hidden = g.hidden.contains(&game.id);
+                let place = pinned.iter().position(|p| *p == id);
+                let line = if hidden {
+                    t.tx("Escondido", "Hidden")
+                } else if place.is_some() && !on.contains(&id) {
+                    t.tx("Fixado, mas sem lugar: aumente a quantidade", "Pinned, but with no place: show more games")
+                } else if place.is_some() {
+                    t.tx("Fixado", "Pinned")
+                } else if on.contains(&id) {
+                    t.tx("No widget", "On the widget")
+                } else {
+                    ""
+                };
+                let row = ui::row(ui, id, &game.name, place.is_some(), 48.0, |ui| {
+                    ui::at_right(ui, |ui| {
+                        let mut button = |ui: &mut Ui, icon: &'static str, what: &str, does: Move| {
+                            if ui::icon_button(ui, icon, &what.replace("{n}", &game.name)).clicked() {
+                                act = Some((does, id));
+                            }
+                        };
+                        if hidden {
+                            button(ui, "Eye", t.tx("Mostrar {n}", "Show {n}"), Move::Hide);
+                        } else {
+                            button(ui, "EyeOff", t.tx("Esconder {n}", "Hide {n}"), Move::Hide);
+                        }
+                        match place {
+                            Some(n) => {
+                                button(ui, "XCircle", t.tx("Desafixar {n}", "Unpin {n}"), Move::Pin);
+                                if n + 1 < pinned.len() {
+                                    button(ui, "ChevronDown", t.tx("Descer {n}", "Move {n} down"), Move::Down);
+                                }
+                                if n > 0 {
+                                    button(ui, "ChevronUp", t.tx("Subir {n}", "Move {n} up"), Move::Up);
+                                }
+                            }
+                            None => button(ui, "Pin", t.tx("Fixar {n}", "Pin {n}"), Move::Pin),
+                        }
+                    });
+                    let (r, _) = ui.allocate_exact_size(vec2(28.0, 40.0), Sense::hover());
+                    dh_games::cover(ui, r, game, 4.0);
+                    ui.add_space(4.0);
+                    ui::lines(ui, &game.name, line);
+                });
+                if row.clicked() && !hidden {
+                    act = Some((Move::Pin, id));
+                }
+            }
+        });
+        match act {
+            Some((Move::Pin, id)) => pin(g, id),
+            Some((Move::Hide, id)) => hide(g, id),
+            Some((does, id)) => shift(g, id, matches!(does, Move::Up), |p| all.iter().any(|x| x.id == p)),
+            None => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn game(id: &str, last: i64) -> Game {
+        Game { id: id.into(), name: id.to_uppercase(), exe_path: "C:/g.exe".into(), last_played_at: last, ..Default::default() }
+    }
+    fn ids(l: &[&Game]) -> Vec<String> {
+        l.iter().map(|g| g.id.clone()).collect()
+    }
+    #[test]
+    fn the_block_lists_what_the_desktop_can_show() {
+        let mut l = vec![game("a", 1), game("b", 3), game("c", 2), game("d", 9), game("e", 8), game("f", 0)];
+        l[3].hidden = true;
+        l[4].shop.gone = true;
+        l[5].exe_path.clear();
+        assert_eq!(ids(&listed(&l)), ["b", "c", "a"]);
+        let mut c = Games::default();
+        let all = listed(&l);
+        pin(&mut c, "a");
+        pin(&mut c, "c");
+        assert_eq!(ids(&ordered(&c, &all)), ["a", "c", "b"]);
+    }
+    #[test]
+    fn pinning_ordering_and_hiding() {
+        let mut c = Games::default();
+        for id in ["a", "gone", "b", "c"] {
+            pin(&mut c, id);
+        }
+        let here = |p: &str| p != "gone";
+        // the one that is not in the library is passed over, and stays for when it comes back
+        shift(&mut c, "b", true, here);
+        assert_eq!(c.pinned, ["b", "gone", "a", "c"]);
+        shift(&mut c, "b", false, here);
+        assert_eq!(c.pinned, ["a", "gone", "b", "c"]);
+        shift(&mut c, "a", true, here);
+        shift(&mut c, "c", false, here);
+        shift(&mut c, "nobody", true, here);
+        assert_eq!(c.pinned, ["a", "gone", "b", "c"]);
+        hide(&mut c, "b");
+        assert_eq!((c.pinned.as_slice(), c.hidden.as_slice()), (["a", "gone", "c"].map(String::from).as_slice(), ["b".to_string()].as_slice()));
+        pin(&mut c, "b");
+        assert!(c.hidden.is_empty() && c.pinned.last().is_some_and(|p| p == "b"));
+        pin(&mut c, "b");
+        hide(&mut c, "a");
+        hide(&mut c, "a");
+        assert_eq!((c.pinned.as_slice(), c.hidden.len()), (["gone", "c"].map(String::from).as_slice(), 0));
+    }
 }

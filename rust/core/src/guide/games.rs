@@ -3,7 +3,7 @@ use super::{Tool, p, tx};
 pub static TOOLS: &[Tool] = &[
     Tool {
         id: "library",
-        what: tx("Junta em uma tela os jogos da Steam, Epic, GOG, Xbox e Riot e os que você adicionar. Dali você abre cada um, vê as horas jogadas e escolhe o que o DarkHub faz por ele.", "Puts on one screen the games from Steam, Epic, GOG, Xbox and Riot and the ones you add. From there you open each one, see the hours played and choose what DarkHub does for it."),
+        what: tx("Junta em uma tela os jogos da Steam, Epic, GOG, Xbox, Riot, Ubisoft, EA e Battle.net e os que você adicionar. Dali você abre cada um, vê as horas jogadas e escolhe o que o DarkHub faz por ele.", "Puts on one screen the games from Steam, Epic, GOG, Xbox, Riot, Ubisoft, EA and Battle.net and the ones you add. From there you open each one, see the hours played and choose what DarkHub does for it."),
         when: tx("Você tem jogos em três lojas diferentes e não quer abrir uma por uma para achar o que vai jogar.", "You have games in three different stores and do not want to open them one by one to find what to play."),
         safe: tx("Nada é instalado nem desinstalado sozinho: tirar um jogo daqui apaga só o atalho e as horas contadas pelo DarkHub. O que muda no Windows para o jogo volta quando ele fecha.", "Nothing is installed or uninstalled by itself: removing a game from here only deletes the shortcut and the hours counted by DarkHub. What changes in Windows for the game goes back when it closes."),
         parts: &[

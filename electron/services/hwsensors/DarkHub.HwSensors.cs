@@ -3,16 +3,19 @@
 // SPD need the PawnIO driver (installed by the user from DarkHub, signed, HVCI compatible); GPU (NVAPI/ADL) and
 // disk SMART work without it.
 // Output: one JSON line per sample on stdout:
-//   {"type":"lhm","t":<ms>,"pawnio":<bool>,"admin":<bool>,"hw":[{"kind":"Cpu","name":"...","s":[["Temperature","Core (Tctl/Tdie)",45.25],...]}],
+//   {"type":"lhm","t":<ms>,"pawnio":<bool>,"admin":<bool>,"driver":"ok|missing|blocked|unsupported","driverError":<code>,"hw":[{"kind":"Cpu","name":"...","s":[["Temperature","Core (Tctl/Tdie)",45.25],...]}],
 //    "nvml":[{"name":"...","energyMj":..,"powerMw":..,...}],"smbios":{"ramMts":..,"ramRatedMts":..,...}}
 //    "nvrails":[{"name":"...","state":"ok|no_rails|unsupported|disabled","boardW":..,"rails":[{"id":"16PIN0","w":..,"v":..,"a":..},{"id":"PCIE",..}]}]
+// "pawnio": the service of the driver is there (what the Electron edition reads). "driver": whether its device opens, looked
+// at again every few seconds; "driverError" is the Win32 code (the exit code of the service when it has one) and is omitted
+// when there is none. The library only gets the driver when it opens at start: after a change to "ok" restart the helper.
 // "nvml" (NVIDIA only: direct NVML reads that LHM does not expose), "nvrails" (NVIDIA only: per-connector input power
 // through NVAPI; ids PCIE, 16PIN0, 8PIN0/1, 6PIN0/1; "bad" marks a sample that failed the V x A check) and "smbios"
 // (memory modules, read once) are omitted when absent; inside them a field the card/driver does not report is omitted
 // too, never written as zero, and a rail the card does not sense has no entry.
 // Usage: DarkHub.HwSensors.exe --probe-rails   prints the raw NVAPI power-channel table once (read-only diagnostic)
 // Usage: DarkHub.HwSensors.exe --memory        prints one JSON line with what the SPD of each memory module says about its
-//   chips, and ends: {"type":"spd","pawnio":<bool>,"admin":<bool>,"modules":[{"at":80,"kind":"DDR4","part":"...","dram":"...",
+//   chips, and ends: {"type":"spd","pawnio":<bool>,"admin":<bool>,"driver":..,"modules":[{"at":80,"kind":"DDR4","part":"...","dram":"...",
 //   "id":"80CE","gb":8,"stepping":0}]}. Read-only: nothing is ever written to a module.
 // Usage: DarkHub.HwSensors.exe [intervalMs [lean]]   (stdin closing ends the process; a line with a number on it is a new
 //   interval). "lean" is for the native edition, which reads NVML, SMBIOS and the drives itself: no "nvml", no "smbios", a SATA
@@ -498,6 +501,88 @@ namespace DarkHub.Native
         [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll")] private static extern bool GetDevicePowerState(IntPtr handle, out bool on);
 
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] private static extern bool IsWow64Process2(IntPtr process, out ushort processMachine, out ushort nativeMachine);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenSCManagerW(string machine, string database, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+        [DllImport("advapi32.dll")] private static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
+        [DllImport("advapi32.dll")] private static extern bool CloseServiceHandle(IntPtr handle);
+        [StructLayout(LayoutKind.Sequential)] private struct ServiceStatus { public uint Type, State, Accepted, ExitCode, SpecificExitCode, CheckPoint, WaitHint; }
+
+        // LHM's modules read x86 registers and chips: on an ARM processor the driver has nothing to offer them, although it exists for ARM64
+        private static bool Arm()
+        {
+            try
+            {
+                ushort process, machine;
+                return IsWow64Process2(GetCurrentProcess(), out process, out machine) && machine == 0xAA64;
+            }
+            catch (EntryPointNotFoundException) { return false; } // older than Windows 10 1511: no ARM64 either
+        }
+
+        // The INF of PawnIO asks for build 17763 (Windows 10 1809). Environment.OSVersion lies to a program without a manifest.
+        private static bool OldWindows()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    int build;
+                    return k != null && int.TryParse(k.GetValue("CurrentBuildNumber") as string, out build) && build < 17763;
+                }
+            }
+            catch { return false; }
+        }
+
+        // Why the service manager says the driver is not running: its exit code, 1058 when somebody disabled it, 0 for nothing to say
+        private static int ServiceError()
+        {
+            try
+            {
+                IntPtr manager = OpenSCManagerW(null, null, 1);
+                if (manager == IntPtr.Zero) return 0;
+                try
+                {
+                    IntPtr service = OpenServiceW(manager, "PawnIO", 4);
+                    if (service == IntPtr.Zero) return 0;
+                    try
+                    {
+                        ServiceStatus s;
+                        if (!QueryServiceStatus(service, out s) || s.State == 4) return 0; // 4: running
+                        using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\PawnIO"))
+                            if (k != null && Convert.ToInt32(k.GetValue("Start", 3)) == 4) return 1058;
+                        return s.ExitCode == 1077 ? 0 : (int)s.ExitCode; // 1077: nobody tried to start it
+                    }
+                    finally { CloseServiceHandle(service); }
+                }
+                finally { CloseServiceHandle(manager); }
+            }
+            catch { return 0; }
+        }
+
+        // Opens the device the way LibreHardwareMonitor 0.9.6 does (PawnIo.cs: this path, access 3, share 3) and closes it at once.
+        // Only SYSTEM and administrators may open it (INF of PawnIO), so a refusal to anybody else says nothing against it.
+        private static string ProbeDriver(bool admin, out int error)
+        {
+            error = 0;
+            if (Arm()) return "unsupported";
+            IntPtr h = CreateFileW(@"\\?\GLOBALROOT\Device\PawnIO", 3, 3, IntPtr.Zero, 3, 0x80, IntPtr.Zero);
+            if (h != new IntPtr(-1)) { CloseHandle(h); return "ok"; }
+            error = Marshal.GetLastWin32Error();
+            if (error == 5 && !admin) { error = 0; return "ok"; }
+            if (OldWindows()) return "unsupported";
+            if (!PawnIoInstalled()) return "missing";
+            int why = ServiceError();
+            if (why != 0) error = why;
+            return "blocked";
+        }
+
+        private static void DriverFields(StringBuilder sb, string driver, int error)
+        {
+            sb.Append(",\"driver\":\"").Append(driver).Append('"');
+            if (error != 0) sb.Append(",\"driverError\":").Append((uint)error);
+        }
+
         private static bool lean;
         // the clock of Windows may be set back in the middle: this one only goes on, also while the PC sleeps
         private static readonly System.Diagnostics.Stopwatch running = System.Diagnostics.Stopwatch.StartNew();
@@ -768,7 +853,12 @@ namespace DarkHub.Native
         {
             Console.OutputEncoding = new UTF8Encoding(false);
             var sb = new StringBuilder("{\"type\":\"spd\"");
-            sb.Append(",\"pawnio\":").Append(PawnIoInstalled() ? "true" : "false").Append(",\"admin\":").Append(IsAdmin() ? "true" : "false").Append(",\"modules\":[");
+            bool admin = IsAdmin();
+            int error;
+            string driver = ProbeDriver(admin, out error);
+            sb.Append(",\"pawnio\":").Append(PawnIoInstalled() ? "true" : "false").Append(",\"admin\":").Append(admin ? "true" : "false");
+            DriverFields(sb, driver, error);
+            sb.Append(",\"modules\":[");
             // the firmware says which kind it is: a module is never asked in the way of the other kind
             string kind = ReadSmbios() ?? "";
             bool five = kind.Contains("\"DDR5\"");
@@ -875,11 +965,15 @@ namespace DarkHub.Native
                 IsStorageEnabled = true,
                 IsControllerEnabled = true
             };
+            bool admin = IsAdmin();
+            // looked at before Open: what opens only after it must count as a change, because the library did not get it
+            int driverError;
+            string driver = ProbeDriver(admin, out driverError);
+            var looked = Now;
             try { computer.Open(); }
             catch (Exception ex) { Console.Error.WriteLine("open failed: " + ex.Message); return 1; }
 
             bool pawnio = PawnIoInstalled();
-            bool admin = IsAdmin();
             var nvml = lean ? null : new Nvml();
             // the NVAPI rail query only ever runs when LHM found an NVIDIA GPU
             bool hasNvidia = false;
@@ -897,7 +991,10 @@ namespace DarkHub.Native
                 bool slowTick = tick++ % 5 == 0;
                 sb.Clear();
                 sb.Append("{\"type\":\"lhm\",\"t\":").Append((long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds);
-                sb.Append(",\"pawnio\":").Append(pawnio ? "true" : "false").Append(",\"admin\":").Append(admin ? "true" : "false").Append(",\"hw\":[");
+                sb.Append(",\"pawnio\":").Append(pawnio ? "true" : "false").Append(",\"admin\":").Append(admin ? "true" : "false");
+                if (Now - looked >= TimeSpan.FromSeconds(5)) { driver = ProbeDriver(admin, out driverError); looked = Now; }
+                DriverFields(sb, driver, driverError);
+                sb.Append(",\"hw\":[");
                 bool first = true;
                 foreach (IHardware hw in computer.Hardware)
                 {

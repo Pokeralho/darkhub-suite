@@ -99,6 +99,8 @@ pub struct Page {
 impl dh_core::Page for Page {
     fn start(&mut self, ctx: &Context) {
         std::thread::spawn(launch::leftovers);
+        // here, because the app starts every page even when nobody opens it
+        crate::pictures::start();
         self.read(ctx);
     }
     fn close(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
@@ -495,13 +497,13 @@ impl Page {
         if self.finding.running() {
             ui.horizontal(|ui| {
                 ui::spinner(ui);
-                ui.label(RichText::new(t.tx("Procurando os jogos deste PC: Steam, Epic, GOG, Xbox e Riot", "Looking for the games of this PC: Steam, Epic, GOG, Xbox and Riot")).color(P.soft));
+                ui.label(RichText::new(t.tx("Procurando os jogos das lojas deste PC", "Looking for the games of the stores on this PC")).color(P.soft));
             });
             ui.add_space(8.0);
             return bones(ui, self.view.size);
         }
         ui.add_space(30.0);
-        ui::empty(ui, "Gamepad2", t.tx("Nenhum jogo por aqui ainda", "No games here yet"), t.tx("Os jogos da Steam, Epic, GOG, Xbox e Riot aparecem sozinhos.", "Games from Steam, Epic, GOG, Xbox and Riot show up by themselves."), |ui| {
+        ui::empty(ui, "Gamepad2", t.tx("Nenhum jogo por aqui ainda", "No games here yet"), t.tx("Os jogos da Steam, Epic, GOG, Xbox, Riot, Ubisoft, EA e Battle.net aparecem sozinhos.", "Games from Steam, Epic, GOG, Xbox, Riot, Ubisoft, EA and Battle.net show up by themselves."), |ui| {
             let hidden = l.games.len();
             if hidden > 0 && ui::act(ui, "EyeOff", &format!("{} {hidden}", t.tx("Ocultos", "Hidden")), true).clicked() {
                 self.only = Only::Hidden;

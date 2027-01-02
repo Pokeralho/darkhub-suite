@@ -24,6 +24,7 @@ mod overlay;
 mod overlay_editor;
 mod overlay_page;
 mod pacer;
+mod pictures;
 mod playtime;
 mod power;
 mod psu;
@@ -39,6 +40,10 @@ mod watch;
 mod upscale_page;
 
 use dh_core::Page;
+
+/// The library and the cover of a game, for the page of the desktop, which chooses the games of a widget.
+pub use covers::paint as cover;
+pub use library::{Game, get as read_library, shared as library_now};
 
 /// Menu id and page. Ids come from `dh_core::nav`.
 /// Loads a DLL into a running program, unless it is protected or has an anti-cheat. The error in Portuguese and English.

@@ -252,8 +252,8 @@ impl Drop for Pane {
         }
     }
 }
-/// The name of a picture, and its file or what is in it.
-type Art = (String, std::result::Result<std::path::PathBuf, Vec<u8>>);
+/// The name of a picture and its file or what is in it; then the same of the one that takes its place when it does not open.
+type Art = (String, std::result::Result<std::path::PathBuf, Vec<u8>>, Option<(String, std::path::PathBuf)>);
 type Pixels = (Vec<u8>, [u32; 2]);
 struct Shell {
     home: Home,
@@ -448,10 +448,19 @@ pub fn run(home: Home, guard: u32) -> R<()> {
     let (art, jobs) = channel::<Art>();
     let (tx, opened) = channel();
     std::thread::spawn(move || {
-        for (key, from) in jobs {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }; // the shell gives the icons of programs
+        for (key, from, other) in jobs {
             let max = if key == "cover" { 160 } else { 320 };
-            let b = from.map_or_else(Some, |f| std::fs::read(f).ok());
-            let _ = tx.send((key, b.and_then(|b| pixels(&b, max))));
+            let px = match from {
+                Ok(f) => of_file(&f, max),
+                Err(b) => pixels(&b, max),
+            };
+            // a cover that does not open leaves the game with its icon
+            let other = other.filter(|_| px.is_none());
+            let _ = tx.send((key, px));
+            if let Some((key, f)) = other {
+                let _ = tx.send((key, of_file(&f, max)));
+            }
             post(ART);
         }
     });
@@ -1197,7 +1206,7 @@ impl Shell {
         self.pressed = self.pressed.filter(|x| !other.contains(&x.0));
         self.narrow();
         let names: Vec<String> = self.view.profile().filter(|_| self.view.config.widgets).map(|p| p.widgets.iter().map(|w| w.what.clone()).collect()).unwrap_or_default();
-        self.feed.want(names.into_iter(), self.view.memory.lyrics == Some(true));
+        self.feed.want(names.into_iter(), self.view.memory.lyrics == Some(true), self.view.games_choice());
         let front = unsafe { GetForegroundWindow() };
         // the new ones do not know yet that they are up
         self.up = false;
@@ -1260,17 +1269,24 @@ impl Shell {
         }
         let cover = {
             let mut n = self.feed.news();
-            for g in &n.games {
-                let key = format!("game:{}", g.cover.display());
-                if !g.cover.as_os_str().is_empty() && self.asked.insert(key.clone()) {
-                    let _ = self.art.0.send((key, Ok(g.cover.clone())));
+            for g in n.games.iter().chain(&n.picks) {
+                let ([cover, icon], has) = (g.keys(), |p: &Path| !p.as_os_str().is_empty());
+                let job: Art = if has(&g.cover) {
+                    (cover, Ok(g.cover.clone()), has(&g.icon).then(|| (icon, g.icon.clone())))
+                } else if has(&g.icon) {
+                    (icon, Ok(g.icon.clone()), None)
+                } else {
+                    continue;
+                };
+                if self.asked.insert(job.0.clone()) {
+                    let _ = self.art.0.send(job);
                 }
             }
             n.cover.take()
         };
         match cover {
             Some(c) if c.is_empty() => _ = self.view.kit.pictures.borrow_mut().remove("cover"),
-            Some(c) => _ = self.art.0.send(("cover".into(), Err(c))),
+            Some(c) => _ = self.art.0.send(("cover".into(), Err(c), None)),
             None => {}
         }
         // a line more or less in a widget moves the ones below it
@@ -1968,7 +1984,7 @@ impl Shell {
                 self.dirty(|p| matches!(p, Part::Sub(_)));
             }
             Act::Boost(id) => {
-                let Some(g) = self.feed.news().games.iter().find(|g| g.id == id).cloned() else { return };
+                let Some(g) = self.feed.news().game(&id).cloned() else { return };
                 match self.view.config.play.order(&g.id).filter(|_| apps::hub().is_some()) {
                     Some(o) => order(&o),
                     None => apps::open(&g.open.0, &g.open.1),
@@ -2108,7 +2124,7 @@ impl Shell {
                 }
             }
             Act::Game(id) => {
-                let g = self.feed.news().games.iter().find(|g| g.id == id).map(|g| g.open.clone());
+                let g = self.feed.news().game(&id).map(|g| g.open.clone());
                 if let Some((t, a)) = g {
                     apps::open(&t, &a);
                 }
@@ -2171,7 +2187,7 @@ impl Shell {
         self.view.desk = view::Desk { look, shown: taskbar::icons_seen(), theirs: None, hub: desktop::hub(&self.home) };
         {
             let n = self.feed.news();
-            self.view.games = n.games.iter().map(chosen).collect();
+            self.view.games = n.games.iter().map(|g| chosen(&self.view, g)).collect();
             self.view.repos = n.repos.iter().take(10).map(|r| (r.name.clone(), r.dir.to_string_lossy().into_owned())).collect();
         }
         let l = self.view.desk_items(desktop::can_paste(), desktop::code().is_some(), apps::hub().is_some());
@@ -2376,8 +2392,8 @@ fn out_of(by: [i32; 4], m: [i32; 4], k: f32, key: &str, v: &View) -> [i32; 4] {
     let y = (by[1] - up).min(m[3] - h - up).max(m[1] + up);
     [x, y, x + w, y + h]
 }
-fn chosen(g: &feed::Game) -> view::Choice {
-    view::Choice { id: g.id.clone(), name: g.name.clone(), face: format!("game:{}", g.cover.display()) }
+fn chosen(v: &View, g: &feed::Game) -> view::Choice {
+    view::Choice { id: g.id.clone(), name: g.name.clone(), face: v.game_face(g) }
 }
 /// On the desktop, under the windows of the person.
 fn low(p: &Part) -> bool {
@@ -2388,6 +2404,13 @@ fn order(o: &str) {
     if let Some(h) = apps::hub() {
         apps::open(&h.to_string_lossy(), &format!("{} {o}{}", files::ORDER, if o.starts_with("page.") { "" } else { " --tray" }));
     }
+}
+/// A picture file, or the icon of a program or of an `.ico`, which Windows gives.
+fn of_file(f: &Path, max: u32) -> Option<Pixels> {
+    if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("ico")) {
+        return apps::icon_of(f);
+    }
+    pixels(&std::fs::read(f).ok()?, max)
 }
 /// A picture of a file or of a song, no larger than it will be shown.
 fn pixels(b: &[u8], max: u32) -> Option<Pixels> {
@@ -2401,7 +2424,8 @@ fn pixels(b: &[u8], max: u32) -> Option<Pixels> {
     Some((px, size))
 }
 
-/// `picture <file.png> <width> <height> [profile] [theme|single] [scale] [hover|start|all|menu|long|many|empty|windows|switch|switch-many|typed words]`: the whole desktop on no screen, with made-up data.
+/// `picture <file.png> <width> <height> [profile] [theme|single] [scale] [hover|start|all|menu|long|many|empty|shelf|windows|switch|switch-many|typed words]`: the whole desktop on no screen, with made-up data.
+/// `shelf`: but the games are the ones of the data folder it runs with, with their pictures and the choices made about them.
 pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &str, scale: f32, more: &str) -> R<()> {
     let hover = more == "hover";
     let theme = home.themed(&home.config())?;
@@ -2446,6 +2470,19 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
         v.clips.clear();
         v.pc = Pc::default();
     }
+    if more == "shelf" {
+        let (games, picks, played) = feed::shelf(&home.data, feed::now(), &v.games_choice()).unwrap_or_default();
+        // at once, and not on a thread as on the screen: there is only one picture to take
+        for g in games.iter().chain(&picks) {
+            let [cover, icon] = g.keys();
+            let found = [(cover, &g.cover), (icon, &g.icon)].into_iter().filter(|x| !x.1.as_os_str().is_empty()).find_map(|(key, f)| of_file(f, 320).map(|p| (key, p)));
+            if let Some((key, (px, of))) = found {
+                let b = v.kit.bitmap(&px, of)?;
+                v.kit.pictures.borrow_mut().insert(key, b);
+            }
+        }
+        (news.games, news.picks, news.played) = (games, picks, played);
+    }
     let m = Monitor { at: [0, 0, size[0] as i32, size[1] as i32], work: [0, 0, size[0] as i32, size[1] as i32], main: true };
     let mut all = v.place(&m, scale, &news);
     all.sort_by_key(|p| !low(&p.0)); // as on the screen: the widgets are under the dock
@@ -2460,7 +2497,7 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
         // the menu of the desktop, with one open out of it
         let e = |text: &str, verb: &str| desktop::Entry { text: text.into(), verb: verb.into(), ..Default::default() };
         v.desk = view::Desk { look: desktop::Look { size: 48, grid: true, sort: Some(0), ..Default::default() }, shown: true, hub: vec!["overlay".into()], theirs: Some((vec![e("Pasta", "NewFolder"), e("Atalho", "NewLink")], vec![])) };
-        v.games = news.games.iter().map(chosen).collect();
+        v.games = news.games.iter().map(|g| chosen(&v, g)).collect();
         v.repos = news.repos.iter().map(|r| (r.name.clone(), String::new())).collect();
         let key = match profile { "play" => "with", _ => "view" };
         let l = v.desk_items(false, true, true);
@@ -2489,7 +2526,7 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
         let (x, y) = ((size[0] as i32 - w) / 2, (size[1] as i32 - h) / 2);
         v.switch = Some(s);
         all.push((Part::Switch, [x, y, x + w, y + h], scale));
-    } else if !hover && !more.is_empty() && !["long", "many", "empty"].contains(&more) {
+    } else if !hover && !more.is_empty() && !["long", "many", "empty", "shelf"].contains(&more) {
         v.typed = start::Typed { query: if ["start", "all"].contains(&more) { String::new() } else { more.into() }, all: more == "all", skip: 0 };
         v.pop = Some(Pop::Start);
         let by = all.iter().find_map(|(p, a, _)| match p {

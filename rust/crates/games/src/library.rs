@@ -281,7 +281,7 @@ impl Library {
             let i = match (i, &f.exe) {
                 (Some(i), _) => i,
                 (None, Some(exe)) => {
-                    let by_store = matches!(f.store, "Steam" | "Epic" | "Riot") && !f.id.is_empty();
+                    let by_store = crate::discover::opens(f.store, &f.id);
                     let Ok(g) = (Game { store: f.store.into(), store_id: f.id.clone(), by_store, is_new: self.scanned, ..Game::from_exe(&f.name, exe) }).tidy() else { continue };
                     added.push(g.name.clone());
                     self.games.push(g);
@@ -536,6 +536,16 @@ mod tests {
         l.remove(&l.games[1].id.clone());
         assert_eq!(l.merge(&[&list[..], &[found("Epic", "a:b:c", "Hades")]].concat(), &none()), ["Hades"]);
         assert_eq!((l.games.len(), l.games[0].name.as_str(), l.games[0].by_store, l.games[1].hidden, l.games[3].is_new), (4, "P2", false, true, true));
+    }
+    #[test]
+    fn games_of_ubisoft_ea_and_battlenet_enter() {
+        let mut l = Library::default();
+        let list = [found("Ubisoft", "1803", "Far Cry"), found("EA", "Origin.OFR.50.1", "Fire"), found("Battle.net", "fenris", "Diablo"), found("Battle.net", "wow_classic", "Classic")];
+        assert_eq!(l.merge(&list, &none()).len(), 4);
+        // only the store that has a way to open the very game
+        assert_eq!(l.games.iter().map(|g| (g.store.as_str(), g.by_store, g.steam_app_id.as_str())).collect::<Vec<_>>(), [("Ubisoft", true, ""), ("EA", false, ""), ("Battle.net", true, ""), ("Battle.net", false, "")]);
+        l.games[0].by_store = false;
+        assert!(l.merge(&list, &none()).is_empty() && l.games.len() == 4 && !l.games[0].by_store);
     }
     #[test]
     fn a_game_that_was_here_is_the_same_game() {

@@ -77,10 +77,41 @@ pub struct Control {
     pub lost: bool,
 }
 
+/// The PawnIO driver, as the helper found it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Driver {
+    /// Its device opens.
+    Ok,
+    #[default]
+    Missing,
+    /// Installed, and something does not let it open: Windows, an anti-cheat, a disabled service.
+    Blocked,
+    /// This PC cannot use it.
+    Unsupported,
+}
+
+impl Driver {
+    /// From a line of the helper, with the code of Windows when it did not open. A helper without the field only knew
+    /// whether the driver was installed.
+    pub fn of(v: &Value) -> (Self, Option<u32>) {
+        let driver = match v["driver"].as_str() {
+            Some("ok") => Self::Ok,
+            Some("missing") => Self::Missing,
+            Some("blocked") => Self::Blocked,
+            Some("unsupported") => Self::Unsupported,
+            _ if v["pawnio"] == true => Self::Ok,
+            _ => Self::Missing,
+        };
+        let error = v["driverError"].as_u64().and_then(|e| u32::try_from(e).ok()).filter(|e| *e != 0 && driver != Self::Ok);
+        (driver, error)
+    }
+}
+
 /// One sample. Names and values of parts are pairs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Advanced {
-    pub pawnio: bool,
+    pub driver: Driver,
+    pub driver_error: Option<u32>,
     /// The driver answers: processor and motherboard readings are real.
     pub ring0: bool,
     pub cpu_temp: Option<f32>,
@@ -117,9 +148,9 @@ fn is_reading(name: &str) -> bool {
 
 pub fn summarize(v: &Value) -> Advanced {
     let text = |v: &Value| v.as_str().unwrap_or("").trim().to_string();
-    let pawnio = v["pawnio"].as_bool() == Some(true);
-    let ring0 = pawnio && v["admin"].as_bool() != Some(false);
-    let mut out = Advanced { pawnio, ring0, ..Default::default() };
+    let (driver, driver_error) = Driver::of(v);
+    let ring0 = driver == Driver::Ok && v["admin"].as_bool() != Some(false);
+    let mut out = Advanced { driver, driver_error, ring0, ..Default::default() };
     for hw in v["hw"].as_array().into_iter().flatten() {
         let (kind, name) = (text(&hw["kind"]), text(&hw["name"]));
         // without ring 0 the library answers with placeholders (0 W, a fixed voltage)
@@ -216,6 +247,8 @@ pub struct Client {
     /// Milliseconds between two of its readings.
     every: Arc<AtomicU32>,
     state: Arc<Mutex<State>>,
+    /// A helper was already started again because the driver began to open, and no helper has had it from its start since.
+    reopened: Arc<AtomicBool>,
     pub fans: super::fans::Fans,
 }
 
@@ -265,6 +298,18 @@ impl Client {
     }
     pub fn helper(&self) -> u32 {
         self.helper.load(Relaxed)
+    }
+    /// The library only gets the driver when it opens at the start of the helper: when it begins to open later, the helper
+    /// starts again. Once: a driver that comes and goes does not restart it for ever. `before` is the sample before of the same helper.
+    fn reopens(&self, before: Option<Driver>, now: Driver) -> bool {
+        match (before, now) {
+            (None, Driver::Ok) => {
+                self.reopened.store(false, Relaxed);
+                false
+            }
+            (Some(b), Driver::Ok) if b != Driver::Ok => !self.reopened.swap(true, Relaxed),
+            _ => false,
+        }
     }
     pub(super) fn pace(&self, every: Duration) {
         self.every.store(every.as_millis() as u32, Relaxed);
@@ -355,6 +400,7 @@ impl Client {
             String::from_utf8_lossy(&s).lines().next().unwrap_or("").trim().to_string()
         }));
         let (mut last, mut turn) = (Instant::now(), Instant::now());
+        let mut driver = None;
         let end = loop {
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(l) => {
@@ -362,11 +408,16 @@ impl Client {
                         last = Instant::now();
                         *good = true;
                         let a = Arc::new(summarize(&v));
-                        *self.lock() = State { last: Some((Instant::now(), a.clone())), error: None };
-                        self.fans.heard(&a);
-                        if driving && let Some(i) = open.as_mut() {
-                            for (id, p) in self.fans.turn(&a) {
-                                let _ = writeln!(i, "fan {id} {}", p.map_or("auto".into(), |p| p.to_string()));
+                        // this sample would take the placeholders of the library for readings: it is left out
+                        if self.reopens(driver.replace(a.driver), a.driver) {
+                            self.restart();
+                        } else {
+                            *self.lock() = State { last: Some((Instant::now(), a.clone())), error: None };
+                            self.fans.heard(&a);
+                            if driving && let Some(i) = open.as_mut() {
+                                for (id, p) in self.fans.turn(&a) {
+                                    let _ = writeln!(i, "fan {id} {}", p.map_or("auto".into(), |p| p.to_string()));
+                                }
                             }
                         }
                     }
@@ -525,6 +576,32 @@ mod tests {
         assert_eq!(summarize(&json!({ "hw": [{ "s": [1, "x", ["Load"]] }] })), Advanced::default());
     }
     #[test]
+    fn each_state_of_the_driver() {
+        for (said, want) in [("ok", Driver::Ok), ("missing", Driver::Missing), ("blocked", Driver::Blocked), ("unsupported", Driver::Unsupported)] {
+            // what the helper says counts more than the key of the service
+            let a = summarize(&json!({ "pawnio": want == Driver::Missing, "admin": true, "driver": said, "driverError": 1275 }));
+            assert_eq!((a.driver, a.driver_error, a.ring0), (want, (want != Driver::Ok).then_some(1275), want == Driver::Ok), "{said}");
+        }
+        let a = summarize(&json!({ "driver": "ok", "admin": false }));
+        assert_eq!((a.driver, a.ring0), (Driver::Ok, false));
+        // a helper from before the field
+        assert_eq!(Driver::of(&json!({ "pawnio": true })), (Driver::Ok, None));
+        assert_eq!(Driver::of(&json!({ "pawnio": false })), (Driver::Missing, None));
+        assert_eq!(Driver::of(&json!({ "driver": "blocked", "driverError": -1 })), (Driver::Blocked, None));
+    }
+    #[test]
+    fn a_driver_that_begins_to_open_restarts_the_helper_once() {
+        use Driver::{Blocked, Missing, Ok};
+        let c = Client::default();
+        assert!(!c.reopens(None, Missing) && !c.reopens(Some(Missing), Blocked));
+        assert!(c.reopens(Some(Blocked), Ok));
+        // the next helper did not get it either: no second time
+        assert!(!c.reopens(None, Missing) && !c.reopens(Some(Missing), Ok) && !c.reopens(Some(Ok), Ok));
+        // one had it from its start: a later change counts again
+        assert!(!c.reopens(None, Ok) && !c.reopens(Some(Ok), Blocked));
+        assert!(c.reopens(Some(Blocked), Ok));
+    }
+    #[test]
     fn a_page_under_test_starts_no_helper() {
         let c = Client::start();
         // the thread that starts it waits a second and a half
@@ -547,7 +624,7 @@ mod tests {
         }
         let a = c.sample().expect("a sample");
         println!("{:?} {:?} {}", a.cpu_temp, a.cards, a.all.len());
-        assert!(!a.all.is_empty() && a.ring0 == (a.pawnio && sys::elevated()));
+        assert!(!a.all.is_empty() && a.ring0 == (a.driver == Driver::Ok && sys::elevated()));
         c.restart();
         assert_eq!(t.join().unwrap(), (true, None));
     }

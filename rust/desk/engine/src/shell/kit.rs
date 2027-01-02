@@ -409,7 +409,18 @@ impl Kit {
             Node::Text(s, f, size, i, side) => self.text(s, *f, *size, self.ink(*i), at, *side),
             Node::Icon(name, s, i) => self.icon(name, [(l + r) / 2.0, (t + b) / 2.0], *s, self.ink(*i)),
             Node::Picture { key, round, or, .. } => {
-                if !self.picture(key, at, *round, 1.0) {
+                let icon = self.pictures.borrow().get(key).filter(|_| key.starts_with("icon:")).map(|b| unsafe { b.GetSize() });
+                if let Some(s) = icon {
+                    // never stretched or cut: whole, and on a tile of a widget with a ground and room around it
+                    let tile = (r - l).min(b - t) > 24.0;
+                    if tile {
+                        self.fill(at, *round, self.ink(Ink::Raised), 1.0);
+                    }
+                    let side = if tile { ((r - l).min(b - t) * 0.66).min(56.0) } else { (r - l).min(b - t) };
+                    let k = side / s.width.max(s.height).max(1.0) / 2.0;
+                    let (x, y, w, h) = ((l + r) / 2.0, (t + b) / 2.0, s.width * k, s.height * k);
+                    self.picture(key, [x - w, y - h, x + w, y + h], 0.0, 1.0);
+                } else if !self.picture(key, at, *round, 1.0) {
                     self.fill(at, *round, self.ink(Ink::Raised), 1.0);
                     self.icon(or, [(l + r) / 2.0, (t + b) / 2.0], ((b - t) * 0.42).min(26.0), self.ink(Ink::Muted));
                 }

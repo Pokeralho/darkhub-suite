@@ -78,6 +78,27 @@ fn pawnio_service() -> bool {
     winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SYSTEM\CurrentControlSet\Services\PawnIO").is_ok()
 }
 
+/// Opens the device of the driver as the sensor reader does, and closes it at once. Only administrators may.
+fn pawnio_opens() -> std::io::Result<()> {
+    std::fs::OpenOptions::new().read(true).write(true).open(r"\\?\GLOBALROOT\Device\PawnIO").map(drop)
+}
+
+/// What the setup ending well is worth: `None` while it is not settled and there is still time to wait.
+fn outcome(opened: Result<(), Option<i32>>, service: bool, restart: bool, last: bool) -> Option<Result<bool, String>> {
+    match opened {
+        Ok(()) => Some(Ok(restart)),
+        // it only opens after Windows restarts
+        Err(_) if service && restart => Some(Ok(true)),
+        _ if !last => None,
+        Err(code) if service => {
+            let t = dh_core::i18n::I18n::new(dh_core::settings::lang());
+            let text = t.tx("o driver foi instalado, mas não abre (erro {n})", "the driver was installed, but does not open (error {n})");
+            Some(Err(format!("PawnIO: {}", text.replace("{n}", &code.map_or("--".into(), |c| c.to_string())))))
+        }
+        Err(_) => Some(Err("PawnIO: service".into())),
+    }
+}
+
 /// The driver that reads processor and motherboard sensors, from its author. True: Windows must restart.
 pub fn install_pawnio(cancel: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
     const URL: &str = "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe";
@@ -92,13 +113,15 @@ pub fn install_pawnio(cancel: &std::sync::atomic::AtomicBool) -> Result<bool, St
     if !matches!(r.code, Some(0 | 3010)) {
         return Err(format!("PawnIO_setup.exe: {:?} {}", r.code, r.stderr.trim()));
     }
-    for _ in 0..30 {
-        if pawnio_service() {
-            return Ok(r.code == Some(3010));
+    let mut left = 30;
+    loop {
+        let opened = pawnio_opens().map_err(|e| e.raw_os_error());
+        if let Some(end) = outcome(opened, pawnio_service(), r.code == Some(3010), left == 0) {
+            return end;
         }
+        left -= 1;
         std::thread::sleep(Duration::from_secs(1));
     }
-    Err("PawnIO: service".into())
 }
 
 #[cfg(test)]
@@ -121,6 +144,14 @@ mod tests {
         sweep(&root, Duration::from_millis(1));
         assert!(!root.join("DarkHubDrv_old").exists() && root.join("other").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn installed_means_that_it_opens() {
+        assert_eq!(outcome(Ok(()), true, false, false), Some(Ok(false)));
+        assert_eq!(outcome(Err(Some(2)), true, true, false), Some(Ok(true)));
+        assert_eq!(outcome(Err(Some(2)), true, false, false), None);
+        assert!(outcome(Err(Some(1275)), true, false, true).unwrap().unwrap_err().contains("1275"));
+        assert_eq!(outcome(Err(Some(2)), false, false, true), Some(Err("PawnIO: service".into())));
     }
     #[test]
     fn who_signed() {

@@ -10,6 +10,7 @@ use super::{Act, Lang, With, tx};
 use crate::win::Monitor;
 use desk_model::custom::{self, Clock};
 use desk_model::files::Config;
+use desk_model::games::{Games, Size};
 use desk_model::shell::{Edge, Kind, Layout, On, Profile, Surface, Widget, fill, grow, sung};
 use desk_model::theme::Theme;
 use std::collections::HashMap;
@@ -163,6 +164,29 @@ pub struct View {
     pub typed: Typed,
     /// Who is signed in.
     pub user: String,
+}
+impl View {
+    /// The picture of a game among the pictures: its cover, or its icon while there is no cover to show.
+    pub fn game_face(&self, g: &feed::Game) -> String {
+        let [cover, icon] = g.keys();
+        let open = self.kit.pictures.borrow();
+        if open.contains_key(&cover) || !open.contains_key(&icon) { cover } else { icon }
+    }
+    /// The choice of the widget of games, with how many that makes in the set in use.
+    pub fn games_choice(&self) -> Games {
+        let mut c = self.config.custom.games.clone();
+        let theme = self.profile().and_then(|p| p.widgets.iter().find(|w| w.what == "library")).map_or(4, |w| w.number("show", 4));
+        c.count = Some(c.many(theme));
+        c
+    }
+}
+/// How many games go in a line of their widget, and how tall the picture of each one is.
+fn tiles(s: Size) -> (usize, f32) {
+    match s {
+        Size::Small => (5, 56.0),
+        Size::Medium => (4, 92.0),
+        Size::Large => (3, 128.0),
+    }
 }
 /// The name of a program in one line, or in two when it does not fit: cut between words, the most that goes in the first.
 fn two(name: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
@@ -417,10 +441,7 @@ impl View {
             let empty = vec![];
             let widgets = self.profile().filter(|_| m.main).map_or(&empty, |p| &p.widgets);
             let free = |b: Box4| custom::past(ring, b) == b[1];
-            let sized = |w: &Widget| {
-                let wide = wide(w);
-                [wide * u, self.kit.size(&self.widget(w, news), wide)[1].ceil() * u]
-            };
+            let sized = |w: &Widget| [wide(w) * u, self.height(w, news, usize::MAX) * u];
             let below = |w: &Widget| w.at.split(' ').next() == Some("bottom");
             // the ones of the bottom first: on a small monitor the ones of the sides end over them
             let mut taken: Vec<Box4> = vec![];
@@ -445,13 +466,26 @@ impl View {
             }
             // each one under the ones that are over it: on a narrow monitor the two sides are only one column
             let mut sides: Vec<Box4> = vec![];
+            let side_x = |w: &Widget, wide: f32| if w.at.split(' ').next() == Some("right") { r - 28.0 - wide } else { (l + 28.0 + self.aside).min(r - 28.0 - wide) };
             for (n, w) in widgets.iter().enumerate().filter(|w| !below(w.1)) {
-                let [wide, h] = sized(w);
-                let x = if w.at.split(' ').next() == Some("right") { r - 28.0 - wide } else { (l + 28.0 + self.aside).min(r - 28.0 - wide) };
+                let [wide, mut h] = sized(w);
+                let x = side_x(w, wide);
                 let same = |b: &&Box4| b[0] < x + wide && b[2] > x;
                 let y = sides.iter().filter(same).map(|b| b[3] + 14.0).fold(top + 32.0, f32::max);
-                let y = custom::past(ring, [x, y, x + wide, y + h]);
                 let end = taken.iter().filter(same).map(|t| t[1] - 14.0).fold(bottom - 16.0, f32::min);
+                let under = |h: f32| custom::past(ring, [x, y, x + wide, y + h]);
+                let mut rows = self.game_lines(w, news);
+                if rows > 1 {
+                    // the games lose lines before anything leaves the screen, and leave room for what comes under them
+                    let after: f32 = widgets[n + 1..].iter().filter(|o| !below(o)).map(|o| (o, sized(o))).filter(|(o, s)| { let at = side_x(o, s[0]); at < x + wide && at + s[0] > x }).map(|(_, s)| s[1] + 14.0).sum();
+                    let least = self.height(w, news, 1) * u;
+                    let end = if under(least) + least <= end - after { end - after } else { end };
+                    while rows > 1 && under(h) + h > end {
+                        rows -= 1;
+                        h = self.height(w, news, rows) * u;
+                    }
+                }
+                let y = under(h);
                 // what does not fit is not drawn over the dock
                 if y + h > end {
                     continue;
@@ -492,7 +526,12 @@ impl View {
             Part::Widget(n) => {
                 let Some(x) = self.profile().and_then(|p| p.widgets.get(*n)) else { return hits };
                 self.panel([0.0, 0.0, w, h], 14.0, self.config.custom.widget_fill.unwrap_or(0.82).clamp(0.0, 1.0));
-                k.put(&self.widget(x, news), [0.0, 0.0, w, h], hot, &mut hits);
+                // as many lines of games as its place was made for; the place is in whole pixels
+                let mut rows = self.game_lines(x, news);
+                while rows > 1 && self.height(x, news, rows) > h + 2.0 {
+                    rows -= 1;
+                }
+                k.put(&self.widget(x, news, rows), [0.0, 0.0, w, h], hot, &mut hits);
             }
             Part::Clock => {
                 // of the drawing: the ring is around it
@@ -808,7 +847,19 @@ impl View {
         }
         Node::Col(0.0, all)
     }
-    fn widget(&self, w: &Widget, news: &News) -> Node<Act> {
+    /// The lines of games that their widget has when nothing is in its way. Any other widget has one.
+    fn game_lines(&self, w: &Widget, news: &News) -> usize {
+        if w.what != "library" {
+            return 1;
+        }
+        let c = &self.config.custom.games;
+        news.picks.len().min(c.many(w.number("show", 4))).div_ceil(tiles(c.size).0).max(1)
+    }
+    fn height(&self, w: &Widget, news: &News, rows: usize) -> f32 {
+        self.kit.size(&self.widget(w, news, rows), wide(w))[1].ceil()
+    }
+    /// `rows`: of games, at most.
+    fn widget(&self, w: &Widget, news: &News, rows: usize) -> Node<Act> {
         let body = |l| pad([16.0, 14.0, 16.0, 14.0], Node::Col(8.0, l));
         let row = |act: Act, tip: &str, l: Vec<Node<Act>>| button(act, tip, false, pad([0.0, 7.0, 0.0, 7.0], Node::Row(10.0, l)));
         let percent = |v: f32| format!("{:.0}%", (v * 100.0).clamp(0.0, 100.0).abs());
@@ -866,15 +917,32 @@ impl View {
                 body(vec![self.head("Clipboard", self.tx("Copiados", "Copied"), if n > 1 { self.tx("{n} últimos", "last {n}").replace("{n}", &n.to_string()) } else { String::new() }), self.rows(l, self.tx("O texto que você copiar aparece aqui", "The text you copy shows up here"))])
             }
             "library" => {
-                let n = w.number("show", 4);
-                let mut l: Vec<_> = news.games.iter().take(n).map(|g| Node::Button { act: Act::Game(g.id.clone()), tip: g.name.clone(), on: false, round: 8.0, kid: Box::new(Node::Picture { key: format!("game:{}", g.cover.display()), size: [0.0, 92.0], round: 8.0, or: "Gamepad2" }) }).collect();
-                if l.is_empty() {
-                    return body(vec![self.head("Gamepad2", self.tx("Continuar jogando", "Keep playing"), String::new()), self.rows(vec![], self.tx("Os jogos da biblioteca do DarkHub aparecem aqui", "The games of the DarkHub library show up here"))]);
+                let c = &self.config.custom.games;
+                let head = self.head("Gamepad2", self.tx("Continuar jogando", "Keep playing"), String::new());
+                let games = &news.picks[..news.picks.len().min(c.many(w.number("show", 4)))];
+                if games.is_empty() {
+                    let none = if c.only {
+                        self.tx("Fixe os jogos no DarkHub para vê-los aqui", "Pin games in DarkHub to see them here")
+                    } else if !news.games.is_empty() {
+                        self.tx("Todos os jogos estão escondidos", "Every game is hidden")
+                    } else {
+                        self.tx("Os jogos da biblioteca do DarkHub aparecem aqui", "The games of the DarkHub library show up here")
+                    };
+                    return body(vec![head, self.rows(vec![], none)]);
                 }
-                while l.len() < n {
-                    l.push(Node::Space(1.0));
-                }
-                body(vec![self.head("Gamepad2", self.tx("Continuar jogando", "Keep playing"), String::new()), Node::Even(8.0, l)])
+                let (across, tall) = tiles(c.size);
+                let mut all = vec![head];
+                all.extend(games.chunks(across).take(rows).map(|line| {
+                    let mut l: Vec<_> = line.iter().map(|g| {
+                        let picture = Node::Picture { key: self.game_face(g), size: [0.0, tall], round: 8.0, or: "Gamepad2" };
+                        // a large one has room for its name
+                        let kid = if c.size == Size::Large { Node::Col(3.0, vec![picture, Node::Text(g.name.clone(), Face::Text, 11.5, Ink::Muted, Side::Center)]) } else { picture };
+                        Node::Button { act: Act::Game(g.id.clone()), tip: g.name.clone(), on: false, round: 8.0, kid: Box::new(kid) }
+                    }).collect();
+                    l.resize_with(across, || Node::Space(1.0));
+                    Node::Even(8.0, l)
+                }));
+                body(all)
             }
             "last-session" => {
                 let Some(p) = &news.played else { return body(vec![self.head("Trophy", self.tx("Última sessão", "Last session"), String::new()), self.rows(vec![], self.tx("Jogue pelo DarkHub para contar o tempo", "Play through DarkHub to count the time"))]) };
@@ -1350,6 +1418,7 @@ pub fn sample_news() -> News {
         ports: vec![("node".into(), 5173), ("postgres".into(), 5432), ("python".into(), 8080)],
         repos: vec![r("darkhub-suite", "rust", 2, 0), r("rizetune", "main", 0, 0), r("meu-jogo", "feat/mapa", 1, 3)],
         games: vec![g("Hades"), g("Rust"), g("Terraria")],
+        picks: vec![g("Hades"), g("Rust"), g("Terraria")],
         played: Some(feed::Played { name: "Hades".into(), start: feed::now() - 90_000_000, seconds: 6300, week: 31_000 }),
         song: Some(feed::Song { title: "Linha por linha".into(), artist: "Música de exemplo".into(), playing: true, at: 52.0, long: 186.0, words: vec![(50.0, "Um anel de luz no vidro da janela".into()), (56.0, "Compila a noite, linha por linha".into())], ..Default::default() }),
         cover: None,
@@ -1493,6 +1562,62 @@ mod tests {
         v.config.widgets = false;
         assert!(v.out(&screen([1280, 720]), &[], &news).is_empty());
     }
+    /// Where the widget of games is, with how many of its games can be pressed.
+    fn shelf(v: &View, news: &News, size: [i32; 2], k: f32) -> Option<([i32; 4], f32, usize)> {
+        let n = v.profile().unwrap().widgets.iter().position(|w| w.what == "library").unwrap();
+        let (p, at, k) = v.place(&screen(size), k, news).into_iter().find(|x| x.0 == Part::Widget(n))?;
+        Some((at, k, hits(v, &p, at, k, news).iter().filter(|h| matches!(h.act, Act::Game(_))).count()))
+    }
+    fn many_games(n: usize) -> News {
+        let mut news = sample_news();
+        news.picks = (0..n).map(|n| feed::Game { id: n.to_string(), name: format!("Um jogo de nome comprido {n}"), ..Default::default() }).collect();
+        news.games = news.picks.iter().take(8).cloned().collect();
+        news
+    }
+    #[test]
+    fn the_games_have_the_size_and_the_count_of_the_person() {
+        let mut v = view();
+        v.memory.profile = "play".into();
+        let tall = |b: ([i32; 4], f32, usize)| (b.0[3] - b.0[1]) as f32 / b.1;
+        // nothing chosen: one line of four pictures of 92, under the head
+        let news = many_games(12);
+        let plain = shelf(&v, &news, [2560, 1440], 1.0).unwrap();
+        assert_eq!(plain.2, 4);
+        let head = tall(plain) - 92.0;
+        for (size, across, high) in [(Size::Small, 5, 56.0), (Size::Medium, 4, 92.0), (Size::Large, 3, 128.0)] {
+            for count in [1, 12] {
+                v.config.custom.games = Games { size, count: Some(count), ..Default::default() };
+                let b = shelf(&v, &news, [2560, 1440], 1.0).unwrap();
+                assert_eq!(b.2, count, "{size:?} {count}");
+                let lines = count.div_ceil(across) as f32;
+                let name = if size == Size::Large { 3.0 + v.kit.wide("Aj", Face::Text, 11.5)[1] } else { 0.0 };
+                assert!((tall(b) - (head + lines * (high + name) + (lines - 1.0) * 8.0)).abs() <= 2.0, "{size:?} {count} {}", tall(b));
+            }
+        }
+        // on any screen: inside it, over no other widget, and with fewer lines where there is no room
+        v.config.custom.games = Games { size: Size::Large, count: Some(12), ..Default::default() };
+        let mut cut = false;
+        for (size, k) in SCREENS {
+            let m = screen(size);
+            let all = v.place(&m, k, &news);
+            let own: Vec<_> = all.iter().filter(|x| matches!(x.0, Part::Widget(_) | Part::Bar(_))).collect();
+            for (n, a) in own.iter().enumerate() {
+                assert!(inside(a.1, m.at), "{size:?} {k} {:?}", a.1);
+                assert!(own[n + 1..].iter().all(|b| !touch(a.1, b.1)), "{size:?} {k} {:?} over another", a.0);
+            }
+            if let Some(b) = shelf(&v, &news, size, k) {
+                assert!(b.2 > 0 && b.2 % 3 == 0, "{size:?} {k} {}", b.2);
+                cut |= b.2 < 12;
+            }
+        }
+        assert!(cut);
+        // only the pinned ones, and none was: it says so, and the widget is there
+        v.config.custom.games = Games { only: true, ..Default::default() };
+        let mut none = many_games(0);
+        none.games = news.games.clone();
+        assert_eq!(shelf(&v, &none, [2560, 1440], 1.0).unwrap().2, 0);
+        assert_eq!(v.games_choice().count, Some(4));
+    }
     #[test]
     fn a_pc_with_nothing_to_tell_and_one_with_long_names() {
         let mut v = view();
@@ -1503,7 +1628,7 @@ mod tests {
         let mut full = sample_news();
         full.repos.iter_mut().for_each(|r| (r.name, r.branch) = (long.clone(), long.clone()));
         full.ports.iter_mut().for_each(|p| p.0 = long.clone());
-        full.games.iter_mut().for_each(|g| g.name = long.clone());
+        full.games.iter_mut().chain(&mut full.picks).for_each(|g| g.name = long.clone());
         full.played.as_mut().unwrap().name = long.clone();
         full.machine.gpu.as_mut().unwrap().name = long.clone();
         (full.song.as_mut().unwrap().title, full.song.as_mut().unwrap().artist) = (long.clone(), long.clone());

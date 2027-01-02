@@ -1,7 +1,7 @@
 //! One page on a virtual screen, for the tests of this crate.
 use dh_core::drive::{Drive, Part, Role, Smart};
 use dh_core::history::History;
-use dh_core::sensors::{Gpu, Proc, Sensors, Snapshot, Volume, lhm::Advanced};
+use dh_core::sensors::{Gpu, Proc, Sensors, Snapshot, Volume, lhm::{Advanced, Driver}};
 use dh_core::{Cx, i18n::{I18n, Lang}, theme};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::Arc;
@@ -63,7 +63,7 @@ pub fn pc() -> Snapshot {
         drive(3, "SanDisk Ultra", "USB", None, None, None, vec![part(0, 100 * G, Role::Basic, Some('G'))]),
     ];
     (drives[0].used, drives[0].warm, drives[0].hot) = (Some(18), Some(75.0), Some(80.0));
-    let advanced = Advanced { pawnio: true, ring0: true, cpu_temp: Some(94.0), fans: vec![("CPU Fan".into(), 1420.0)], ..Default::default() };
+    let advanced = Advanced { driver: Driver::Ok, ring0: true, cpu_temp: Some(94.0), fans: vec![("CPU Fan".into(), 1420.0)], ..Default::default() };
     Snapshot {
         ready: true, cpu_name: "AMD Ryzen 7 5700".into(), cores_physical: Some(8), cpu_load: Some(41.0), cores: vec![41.0; 16], cpu_clock: Some(4390.0), cpu_clock_max: Some(4640.0), cpu_temp: Some(94.0), cpu_power: Some(74.0),
         ram_used: 18 * G, ram_total: 32 * G, page_used: Some(3 * G), page_total: 31 * G, drives, disk_activity: Some(3.0), disk_read: Some(8e6), disk_write: Some(4e6),
