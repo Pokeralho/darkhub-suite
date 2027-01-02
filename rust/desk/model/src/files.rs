@@ -19,6 +19,8 @@ pub const TEST: u32 = 2;
 pub const BARS: u32 = 3;
 /// Something took a monitor or left it: worth a look before the next second.
 pub const LOOK: u32 = 4;
+/// The desktop is to be edited: the button of the page.
+pub const EDIT: u32 = 5;
 /// `DarkHub.exe --desk <order>`: what our menus ask it. `page.<tool>` opens a page, `flip.<tool>` turns on or off what works
 /// in the background, and `Play::order` opens a game. No address of a site gets here.
 pub const ORDER: &str = "--desk";
@@ -192,8 +194,35 @@ impl Default for Config {
 /// The page and the menus of the desktop change the same file. `now`: what is in it; `from`: what who changes it had seen; `to`:
 /// what they made of it. Only what they changed goes to the file.
 pub fn merge(now: &Config, from: &Config, to: &Config) -> Config {
+    let all = merged(serde_json::to_value(now).unwrap_or_default(), from, to);
+    serde_json::from_value(all).unwrap_or_else(|_| to.clone())
+}
+/// The same over what is written in the file, so that what this version does not know stays there: a name that a newer DarkHub
+/// wrote, or one of another program.
+pub fn merged(mut now: Value, from: &Config, to: &Config) -> Value {
+    /// Lists of things that have an `id` change one by one.
+    fn by_id(l: &[Value]) -> Option<Vec<&str>> {
+        let ids: Vec<&str> = l.iter().map(|x| x.get("id").and_then(Value::as_str).filter(|i| !i.is_empty())).collect::<Option<_>>()?;
+        (0..ids.len()).all(|n| !ids[..n].contains(&ids[n])).then_some(ids)
+    }
     fn go(now: &mut Value, from: &Value, to: &Value) {
         if from == to {
+            return;
+        }
+        if let (Value::Array(n), Value::Array(f), Value::Array(t)) = (&*now, from, to) && let (Some(ni), Some(fi), Some(ti)) = (by_id(n), by_id(f), by_id(t)) {
+            let at = |ids: &[&str], l: &[Value], id: &str| ids.iter().position(|x| *x == id).map(|k| l[k].clone());
+            let mut l: Vec<Value> = ti.iter().zip(t).filter_map(|(id, new)| match (at(&ni, n, id), at(&fi, f, id)) {
+                (Some(mut here), Some(was)) => {
+                    go(&mut here, &was, new);
+                    Some(here)
+                }
+                // somebody took it away meanwhile, and here nothing was done to it
+                (None, Some(was)) if was == *new => None,
+                _ => Some(new.clone()),
+            }).collect();
+            // somebody else made it meanwhile
+            l.extend(ni.iter().zip(n).filter(|(id, _)| !fi.contains(id) && !ti.contains(id)).map(|x| x.1.clone()));
+            *now = Value::Array(l);
             return;
         }
         let (Value::Object(n), Value::Object(f), Value::Object(t)) = (&mut *now, from, to) else {
@@ -206,9 +235,59 @@ pub fn merge(now: &Config, from: &Config, to: &Config) -> Config {
         }
     }
     let v = |c: &Config| serde_json::to_value(c).unwrap_or_default();
-    let mut all = v(now);
-    go(&mut all, &v(from), &v(to));
-    serde_json::from_value(all).unwrap_or_else(|_| to.clone())
+    let to = v(to);
+    if !now.is_object() {
+        now = to.clone();
+    }
+    // what the file never said is as it was for who read it
+    if let (Value::Object(n), Value::Object(t)) = (&mut now, &to) {
+        for (k, v) in t {
+            n.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    go(&mut now, &v(from), &to);
+    now
+}
+/// The way the file is written. 1 had no number in it, and one widget of each at the sides; 2 has `custom.sections`.
+pub const VERSION: u64 = 2;
+const MARK: &str = "version";
+/// The file as it was before the first time that this way was written, in `DIR`.
+pub const OLD: &str = "desk-1.json";
+/// The desktop as it was before the last time it was edited, in `DIR`.
+pub const PREVIOUS: &str = "previous.json";
+fn raw(f: &Path) -> Option<Value> {
+    let b = std::fs::read(f).ok().filter(|b| b.len() < 4 << 20)?;
+    serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()
+}
+/// What is to be written in the file of the choices. `data`: the folder of DarkHub. A file of before is kept aside first: when
+/// that cannot be done, nothing is written.
+pub fn changed(data: &Path, from: &Config, to: &Config) -> std::io::Result<Value> {
+    let f = data.join(CONFIG);
+    let now = raw(&f).filter(Value::is_object);
+    let version = now.as_ref().and_then(|v| v.get(MARK)).and_then(Value::as_u64).unwrap_or(1);
+    let old = data.join(DIR).join(OLD);
+    if now.is_some() && version < VERSION && !old.exists() {
+        std::fs::create_dir_all(data.join(DIR))?;
+        std::fs::copy(&f, &old)?;
+    }
+    let mut all = merged(now.unwrap_or_default(), from, to);
+    all[MARK] = version.max(VERSION).into();
+    Ok(all)
+}
+pub fn change(data: &Path, from: &Config, to: &Config) -> std::io::Result<()> {
+    save(&data.join(CONFIG), &changed(data, from, to)?)
+}
+/// What an edit of the desktop may change, taken from `was`; everything else is as in `now`.
+pub fn back(now: &Config, was: &Config) -> Config {
+    Config { custom: was.custom.clone(), bars: was.bars, dock_hides: was.dock_hides, widgets: was.widgets, ..now.clone() }
+}
+/// Keeps `c` as the desktop to go back to.
+pub fn remember(data: &Path, c: &Config) -> std::io::Result<()> {
+    save(&data.join(DIR).join(PREVIOUS), c)
+}
+/// The desktop of before the last edit, or the one of before the file changed its way. None: there is nothing to go back to.
+pub fn previous(data: &Path) -> Option<Config> {
+    [PREVIOUS, OLD].iter().find_map(|f| load(&data.join(DIR).join(f)))
 }
 
 /// What is turned on while a game is open, and off again when it closes.
@@ -356,7 +435,19 @@ fn mend(v: Value, good: &dyn Fn(&Value) -> bool) -> Option<Value> {
     if good(&v) {
         return Some(v);
     }
-    let Value::Object(all) = v else { return None };
+    let all = match v {
+        Value::Object(all) => all,
+        // one that is not understood does not take the others of its list
+        Value::Array(l) => {
+            let mut kept: Vec<Value> = vec![];
+            for x in l {
+                let x = mend(x, &|x| good(&Value::Array(kept.iter().chain([x]).cloned().collect())));
+                kept.extend(x);
+            }
+            return Some(Value::Array(kept)).filter(good);
+        }
+        _ => return None,
+    };
     let mut kept = serde_json::Map::new();
     for (name, x) in all {
         let x = mend(x, &|x| {
@@ -457,7 +548,53 @@ mod tests {
         now.custom.bar_top = true;
         let both = merge(&now, &from, &to);
         assert_eq!((both.bars, both.custom.ring, both.custom.bar_top, both.custom.widgets.len()), (now.bars, 1.2, true, 1));
+        // and lists change one by one
+        let s = |id: &str, name: &str| crate::sections::Section { id: id.into(), name: name.into(), ..Default::default() };
+        let with = |l: Vec<crate::sections::Section>| { let mut c = from.clone(); c.custom.sections = l; c };
+        let names = |c: &Config| c.custom.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let (a, b) = (with(vec![s("a", "a"), s("b", "b"), s("c", "c")]), with(vec![s("c", "c"), s("a", "A"), s("n", "new")]));
+        let here = with(vec![s("a", "a"), s("b", "b"), s("c", "C"), s("m", "mine")]);
+        assert_eq!(names(&merge(&here, &a, &b)), ["C", "A", "new", "mine"]);
         // what was taken away leaves
         assert!(merge(&both, &to, &from).custom.widgets.is_empty() && merge(&now, &from, &from) == now);
+    }
+    #[test]
+    fn a_file_of_before_is_kept_and_nothing_of_it_is_lost() {
+        let d = std::env::temp_dir().join(format!("desk-model-old-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // as 1.2.7 wrote it, with something that it did not know
+        let old = r#"{"on":true,"theme":"pokeralho.eclipse","tone":"ivory","later":{"x":1},"mode":"hologram","custom":{"ring":1.2,"soon":[1],"widgets":{"code":{"gpu":"left","player":"bottom"}},"games":{"count":8}},"bars":"single"}"#;
+        std::fs::write(d.join(CONFIG), old).unwrap();
+        let from = load::<Config>(&d.join(CONFIG)).unwrap();
+        let t = crate::theme::Theme::read(include_str!("../../themes/pokeralho.eclipse/darkhub-theme.json")).unwrap();
+        let mut to = from.clone();
+        to.custom.own(&t)[0].widgets[0].scale = 1.5;
+        change(&d, &from, &to).unwrap();
+        let v: Value = serde_json::from_slice(&std::fs::read(d.join(CONFIG)).unwrap()).unwrap();
+        assert_eq!((&v["later"]["x"], &v["custom"]["soon"][0], &v["mode"], &v["version"], &v["custom"]["ring"]), (&1.into(), &1.into(), &"hologram".into(), &2.into(), &Value::from(1.2f32)));
+        assert_eq!(load::<Config>(&d.join(CONFIG)).unwrap(), to);
+        assert_eq!(std::fs::read_to_string(d.join(DIR).join(OLD)).unwrap(), old);
+        // the one of before the change is there to go back to, and only for what an edit changes
+        let was = previous(&d).unwrap();
+        let now = Config { tone: "#3b82f6".into(), ..to.clone() };
+        assert_eq!((back(&now, &was).custom, back(&now, &was).tone), (from.custom.clone(), now.tone.clone()));
+        // later the copy stays as it is, and a newer file keeps its number
+        change(&d, &to, &from).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join(DIR).join(OLD)).unwrap(), old);
+        std::fs::write(d.join(CONFIG), r#"{"version":7,"on":true}"#).unwrap();
+        change(&d, &from, &to).unwrap();
+        assert_eq!(raw(&d.join(CONFIG)).unwrap()["version"], 7);
+        remember(&d, &to).unwrap();
+        assert_eq!(previous(&d), Some(to));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn one_widget_that_is_not_understood_does_not_take_the_others() {
+        let f = std::env::temp_dir().join(format!("desk-model-list-{}.json", std::process::id()));
+        std::fs::write(&f, r#"{"custom":{"sections":[{"id":"a","widgets":[{"id":"x","use":"gpu","place":{"anchor":"moon","x":4}},{"id":"y","use":"ports"},7],"when":[{"kind":"weather"},{"kind":"hours","from":1,"to":2}]},"b"]}}"#).unwrap();
+        let c = load::<Config>(&f).unwrap();
+        let a = &c.custom.sections[0];
+        assert_eq!((c.custom.sections.len(), a.widgets.len(), a.when.len(), a.widgets[0].place.as_ref().map(|p| p.x)), (1, 2, 1, Some(4)));
+        std::fs::remove_file(f).unwrap();
     }
 }

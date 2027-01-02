@@ -2,7 +2,9 @@
 use desk_model::custom::{self, Clock, Custom, SETS, Set};
 use desk_model::files::{Config, Pace};
 use desk_model::games::{COUNT, Games, Size};
-use desk_model::shell::{Edge, Item, Kind, Layout, Surface, WIDGETS};
+use desk_model::options::{self, Ask, Of};
+use desk_model::sections::{self, Section, When};
+use desk_model::shell::{Edge, Item, Kind, Layout, Surface, WIDGETS, Widget};
 use desk_model::theme::Theme;
 use dh_core::i18n::I18n;
 use dh_core::theme::{self, P};
@@ -72,25 +74,44 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) 
     }
 
     let (mut top, mut bottom) = (r.top(), r.bottom());
+    // what a dock at a side takes
+    let (mut left, mut right) = (r.left(), r.right());
     // on a small drawing a true bar would be a line
     let size = |v: f32| (v * k).max(v * 0.17);
     for s in c.custom.surfaces(c.bars, &t.surfaces) {
         let (name, a) = fill(&s);
         let back = ink(name).gamma_multiply(a);
-        let icon = size(s.icon);
+        let mut icon = size(s.icon);
         if s.kind == Kind::Dock {
             let n = s.items.iter().map(|i| if i.what == "pinned" { 5 } else { usize::from(i.what != "separator" && i.what != "running") }).sum::<usize>();
+            let tall = s.edge.side();
+            // it is never longer than the place it has
+            let room = if tall { bottom - top } else { right - left } - 8.0;
+            icon = icon.min(room / (1.2 * n as f32 + 0.5));
             let (step, pad) = (icon * 1.2, icon * 0.24);
-            let wide = step * n as f32 + pad;
-            let b = Rect::from_min_size(pos2(r.center().x - wide / 2.0, bottom - size(s.float) - icon - pad * 2.0), vec2(wide, icon + pad * 2.0));
+            let (long, across) = (step * n as f32 + pad, icon + pad * 2.0);
+            let b = match s.edge {
+                Edge::Left => Rect::from_min_size(pos2(left + size(s.float), (top + bottom - long) / 2.0), vec2(across, long)),
+                Edge::Right => Rect::from_min_size(pos2(right - size(s.float) - across, (top + bottom - long) / 2.0), vec2(across, long)),
+                _ => Rect::from_min_size(pos2((left + right - long) / 2.0, bottom - size(s.float) - across), vec2(long, across)),
+            };
             p.rect(b, icon * 0.42, back, Stroke::new(1.0, ink("line")), StrokeKind::Inside);
             for i in 0..n {
                 // one of them as it is under the mouse
                 let g = if i == 3 { 1.0 + (s.magnify.to - 1.0) * 0.8 } else { 1.0 };
-                let (x, foot) = (b.left() + pad + step * (i as f32 + 0.5) - icon * 0.1, b.bottom() - pad);
-                p.rect_filled(Rect::from_min_max(pos2(x - icon * g / 2.0, foot - icon * g), pos2(x + icon * g / 2.0, foot)), icon * 0.24, corona);
+                let (along, big) = (pad + step * (i as f32 + 0.5) - icon * 0.1, icon * g);
+                let one = match s.edge {
+                    Edge::Left => Rect::from_min_size(pos2(b.left() + pad, b.top() + along - big / 2.0), egui::Vec2::splat(big)),
+                    Edge::Right => Rect::from_min_size(pos2(b.right() - pad - big, b.top() + along - big / 2.0), egui::Vec2::splat(big)),
+                    _ => Rect::from_min_size(pos2(b.left() + along - big / 2.0, b.bottom() - pad - big), egui::Vec2::splat(big)),
+                };
+                p.rect_filled(one.intersect(r), icon * 0.24, corona);
             }
-            bottom = b.top();
+            match s.edge {
+                Edge::Left => left = b.right(),
+                Edge::Right => right = b.left(),
+                _ => bottom = b.top(),
+            }
             continue;
         }
         let tall = size(s.size);
@@ -128,38 +149,15 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) 
         }
         bottom = b.top();
     }
-    let Some(w) = t.profiles.iter().find(|p| p.id == profile).filter(|_| c.widgets) else { return };
-    let u = c.custom.widget_size * k;
+    // a set that is not there any more: the first one, as on the desktop
+    let found = t.profiles.iter().find(|p| p.id == profile).or_else(|| t.profiles.first().filter(|_| !profile.is_empty()));
+    let Some(w) = found.filter(|_| c.widgets) else { return };
     let a = c.custom.widget_fill.unwrap_or(0.82);
-    let mut down = [top + 34.0 * k; 2];
-    for w in &w.widgets {
-        let wide = if w.size[0] > 0.0 { w.size[0] } else { 320.0 } * u;
-        // the widget of games as it was chosen: its lines, and in each the pictures of that size
-        let games = (w.name() == "library").then(|| {
-            let g = &c.custom.games;
-            let n = g.many(w.number("show", 4));
-            // a pinned one that left the library takes no place; before the library is read, all of them count
-            let all = dh_games::library_now();
-            let here = |p: &String| !g.hidden.contains(p) && all.as_ref().is_none_or(|l| l.games.iter().any(|x| x.id == *p && !x.hidden && !x.shop.gone));
-            let n = if g.only { n.min(g.pinned.iter().filter(|p| here(p)).count()) } else { n };
-            let (across, high) = tiles(g.size);
-            (n, across, high, if g.size == Size::Large { 18.0 } else { 0.0 })
-        });
-        let tall = match games {
-            Some((n, across, high, named)) => 50.0 + n.div_ceil(across).max(1) as f32 * (high + named + 8.0),
-            None if w.name() == "player" => 116.0,
-            None => 150.0,
-        } * u;
-        let b = match w.at.split(' ').next().unwrap_or_default() {
-            "bottom" => Rect::from_min_size(pos2(r.center().x - wide / 2.0, bottom - tall - 24.0 * k), vec2(wide, tall)),
-            side => {
-                let i = usize::from(side == "right");
-                let x = if i == 1 { r.right() - 28.0 * k - wide } else { r.left() + 28.0 * k };
-                let y = custom::past([at.x - round, at.y - round, at.x + round, at.y + round], [x, down[i], x + wide, down[i] + tall]);
-                down[i] = y + tall + 14.0 * k;
-                Rect::from_min_size(pos2(x, y), vec2(wide, tall))
-            }
-        };
+    let area = Rect::from_min_max(pos2(left, top), pos2(right, bottom));
+    for (w, b, games) in spots(c, &w.widgets, r, area, [at.x - round, at.y - round, at.x + round, at.y + round]) {
+        let u = c.custom.widget_size * w.zoom() * k;
+        let wide = b.width();
+        let p = p.with_clip_rect(b.intersect(p.clip_rect()));
         p.rect(b, 14.0 * k, ink("panel").gamma_multiply(a), Stroke::new(1.0, ink("line")), StrokeKind::Inside);
         let lines: &[f32] = if games.is_some() { &[0.45] } else { &[0.45, 0.8, 0.65] };
         for (n, long) in lines.iter().enumerate() {
@@ -176,6 +174,66 @@ pub fn mini(ui: &Ui, r: Rect, c: &Config, profile: &str, corners: CornerRadius) 
             }
         }
     }
+}
+/// How many games a widget shows, how many in a line, how tall each is and the line of its name.
+type Shelves = Option<(usize, usize, f32, f32)>;
+/// Where each widget of the main monitor is drawn. `area`: what the bars and the dock leave of the monitor `r`.
+fn spots<'a>(c: &Config, l: &'a [Widget], r: Rect, area: Rect, ring: [f32; 4]) -> Vec<(&'a Widget, Rect, Shelves)> {
+    let k = r.width() / 1920.0;
+    let mut down = [area.top() + 34.0 * k; 2];
+    let mut foot = area.bottom() - 24.0 * k;
+    let mut all = vec![];
+    for w in l {
+        let u = c.custom.widget_size * w.zoom() * k;
+        let wide = (w.wide() * u).min(area.width());
+        // the widget of games as it was chosen: its lines, and in each the pictures of that size
+        let games = (w.name() == "library").then(|| {
+            let g = c.custom.games_of(w);
+            let n = g.many(w.number("show", 4));
+            // a pinned one that left the library takes no place; before the library is read, all of them count
+            let all = dh_games::library_now();
+            let here = |p: &String| !g.hidden.contains(p) && all.as_ref().is_none_or(|l| l.games.iter().any(|x| x.id == *p && !x.hidden && !x.shop.gone));
+            let n = if g.only { n.min(g.pinned.iter().filter(|p| here(p)).count()) } else { n };
+            let (across, high) = tiles(g.size);
+            (n, across, high, if g.size == Size::Large { 18.0 } else { 0.0 })
+        });
+        let tall = match games {
+            Some((n, across, high, named)) => 50.0 + n.div_ceil(across).max(1) as f32 * (high + named + 8.0),
+            None if w.name() == "player" => 116.0,
+            None => 150.0,
+        } * u;
+        let tall = tall.min(area.height());
+        let b = if let Some(place) = &w.place {
+            if !place.monitor.is_empty() {
+                continue; // it is on another monitor
+            }
+            // counted in the units of a monitor, and brought back to the drawing
+            let units = [(area.left() - r.left()) / k, (area.top() - r.top()) / k, (area.right() - r.left()) / k, (area.bottom() - r.top()) / k];
+            let [x, y, x2, y2] = place.at([wide / k, tall / k], units);
+            Rect::from_min_max(r.min + vec2(x, y) * k, r.min + vec2(x2, y2) * k)
+        } else {
+            match w.at.split(' ').next().unwrap_or_default() {
+                "bottom" => {
+                    let b = Rect::from_min_size(pos2(area.center().x - wide / 2.0, foot - tall), vec2(wide, tall));
+                    foot = b.top() - 14.0 * k;
+                    b
+                }
+                side => {
+                    let i = usize::from(side == "right");
+                    let x = if i == 1 { area.right() - 28.0 * k - wide } else { area.left() + 28.0 * k };
+                    let y = custom::past(ring, [x, down[i], x + wide, down[i] + tall]);
+                    down[i] = y + tall + 14.0 * k;
+                    Rect::from_min_size(pos2(x, y), vec2(wide, tall))
+                }
+            }
+        };
+        let b = b.intersect(area);
+        // what does not fit is not drawn over the dock
+        if b.height() >= 24.0 * k && b.width() > 0.0 {
+            all.push((w, b, games));
+        }
+    }
+    all
 }
 
 /// Pictures in a line of the widget of games and how tall each is, as the desktop draws them.
@@ -243,7 +301,7 @@ fn flag(ui: &mut Ui, icon: &'static str, name: &str, help: &str, on: &mut bool) 
 /// `before`: what there was until everything went back to the theme, to undo it.
 pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config, before: &mut Option<Custom>) {
     ui::section(ui, t.tx("Estilos prontos", "Ready styles"));
-    ui::help(ui, t.tx("Um clique troca a barra e a dock. Cor, anel e widgets ficam como você deixou, e tudo pode ser ajustado depois.", "One click changes the bar and the dock. Colour, ring and widgets stay as you left them, and everything can be adjusted after."));
+    ui::help(ui, t.tx("Um clique troca a barra e a dock. Cor, anel, widgets e os seus conjuntos ficam como você deixou, e tudo pode ser ajustado depois.", "One click changes the bar and the dock. Colour, ring, widgets and your sets stay as you left them, and everything can be adjusted after."));
     ui.add_space(4.0);
     let of = Set::of(c);
     ui::grid(ui, 190.0, SETS.len(), |ui, n| {
@@ -323,7 +381,7 @@ pub fn style(ui: &mut Ui, t: &I18n, c: &mut Config, before: &mut Option<Custom>)
     if c.custom != Custom::default() {
         *before = None;
         ui.add_space(8.0);
-        if ui::act(ui, "RotateCcw", t.tx("Voltar os ajustes ao padrão do tema", "Adjustments back to the theme"), true).on_hover_text(t.tx("Anel, barra, dock e widgets. A cor e o papel de parede ficam.", "Ring, bar, dock and widgets. The colour and the wallpaper stay.")).clicked() {
+        if ui::act(ui, "RotateCcw", t.tx("Voltar os ajustes ao padrão do tema", "Adjustments back to the theme"), true).on_hover_text(t.tx("Anel, barra, dock, widgets e os conjuntos que você montou. A cor e o papel de parede ficam.", "Ring, bar, dock, widgets and the sets you made. The colour and the wallpaper stay.")).clicked() {
             *before = Some(std::mem::take(&mut c.custom));
         }
     } else if let Some(b) = before.clone() {
@@ -366,10 +424,12 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
     // only what there is on these bars: a button that changes nothing looks broken
     let whole = Custom { hide: vec![], ..c.custom.clone() }.surfaces(c.bars, &ECLIPSE.surfaces);
     let here: Vec<&str> = custom::HIDES.into_iter().filter(|h| whole.iter().any(|s| [&s.start, &s.center, &s.end, &s.items].iter().any(|l| l.iter().any(|i| i.what == *h)))).collect();
-    let u = &mut c.custom;
-    if let Some(a) = shown(Kind::Bar) {
+    let bar = shown(Kind::Bar);
+    let dock = shown(Kind::Dock);
+    if let Some(a) = bar {
         ui.add_space(8.0);
         ui::card(ui, |ui| {
+            let u = &mut c.custom;
             if let Some(v) = slide(ui, "Expand", t.tx("Altura da barra", "Height of the bar"), "", u.bar_size, custom::BAR) {
                 u.bar_size = v;
             }
@@ -383,9 +443,11 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
             flag(ui, "Monitor", t.tx("Barra só no monitor principal", "Bar only on the main monitor"), "", &mut u.bar_main);
         });
     }
-    if let Some(a) = shown(Kind::Dock) {
+    if let Some(a) = dock {
         ui.add_space(8.0);
         ui::card(ui, |ui| {
+            desk_option(ui, t, c, Of::Dock, "edge", "Move", t.tx("A borda do monitor onde ela fica.", "The edge of the monitor where it is."));
+            let u = &mut c.custom;
             if let Some(v) = slide(ui, "Expand", t.tx("Tamanho da dock", "Size of the dock"), "", u.dock_size, custom::DOCK) {
                 u.dock_size = v;
             }
@@ -399,20 +461,31 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
             flag(ui, "Monitor", t.tx("Dock em todos os monitores", "Dock on every monitor"), "", &mut u.dock_all);
         });
     }
+    if c.start {
+        ui.add_space(8.0);
+        ui::card(ui, |ui| {
+            desk_option(ui, t, c, Of::Start, "columns", "LayoutGrid", t.tx("No menu Iniciar do DarkHub.", "In the Start menu of DarkHub."));
+            desk_option(ui, t, c, Of::Start, "lines", "LayoutGrid", t.tx("De programas, no menu Iniciar do DarkHub.", "Of programs, in the Start menu of DarkHub."));
+        });
+    }
     ui.add_space(8.0);
     ui::card(ui, |ui| {
         ui::lines(ui, t.tx("O que aparece", "What is shown"), t.tx("Clique para tirar ou pôr de volta. O botão do menu e os programas ficam sempre.", "Click to take away or to put back. The button of the menu and the programs always stay."));
         ui.add_space(6.0);
+        let u = &mut c.custom;
+        let u_sections = !u.sections.is_empty();
         ui.horizontal_wrapped(|ui| {
             for id in here {
                 let name = match id {
                     "mark" => t.tx("Marca", "Mark"),
                     "active-app" => t.tx("Programa em uso", "Program in use"),
+                    "profiles" if u_sections => t.tx("Conjuntos de widgets", "Sets of widgets"),
                     "profiles" => t.tx("Código, Jogo e Foco", "Code, Play and Focus"),
                     "tray" => t.tx("Ícones ocultos", "Hidden icons"),
                     "media-mini" => t.tx("Música", "Music"),
                     "network" => t.tx("Rede", "Network"),
                     "volume" => t.tx("Volume", "Volume"),
+                    "battery" => t.tx("Bateria", "Battery"),
                     "clock" => t.tx("Data e hora", "Date and time"),
                     "notifications" => t.tx("Notificações", "Notifications"),
                     _ => t.tx("Lixeira", "Recycle Bin"),
@@ -428,9 +501,58 @@ pub fn bars(ui: &mut Ui, t: &I18n, c: &mut Config) {
         });
     });
 }
-/// The size of the widgets, and which there are in each profile.
+/// A choice of `options::of_desk` that has no control of its own here.
+fn desk_option(ui: &mut Ui, t: &I18n, c: &mut Config, of: Of, key: &str, icon: &'static str, help: &str) {
+    let Some(o) = options::of_desk(of, c).iter().find(|o| o.key == key) else { return };
+    let now = options::read(of, key, c, &ECLIPSE.surfaces);
+    let mut v = now.clone();
+    let name = t.tx(o.pt, o.en);
+    gap(ui);
+    ui::setting(ui, icon, name, help, |ui| match o.ask {
+        Ask::Flag { .. } => {
+            let mut on = v == true;
+            if ui::switch(ui, &mut on, name).changed() {
+                v = on.into();
+            }
+        }
+        Ask::Pick(l) => {
+            // added from the right
+            for (value, pt, en) in l.iter().rev() {
+                if ui::pick(ui, v == *value, t.tx(pt, en)).clicked() {
+                    v = (*value).into();
+                }
+            }
+        }
+        Ask::Count { from, to, sign, .. } => {
+            let mut n = v.as_u64().unwrap_or(0) as u32;
+            ui.add_sized(vec2(28.0, 18.0), Label::new(RichText::new(format!("{n}{sign}")).font(theme::mono(12.5)).color(P.text)));
+            ui.spacing_mut().slider_width = 150.0;
+            let s = ui.add(egui::Slider::new(&mut n, from..=to).show_value(false));
+            s.widget_info(|| WidgetInfo::labeled(Role::Slider, true, name));
+            if s.changed() {
+                v = n.into();
+            }
+        }
+    });
+    if v != now {
+        options::write(of, key, c, &v);
+    }
+}
+
+/// What the block of the sets keeps while the page is open.
+#[derive(Default)]
+pub struct Sets {
+    /// A name is being typed: it goes to the desktop when the field is left.
+    pub typing: bool,
+    /// The set that is about to be deleted.
+    removing: Option<String>,
+}
+
+/// The size of the widgets, and which there are in each set.
 /// `out`: the set that is on the desktop, and the ones of it that have no place there.
-pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String, out: &(String, Vec<String>)) {
+pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String, out: &(String, Vec<String>), sets: &mut Sets) {
+    // the names and the widgets of the theme are only known of the one that ships
+    let bare = (c.theme == ECLIPSE.id).then(|| &*ECLIPSE);
     let u = &mut c.custom;
     ui::card(ui, |ui| {
         if let Some(v) = slide(ui, "Expand", t.tx("Tamanho dos widgets", "Size of the widgets"), "", u.widget_size, custom::WIDGET) {
@@ -439,7 +561,12 @@ pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String, out:
         if let Some(v) = slide(ui, "Eye", t.tx("Fundo dos widgets", "Background of the widgets"), "", u.widget_fill.unwrap_or(0.82), 0.0..=1.0) {
             u.widget_fill = Some(v);
         }
-        if profile.is_empty() {
+        if !u.sections.is_empty() {
+            // the sides chosen before say nothing any more: everything is in the sets
+            return of_sets(ui, t, &mut u.sections, bare, profile, out, sets);
+        }
+        // none yet, or one of the person that is not there any more
+        if !ECLIPSE.profiles.iter().any(|p| p.id == *profile) {
             *profile = "code".into();
         }
         gap(ui);
@@ -488,6 +615,177 @@ pub fn widgets(ui: &mut Ui, t: &I18n, c: &mut Config, profile: &mut String, out:
             }
         }
     });
+}
+
+/// The name of a set as the bar says it.
+fn called(s: &Section, bare: Option<&Theme>, t: &I18n) -> String {
+    if !s.name.trim().is_empty() {
+        return s.name.clone();
+    }
+    match (bare, s.id.as_str()) {
+        (Some(_), "code") => t.tx("Código", "Code").into(),
+        (Some(_), "play") => t.tx("Jogo", "Play").into(),
+        (Some(_), "calm") => t.tx("Foco", "Focus").into(),
+        _ => Theme::said(&s.profile(bare.unwrap_or(&Theme::default())).name, t.tx("pt-BR", "en-US")).into(),
+    }
+}
+/// A widget of a kind as it comes to a set: with what the theme says of it, in the column it has there.
+fn fresh_widget(s: &Section, bare: Option<&Theme>, kind: &str) -> Widget {
+    let all = bare.map_or(&[][..], |t| &t.profiles);
+    let theirs = all.iter().filter(|p| p.id == s.id).chain(all).flat_map(|p| &p.widgets).find(|w| w.name() == kind);
+    let mut w = theirs.cloned().unwrap_or_else(|| Widget::plain(kind));
+    let side = w.at.split(' ').next().unwrap_or_default();
+    w.at = if kind == "player" { "bottom" } else if side == "right" { "right" } else { "left" }.into();
+    (w.place, w.id) = (None, sections::fresh(kind, |x| s.widgets.iter().any(|w| w.id == x)));
+    w
+}
+/// `18`, `18:30` or `18h30`.
+fn clock(s: &str) -> Option<u16> {
+    let (h, m) = s.trim().split_once([':', 'h']).unwrap_or((s.trim(), ""));
+    let h: u16 = h.trim().parse().ok()?;
+    let m: u16 = if m.trim().is_empty() { 0 } else { m.trim().parse().ok()? };
+    (h < 24 && m < 60).then(|| h * 60 + m)
+}
+fn hour(ui: &mut Ui, name: &str, m: &mut u16) {
+    let l = ui.label(RichText::new(name).size(12.5).color(P.muted));
+    ui.add(egui::DragValue::new(m).range(0..=1439).speed(5.0).update_while_editing(false).custom_formatter(|v, _| format!("{:02}:{:02}", v as u32 / 60, v as u32 % 60)).custom_parser(|s| clock(s).map(f64::from))).labelled_by(l.id);
+}
+/// The sets of the person: which there are, what is in each and what brings it.
+fn of_sets(ui: &mut Ui, t: &I18n, l: &mut Vec<Section>, bare: Option<&Theme>, profile: &mut String, out: &(String, Vec<String>), sets: &mut Sets) {
+    if !l.iter().any(|s| s.id == *profile) {
+        *profile = l.first().map_or_else(String::new, |s| s.id.clone());
+    }
+    let full = l.len() >= sections::MOST;
+    gap(ui);
+    ui::setting(ui, "Layers", t.tx("Seus conjuntos de widgets", "Your sets of widgets"), t.tx("A barra troca entre eles. Escolha um para ver e mudar.", "The bar changes between them. Choose one to see and change it."), |_| {});
+    ui.add_space(6.0);
+    let mut new = None;
+    ui.horizontal_wrapped(|ui| {
+        for s in l.iter() {
+            ui::choice(ui, profile, s.id.clone(), called(s, bare, t));
+        }
+        if ui::act(ui, "Plus", t.tx("Novo conjunto", "New set"), !full).on_disabled_hover_text(t.tx("Já são 12, o máximo.", "There are 12 already, the most.")).clicked() {
+            new = Some(None);
+        }
+    });
+    let Some(n) = l.iter().position(|s| s.id == *profile) else { return };
+    let name = called(&l[n], bare, t);
+    let icon = sections::ICONS.into_iter().find(|i| *i == l[n].icon).unwrap_or("Star");
+    let more = l.len() > 1;
+    let mut remove = false;
+    ui.add_space(8.0);
+    ui::setting(ui, icon, t.tx("Nome do conjunto", "Name of the set"), "", |ui| {
+        // added from the right
+        if ui::risk(ui, "Trash2", t.tx("Apagar", "Delete"), more).on_disabled_hover_text(t.tx("O último conjunto fica.", "The last set stays.")).clicked() {
+            remove = true;
+        }
+        if ui::act(ui, "Copy", t.tx("Duplicar", "Duplicate"), !full).on_disabled_hover_text(t.tx("Já são 12, o máximo.", "There are 12 already, the most.")).clicked() {
+            new = Some(Some(l[n].id.clone()));
+        }
+        let label = t.tx("Nome do conjunto", "Name of the set");
+        let r = ui.add(egui::TextEdit::singleline(&mut l[n].name).char_limit(24).hint_text(name.as_str()).desired_width(180.0));
+        r.ctx.accesskit_node_builder(r.id, |node| node.set_label(label));
+        sets.typing |= r.has_focus();
+        if r.lost_focus() {
+            l[n].name = sections::cut(&l[n].name);
+        }
+    });
+    if remove {
+        sets.removing = Some(l[n].id.clone());
+    }
+    let s = &mut l[n];
+    ui.add_space(8.0);
+    let line = if s.when.is_empty() { t.tx("Só quando você escolhe.", "Only when you choose it.") } else { t.tx("Quando qualquer uma destas vale. Programa passa na frente de monitor, e monitor na frente de horário.", "When any of these holds. A program goes before a monitor, and a monitor before the hour.") };
+    ui::setting(ui, "Clock", t.tx("Quando entra sozinho", "When it comes by itself"), line, |_| {});
+    let mut gone = None;
+    for (k, when) in s.when.iter_mut().enumerate() {
+        ui.push_id(("when", k), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                match when {
+                    When::Hours { from, to } => {
+                        hour(ui, t.tx("Das", "From"), from);
+                        hour(ui, t.tx("às", "to"), to);
+                    }
+                    When::Program { exe } => {
+                        let label = t.tx("Com este programa aberto", "With this program open");
+                        let words = ui.label(RichText::new(label).size(12.5).color(P.muted));
+                        let r = ui.add(egui::TextEdit::singleline(exe).char_limit(64).hint_text("code.exe").desired_width(180.0)).labelled_by(words.id);
+                        sets.typing |= r.has_focus();
+                        if r.lost_focus() {
+                            // the file of the program, without its folder
+                            *exe = exe.rsplit(['\\', '/']).next().unwrap_or_default().trim().to_string();
+                        }
+                    }
+                    When::Monitor { id } => {
+                        let words = if id.is_empty() { t.tx("Com um segundo monitor ligado", "With a second monitor on") } else { t.tx("Com o monitor escolhido na área de trabalho ligado", "With the monitor chosen on the desktop on") };
+                        ui.label(RichText::new(words).size(12.5).color(P.muted));
+                    }
+                }
+                if ui::small(ui, t.tx("Tirar", "Remove")).clicked() {
+                    gone = Some(k);
+                }
+            });
+        });
+    }
+    if let Some(k) = gone {
+        s.when.remove(k);
+    }
+    if s.when.len() < 6 {
+        ui.horizontal_wrapped(|ui| {
+            if ui::small(ui, t.tx("Adicionar horário", "Add hours")).clicked() {
+                s.when.push(When::Hours { from: 18 * 60, to: 23 * 60 });
+            }
+            if ui::small(ui, t.tx("Adicionar programa", "Add a program")).clicked() {
+                s.when.push(When::Program { exe: String::new() });
+            }
+        });
+    }
+    let room = s.widgets.len() < sections::WIDGETS_MOST;
+    for id in WIDGETS {
+        ui.add_space(8.0);
+        let (icon, pt, en) = options::title(id);
+        let many = s.widgets.iter().filter(|w| w.name() == id).count();
+        let away = many > 0 && out.0 == s.id && out.1.iter().any(|w| w == id);
+        let line = if away {
+            t.tx("Não coube no monitor principal. Diminua o tamanho dos widgets ou tire outro.", "It did not fit on the main monitor. Make the widgets smaller or take another one out.").to_string()
+        } else if many > 1 {
+            t.tx("{n} deste tipo. Desligar tira todos.", "{n} of this kind. Turning it off takes all of them out.").replace("{n}", &many.to_string())
+        } else if many == 0 && !room {
+            t.tx("O conjunto está cheio.", "The set is full.").to_string()
+        } else {
+            String::new()
+        };
+        let name = t.tx(pt, en);
+        let mut on = many > 0;
+        let mut changed = false;
+        ui::setting(ui, icon, name, &line, |ui| {
+            ui.add_enabled_ui(on || room, |ui| changed = ui::switch(ui, &mut on, name).changed());
+        });
+        if changed && on {
+            let w = fresh_widget(s, bare, id);
+            s.widgets.push(w);
+        } else if changed {
+            s.widgets.retain(|w| w.name() != id);
+        }
+    }
+    if let Some(like) = new {
+        let name = match &like {
+            Some(_) => format!("{name} 2"),
+            None => t.tx("Novo conjunto", "New set").into(),
+        };
+        if let Some(id) = sections::add(l, &name, like.as_deref()) {
+            *profile = id;
+        }
+    }
+    if let Some(id) = sets.removing.clone() {
+        let text = t.tx("O conjunto {n} e os widgets dele saem da área de trabalho.", "The set {n} and its widgets leave the desktop.").replace("{n}", &l.iter().find(|s| s.id == id).map_or_else(String::new, |s| called(s, bare, t)));
+        if let Some(yes) = ui::confirm(ui.ctx(), t, "desk-set", t.tx("Apagar este conjunto?", "Delete this set?"), &text, t.tx("Apagar conjunto", "Delete the set")) {
+            sets.removing = None;
+            if yes {
+                sections::remove(l, &id);
+            }
+        }
+    }
 }
 
 /// What the block of the widget of games keeps while the page is open.
@@ -558,14 +856,22 @@ enum Move {
 /// Which games the widget of games has, how many and how large. Only while some set has the widget.
 pub fn games(ui: &mut Ui, t: &I18n, c: &mut Config, shelf: &mut Shelf) {
     let u = &mut c.custom;
-    if ECLIPSE.profiles.iter().all(|p| u.side(&ECLIPSE, &p.id, "library").is_empty()) {
+    let there = if u.sections.is_empty() { ECLIPSE.profiles.iter().any(|p| !u.side(&ECLIPSE, &p.id, "library").is_empty()) } else { u.sections.iter().any(|s| s.widgets.iter().any(|w| w.name() == "library")) };
+    if !there {
         return;
     }
+    // chosen for one of them on the desktop itself
+    let own = u.sections.iter().flat_map(|s| &s.widgets).any(|w| w.name() == "library" && ["size", "count", "only"].iter().any(|k| w.props.contains_key(*k)));
     let of_theme = ECLIPSE.profiles.iter().flat_map(|p| &p.widgets).find(|w| w.name() == "library").map_or(4, |w| w.number("show", 4));
     let g = &mut u.games;
     ui.add_space(16.0);
     ui::section(ui, t.tx("Jogos do widget", "Games of the widget"));
     ui.add_space(4.0);
+    if own {
+        ui::notice(ui, P.muted, t.tx("Algum widget de jogos tem uma escolha própria, feita na área de trabalho. O que você mudar aqui passa a valer para todos.", "Some widget of games has a choice of its own, made on the desktop. What you change here counts for all of them."));
+        ui.add_space(4.0);
+    }
+    let was = (g.size, g.count, g.only);
     ui::card(ui, |ui| {
         ui::setting(ui, "Expand", t.tx("Tamanho das capas", "Size of the covers"), t.tx("Nas grandes aparece o nome de cada jogo.", "The large ones show the name of each game."), |ui| {
             // added from the right
@@ -590,6 +896,10 @@ pub fn games(ui: &mut Ui, t: &I18n, c: &mut Config, shelf: &mut Shelf) {
         });
         flag(ui, "Pin", t.tx("Só os que eu fixar", "Only the ones I pin"), t.tx("Desligado, os últimos jogados completam os lugares.", "Off, the last played fill the places that are left."), &mut g.only);
     });
+    if (g.size, g.count, g.only) != was {
+        u.games_alike();
+    }
+    let g = &mut u.games;
     ui.add_space(8.0);
     if let Some(r) = shelf.read.poll() {
         shelf.failed = r != Ok(true);
@@ -702,6 +1012,57 @@ mod tests {
     }
     fn ids(l: &[&Game]) -> Vec<String> {
         l.iter().map(|g| g.id.clone()).collect()
+    }
+    /// A desktop with everything where it can go wrong: a dock at a side, widgets placed past the edges, large ones, many of a kind.
+    fn crowded(edge: Edge) -> Config {
+        use desk_model::place::{Anchor, Place};
+        let mut c = Config { video: Some("a.mp4".into()), ..Default::default() };
+        c.custom.dock_side = Some(edge);
+        let s = &mut c.custom.own(&ECLIPSE)[0];
+        s.widgets.clear();
+        for (n, (anchor, x, y)) in [(Anchor::TopLeft, -9000, -9000), (Anchor::BottomRight, 9000, 9000), (Anchor::Center, 0, 0), (Anchor::Top, 0, 40000)].into_iter().enumerate() {
+            let id = s.put(["gpu", "gpu", "library", "clock"][n], Place { anchor, x, y, ..Default::default() }).unwrap();
+            let w = s.widget(&id).unwrap();
+            (w.scale, w.size) = (2.0, [900.0, 0.0]);
+        }
+        for at in ["left", "right", "bottom"].into_iter().cycle().take(15) {
+            let mut w = Widget::plain(if at == "bottom" { "player" } else { "ports" });
+            w.at = at.into();
+            s.widgets.push(w);
+        }
+        c
+    }
+    #[test]
+    fn the_preview_draws_everything_inside() {
+        let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(320.0, 180.0));
+        let area = Rect::from_min_max(pos2(30.0, 26.0), pos2(330.0, 176.0));
+        let c = crowded(Edge::Left);
+        let l = &c.custom.sections[0].widgets;
+        let drawn = spots(&c, l, r, area, [150.0, 60.0, 190.0, 100.0]);
+        assert!(drawn.len() >= 6 && drawn.iter().all(|x| area.expand(0.01).contains_rect(x.1)), "{:?}", drawn.iter().map(|x| x.1).collect::<Vec<_>>());
+        // one that is on another monitor is not on this drawing
+        let mut away = l[0].clone();
+        away.place.as_mut().unwrap().monitor = "ab".into();
+        assert!(spots(&c, std::slice::from_ref(&away), r, area, [0.0; 4]).is_empty());
+        for edge in [Edge::Left, Edge::Right, Edge::Bottom] {
+            let (ctx, c) = (egui::Context::default(), crowded(edge));
+            let mut at = Rect::NOTHING;
+            let mut frame = || ctx.run_ui(Default::default(), |ui| {
+                at = ui.allocate_exact_size(vec2(320.0, 180.0), Sense::hover()).0;
+                mini(ui, at, &c, &c.custom.sections[0].id, CornerRadius::same(8));
+            });
+            theme::install(&ctx);
+            frame().textures_delta.clear(); // the fonts arrive in the second frame
+            let mut out = frame();
+            out.textures_delta.clear();
+            let ours: Vec<_> = out.shapes.iter().filter(|s| at.expand(0.5).contains_rect(s.clip_rect)).map(|s| s.shape.visual_bounding_rect()).collect();
+            assert!(ours.len() > 20 && ours.iter().all(|b| at.expand(2.0).contains_rect(*b)), "{edge:?} {:?}", ours.iter().filter(|b| !at.expand(2.0).contains_rect(**b)).collect::<Vec<_>>());
+        }
+    }
+    #[test]
+    fn hours_are_read_as_people_write_them() {
+        assert_eq!(["7", "07:30", " 23h59 ", "18h"].map(clock), [Some(420), Some(450), Some(1439), Some(1080)]);
+        assert_eq!(["", "24:00", "1:60", "x", "-1"].map(clock), [None; 5]);
     }
     #[test]
     fn the_block_lists_what_the_desktop_can_show() {

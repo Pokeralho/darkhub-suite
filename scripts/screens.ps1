@@ -78,9 +78,23 @@ foreach ($s in @(@('medio', '{}'), @('pequeno', '{"size":"small","count":8}'), @
   $file = "$Out\widget-$($s[0]).png"
   Take 'DarkHubDesk.exe' @('picture', "`"$file`"", '1920', '1080', 'play', 'theme', '100', 'shelf', '--data', "`"$data`"") $file '' ''
 }
+# the editor of the desktop, what it makes and a dock at the side
+[IO.File]::WriteAllText("$data\desk.json", '{}')
+foreach ($s in @(
+    @('edit', '1920', '1080', '100', ''), @('edit', '1920', '1080', '100', '1'), @('gallery', '1920', '1080', '100', ''), @('gallery', '1920', '1080', '100', '1'),
+    @('sections', '1920', '1080', '100', ''), @('bar-edit', '1920', '1080', '100', ''), @('dock-edit', '1920', '1080', '100', ''), @('side-dock', '1920', '1080', '100', ''),
+    @('own', '1920', '1080', '100', ''), @('edit', '1366', '768', '125', ''))) {
+  $file = "$Out\area-$($s[0])$(if ($s[1] -ne '1920') { '-' + $s[1] })$(if ($s[4]) { '-en' }).png"
+  Take 'DarkHubDesk.exe' @('picture', "`"$file`"", $s[1], $s[2], 'code', 'theme', $s[3], $s[0], '--data', "`"$data`"") $file '' $s[4]
+}
 # the block of the page that makes those choices
 foreach ($en in '', '1') {
   $file = "$Out\jogos-do-widget$(if ($en) { '-en' }).png"
   Take 'DarkHub.exe' @('--shot', 'desk', "`"$file`"", '8', 'games') $file '1366x900' $en
+}
+# the block of the page that opens the editor
+foreach ($en in '', '1') {
+  $file = "$Out\editar-area-de-trabalho$(if ($en) { '-en' }).png"
+  Take 'DarkHub.exe' @('--shot', 'desk', "`"$file`"", '8', 'widgets') $file '1366x900' $en
 }
 if ($failed) { Write-Output "::warning::$($failed.Count) pictures were not taken" }

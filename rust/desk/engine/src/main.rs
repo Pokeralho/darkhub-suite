@@ -78,13 +78,18 @@ impl Home {
         let shader = std::fs::read_to_string(dir.join(&t.wallpaper.shader))?;
         Ok(Theme { key: desk_model::rules::key([text.as_bytes(), shader.as_bytes()]), t, dir, shader })
     }
-    /// The one that was chosen, in the tone that was chosen.
-    pub fn themed(&self, c: &files::Config) -> R<Theme> {
+    /// The theme that was chosen, in the tone that was chosen, with nothing else of the person in it.
+    pub fn bare(&self, c: &files::Config) -> R<Theme> {
         let mut t = self.theme(&c.theme)?;
         if !c.tone.is_empty() {
             t.t.tone(&c.tone);
             t.key = desk_model::rules::key([t.key.as_bytes(), c.tone.as_bytes()]);
         }
+        Ok(t)
+    }
+    /// The one that was chosen, in the tone that was chosen.
+    pub fn themed(&self, c: &files::Config) -> R<Theme> {
+        let mut t = self.bare(c)?;
         c.custom.theme(&mut t.t);
         let drawing = c.custom.drawing();
         if !drawing.is_empty() {

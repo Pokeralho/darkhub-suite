@@ -515,11 +515,28 @@ fn windows_of_mine() -> Vec<isize> {
 /// The person chose it here: it stays, and the page of DarkHub sees it.
 /// `now`: the one in use, for when the file cannot be read.
 pub fn set(home: &Home, now: &files::Config, f: impl FnOnce(&mut files::Config)) {
-    let mut c = home.read().unwrap_or_else(|| now.clone());
+    let from = home.read().unwrap_or_else(|| now.clone());
+    let mut c = from.clone();
     f(&mut c);
-    if files::save(&home.data.join(files::CONFIG), &c).is_ok() && let Some(g) = win::find(None, None, w!("DarkHubDeskGuard")) {
+    if files::change(&home.data, &from, &c).is_ok() {
+        tell_guard();
+    }
+}
+/// The file of the choices is another one.
+pub fn tell_guard() {
+    if let Some(g) = win::find(None, None, w!("DarkHubDeskGuard")) {
         let _ = unsafe { PostMessageW(Some(g), WM_APP + files::RELOAD, WPARAM(0), LPARAM(0)) };
     }
+}
+/// What Win+D does: the desktop comes over the windows, and the next time they come back. On a thread of its own: Explorer
+/// may take its time.
+pub fn show_desktop() -> std::thread::JoinHandle<()> {
+    std::thread::spawn(|| unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if let Ok(s) = CoCreateInstance::<_, IShellDispatch4>(&Shell, None, CLSCTX_ALL) {
+            let _ = s.ToggleDesktop();
+        }
+    })
 }
 /// What DarkHub has on now; nothing when it is closed.
 pub fn hub(home: &Home) -> Vec<String> {

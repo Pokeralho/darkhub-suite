@@ -3,6 +3,7 @@
 mod apps;
 mod carry;
 mod desktop;
+mod edit;
 mod feed;
 mod key;
 pub mod kit;
@@ -11,6 +12,7 @@ mod swap;
 mod switch;
 mod tray;
 pub mod view;
+mod zone;
 
 use crate::draw::{Gpu, Program};
 use crate::win::{self, Monitor};
@@ -21,7 +23,8 @@ use desktop::Do;
 use desk_model::files;
 use desk_model::motion::{self, Spring};
 use desk_model::rules::{self, Cover};
-use desk_model::shell::{Edge, Layout};
+use desk_model::sections::{self, Section};
+use desk_model::shell::{Edge, Layout, WIDGETS, Widget};
 use feed::{Feed, Press};
 use kit::{Hit, Kit};
 use std::cell::{Cell, RefCell};
@@ -157,6 +160,10 @@ pub enum Act {
     With(With),
     /// A project, in the editor or in its folder.
     Repo(String),
+    /// Begins to edit the desktop.
+    Edit,
+    /// A button of the layer where it is edited.
+    Tool(edit::Tool),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum With {
@@ -181,8 +188,10 @@ struct Pane {
     lit: Vec<(usize, Spring)>,
     /// When it opened.
     born: Instant,
-    /// From where it comes in, in pixels.
-    from: f32,
+    /// From where it comes in, in pixels: across and down.
+    from: [f32; 2],
+    /// A widget on its way to `at`: where its window is now.
+    slide: Option<[Spring; 2]>,
     /// The mouse is over it.
     over: bool,
     dirty: bool,
@@ -317,7 +326,7 @@ struct Shell {
     left: Option<Instant>,
     /// Where the pointer was when a panel opened: until it moves, the choice is of the keyboard.
     still: Option<[i32; 2]>,
-    /// Window, first place of the mouse, the pin and whether it is being carried.
+    /// Window, first place of the mouse along the dock, the pin and whether it is being carried.
     held: Option<(HWND, i32, usize, bool)>,
     /// Files that the mouse brings from a window.
     carry: carry::Carry,
@@ -348,6 +357,20 @@ struct Shell {
     /// The lines that the open menus came out of, and since when the mouse is on another line.
     sub_at: Vec<[i32; 4]>,
     turn: Option<(HWND, Instant)>,
+    /// The layer of the editor where the button is held.
+    grab: Option<HWND>,
+    /// The section that was chosen when the editor began.
+    was: String,
+    /// The windows of the person were taken down for the editor, and come back after it.
+    hid: bool,
+    /// A layer was made: it takes the keyboard once it is seen.
+    focus: bool,
+    /// What the editor moves by itself was still on its way.
+    stepping: bool,
+    /// The widgets of the section of the last places, by `idents`: a window goes on as the same widget in another one.
+    ids: Vec<(String, String)>,
+    /// The places were made once: from here on what comes, goes and moves is seen to do it.
+    settled: bool,
 }
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
@@ -475,7 +498,7 @@ pub fn run(home: Home, guard: u32) -> R<()> {
     if config.icons || !config.widgets {
         taskbar::show_icons(&home);
     }
-    let view = View { kit, theme: theme.t, lang: lang(&home), memory, tiles: vec![], front: None, pc: Pc::default(), time: clock(), clips: vec![], names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, switch: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: vec![], typed: Default::default(), user: std::env::var("USERNAME").unwrap_or_default(), config };
+    let view = View { kit, theme: theme.t, lang: lang(&home), memory, tiles: vec![], front: None, pc: Pc::default(), time: clock(), clips: vec![], names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, switch: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: vec![], typed: Default::default(), user: std::env::var("USERNAME").unwrap_or_default(), screens: vec![], editor: None, second: 0, zone: zone::there, config };
     let key: [Arc<AtomicBool>; 4] = Default::default();
     if bars && (view.config.start || view.config.switcher) || view.config.files && apps::folders().is_some() {
         let tab = key[3].clone();
@@ -492,7 +515,7 @@ pub fn run(home: Home, guard: u32) -> R<()> {
     let view_files = view.config.files;
     let s = Shell {
         view, feed, comp, panes: vec![], leaving: vec![], before: HWND::default(), beat: None, monitors: vec![], open: Open::default(), icons: bars.then(|| tray::listen(move || post(ICONS))), ask, faces, art: (art, opened), lost: (vec![], Instant::now()), apps: channel(), listed: None, key, used: vec![], asked: HashSet::new(), volume: None, heard: None, hidden, hook, game: false,
-        full: false, carry: Default::default(), look: true, again: None, grows: Default::default(), layout: true, skipped: false, stash: vec![], sure: None, ticked: None, drawn: Instant::now(), covers: vec![], closing: None, taken: vec![], rest: None, pointed: None, left: None, still: None, held: None, pressed: None, rung: None, turned: 0, calm: win::no_animations(), weak: weak(&home), up: false, next: false, explorer: Default::default(), swap: (view_files && apps::folders().is_some()).then(swap::Swap::new), theirs: unsafe { RegisterWindowMessageW(swap::THEIRS) }, desk: [0; 2], button, there: channel(), entries: channel(), programs: None, out: None, sub_at: vec![], turn: None, home,
+        full: false, carry: Default::default(), look: true, again: None, grows: Default::default(), layout: true, skipped: false, stash: vec![], sure: None, ticked: None, drawn: Instant::now(), covers: vec![], closing: None, taken: vec![], rest: None, pointed: None, left: None, still: None, held: None, pressed: None, rung: None, turned: 0, calm: win::no_animations(), weak: weak(&home), up: false, next: false, explorer: Default::default(), swap: (view_files && apps::folders().is_some()).then(swap::Swap::new), theirs: unsafe { RegisterWindowMessageW(swap::THEIRS) }, desk: [0; 2], button, there: channel(), entries: channel(), programs: None, out: None, sub_at: vec![], turn: None, grab: None, was: String::new(), hid: false, focus: false, stepping: false, ids: vec![], settled: false, home,
     };
     SWAP.set(s.swap.clone());
     SHELL.set(Some(s));
@@ -525,11 +548,17 @@ pub fn run(home: Home, guard: u32) -> R<()> {
         }
     }
     if let Some(mut s) = SHELL.take() {
+        // what was being edited is never lost, and the windows that were taken down for it come back
+        if let Err(e) = s.keep_draft() {
+            eprintln!("{e}");
+        }
+        let back = (s.view.editor.is_some() && s.hid && win::clear()).then(desktop::show_desktop);
         s.panes.clear();
         if !s.next {
             taskbar::LEAVING.store(true, Relaxed);
             taskbar::give(&s.home);
         }
+        back.map(std::thread::JoinHandle::join);
     }
     failed.map_or(Ok(()), Err)
 }
@@ -583,10 +612,17 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     }
     match m {
         WM_ERASEBKGND => return LRESULT(1),
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        // a click on the layer of the editor on another monitor keeps the keyboard with it
+        WM_MOUSEACTIVATE if !takes_keys(h) => return LRESULT(MA_NOACTIVATE as isize),
         // the one of an administrator may end us, and Windows closing too
         WM_CLOSE | WM_ENDSESSION if win::class_of(h) == "DarkHubDeskShell" && (m == WM_CLOSE || w.0 != 0) => {
-            with(|s| s.next = m == WM_CLOSE && w.0 == NEXT);
+            with(|s| {
+                s.next = m == WM_CLOSE && w.0 == NEXT;
+                // at the end of Windows nothing comes after this message
+                if m == WM_ENDSESSION {
+                    let _ = s.keep_draft();
+                }
+            });
             unsafe { PostQuitMessage(0) }
         }
         WM_MOUSEMOVE => with(|s| s.moved(h, xy())),
@@ -596,9 +632,22 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         WM_RBUTTONUP => with(|s| s.menu(h, xy())),
         WM_MBUTTONUP => with(|s| s.middle(h, xy())),
         WM_CAPTURECHANGED => with(Shell::let_go),
-        WM_MOUSEWHEEL => with(|s| s.wheel(h, (w.0 >> 16) as i16)),
+        WM_MOUSEWHEEL => with(|s| s.wheel(h, (w.0 >> 16) as i16, xy())),
         WM_KEYDOWN => with(|s| s.key(VIRTUAL_KEY(w.0 as u16))),
         WM_CHAR => with(|s| s.typed(w.0 as u32)),
+        // with Alt held. While the desktop is edited nothing of it goes to Windows: Alt+F4 would end the layer
+        WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR => {
+            let mut mine = false;
+            with(|s| {
+                mine = s.view.editor.is_some();
+                if mine && m == WM_SYSKEYDOWN {
+                    s.edit_key(w.0 as u16);
+                }
+            });
+            if !mine {
+                return unsafe { DefWindowProcW(h, m, w, l) };
+            }
+        }
         WM_ACTIVATE if w.0 & 0xFFFF == 0 => with(|s| s.close_pop()),
         // who copied may still be putting the rest there (`OleFlushClipboard`): opening it now would make the copy fail
         WM_CLIPBOARDUPDATE => with(|s| s.copy_soon()),
@@ -610,7 +659,10 @@ unsafe extern "system" fn heard(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         _ if m == WM_APP + ICONS => with(Shell::tray_changed),
         _ if m == WM_APP + FACES => with(Shell::met),
         _ if m == WM_APP + ART => with(Shell::hung),
+        _ if m == WM_APP + files::EDIT => with(Shell::begin_edit),
         _ if m == WM_APP + START => with(|s| match w.0 {
+            // what would open behind the layer waits for the end of the editing
+            n if s.view.editor.is_some() && n != THEIRS => {}
             1 => s.open("explorer.exe", ""),
             k @ key::NEXT..=key::AWAY => s.switch(k),
             k @ 0x30..=0x5A => apps::press(s.hidden, &[VK_LWIN, VIRTUAL_KEY(k as u16)]),
@@ -668,7 +720,22 @@ impl Shell {
         // a picture that took long is not a jump
         let dt = self.beat.map_or(1.0 / 120.0, |t| t.elapsed().as_secs_f32().min(1.0 / 30.0));
         let now = Instant::now();
-        let mut moving = self.wave(dt) | self.slide(dt);
+        let mut moving = self.wave(dt) | self.slide(dt) | self.travel(dt);
+        if self.view.editor.is_some() {
+            let way = self.view.edit_step(dt);
+            // and one more picture, of where it arrived
+            if way || self.stepping {
+                self.dirty(|p| matches!(p, Part::Edit(_)));
+            }
+            self.stepping = way;
+            moving |= way;
+        }
+        // seconds are only counted while a clock that shows them is seen
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let ticking = self.ticking();
+        if std::mem::replace(&mut self.view.second, t.wSecond) != t.wSecond {
+            self.panes.iter_mut().filter(|p| ticking.contains(&p.h)).for_each(|p| p.dirty = true);
+        }
         for p in &mut self.panes {
             if (p.hot.is_some() || !p.lit.is_empty()) && p.shown && p.light(dt) {
                 (p.dirty, moving) = (true, true);
@@ -718,6 +785,9 @@ impl Shell {
         if let Some(t) = self.again {
             wait = wait.min(t.saturating_duration_since(Instant::now()));
         }
+        if !ticking.is_empty() {
+            wait = wait.min(Duration::from_millis(u64::from(1002 - t.wMilliseconds.min(999))));
+        }
         if let Some(n) = fading {
             wait = wait.min(n);
         }
@@ -730,10 +800,28 @@ impl Shell {
     fn players(&self) -> Vec<usize> {
         self.view.profile().map(|p| p.widgets.iter().enumerate().filter(|w| view::player(w.1)).map(|w| w.0).collect()).unwrap_or_default()
     }
+    /// The windows with a clock that counts seconds, where somebody sees it.
+    fn ticking(&self) -> Vec<HWND> {
+        let Some(p) = self.view.profile().filter(|_| !self.game) else { return vec![] };
+        let editing = self.view.editor.is_some();
+        let layer = editing && p.widgets.iter().any(|w| self.view.ticks(w));
+        self.panes.iter().filter(|x| x.shown && match x.part {
+            Part::Widget(n) => p.widgets.get(n).is_some_and(|w| self.view.ticks(w)) && self.open_at(x.at),
+            Part::Edit(_) => layer,
+            _ => false,
+        }).map(|x| x.h).collect()
+    }
+    fn monitor_of(&self, at: [i32; 4]) -> Option<usize> {
+        self.monitors.iter().position(|(m, _)| at[0] >= m.at[0] && at[0] < m.at[2] && at[1] >= m.at[1] - 1 && at[1] < m.at[3])
+    }
+    /// Nothing is over the desktop of the monitor where this is.
+    fn open_at(&self, at: [i32; 4]) -> bool {
+        self.monitor_of(at).and_then(|n| self.covers.get(n)).is_some_and(|c| *c == Cover::Open)
+    }
     /// Only while the bars of the player are seen.
     fn feed_listens(&self) -> bool {
-        let seen = self.panes.iter().any(|p| p.shown && matches!(p.part, Part::Widget(n) if self.view.profile().is_some_and(|x| x.widgets.get(n).is_some_and(|w| w.flag("visualizer")))));
-        let on = seen && !self.game && self.covers.get(self.main()).is_some_and(|c| *c == Cover::Open) && self.feed.news().song.as_ref().is_some_and(|s| s.playing);
+        let seen = self.panes.iter().any(|p| p.shown && self.open_at(p.at) && matches!(p.part, Part::Widget(n) if self.view.profile().is_some_and(|x| x.widgets.get(n).is_some_and(|w| w.flag("visualizer")))));
+        let on = seen && !self.game && self.feed.news().song.as_ref().is_some_and(|s| s.playing);
         self.feed.listen(on);
         on
     }
@@ -747,7 +835,7 @@ impl Shell {
         }
         let now: Vec<(Monitor, f32)> = win::monitors().into_iter().map(|m| (m, scale_of(&m))).collect();
         // where the windows may go changes because of us: only the screens themselves count
-        if now.iter().map(|m| (m.0.at, m.1.to_bits())).ne(self.monitors.iter().map(|m| (m.0.at, m.1.to_bits()))) || now.is_empty() {
+        if now.iter().map(|m| (m.0.at, m.1.to_bits(), m.0.main, m.0.id)).ne(self.monitors.iter().map(|m| (m.0.at, m.1.to_bits(), m.0.main, m.0.id))) || now.is_empty() {
             // a game that changes the screen has none for a moment, and gives back the one there was
             if now.is_empty() {
                 return Ok(());
@@ -758,6 +846,7 @@ impl Shell {
         } else {
             self.monitors = now;
         }
+        self.view.screens.clone_from(&self.monitors);
         if self.bars() {
             // asking the bar of Windows how it is moves windows around: hidden is enough to see that it is as we left it
             if self.sure.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -815,6 +904,10 @@ impl Shell {
             }
             self.dirty(|p| matches!(p, Part::Bar(_) | Part::Dock(_)));
         }
+        // the desktop that was shown for the editor comes a moment after its layer, and takes the keyboard with it
+        if self.view.editor.is_some() && win::is_desktop(front) {
+            self.focus_editor();
+        }
         self.covered(front);
         if !second {
             return Ok(());
@@ -830,15 +923,16 @@ impl Shell {
         let (time, pc) = (clock(), self.pc());
         if time != self.view.time {
             self.view.time = time;
-            self.dirty(|p| matches!(p, Part::Bar(_) | Part::Clock));
+            self.dirty(|p| matches!(p, Part::Bar(_)) || live(p));
         }
         if pc != self.view.pc {
             self.view.pc = pc;
             self.dirty(|p| matches!(p, Part::Bar(_) | Part::Dock(_)));
         }
+        self.follow(&open);
         if self.feed.news().song.as_ref().is_some_and(|s| s.playing) {
             let l = self.players();
-            self.dirty(|p| matches!(p, Part::Words) || matches!(p, Part::Widget(n) if l.contains(n)));
+            self.dirty(|p| matches!(p, Part::Words | Part::Edit(_)) || matches!(p, Part::Widget(n) if l.contains(n)));
         }
         if self.view.config.widgets && self.view.config.icons {
             let m = self.monitors[self.main()];
@@ -892,25 +986,26 @@ impl Shell {
         FULL.set(self.full);
         self.watch(front);
         let main = self.main();
-        let open = self.covers.get(main).is_some_and(|c| *c == Cover::Open);
-        self.feed.rest(self.game || !open);
         self.button.store(self.view.config.menu && self.covers.contains(&Cover::Open), Relaxed);
         self.key[0].store(self.view.config.start && self.bars(), Relaxed);
         self.key[1].store(self.view.config.files, Relaxed);
         self.key[2].store(self.full, Relaxed);
-        self.key[3].store(self.switches(), Relaxed);
+        // while the desktop is edited Alt+Tab is of Windows: ours would open for what stays behind the layer
+        self.key[3].store(self.view.editor.is_none() && self.switches(), Relaxed);
         // DarkHub hears the keys in our place when an administrator is in front
         let keys = self.key.iter().enumerate().fold(0, |k, (n, on)| k | usize::from(on.load(Relaxed)) << n);
         let _ = unsafe { SetPropW(self.hidden, &HSTRING::from(files::KEYS), Some(HANDLE(keys as _))) };
         let taken = self.taken(&covers);
-        let mut back = vec![];
+        let (mut back, mut changed) = (vec![], false);
         for p in &mut self.panes {
             if matches!(p.part, Part::Pop | Part::Sub(_) | Part::Tip | Part::Switch) {
                 continue;
             }
             let n = m.iter().position(|m| p.at[0] >= m.at[0] && p.at[0] < m.at[2] && p.at[1] >= m.at[1] - 1 && p.at[1] < m.at[3]).unwrap_or(main);
-            let show = !taken[n];
+            // the layer of the editor is what has the monitor: only a game takes it away
+            let show = if matches!(p.part, Part::Edit(_)) { !self.game } else { !taken[n] };
             if show != p.shown {
+                changed = true;
                 p.shown = show;
                 p.dirty |= show;
                 // not the ones just made: a dock with one more program does not blink
@@ -926,10 +1021,24 @@ impl Shell {
                 }
             }
         }
+        if changed {
+            self.raise_layers();
+        }
+        // widgets of other monitors want news while their monitor is seen
+        let seen = self.open_at(m.get(main).map_or([0; 4], |m| m.at)) || self.panes.iter().any(|p| p.shown && low(&p.part) && self.open_at(p.at));
+        self.feed.rest(self.game || !seen && self.view.editor.is_none());
         // they leave at once, as a full screen is only theirs, and come back softly
         for p in self.panes.iter().filter(|p| back.contains(&p.h) && !self.calm) {
-            let far = if low(&p.part) { 0.0 } else { 10.0 * p.scale * if matches!(p.part, Part::Dock(_)) { 1.0 } else { -1.0 } };
-            self.glide(p, [far, 0.0], [0.0, 1.0], COME * 1.6);
+            let far = if low(&p.part) || matches!(p.part, Part::Edit(_)) { 0.0 } else { 10.0 * p.scale };
+            let from = match p.part {
+                Part::Dock(n) => match self.view.surfaces()[n].edge {
+                    Edge::Left => [-far, 0.0],
+                    Edge::Right => [far, 0.0],
+                    _ => [0.0, far],
+                },
+                _ => [0.0, -far],
+            };
+            self.glide(p, from, [0.0; 2], [0.0, 1.0], COME * 1.6, 0.0);
         }
         // Win+D puts the desktop in front of everything, and of the widgets too, whoever is in front after that
         let Some(desk) = win::desk() else { return };
@@ -981,7 +1090,11 @@ impl Shell {
     }
     /// What changed on the page is seen at once, without closing anything.
     fn reload(&mut self) {
-        let Some(c) = self.home.read() else { return };
+        // the draft is not thrown away: the end of the editing reads the file again
+        if self.view.editor.is_some() {
+            return;
+        }
+        let c = self.home.read().unwrap_or_else(|| self.view.config.clone());
         let Ok(theme) = self.home.themed(&c) else { return };
         self.close_pop();
         self.end_switch();
@@ -1002,6 +1115,7 @@ impl Shell {
         win::light(on);
         if on {
             self.close_pop();
+            self.end_edit(true);
             win::trim();
         }
     }
@@ -1035,7 +1149,7 @@ impl Shell {
     fn pane(&self, part: Part, at: [i32; 4], scale: f32) -> R<Pane> {
         let [w, h] = [(at[2] - at[0]).max(1), (at[3] - at[1]).max(1)];
         let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
-        if part != Part::Pop {
+        if !matches!(part, Part::Pop | Part::Edit(_)) {
             ex |= WS_EX_NOACTIVATE;
         }
         if matches!(part, Part::Clock | Part::Tip) {
@@ -1064,7 +1178,7 @@ impl Shell {
             if matches!(part, Part::Dock(_) | Part::Bar(_) | Part::Pop) {
                 carry::hear(window);
             }
-            Ok(Pane { h: window, part, at, scale, chain, _tree: (target, visual), hits: vec![], hot: None, lit: vec![], born: Instant::now(), from: 0.0, over: false, dirty: true, shown: false, bar: false, thumbs: vec![], wave: Wave::default(), wake: [Spring::default(); 3], mouse: 0.0 })
+            Ok(Pane { h: window, part, at, scale, chain, _tree: (target, visual), hits: vec![], hot: None, lit: vec![], born: Instant::now(), from: [0.0; 2], slide: None, over: false, dirty: true, shown: false, bar: false, thumbs: vec![], wave: Wave::default(), wake: [Spring::default(); 3], mouse: 0.0 })
         }
     }
     /// Another size and place for the same window.
@@ -1075,7 +1189,9 @@ impl Shell {
             p.chain.ResizeBuffers(0, w as u32, h as u32, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             SetWindowPos(p.h, None, at[0], at[1], w, h, SWP_NOACTIVATE | SWP_NOZORDER)?;
         }
-        p.mouse += (p.at[0] - at[0]) as f32 / p.scale;
+        // along the dock: down at the side, across at the bottom
+        let along = usize::from(p.at[0] == at[0] && p.at[2] == at[2]);
+        p.mouse += (p.at[along] - at[along]) as f32 / p.scale;
         (p.at, p.dirty, p.hot) = (at, true, None);
         (p.hits.clear(), p.lit.clear());
         Ok(())
@@ -1083,21 +1199,24 @@ impl Shell {
     /// Takes them off the panes: they fade by themselves, out of the way of the mouse and of the keyboard.
     fn leave(&mut self, f: impl Fn(&Part) -> bool) {
         for p in self.panes.extract_if(.., |p| f(&p.part)).collect::<Vec<_>>() {
-            unsafe {
-                // Windows gives the keyboard to the one before when a window ends: this one is still there for a moment
-                if GetForegroundWindow() == p.h && !(IsWindowVisible(self.before).as_bool() && !IsIconic(self.before).as_bool() && SetForegroundWindow(self.before).as_bool()) {
-                    continue;
-                }
-                let ex = GetWindowLongPtrW(p.h, GWL_EXSTYLE) | (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
-                SetWindowLongPtrW(p.h, GWL_EXSTYLE, ex);
-                if self.calm || SetLayeredWindowAttributes(p.h, COLORREF(0), 255, LWA_ALPHA).is_err() {
-                    continue;
-                }
-            }
-            let a = p.come();
-            self.glide(&p, [0.0, p.from * 0.35], [a, 0.0], GO);
-            self.leaving.push((p, Instant::now(), a));
+            self.fade_out(p);
         }
+    }
+    fn fade_out(&mut self, p: Pane) {
+        unsafe {
+            // Windows gives the keyboard to the one before when a window ends: this one is still there for a moment
+            if GetForegroundWindow() == p.h && !(IsWindowVisible(self.before).as_bool() && !IsIconic(self.before).as_bool() && SetForegroundWindow(self.before).as_bool()) {
+                return;
+            }
+            let ex = GetWindowLongPtrW(p.h, GWL_EXSTYLE) | (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as isize;
+            SetWindowLongPtrW(p.h, GWL_EXSTYLE, ex);
+            if self.calm || SetLayeredWindowAttributes(p.h, COLORREF(0), 255, LWA_ALPHA).is_err() {
+                return;
+            }
+        }
+        let a = p.come();
+        self.glide(&p, [0.0; 2], p.from.map(|x| x * 0.35), [a, 0.0], GO, 0.0);
+        self.leaving.push((p, Instant::now(), a));
     }
     /// The small pictures of windows as they come and go. How long until there is something to do; none: nothing moves.
     fn fade(&mut self) -> Option<Duration> {
@@ -1111,19 +1230,23 @@ impl Shell {
         }
         next
     }
-    /// From one place and one light to another in a moment. The card does it by itself: nothing is drawn again.
-    fn glide(&self, p: &Pane, y: [f32; 2], light: [f32; 2], time: f32) {
+    /// From one place and one light to another in a moment, after `wait`. The card does it by itself: nothing is drawn again.
+    fn glide(&self, p: &Pane, from: [f32; 2], to: [f32; 2], light: [f32; 2], time: f32, wait: f32) {
         let go = || -> Result<()> {
             unsafe {
                 // 1 - (1 - t)^3, as a cubic
                 let curve = |a: f32, b: f32| -> Result<IDCompositionAnimation> {
                     let c = self.comp.CreateAnimation()?;
                     let d = b - a;
-                    c.AddCubic(0.0, a, d * 3.0 / time, -d * 3.0 / (time * time), d / (time * time * time))?;
-                    c.End(f64::from(time), b)?;
+                    if wait > 0.0 {
+                        c.AddCubic(0.0, a, 0.0, 0.0, 0.0)?;
+                    }
+                    c.AddCubic(f64::from(wait), a, d * 3.0 / time, -d * 3.0 / (time * time), d / (time * time * time))?;
+                    c.End(f64::from(wait + time), b)?;
                     Ok(c)
                 };
-                p._tree.1.SetOffsetY(&curve(y[0], y[1])?)?;
+                p._tree.1.SetOffsetX(&curve(from[0], to[0])?)?;
+                p._tree.1.SetOffsetY(&curve(from[1], to[1])?)?;
                 let e = self.comp.CreateEffectGroup()?;
                 e.SetOpacity(&curve(light[0], light[1])?)?;
                 p._tree.1.SetEffect(&e)?;
@@ -1134,12 +1257,30 @@ impl Shell {
     }
     /// Puts every window where it belongs, and makes only the ones whose size is another.
     fn arrange(&mut self) -> R<()> {
+        // another section, or a widget more or less: the windows follow their widgets, and not their places in the list
+        let ids = idents(self.view.profile().map_or(&[][..], |p| &p.widgets));
+        if ids != self.ids {
+            let map = remap(&self.ids, &ids);
+            for p in self.panes.iter_mut().chain(&mut self.stash) {
+                if let Part::Widget(n) = p.part {
+                    p.part = Part::Widget(map.get(n).copied().flatten().unwrap_or(usize::MAX));
+                    (p.dirty, p.hits) = (true, vec![]);
+                }
+            }
+            self.ids = ids;
+        }
+        let light = match self.view.config.pace {
+            files::Pace::Light => true,
+            files::Pace::Auto => self.weak,
+            files::Pace::Smooth => false,
+        };
+        let smooth = self.settled && !self.game && !self.calm && !light && self.view.editor.is_none();
         let mut want = vec![];
         {
             let news = self.feed.news();
             for (m, k) in &self.monitors {
                 let l = self.view.place(m, *k, &news);
-                if m.main {
+                if m.main && self.view.editor.is_none() {
                     // the page says which ones, and what to do
                     let out = (self.view.profile().map_or(String::new(), |p| p.id.clone()), self.view.out(m, &l, &news));
                     if self.out.as_ref() != Some(&out) && files::save(&self.home.dir().join(files::OUT), &out).is_ok() {
@@ -1159,35 +1300,67 @@ impl Shell {
         // the bars of two monitors are the same part in two places: first the ones that already are where they should
         let mut ready: Vec<Option<Pane>> = want.iter().map(|(part, at, k)| old.iter().position(|p| p.part == *part && p.at == *at && p.scale == *k).map(|n| old.remove(n))).collect();
         self.skipped = false;
-        let mut other = vec![];
+        let (mut other, mut new) = (vec![], vec![]);
         for (n, (part, at, k)) in want.into_iter().enumerate() {
             let size = |a: [i32; 4]| (a[2] - a[0], a[3] - a[1]);
             let same = ready[n].take().or_else(|| old.iter().position(|p| p.part == part && size(p.at) == size(at) && p.scale == k).map(|n| old.remove(n)));
             let mut p = match same {
                 Some(p) => p,
                 // under a game nobody sees it, and the game may only be changing the size of the screen
-                None if hidden(at) => {
+                None if hidden(at) && !matches!(part, Part::Edit(_)) => {
                     self.skipped = true;
                     continue;
                 }
                 None => {
                     // a dock with one more program goes on as it was, in the same window: another one would be empty for a moment, and
                     // every maximized window would be told that the place of the dock is free and then that it is not
-                    let was = old.iter().position(|p| p.part == part && p.scale == k && p.at[3] == at[3] && p.at[0] < at[2] && p.at[2] > at[0]).map(|n| old.remove(n));
-                    match was.and_then(|mut p| self.resize(&mut p, at).is_ok().then_some(p)) {
-                        Some(p) => {
+                    // (a dock at the side keeps its sides; a widget is the same whatever its size)
+                    let strip = |a: [i32; 4]| a[3] == at[3] && a[0] < at[2] && a[2] > at[0] || a[0] == at[0] && a[2] == at[2] && a[1] < at[3] && a[3] > at[1];
+                    let was = old.iter().position(|p| p.part == part && p.scale == k && (matches!(part, Part::Widget(_)) || strip(p.at))).map(|n| old.remove(n));
+                    match was.and_then(|mut p| {
+                        let from = [p.at[0], p.at[1]];
+                        self.resize(&mut p, at).is_ok().then_some((p, from))
+                    }) {
+                        Some((mut p, from)) => {
                             other.push(p.h);
+                            if smooth && low(&p.part) {
+                                let _ = unsafe { SetWindowPos(p.h, None, from[0], from[1], 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER) };
+                                p.slide = Some(from.map(|x| Spring::at(x as f32)));
+                            }
                             p
                         }
-                        None => self.pane(part, at, k)?,
+                        None => {
+                            let p = self.pane(part, at, k)?;
+                            if matches!(p.part, Part::Edit(_)) {
+                                self.focus = true;
+                            } else if smooth && matches!(p.part, Part::Widget(_) | Part::Words) {
+                                new.push(p.h);
+                            }
+                            p
+                        }
                     }
                 }
             };
-            if p.at != at {
+            if p.at != at && smooth && low(&p.part) {
+                // `travel` takes it there; one already on its way goes on with its speed
+                p.slide.get_or_insert_with(|| [Spring::at(p.at[0] as f32), Spring::at(p.at[1] as f32)]);
                 p.at = at;
+            } else if p.at != at || !smooth && p.slide.is_some() {
+                (p.at, p.slide) = (at, None);
                 let _ = unsafe { SetWindowPos(p.h, None, at[0], at[1], 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER) };
             }
             self.panes.push(p);
+        }
+        // the ones that come do it one after the other, all of them within a moment
+        let apart = (0.12 / new.len().saturating_sub(1).max(1) as f32).min(0.04);
+        for (n, p) in new.iter().filter_map(|h| self.panes.iter().find(|p| p.h == *h)).enumerate() {
+            self.glide(p, [0.0, 10.0 * p.scale], [0.0; 2], [0.0, 1.0], 0.18, n as f32 * apart);
+        }
+        // the ones that leave fade
+        if smooth && !taken.contains(&true) {
+            for p in old.extract_if(.., |p| matches!(p.part, Part::Widget(_) | Part::Words)).collect::<Vec<_>>() {
+                self.fade_out(p);
+            }
         }
         // while something has a whole screen, the ones without a place wait for theirs to come back
         if taken.contains(&true) {
@@ -1205,14 +1378,64 @@ impl Shell {
         // what was under the mouse is somewhere else
         self.pressed = self.pressed.filter(|x| !other.contains(&x.0));
         self.narrow();
-        let names: Vec<String> = self.view.profile().filter(|_| self.view.config.widgets).map(|p| p.widgets.iter().map(|w| w.what.clone()).collect()).unwrap_or_default();
-        self.feed.want(names.into_iter(), self.view.memory.lyrics == Some(true), self.view.games_choice());
+        // the gallery of the editor shows every one of them alive
+        let names: Vec<String> = if self.view.editor.is_some() {
+            WIDGETS.map(String::from).into()
+        } else {
+            self.view.profile().filter(|_| self.view.config.widgets).map(|p| p.widgets.iter().map(|w| w.what.clone()).collect()).unwrap_or_default()
+        };
+        self.feed.want(names.into_iter(), self.view.memory.lyrics == Some(true), self.view.games_wanted());
         let front = unsafe { GetForegroundWindow() };
         // the new ones do not know yet that they are up
         self.up = false;
         self.covered(front);
+        // a bar that was made now is not over the editor
+        self.raise_layers();
         self.reserve();
+        self.settled |= !self.panes.is_empty();
+        if std::mem::take(&mut self.focus) {
+            self.focus_editor();
+        }
         Ok(())
+    }
+    fn raise_layers(&self) {
+        for p in self.panes.iter().filter(|p| p.shown && matches!(p.part, Part::Edit(_))) {
+            let _ = unsafe { SetWindowPos(p.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        }
+    }
+    /// Takes the widgets that move to their places. The card shows the same picture: nothing is drawn again. True: on the way.
+    fn travel(&mut self, dt: f32) -> bool {
+        let (at_once, mut any) = (self.game || self.calm, false);
+        for p in &mut self.panes {
+            let Some([x, y]) = &mut p.slide else { continue };
+            let way = !at_once && (x.step(p.at[0] as f32, motion::SLIDE, dt, 0.5) | y.step(p.at[1] as f32, motion::SLIDE, dt, 0.5));
+            let [x, y] = if way { [x.x.round() as i32, y.x.round() as i32] } else { [p.at[0], p.at[1]] };
+            let _ = unsafe { SetWindowPos(p.h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER) };
+            if !way {
+                p.slide = None;
+            }
+            any |= way;
+        }
+        any
+    }
+    /// A section comes by itself when one of its rules begins to hold, and the one of before when it ends.
+    fn follow(&mut self, open: &[apps::Win]) {
+        let l: &[Section] = &self.view.config.custom.sections;
+        if self.game || self.view.editor.is_some() || l.iter().all(|s| s.when.is_empty()) {
+            return;
+        }
+        let (programs, minute) = (apps::exes(open), self.view.time.hour * 60 + self.view.time.minute);
+        let monitors: Vec<String> = self.monitors.iter().filter(|m| !m.0.main).map(|m| m.0.name()).collect();
+        let due = sections::due(l, &sections::Now { minute, programs: &programs, monitors: &monitors }).map(String::from);
+        let now = self.view.profile().map_or(String::new(), |p| p.id.clone());
+        let was = self.view.memory.profile.clone();
+        if self.view.memory.follow(due.as_deref(), &now) {
+            self.view.memory.save(&self.home);
+        }
+        if was != self.view.memory.profile {
+            self.layout = true;
+            self.dirty(|_| true);
+        }
     }
     /// At rest only the panel of the dock takes the mouse: around it are the windows of the person.
     fn narrow(&mut self) {
@@ -1221,8 +1444,13 @@ impl Shell {
             let Part::Dock(n) = p.part else { continue };
             let (w, h) = ((p.at[2] - p.at[0]) as f32 / p.scale, (p.at[3] - p.at[1]) as f32 / p.scale);
             let mut b = if p.wave.up > 0.0 { [0.0, 0.0, w, h] } else { self.view.dock_box(&all[n], w, h) };
+            // the edge that calls it back
             if p.wave.away >= 1.0 {
-                b[1] = h - 3.0; // the edge that calls it back
+                match all[n].edge {
+                    Edge::Left => (b[0], b[2]) = (0.0, 3.0),
+                    Edge::Right => (b[0], b[2]) = (w - 3.0, w),
+                    _ => b[1] = h - 3.0,
+                }
             }
             let b = b.map(|x| (x * p.scale).round() as i32);
             unsafe { SetWindowRgn(p.h, Some(CreateRectRgn(b[0], b[1], b[2], b[3])), false) };
@@ -1241,17 +1469,34 @@ impl Shell {
                     }
                     continue;
                 }
-                Part::Dock(n) => (Edge::Bottom, self.view.dock_tall(&all[n])),
+                Part::Dock(n) => (if all[n].edge.side() { all[n].edge } else { Edge::Bottom }, self.view.dock_tall(&all[n])),
                 _ => continue,
             };
             let Some(m) = self.monitors.iter().map(|m| m.0).find(|m| p.at[0] >= m.at[0] && p.at[0] < m.at[2] && p.at[3] > m.at[1] && p.at[3] <= m.at[3]) else { continue };
             let size = (tall * p.scale).round() as i32;
-            let there = if edge == Edge::Top { m.work[1] >= p.at[1] + size } else { m.work[3] <= p.at[3] - size };
+            let mut rc = RECT { left: m.at[0], top: m.at[1], right: m.at[2], bottom: m.at[3] };
+            let (uedge, there) = match edge {
+                Edge::Top => {
+                    rc.bottom = p.at[1] + size;
+                    (ABE_TOP, m.work[1] >= rc.bottom)
+                }
+                Edge::Left => {
+                    rc.right = p.at[0] + size;
+                    (ABE_LEFT, m.work[0] >= rc.right)
+                }
+                Edge::Right => {
+                    rc.left = p.at[2] - size;
+                    (ABE_RIGHT, m.work[2] <= rc.left)
+                }
+                Edge::Bottom => {
+                    rc.top = p.at[3] - size;
+                    (ABE_BOTTOM, m.work[3] <= rc.top)
+                }
+            };
             if p.bar && there {
                 continue;
             }
-            let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: p.h, uCallbackMessage: WM_APP + EDGE, uEdge: if edge == Edge::Top { ABE_TOP } else { ABE_BOTTOM }, ..Default::default() };
-            d.rc = RECT { left: m.at[0], right: m.at[2], top: if edge == Edge::Top { m.at[1] } else { p.at[3] - size }, bottom: if edge == Edge::Top { p.at[1] + size } else { m.at[3] } };
+            let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: p.h, uCallbackMessage: WM_APP + EDGE, uEdge: uedge, rc, ..Default::default() };
             if p.bar {
                 taskbar::ask(ABM_REMOVE, &mut d); // an Explorer that started again may know it only by half
             }
@@ -1269,7 +1514,7 @@ impl Shell {
         }
         let cover = {
             let mut n = self.feed.news();
-            for g in n.games.iter().chain(&n.picks) {
+            for g in n.faces() {
                 let ([cover, icon], has) = (g.keys(), |p: &Path| !p.as_os_str().is_empty());
                 let job: Art = if has(&g.cover) {
                     (cover, Ok(g.cover.clone()), has(&g.icon).then(|| (icon, g.icon.clone())))
@@ -1291,7 +1536,7 @@ impl Shell {
         }
         // a line more or less in a widget moves the ones below it
         self.layout = true;
-        self.dirty(|p| low(p) || matches!(p, Part::Bar(_)));
+        self.dirty(|p| live(p) || matches!(p, Part::Bar(_)));
     }
     /// Covers that were opened go on the card.
     fn hung(&mut self) {
@@ -1308,7 +1553,7 @@ impl Shell {
                 None => {}
             }
         }
-        self.dirty(low);
+        self.dirty(live);
     }
     fn tray_changed(&mut self) {
         let Some(all) = &self.icons else { return };
@@ -1396,7 +1641,7 @@ impl Shell {
                 self.view.clips.insert(0, t);
                 self.view.clips.truncate(8);
                 self.layout = true;
-                self.dirty(low);
+                self.dirty(live);
             }
         }
     }
@@ -1437,6 +1682,11 @@ impl Shell {
             let _ = unsafe { TrackMouseEvent(&mut t) };
         }
         self.point(h, xy);
+        if let Some((n, of)) = self.at(h).and_then(|n| Some((n, self.layer(n)?))) {
+            let at = self.dip(n, xy);
+            let did = self.view.edit_move(of, at, keys(), &self.feed.news());
+            self.did(did);
+        }
     }
     /// The mouse is there, with or without something in its hand.
     fn point(&mut self, h: HWND, xy: [i32; 2]) {
@@ -1451,14 +1701,17 @@ impl Shell {
             self.still = None;
         }
         if let Part::Dock(d) = self.panes[n].part {
-            let x = xy[0] as f32 / self.panes[n].scale;
+            // along the dock: down one at the side
+            let all = self.view.surfaces();
+            let a = usize::from(all[d].edge.side());
+            let x = xy[a] as f32 / self.panes[n].scale;
             self.panes[n].mouse = x;
             self.panes[n].dirty = true;
             if let Some((held, from, pin, carried)) = &mut self.held && *held == h {
-                *carried |= (xy[0] - *from).abs() > 10;
+                *carried |= (xy[a] - *from).abs() > 10;
                 if *carried {
-                    let wide = (self.panes[n].at[2] - self.panes[n].at[0]) as f32 / self.panes[n].scale;
-                    let to = self.view.pin_at(&self.view.surfaces()[d], wide, x);
+                    let long = (self.panes[n].at[a + 2] - self.panes[n].at[a]) as f32 / self.panes[n].scale;
+                    let to = self.view.pin_at(&all[d], long, x);
                     if to != *pin && let Some(l) = &mut self.view.memory.pins && *pin < l.len() && to < l.len() {
                         let p = l.remove(*pin);
                         l.insert(to, p);
@@ -1508,7 +1761,7 @@ impl Shell {
     fn wave_of(&mut self, n: usize, s: &desk_model::shell::Surface, dt: f32) -> bool {
         let over = self.panes[n].over;
         let mut away = 0.0;
-        if self.view.config.dock_hides && !over && !self.panes.iter().any(|p| p.part == Part::Pop) {
+        if self.view.config.dock_hides && self.view.editor.is_none() && !over && !self.panes.iter().any(|p| p.part == Part::Pop) {
             let p = &self.panes[n];
             let b = self.view.dock_box(s, (p.at[2] - p.at[0]) as f32 / p.scale, (p.at[3] - p.at[1]) as f32 / p.scale).map(|x| (x * p.scale) as i32);
             let b = [b[0] + p.at[0], b[1] + p.at[1], b[2] + p.at[0], b[3] + p.at[1]];
@@ -1597,7 +1850,7 @@ impl Shell {
         let mut p = self.pane(Part::Tip, [x, y, x + w, y + tall], k)?;
         p.shown = true;
         if !self.calm {
-            self.glide(&p, [0.0; 2], [0.0, 1.0], COME);
+            self.glide(&p, [0.0; 2], [0.0; 2], [0.0, 1.0], COME, 0.0);
         }
         let _ = unsafe { ShowWindow(p.h, SW_SHOWNA) };
         self.panes.push(p);
@@ -1614,9 +1867,18 @@ impl Shell {
     fn down(&mut self, h: HWND, xy: [i32; 2]) {
         let Some(n) = self.at(h) else { return };
         let hit = self.hit(n, xy);
+        // on the layer of the editor what is under no button is taken by the hand
+        if let Some(of) = self.layer(n) && hit.is_none() {
+            let at = self.dip(n, xy);
+            (self.grab, self.pressed) = (Some(h), None);
+            unsafe { SetCapture(h) };
+            let did = self.view.edit_down(of, at, keys(), &self.feed.news());
+            return self.did(did);
+        }
         self.pressed = Some((h, hit.unwrap_or(usize::MAX)));
-        if let (Part::Dock(_), Some(i)) = (&self.panes[n].part, hit) && let Act::App(a) = &self.panes[n].hits[i].act && let Some(pin) = self.view.tiles.iter().position(|t| t.pinned && t.key == *a) {
-            self.held = Some((h, xy[0], pin, false));
+        if let (Part::Dock(d), Some(i)) = (&self.panes[n].part, hit) && let Act::App(a) = &self.panes[n].hits[i].act && let Some(pin) = self.view.tiles.iter().position(|t| t.pinned && t.key == *a) {
+            let from = xy[usize::from(self.view.surfaces()[*d].edge.side())];
+            self.held = Some((h, from, pin, false));
             unsafe { SetCapture(h) };
         }
     }
@@ -1625,8 +1887,18 @@ impl Shell {
         if self.held.take().is_some_and(|x| x.3) {
             self.view.memory.save(&self.home);
         }
+        if self.grab.take().is_some() {
+            let did = self.view.edit_lost();
+            self.did(did);
+        }
     }
     fn up(&mut self, h: HWND, xy: [i32; 2]) {
+        // taken before it is let go: Windows tells of that while we are busy
+        if self.grab.take().is_some() {
+            let _ = unsafe { ReleaseCapture() };
+            let did = self.view.edit_up(&self.feed.news());
+            return self.did(did);
+        }
         let from = self.pressed.take();
         if let Some((_, _, _, carried)) = self.held.take() {
             let _ = unsafe { ReleaseCapture() };
@@ -1642,6 +1914,10 @@ impl Shell {
         }
         let hit = &self.panes[n].hits[i];
         let (act, at) = (hit.act.clone(), self.on_screen(&self.panes[n], hit.at));
+        if let Act::Tool(t) = &act && let Some(of) = self.layer(n) {
+            let did = self.view.edit_do(of, t, &self.feed.news());
+            return self.did(did);
+        }
         self.act(act, at);
     }
     fn middle(&mut self, h: HWND, xy: [i32; 2]) {
@@ -1653,8 +1929,20 @@ impl Shell {
             _ => {}
         }
     }
-    fn wheel(&mut self, h: HWND, turns: i16) {
+    fn wheel(&mut self, h: HWND, turns: i16, [x, y]: [i32; 2]) {
         let step = steps(&mut self.turned, turns);
+        if self.view.editor.is_some() {
+            // the wheel comes with its place on the screen, and not always to the window that is under it
+            let under = (0..self.panes.len()).find_map(|n| {
+                let (of, a) = (self.layer(n)?, self.panes[n].at);
+                (x >= a[0] && x < a[2] && y >= a[1] && y < a[3]).then(|| (of, self.dip(n, [x - a[0], y - a[1]])))
+            });
+            if let Some((of, at)) = under.filter(|_| step != 0) {
+                let did = self.view.edit_wheel(of, at, step, &self.feed.news());
+                self.did(did);
+            }
+            return;
+        }
         let Some(p) = self.at(h).map(|n| &self.panes[n]).filter(|_| step != 0) else { return };
         if matches!(p.part, Part::Bar(_)) && let Some(v) = &self.volume && p.hot.is_some_and(|i| p.hits.get(i).is_some_and(|h| matches!(h.act, Act::Volume))) {
             unsafe {
@@ -1668,7 +1956,7 @@ impl Shell {
         }
     }
     fn menu(&mut self, h: HWND, xy: [i32; 2]) {
-        let Some(n) = self.at(h) else { return };
+        let Some(n) = self.at(h).filter(|n| self.layer(*n).is_none()) else { return };
         let hit = self.hit(n, xy).map(|i| (self.panes[n].hits[i].act.clone(), self.panes[n].hits[i].at));
         let at = hit.as_ref().map_or([xy[0] + self.panes[n].at[0], xy[1] + self.panes[n].at[1], xy[0] + self.panes[n].at[0], xy[1] + self.panes[n].at[1]], |x| self.on_screen(&self.panes[n], x.1));
         let part = self.panes[n].part.clone();
@@ -1830,13 +2118,20 @@ impl Shell {
         self.dirty(|p| *p == Part::Pop);
     }
     fn start_size(&self) -> [f32; 2] {
-        self.panes.iter().find(|p| p.part == Part::Pop).map_or(view::START, |p| [(p.at[2] - p.at[0]) as f32 / p.scale, (p.at[3] - p.at[1]) as f32 / p.scale])
+        self.panes.iter().find(|p| p.part == Part::Pop).map_or_else(|| self.view.start_size(), |p| [(p.at[2] - p.at[0]) as f32 / p.scale, (p.at[3] - p.at[1]) as f32 / p.scale])
     }
     fn scroll(&mut self, by: isize) {
         self.view.typed.skip = self.view.typed.skip.saturating_add_signed(by);
         self.see();
     }
     fn typed(&mut self, c: u32) {
+        if self.view.editor.is_some() {
+            if let Some(c) = char::from_u32(c).filter(|c| !c.is_control()) {
+                let did = self.view.edit_char(c);
+                self.did(did);
+            }
+            return;
+        }
         if !matches!(self.view.pop, Some(Pop::Start)) {
             return;
         }
@@ -1903,6 +2198,9 @@ impl Shell {
         self.panes[n].dirty = true;
     }
     fn key(&mut self, k: VIRTUAL_KEY) {
+        if self.view.editor.is_some() {
+            return self.edit_key(k.0);
+        }
         // the last menu that opened has the keys
         let Some(n) = (0..self.panes.len()).filter(|n| matches!(self.panes[*n].part, Part::Pop | Part::Sub(_))).max_by_key(|n| level(&self.panes[*n].part)) else { return };
         let start = matches!(self.view.pop, Some(Pop::Start));
@@ -1968,6 +2266,9 @@ impl Shell {
         match a {
             Act::Start => self.start(Some(at)),
             Act::Sub(key) => self.sub(&key, at),
+            Act::Edit => self.begin_edit(),
+            // heard where the button is (`up`), which knows of which monitor
+            Act::Tool(_) => {}
             Act::Order(o) => order(&o),
             // more than one is chosen without opening the menu again
             Act::With(w) => {
@@ -2169,6 +2470,107 @@ impl Shell {
         self.sub_at.clear();
     }
 
+    // ------------------------------------------------------------- the editor
+    fn begin_edit(&mut self) {
+        if self.view.editor.is_some() {
+            return self.focus_editor();
+        }
+        if self.game || self.covers.contains(&Cover::Full) {
+            return;
+        }
+        let Ok(bare) = self.home.bare(&self.view.config) else { return };
+        self.close_pop();
+        self.end_switch();
+        let exes = apps::exes(&self.open.look());
+        self.was.clone_from(&self.view.memory.profile);
+        self.before = unsafe { GetForegroundWindow() };
+        // the desktop is what is edited: windows over it are taken down, and come back at the end
+        self.hid = !win::clear();
+        if self.hid {
+            desktop::show_desktop();
+            self.before = HWND::default();
+        }
+        let before = files::previous(&self.home.data);
+        self.view.edit_begin(bare.t, before, exes, &self.feed.news());
+        if let Some(e) = &mut self.view.editor {
+            e.still = self.calm;
+        }
+        self.layout = true;
+        self.dirty(|_| true);
+    }
+    fn focus_editor(&self) {
+        let main = self.main();
+        let mine = self.panes.iter().find(|p| p.part == Part::Edit(main)).or_else(|| self.panes.iter().find(|p| matches!(p.part, Part::Edit(_))));
+        if let Some(p) = mine {
+            keyboard(p.h);
+        }
+    }
+    fn layer(&self, n: usize) -> Option<usize> {
+        if let Part::Edit(of) = self.panes[n].part { Some(of) } else { None }
+    }
+    fn dip(&self, n: usize, [x, y]: [i32; 2]) -> [f32; 2] {
+        let k = self.panes[n].scale;
+        [x as f32 / k, y as f32 / k]
+    }
+    fn edit_key(&mut self, k: u16) {
+        let did = self.view.edit_key(k, keys(), &self.feed.news());
+        self.did(did);
+    }
+    fn did(&mut self, d: edit::Did) {
+        match d {
+            edit::Did::Nothing => {}
+            edit::Did::Paint => self.dirty(|p| matches!(p, Part::Edit(_))),
+            edit::Did::Change => {
+                self.dirty(|p| matches!(p, Part::Edit(_) | Part::Bar(_) | Part::Dock(_)));
+                self.layout = true;
+            }
+            edit::Did::Save => self.end_edit(true),
+            edit::Did::Leave => self.end_edit(false),
+        }
+    }
+    /// The draft goes to the file, with the desktop of before kept to go back to. Nothing changed: nothing is written.
+    fn keep_draft(&mut self) -> std::io::Result<()> {
+        // the editor knows if something is another than it was: its draft has the sections filled in, and `first` may not
+        let main = self.main();
+        let changed = self.view.edit_do(main, &edit::Tool::Done, &self.feed.news()) == edit::Did::Save;
+        let Some(e) = &self.view.editor else { return Ok(()) };
+        if changed {
+            files::remember(&self.home.data, &e.first)?;
+            files::change(&self.home.data, &e.first, &self.view.config)?;
+            desktop::tell_guard();
+        }
+        Ok(())
+    }
+    /// `keep`: what was made stays; when it cannot be written the editor stays open and says so.
+    fn end_edit(&mut self, keep: bool) {
+        if self.view.editor.is_none() {
+            return;
+        }
+        if keep && let Err(e) = self.keep_draft() {
+            eprintln!("{e}");
+            if let Some(x) = &mut self.view.editor {
+                x.say = Some(("Não deu para salvar as mudanças.", "The changes could not be saved."));
+            }
+            return self.dirty(|p| matches!(p, Part::Edit(_)));
+        }
+        let Some(e) = self.view.editor.take() else { return };
+        if !keep {
+            self.view.config = e.first;
+            self.view.memory.profile = std::mem::take(&mut self.was);
+        }
+        if self.grab.take().is_some() {
+            let _ = unsafe { ReleaseCapture() };
+        }
+        self.leave(|p| matches!(p, Part::Edit(_) | Part::Tip));
+        self.view.memory.save(&self.home);
+        // config and theme from the file again
+        self.reload();
+        // not over a game
+        if std::mem::take(&mut self.hid) && !self.game && win::clear() {
+            desktop::show_desktop();
+        }
+    }
+
     // ------------------------------------------------ the menu of the desktop
     fn on_desktop(&mut self, at: [i32; 2]) {
         self.close_pop();
@@ -2229,7 +2631,7 @@ impl Shell {
         let Some((m, k)) = nearest(&self.monitors, by) else { return };
         let Ok(mut p) = self.pane(Part::Sub(n), out_of(by, m.at, k, key, &self.view), k) else { return };
         if !self.calm {
-            self.glide(&p, [0.0; 2], [0.0, 1.0], COME);
+            self.glide(&p, [0.0; 2], [0.0; 2], [0.0, 1.0], COME, 0.0);
         }
         p.shown = true;
         let _ = unsafe { ShowWindow(p.h, SW_SHOWNA) };
@@ -2276,8 +2678,27 @@ impl Shell {
     }
     fn pop_windows(&mut self, l: Vec<(isize, String)>, by: [i32; 4]) -> R<()> {
         let Some((m, k)) = nearest(&self.monitors, by) else { return Ok(()) };
-        let (_, [w, h]) = room(by, m.at, k);
+        let [w, h] = match self.from_side(by) {
+            (from, Some(e)) => room_aside(from, m.at, k, e),
+            _ => room(by, m.at, k).1,
+        };
         self.pop(Pop::windows(l, [w, h - NAME]), by)
+    }
+    /// What comes out of a dock at the side opens to its inside: from the edge of its panel, at the height of what asked.
+    fn from_side(&self, by: [i32; 4]) -> ([i32; 4], Option<Edge>) {
+        // a point is a click beside the icons: the menu begins there
+        if by[0] == by[2] {
+            return (by, None);
+        }
+        let (all, [x, y]) = (self.view.surfaces(), [(by[0] + by[2]) / 2, (by[1] + by[3]) / 2]);
+        for p in &self.panes {
+            let Part::Dock(n) = p.part else { continue };
+            if all[n].edge.side() && x >= p.at[0] && x < p.at[2] && y >= p.at[1] && y < p.at[3] {
+                let b = self.on_screen(p, self.view.dock_box(&all[n], (p.at[2] - p.at[0]) as f32 / p.scale, (p.at[3] - p.at[1]) as f32 / p.scale));
+                return ([b[0].min(by[0]), by[1], b[2].max(by[2]), by[3]], Some(all[n].edge));
+            }
+        }
+        (by, None)
     }
     /// Opens beside `by`, on the side where there is room.
     fn pop(&mut self, what: Pop, by: [i32; 4]) -> R<()> {
@@ -2294,13 +2715,21 @@ impl Shell {
         };
         self.view.pop = Some(what);
         self.dirty(|p| matches!(p, Part::Dock(_)));
-        let at = beside(by, m.at, k, quiet, &self.view);
+        let (by, side) = self.from_side(by);
+        let at = match side {
+            Some(e) => beside_dock(by, m.at, k, e, &self.view),
+            None => beside(by, m.at, k, quiet, &self.view),
+        };
         let mut p = self.pane(Part::Pop, at, k)?;
         if !self.calm {
-            // out of what opened it: up from the dock, down from the bar
-            let far = if quiet { 0.0 } else if matches!(self.view.pop, Some(Pop::Start)) { 14.0 } else { 8.0 };
-            p.from = far * k * if at[1] < by[1] { 1.0 } else { -1.0 };
-            self.glide(&p, [p.from, 0.0], [0.0, 1.0], COME);
+            // out of what opened it: up from the dock, down from the bar, to the inside from a dock at the side
+            let far = k * if quiet { 0.0 } else if matches!(self.view.pop, Some(Pop::Start)) { 14.0 } else { 8.0 };
+            p.from = match side {
+                Some(Edge::Left) => [-far, 0.0],
+                Some(_) => [far, 0.0],
+                None => [0.0, if at[1] < by[1] { far } else { -far }],
+            };
+            self.glide(&p, p.from, [0.0; 2], [0.0, 1.0], COME, 0.0);
         }
         p.shown = true;
         let mut c = POINT::default();
@@ -2312,20 +2741,43 @@ impl Shell {
         unsafe {
             let _ = ShowWindow(p.h, SW_SHOWNA);
             if !quiet {
-                // the click on the desktop did not come to us, and Windows only lets who was pressed last come to the front.
-                // Without the keyboard the menu would hear neither Esc nor a click outside of it
-                let front = || SetForegroundWindow(p.h).as_bool() && GetForegroundWindow() == p.h;
-                if !front() {
-                    apps::nudge();
-                    if !front() {
-                        apps::show(p.h.0 as isize);
-                    }
-                }
+                // without the keyboard the menu would hear neither Esc nor a click outside of it
+                keyboard(p.h);
             }
         }
         self.panes.push(p);
         Ok(())
     }
+}
+/// Puts the keyboard on a window of ours.
+fn keyboard(h: HWND) {
+    // the click that asked for it may not have come to us, and Windows only lets who was pressed last come to the front
+    let front = || unsafe { SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h };
+    if !front() {
+        apps::nudge();
+        if !front() {
+            apps::show(h.0 as isize);
+        }
+    }
+}
+/// A window of ours that takes the keyboard when it is clicked.
+fn takes_keys(h: HWND) -> bool {
+    (unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }) as u32 & WS_EX_NOACTIVATE.0 == 0
+}
+/// The keys that are held with what comes.
+fn keys() -> edit::Keys {
+    let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
+    edit::Keys { ctrl: held(VK_CONTROL), shift: held(VK_SHIFT), alt: held(VK_MENU) }
+}
+/// Who each widget is, and of which kind. The ones of a theme have no name: they are told apart by their turn.
+fn idents(l: &[Widget]) -> Vec<(String, String)> {
+    let mut l = l.to_vec();
+    sections::name(&mut l);
+    l.iter().map(|w| (w.id.clone(), w.name().to_string())).collect()
+}
+/// Of each widget that was there, its place among the ones that are: the same name and the same kind.
+fn remap(was: &[(String, String)], now: &[(String, String)]) -> Vec<Option<usize>> {
+    was.iter().map(|w| now.iter().position(|n| n == w)).collect()
 }
 fn menu(l: Vec<(&'static str, String, Act)>) -> Pop {
     Pop::Menu(l.into_iter().map(Item::from).collect())
@@ -2357,6 +2809,23 @@ fn room(by: [i32; 4], m: [i32; 4], k: f32) -> (bool, [f32; 2]) {
     let up = by[1] - m[1] > (m[3] - m[1]) / 2;
     let tall = if up { by[1] - m[1] } else { m[3] - by[3] };
     (up, [(m[2] - m[0] - 2 * gap) as f32 / k, (tall - 2 * gap) as f32 / k])
+}
+/// The same beside a dock at a side: to the inside of the monitor, as tall as it is.
+fn room_aside(by: [i32; 4], m: [i32; 4], k: f32, e: Edge) -> [f32; 2] {
+    let gap = (8.0 * k) as i32;
+    let wide = if e == Edge::Left { m[2] - by[2] } else { by[0] - m[0] };
+    [(wide - 2 * gap) as f32 / k, (m[3] - m[1] - 2 * gap) as f32 / k]
+}
+/// Beside what asked, to the inside of the monitor, with the middle of one at the height of the other.
+fn aside(by: [i32; 4], [w, h]: [i32; 2], m: [i32; 4], gap: i32, e: Edge) -> [i32; 4] {
+    let x = if e == Edge::Left { by[2] + gap } else { by[0] - gap - w };
+    let x = x.clamp(m[0] + gap, (m[2] - w - gap).max(m[0] + gap));
+    let y = ((by[1] + by[3] - h) / 2).clamp(m[1] + gap, (m[3] - h - gap).max(m[1] + gap));
+    [x, y, x + w, y + h]
+}
+fn beside_dock(by: [i32; 4], m: [i32; 4], k: f32, e: Edge, v: &View) -> [i32; 4] {
+    let [w, h] = v.pop_size(room_aside(by, m, k, e)).map(|x| (x * k).ceil() as i32);
+    aside(by, [w, h], m, (8.0 * k) as i32, e)
 }
 /// Where a menu opens: over what asked for it, or under it at the top of the screen. From a point, it begins there.
 fn beside(by: [i32; 4], m: [i32; 4], k: f32, quiet: bool, v: &View) -> [i32; 4] {
@@ -2399,6 +2868,10 @@ fn chosen(v: &View, g: &feed::Game) -> view::Choice {
 fn low(p: &Part) -> bool {
     matches!(p, Part::Widget(_) | Part::Clock | Part::Words)
 }
+/// Shows what the widgets show.
+fn live(p: &Part) -> bool {
+    low(p) || matches!(p, Part::Edit(_))
+}
 /// DarkHub does it. The one that is open answers, and it does not come to the front for what has no page.
 fn order(o: &str) {
     if let Some(h) = apps::hub() {
@@ -2425,7 +2898,8 @@ fn pixels(b: &[u8], max: u32) -> Option<Pixels> {
     Some((px, size))
 }
 
-/// `picture <file.png> <width> <height> [profile] [theme|single] [scale] [hover|start|all|menu|long|many|empty|shelf|windows|switch|switch-many|typed words]`: the whole desktop on no screen, with made-up data.
+/// `picture <file.png> <width> <height> [profile] [theme|single] [scale] [hover|start|all|menu|long|many|empty|shelf|windows|switch|switch-many|edit|gallery|sections|bar-edit|dock-edit|side-dock|own|typed words]`: the whole desktop on no screen, with made-up data.
+/// `edit` and the ones after it: the editor, with that part of it open; `side-dock`: the dock at the left; `own`: a desktop made by hand.
 /// `shelf`: but the games are the ones of the data folder it runs with, with their pictures and the choices made about them.
 pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &str, scale: f32, more: &str) -> R<()> {
     let hover = more == "hover";
@@ -2484,7 +2958,32 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
         }
         (news.games, news.picks, news.played) = (games, picks, played);
     }
-    let m = Monitor { at: [0, 0, size[0] as i32, size[1] as i32], work: [0, 0, size[0] as i32, size[1] as i32], main: true };
+    let m = Monitor { at: [0, 0, size[0] as i32, size[1] as i32], work: [0, 0, size[0] as i32, size[1] as i32], main: true, id: 0 };
+    v.screens = vec![(m, scale)];
+    if more == "side-dock" {
+        v.config.custom.dock_side = Some(Edge::Left);
+    }
+    if more == "own" {
+        let bare = home.bare(&v.config)?.t;
+        by_hand(&mut v, &bare);
+    }
+    let editor = match more {
+        "edit" | "gallery" | "sections" => Some(more),
+        "bar-edit" => Some("bar"),
+        "dock-edit" => Some("dock"),
+        _ => None,
+    };
+    if let Some(what) = editor {
+        let bare = home.bare(&v.config)?.t;
+        v.edit_begin(bare, None, vec![], &news);
+        if let Some(e) = &mut v.editor {
+            e.still = true;
+        }
+        v.edit_show(what, &news);
+        for _ in 0..60 {
+            v.edit_step(0.05);
+        }
+    }
     let mut all = v.place(&m, scale, &news);
     all.sort_by_key(|p| !low(&p.0)); // as on the screen: the widgets are under the dock
     // `hover`: the dock with the mouse on its fourth button
@@ -2527,7 +3026,7 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
         let (x, y) = ((size[0] as i32 - w) / 2, (size[1] as i32 - h) / 2);
         v.switch = Some(s);
         all.push((Part::Switch, [x, y, x + w, y + h], scale));
-    } else if !hover && !more.is_empty() && !["long", "many", "empty", "shelf"].contains(&more) {
+    } else if !hover && !more.is_empty() && !["long", "many", "empty", "shelf", "side-dock", "own"].contains(&more) && editor.is_none() {
         v.typed = start::Typed { query: if ["start", "all"].contains(&more) { String::new() } else { more.into() }, all: more == "all", skip: 0 };
         v.pop = Some(Pop::Start);
         let by = all.iter().find_map(|(p, a, _)| match p {
@@ -2550,6 +3049,28 @@ pub fn picture(home: &Home, file: &Path, size: [u32; 2], profile: &str, bars: &s
     let rgb: Vec<u8> = v.kit.g.read(&to, size)?.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
     Ok(image::save_buffer(file, &rgb, size[0], size[1], image::ColorType::Rgb8)?)
 }
+/// For the pictures: a section as a person would make it, with widgets where they put them, two clocks of other places and
+/// the machine as a graph.
+fn by_hand(v: &mut View, bare: &desk_model::theme::Theme) {
+    use desk_model::place::{Anchor, Place};
+    let put = |id: &str, what: &str, anchor, x, y, chosen: &[(&str, serde_json::Value)]| {
+        let mut w = Widget { id: id.into(), place: Some(Place { anchor, x, y, ..Default::default() }), ..Widget::plain(what) };
+        chosen.iter().for_each(|(k, x)| w.choose(k, x.clone()));
+        w
+    };
+    let widgets = vec![
+        put("clock", "clock", Anchor::TopLeft, 28, 28, &[("zone", "Tokyo Standard Time".into()), ("seconds", true.into()), ("ring", true.into())]),
+        put("clock-2", "clock", Anchor::TopLeft, 364, 28, &[("zone", "GMT Standard Time".into())]),
+        put("machine", "machine", Anchor::TopRight, -28, 28, &[("look", "graph".into())]),
+        put("gpu", "gpu", Anchor::TopRight, -28, 300, &[("graph", true.into())]),
+        put("repos", "repos", Anchor::BottomLeft, 28, -28, &[]),
+        put("clips-text", "clips-text", Anchor::BottomRight, -28, -28, &[]),
+        put("player", "player", Anchor::Bottom, 0, -28, &[]),
+    ];
+    v.config.custom.sections = vec![Section { id: v.memory.profile.clone(), icon: "Star".into(), widgets, ..Default::default() }];
+    v.theme = bare.clone();
+    v.config.custom.theme(&mut v.theme);
+}
 /// `CanIncludeInClipboardHistory`: 0 asks to be left out, and what cannot be read is left out too. The others may be kept.
 fn wanted(g: HGLOBAL) -> bool {
     unsafe {
@@ -2563,6 +3084,28 @@ fn wanted(g: HGLOBAL) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_window_goes_on_as_the_same_widget() {
+        let w = |id: &str, what: &str| Widget { id: id.into(), ..Widget::plain(what) };
+        let was = idents(&[w("", "gpu"), w("", "clock"), w("", "clock")]);
+        // in another section, in another order: the first clock and the second one are not the same
+        let now = idents(&[w("clock-2", "clock"), w("gpu", "repos"), w("gpu", "gpu"), w("", "clock")]);
+        assert_eq!(remap(&was, &[was[2].clone(), was[0].clone()]), [Some(1), None, Some(0)]);
+        // the same name of another kind is another one
+        assert_eq!(remap(&was[..1], &now[1..2]), [None]);
+        assert_eq!(remap(&was[1..], &now), [Some(3), Some(0)]);
+    }
+    #[test]
+    fn a_dock_at_the_side_opens_to_the_inside() {
+        let m = [0, 0, 1920, 1080];
+        assert_eq!(aside([0, 500, 80, 560], [200, 300], m, 8, Edge::Left), [88, 380, 288, 680]);
+        assert_eq!(aside([1840, 500, 1920, 560], [200, 300], m, 8, Edge::Right), [1632, 380, 1832, 680]);
+        // at the ends of the dock it stays on the monitor
+        assert_eq!(aside([0, 0, 80, 40], [200, 300], m, 8, Edge::Left)[1], 8);
+        assert_eq!(aside([0, 1040, 80, 1080], [200, 300], m, 8, Edge::Left)[3], 1072);
+        assert_eq!(room_aside([0, 500, 80, 560], m, 1.0, Edge::Left), [1824.0, 1064.0]);
+        assert_eq!(room_aside([1840, 500, 1920, 560], m, 2.0, Edge::Right), [904.0, 524.0]);
+    }
     /// Nothing is put on the clipboard of the person.
     #[test]
     fn what_asks_for_the_history_is_kept_and_what_refuses_it_is_not() {

@@ -11,6 +11,8 @@ use crate::win::Monitor;
 use desk_model::custom::{self, Clock};
 use desk_model::files::Config;
 use desk_model::games::{Games, Size};
+use desk_model::options;
+use desk_model::place;
 use desk_model::shell::{Edge, Kind, Layout, On, Profile, Surface, Widget, fill, grow, sung};
 use desk_model::theme::Theme;
 use std::collections::HashMap;
@@ -31,6 +33,8 @@ pub enum Part {
     Tip,
     /// Our Alt+Tab.
     Switch,
+    /// The layer of `View::screens[n]` while the desktop is edited.
+    Edit(usize),
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tile {
@@ -70,7 +74,8 @@ pub struct Time {
     pub hour: u16,
     pub minute: u16,
 }
-/// The dock under the mouse: how far it woke up, where the mouse is, how far it went away.
+/// The dock under the mouse: how far it woke up, where the mouse is along it (`x`: also down a dock at a side), how far it
+/// went away.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wave {
     pub up: f32,
@@ -140,6 +145,10 @@ pub struct View {
     pub front: Option<Win>,
     pub pc: Pc,
     pub time: Time,
+    /// Of the minute, for the clocks that show it (`ticks`).
+    pub second: u16,
+    /// The hour in another time zone: `zone::there` on the screen, made up in the pictures.
+    pub zone: fn(&str) -> Option<Time>,
     pub clips: Vec<String>,
     pub names: HashMap<String, String>,
     /// The ones whose target Windows does not know (`Face.lost`).
@@ -164,6 +173,10 @@ pub struct View {
     pub typed: Typed,
     /// Who is signed in.
     pub user: String,
+    /// Every monitor and its scale: a widget goes to the one it was put on.
+    pub screens: Vec<(Monitor, f32)>,
+    /// The desktop is being edited: `config` and `theme` are of the draft.
+    pub editor: Option<super::edit::Editor>,
 }
 impl View {
     /// The picture of a game among the pictures: its cover, or its icon while there is no cover to show.
@@ -172,12 +185,22 @@ impl View {
         let open = self.kit.pictures.borrow();
         if open.contains_key(&cover) || !open.contains_key(&icon) { cover } else { icon }
     }
-    /// The choice of the widget of games, with how many that makes in the set in use.
+    /// The choice of the first widget of games of the set in use, with how many that makes.
     pub fn games_choice(&self) -> Games {
-        let mut c = self.config.custom.games.clone();
-        let theme = self.profile().and_then(|p| p.widgets.iter().find(|w| w.what == "library")).map_or(4, |w| w.number("show", 4));
-        c.count = Some(c.many(theme));
-        c
+        self.games_wanted().into_iter().next().unwrap_or_else(|| self.config.custom.games_of(&Widget::plain("library")))
+    }
+    /// What each widget of games in use shows, for who reads the library. The gallery of the editor shows one with nothing
+    /// chosen.
+    pub fn games_wanted(&self) -> Vec<Games> {
+        let mut l: Vec<Games> = self.profile().into_iter().flat_map(|p| &p.widgets).filter(|w| w.name() == "library").map(|w| self.config.custom.games_of(w)).collect();
+        if self.editor.is_some() {
+            l.push(self.config.custom.games_of(&Widget::plain("library")));
+        }
+        l
+    }
+    /// This widget changes every second.
+    pub fn ticks(&self, w: &Widget) -> bool {
+        w.name() == "clock" && (w.on("seconds") || w.on("ring"))
     }
 }
 /// How many games go in a line of their widget, and how tall the picture of each one is.
@@ -196,17 +219,20 @@ fn two(name: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     let cut = name.match_indices(' ').map(|(n, _)| n).take_while(|n| fits(&name[..*n])).last();
     cut.map_or_else(|| vec![name.into()], |n| vec![name[..n].into(), name[n + 1..].into()])
 }
-/// Of the Start menu: its size, and the tiles of a line and lines of the first page.
+/// Of the Start menu with nothing chosen: 6 programs in a line and 4 lines (`View::start_size`).
 pub const START: [f32; 2] = [640.0, 540.0];
 /// The least it needs to show something under the search and over its foot.
 pub const LEAST: f32 = 264.0;
 /// The buttons at its foot: the last ones that can be chosen.
 pub const FOOT: usize = 6;
-const TILES: usize = 6;
+/// Each program of the first page of the Start menu: how much wider and taller the menu is for one more.
 const TILE: f32 = 88.0;
+const ACROSS: f32 = 96.0;
 const LINE: f32 = 42.0;
 /// Space around the dock where icons that grow and their names are drawn.
 pub const OVER: f32 = 58.0;
+/// The same inside of a dock at a side, where the names stand beside the icons and need more.
+pub const NAMES: f32 = 170.0;
 const SIDE: f32 = 70.0;
 /// No icon of a dock is smaller than this to make room for others.
 const SMALL: f32 = 24.0;
@@ -218,13 +244,26 @@ pub fn thumb(n: usize, across: usize) -> [f32; 2] {
     [14.0 + (n % across) as f32 * CELL[0], 39.0 + (n / across) as f32 * CELL[1]]
 }
 
-fn text<A>(s: impl Into<String>, f: Face, size: f32, i: Ink) -> Node<A> {
+/// A box of a dock: `along` it, and from its edge of the screen `deep` into it. `size`: of the window of the dock.
+fn turned(edge: Edge, [w, h]: [f32; 2], [a, b]: [f32; 2], [near, far]: [f32; 2]) -> Box4 {
+    match edge {
+        Edge::Left => [near, a, far, b],
+        Edge::Right => [w - far, a, w - near, b],
+        _ => [a, h - far, b, h - near],
+    }
+}
+/// `15:05` or `3:05 PM`, with the seconds when they are asked for.
+fn hour_of(t: Time, half: bool, second: Option<u16>) -> String {
+    let second = second.map_or(String::new(), |s| format!(":{:02}", s.min(59)));
+    if half { format!("{}:{:02}{second} {}", (t.hour + 11) % 12 + 1, t.minute, if t.hour < 12 { "AM" } else { "PM" }) } else { format!("{:02}:{:02}{second}", t.hour, t.minute) }
+}
+pub(super) fn text<A>(s: impl Into<String>, f: Face, size: f32, i: Ink) -> Node<A> {
     Node::Text(s.into(), f, size, i, Side::Start)
 }
-fn pad<A>(p: [f32; 4], n: Node<A>) -> Node<A> {
+pub(super) fn pad<A>(p: [f32; 4], n: Node<A>) -> Node<A> {
     Node::Pad(p, Box::new(n))
 }
-fn grown<A>(n: Node<A>) -> Node<A> {
+pub(super) fn grown<A>(n: Node<A>) -> Node<A> {
     Node::Grow(Box::new(n))
 }
 /// Of the three groups of a bar: how much is missing for them to be side by side. Nothing or less: they fit.
@@ -239,7 +278,7 @@ fn middle(w: f32, [a, b, c]: [f32; 3]) -> f32 {
 fn short(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.into() } else { s.chars().take(max - 1).collect::<String>().trim_end().to_string() + "…" }
 }
-fn button(act: Act, tip: &str, on: bool, kid: Node<Act>) -> Node<Act> {
+pub(super) fn button(act: Act, tip: &str, on: bool, kid: Node<Act>) -> Node<Act> {
     Node::Button { act, tip: tip.into(), on, round: 7.0, kid: Box::new(kid) }
 }
 
@@ -336,13 +375,13 @@ impl View {
         }
         l
     }
-    /// The spots of a dock and the size of its icons, smaller when they do not all fit. When not even so, the last programs wait
-    /// behind one more button: they are the third.
-    fn fit(&self, s: &Surface, wide: f32) -> (Vec<Spot>, f32, Vec<usize>) {
+    /// The spots of a dock and the size of its icons, smaller when they do not all fit in `long`, its width or, at a side,
+    /// its height. When not even so, the last programs wait behind one more button: they are the third.
+    fn fit(&self, s: &Surface, long: f32) -> (Vec<Spot>, f32, Vec<usize>) {
         let (mut l, mut out) = (self.spots(s), vec![]);
         loop {
             let lines = l.iter().filter(|x| **x == Spot::Line).count() as f32;
-            let icon = (wide - 2.0 * SIDE - 24.0 - lines * 15.0) / (l.len() as f32 - lines).max(1.0) - 8.0;
+            let icon = (long - 2.0 * SIDE - 24.0 - lines * 15.0) / (l.len() as f32 - lines).max(1.0) - 8.0;
             let last = l.iter().rposition(|x| matches!(x, Spot::App(_)));
             // the window of the dock is in whole pixels: half of one is not a program less
             let Some(n) = last.filter(|_| icon < SMALL.min(s.icon) - 0.5) else { return (l, icon.clamp(8.0, s.icon), out) };
@@ -370,12 +409,22 @@ impl View {
         s.icon + 22.0 + s.float
     }
 
+    /// The windows of a monitor. While the desktop is edited a layer over all of it draws the widgets.
+    pub fn place(&self, m: &Monitor, k: f32, news: &News) -> Vec<(Part, [i32; 4], f32)> {
+        let mut all = self.place_all(m, k, news);
+        if self.editor.is_some() && let Some(n) = self.screens.iter().position(|s| s.0.at == m.at) {
+            all.retain(|p| matches!(p.0, Part::Bar(_) | Part::Dock(_)));
+            all.push((Part::Edit(n), m.at, k));
+        }
+        all
+    }
     /// Everything on a monitor, in pixels of the desktop.
     /// Each one with its scale: the widgets have a size of their own.
-    pub fn place(&self, m: &Monitor, k: f32, news: &News) -> Vec<(Part, [i32; 4], f32)> {
-        let widest = self.profile().map_or(0.0, |p| p.widgets.iter().map(wide).fold(0.0, f32::max));
+    pub fn place_all(&self, m: &Monitor, k: f32, news: &News) -> Vec<(Part, [i32; 4], f32)> {
+        let area = self.area(m, k);
+        let widest = self.profile().map_or(0.0, |p| p.widgets.iter().filter(|w| w.place.is_none()).map(|w| w.wide() * w.zoom()).fold(0.0, f32::max));
         // the size that was chosen, or what a narrow monitor has room for
-        let mut u = self.config.custom.widget_size.clamp(*custom::WIDGET.start(), *custom::WIDGET.end()).min(((m.at[2] - m.at[0]) as f32 / k - 56.0) / widest.max(1.0));
+        let mut u = self.size_chosen().min((area[2] - area[0] - 56.0) / widest.max(1.0)).max(0.1);
         let mut best = self.place_at(m, k, news, u);
         let mut out = self.out(m, &best, news).len();
         // a low one has room for all of them in a smaller size
@@ -392,21 +441,62 @@ impl View {
     /// The widgets that have no place on the main monitor, by their names.
     pub fn out(&self, m: &Monitor, all: &[(Part, [i32; 4], f32)], news: &News) -> Vec<String> {
         let l = self.profile().filter(|_| m.main && self.config.widgets).map_or(&[][..], |p| &p.widgets);
-        l.iter().enumerate().filter(|(n, w)| !(player(w) && news.song.is_none()) && !all.iter().any(|x| x.0 == Part::Widget(*n))).map(|(_, w)| w.name().to_string()).collect()
+        l.iter().enumerate().filter(|(n, w)| w.place.is_none() && !self.unheard(w, news) && !all.iter().any(|x| x.0 == Part::Widget(*n))).map(|(_, w)| w.name().to_string()).collect()
     }
-    fn place_at(&self, m: &Monitor, k: f32, news: &News, u: f32) -> Vec<(Part, [i32; 4], f32)> {
-        let mut all = vec![];
+    fn size_chosen(&self) -> f32 {
+        let u = self.config.custom.widget_size;
+        if u.is_finite() { u.clamp(*custom::WIDGET.start(), *custom::WIDGET.end()) } else { 1.0 }
+    }
+    /// Nothing playing is nothing to show, unless it is being edited.
+    fn unheard(&self, w: &Widget, news: &News) -> bool {
+        player(w) && news.song.is_none() && self.editor.is_none()
+    }
+    /// A widget with a place of its own goes to this monitor: the one it names, or the main one when that one is not there.
+    fn here(&self, w: &Widget, m: &Monitor) -> bool {
+        w.place.as_ref().is_some_and(|p| match self.screens.iter().find(|s| !p.monitor.is_empty() && s.0.name() == p.monitor) {
+            Some(s) => s.0.at == m.at,
+            None => m.main,
+        })
+    }
+    /// The monitor without bars and docks, in units of 1/96 inch of the whole desktop.
+    pub(super) fn area(&self, m: &Monitor, k: f32) -> Box4 {
+        self.edges(m, k).1
+    }
+    /// The windows of the bars and of the docks of a monitor, and what they leave free.
+    fn edges(&self, m: &Monitor, k: f32) -> (Vec<(Part, Box4)>, Box4) {
         let [l, t, r, b] = m.at.map(|x| x as f32 / k);
-        let (mut top, mut bottom) = (t, b);
-        for (n, s) in self.surfaces().iter().enumerate().filter(|s| s.1.monitors == On::All || m.main) {
+        let [mut left, mut top, mut right, mut bottom] = [l, t, r, b];
+        let mut all = vec![];
+        let surfaces = self.surfaces();
+        let mut on: Vec<(usize, &Surface)> = surfaces.iter().enumerate().filter(|s| s.1.monitors == On::All || m.main).collect();
+        // the bars first, then the docks of the bottom: the ones at the sides stand between them
+        on.sort_by_key(|(_, s)| match s.kind {
+            Kind::Bar => 0,
+            Kind::Dock => 1 + u8::from(s.edge.side()),
+        });
+        for (n, s) in on {
             match (s.kind, s.edge) {
                 (Kind::Bar, Edge::Top) => {
                     all.push((Part::Bar(n), [l, top, r, top + s.size]));
                     top += s.size;
                 }
-                (Kind::Bar, Edge::Bottom) => {
+                (Kind::Bar, _) => {
                     all.push((Part::Bar(n), [l, bottom - s.size, r, bottom]));
                     bottom -= s.size;
+                }
+                (Kind::Dock, edge) if edge.side() => {
+                    let room = bottom - top;
+                    let (spots, icon, _) = self.fit(s, room);
+                    let long = (Self::rest(&spots, icon).1 + 2.0 * SIDE).min(room);
+                    let y = top + (room - long) / 2.0;
+                    let deep = (self.dock_tall(s) + NAMES).min(r - l);
+                    if edge == Edge::Left {
+                        all.push((Part::Dock(n), [left, y, left + deep, y + long]));
+                        left += self.dock_tall(s);
+                    } else {
+                        all.push((Part::Dock(n), [right - deep, y, right, y + long]));
+                        right -= self.dock_tall(s);
+                    }
                 }
                 (Kind::Dock, _) => {
                     let wide = r - l;
@@ -418,15 +508,29 @@ impl View {
                 }
             }
         }
+        if self.config.bars == Layout::Windows {
+            [left, top, right, bottom] = m.work.map(|x| x as f32 / k);
+        }
+        (all, [left, top, right, bottom])
+    }
+    /// Where the words of the songs go: over their player, or under it when there is no room over it.
+    fn words_box(player: Box4, f: f32, [l, t, r, b]: Box4, taken: &[Box4]) -> Option<Box4> {
+        let wide = (player[2] - player[0]).max((460.0 * f).min(r - l));
+        let x = ((player[0] + player[2] - wide) / 2.0).min(r - wide).max(l);
+        let high = 62.0 * f;
+        [player[1] - 12.0 - high, player[3] + 12.0].into_iter().map(|y| [x, y, x + wide, y + high]).find(|w| w[1] >= t && w[3] <= b && !taken.iter().any(|o| place::touch(*o, *w)))
+    }
+    fn place_at(&self, m: &Monitor, k: f32, news: &News, u: f32) -> Vec<(Part, [i32; 4], f32)> {
+        let [l, t, r, b] = m.at.map(|x| x as f32 / k);
+        let (surfaces, area) = self.edges(m, k);
+        let [left, top, right, bottom] = area;
+        let mut all: Vec<(Part, Box4, f32)> = surfaces.into_iter().map(|(p, b)| (p, b, 1.0)).collect();
         let hour = match self.config.custom.clock {
             Clock::Main => m.main,
             Clock::All => true,
             Clock::Off => false,
         };
-        if self.config.widgets && (m.main || hour) {
-            if self.config.bars == Layout::Windows {
-                (top, bottom) = (m.work[1] as f32 / k, m.work[3] as f32 / k);
-            }
+        if self.config.widgets {
             let tall = r - l < b - t;
             let p = &self.theme.wallpaper.place;
             let [x, y] = if tall { p.portrait } else { p.landscape };
@@ -436,53 +540,93 @@ impl View {
             if hour {
                 // a ring at the side of the monitor shows only a part of itself: the hour is whole in that part
                 let up = (round * 0.5).min(y - t).min(b - y);
-                all.push((Part::Clock, [(x - round).max(l), y - up, (x + round).min(r), y + up]));
+                all.push((Part::Clock, [(x - round).max(l), y - up, (x + round).min(r), y + up], 1.0));
             }
-            let empty = vec![];
-            let widgets = self.profile().filter(|_| m.main).map_or(&empty, |p| &p.widgets);
+            let widgets = self.profile().map_or(&[][..], |p| &p.widgets);
+            let lyrics = |w: &Widget| player(w) && w.on("lyrics") && self.memory.lyrics != Some(false);
             let free = |b: Box4| custom::past(ring, b) == b[1];
-            let sized = |w: &Widget| [wide(w) * u, self.height(w, news, usize::MAX) * u];
+
+            // the ones that the person put somewhere are where the person said, over each other or over the ring
+            let mut fixed: Vec<Box4> = vec![];
+            let mut singers = vec![];
+            for (n, w) in widgets.iter().enumerate().filter(|w| self.here(w.1, m) && !self.unheard(w.1, news)) {
+                let Some(at) = &w.place else { continue };
+                let [wide, high] = [w.wide(), self.tall(w, news).max(1.0)];
+                let f = (self.size_chosen() * w.zoom()).min((right - left) / wide).min((bottom - top) / high).max(0.05);
+                let b = at.at([wide * f, high * f], area);
+                if lyrics(w) {
+                    singers.push((b, f));
+                }
+                fixed.push(b);
+                all.push((Part::Widget(n), b, f));
+            }
+            let mut sung = false;
+            for (b, f) in singers {
+                if !sung && let Some(words) = Self::words_box(b, f, area, &fixed) {
+                    all.push((Part::Words, words, f));
+                    fixed.push(words);
+                    sung = true;
+                }
+            }
+
+            let loose = |w: &Widget| m.main && w.place.is_none() && !self.unheard(w, news);
             let below = |w: &Widget| w.at.split(' ').next() == Some("bottom");
+            let hit = |l: &[Box4], b: Box4| l.iter().find(|o| place::touch(**o, b)).copied();
             // the ones of the bottom first: on a small monitor the ones of the sides end over them
             let mut taken: Vec<Box4> = vec![];
-            for (n, w) in widgets.iter().enumerate().filter(|w| below(w.1)) {
-                if player(w) && news.song.is_none() {
-                    continue; // nothing playing is nothing to show
-                }
-                let [wide, h] = sized(w);
+            for (n, w) in widgets.iter().enumerate().filter(|w| loose(w.1) && below(w.1)) {
+                let f = u * w.zoom();
+                let [wide, h] = [w.wide() * f, self.tall(w, news) * f];
                 let y = bottom - h - 24.0;
                 let at = |x: f32| [x, y, x + wide, y + h];
-                let middle = at(l + (r - l - wide) / 2.0);
+                let middle = at(left + (right - left - wide) / 2.0);
                 // beside a ring that comes down to here
-                let b = [middle, at(l + 28.0 + self.aside), at(r - 28.0 - wide)].into_iter().find(|b| free(*b)).unwrap_or(middle);
-                let mut up = y;
-                let words = [b[0], y - 12.0 - 62.0 * u, b[2], y - 12.0];
-                if player(w) && w.flag("lyrics") && self.memory.lyrics != Some(false) && free(words) && words[1] > top {
-                    all.push((Part::Words, words));
-                    up = words[1];
+                let beside = [middle, at(left + 28.0 + self.aside), at(right - 28.0 - wide)];
+                let open = |b: &Box4| hit(&fixed, *b).is_none() && hit(&taken, *b).is_none();
+                let mut b = beside.into_iter().find(|b| free(*b) && open(b)).or_else(|| beside.into_iter().find(open)).unwrap_or(middle);
+                // over what is there, when there is no room beside it
+                while let Some(o) = hit(&fixed, b).or_else(|| hit(&taken, b)).filter(|o| o[1] - 14.0 - h >= top) {
+                    b = [b[0], o[1] - 14.0 - h, b[2], o[1] - 14.0];
                 }
-                taken.push([b[0], up, b[2], b[3]]);
-                all.push((Part::Widget(n), b));
+                if b[1] < top {
+                    continue;
+                }
+                if !sung && lyrics(w) && let Some(words) = Self::words_box(b, f, area, &[&fixed[..], &taken].concat()).filter(|x| free(*x)) {
+                    all.push((Part::Words, words, f));
+                    taken.push(words);
+                    sung = true;
+                }
+                taken.push(b);
+                all.push((Part::Widget(n), b, f));
             }
             // each one under the ones that are over it: on a narrow monitor the two sides are only one column
             let mut sides: Vec<Box4> = vec![];
-            let side_x = |w: &Widget, wide: f32| if w.at.split(' ').next() == Some("right") { r - 28.0 - wide } else { (l + 28.0 + self.aside).min(r - 28.0 - wide) };
-            for (n, w) in widgets.iter().enumerate().filter(|w| !below(w.1)) {
-                let [wide, mut h] = sized(w);
+            let side_x = |w: &Widget, wide: f32| if w.at.split(' ').next() == Some("right") { right - 28.0 - wide } else { (left + 28.0 + self.aside).min(right - 28.0 - wide) };
+            for (n, w) in widgets.iter().enumerate().filter(|w| loose(w.1) && !below(w.1)) {
+                let f = u * w.zoom();
+                let [wide, mut h] = [w.wide() * f, self.tall(w, news) * f];
                 let x = side_x(w, wide);
                 let same = |b: &&Box4| b[0] < x + wide && b[2] > x;
                 let y = sides.iter().filter(same).map(|b| b[3] + 14.0).fold(top + 32.0, f32::max);
                 let end = taken.iter().filter(same).map(|t| t[1] - 14.0).fold(bottom - 16.0, f32::min);
-                let under = |h: f32| custom::past(ring, [x, y, x + wide, y + h]);
+                let under = |h: f32| {
+                    let mut y = y;
+                    // under one of them it may meet the ring, and the other way round
+                    loop {
+                        y = custom::past(ring, [x, y, x + wide, y + h]).max(y);
+                        let Some(o) = hit(&fixed, [x, y, x + wide, y + h]) else { return y };
+                        y = o[3] + 14.0;
+                    }
+                };
                 let mut rows = self.game_lines(w, news);
                 if rows > 1 {
                     // the games lose lines before anything leaves the screen, and leave room for what comes under them
-                    let after: f32 = widgets[n + 1..].iter().filter(|o| !below(o)).map(|o| (o, sized(o))).filter(|(o, s)| { let at = side_x(o, s[0]); at < x + wide && at + s[0] > x }).map(|(_, s)| s[1] + 14.0).sum();
-                    let least = self.height(w, news, 1) * u;
+                    let after: f32 = widgets[n + 1..].iter().filter(|o| loose(o) && !below(o)).map(|o| (o, o.wide() * u * o.zoom())).filter(|(o, wide_o)| { let at = side_x(o, *wide_o); at < x + wide && at + wide_o > x }).map(|(o, _)| self.tall(o, news) * u * o.zoom() + 14.0).sum();
+                    let least = self.height(w, news, 1) * f;
                     let end = if under(least) + least <= end - after { end - after } else { end };
                     while rows > 1 && under(h) + h > end {
                         rows -= 1;
-                        h = self.height(w, news, rows) * u;
+                        h = self.height(w, news, rows) * f;
                     }
                 }
                 let y = under(h);
@@ -490,14 +634,17 @@ impl View {
                 if y + h > end {
                     continue;
                 }
-                sides.push([x, y, x + wide, y + h]);
-                all.push((Part::Widget(n), [x, y, x + wide, y + h]));
+                let b = [x, y, x + wide, y + h];
+                if !sung && lyrics(w) && let Some(words) = Self::words_box(b, f, area, &[&fixed[..], &taken, &sides].concat()).filter(|x| free(*x)) {
+                    all.push((Part::Words, words, f));
+                    sides.push(words);
+                    sung = true;
+                }
+                sides.push(b);
+                all.push((Part::Widget(n), b, f));
             }
         }
-        all.into_iter().map(|(p, b)| {
-            let k2 = if matches!(p, Part::Widget(_) | Part::Words) { k * u } else { k };
-            (p, b.map(|x| (x * k).round() as i32), k2)
-        }).collect()
+        all.into_iter().map(|(p, b, f)| (p, b.map(|x| (x * k).round() as i32), k * f)).collect()
     }
 
     /// Draws one of them in `size`, and says what can be clicked.
@@ -525,13 +672,7 @@ impl View {
             }
             Part::Widget(n) => {
                 let Some(x) = self.profile().and_then(|p| p.widgets.get(*n)) else { return hits };
-                self.panel([0.0, 0.0, w, h], 14.0, self.config.custom.widget_fill.unwrap_or(0.82).clamp(0.0, 1.0));
-                // as many lines of games as its place was made for; the place is in whole pixels
-                let mut rows = self.game_lines(x, news);
-                while rows > 1 && self.height(x, news, rows) > h + 2.0 {
-                    rows -= 1;
-                }
-                k.put(&self.widget(x, news, rows), [0.0, 0.0, w, h], hot, &mut hits);
+                self.lit_widget(x, [w, h], news, hot, &mut hits);
             }
             Part::Clock => {
                 // of the drawing: the ring is around it
@@ -564,6 +705,7 @@ impl View {
                 self.panel([0.0, 0.0, w, h], 8.0, 0.97);
                 k.text(&self.tip, Face::Medium, 12.0, k.ink(Ink::Strong), [0.0, 4.5, w, h], Side::Center);
             }
+            Part::Edit(n) => self.edit_paint(*n, [w, h], news, hot, &mut hits),
             Part::Switch => self.switcher(w, h, hot, &mut hits),
             Part::Pop => {
                 if matches!(self.pop, Some(Pop::Start)) {
@@ -583,6 +725,28 @@ impl View {
             }
         }
         hits
+    }
+    /// A widget with its ground in `size`, where the drawing is now. It needs no place in the set in use: the gallery of the
+    /// editor draws them too.
+    pub(super) fn draw_widget(&self, w: &Widget, size: [f32; 2], news: &News, hits: &mut Vec<Hit<Act>>) {
+        self.lit_widget(w, size, news, &[], hits);
+    }
+    fn lit_widget(&self, x: &Widget, [w, h]: [f32; 2], news: &News, hot: Lit, hits: &mut Vec<Hit<Act>>) {
+        match x.pick("ground") {
+            "none" => {}
+            "solid" => self.panel([0.0, 0.0, w, h], 14.0, 1.0),
+            _ => self.panel([0.0, 0.0, w, h], 14.0, self.config.custom.widget_fill.unwrap_or(0.82).clamp(0.0, 1.0)),
+        }
+        // as many lines of games as its place was made for; the place is in whole pixels
+        let mut rows = self.game_lines(x, news);
+        while rows > 1 && self.height(x, news, rows) > h + 2.0 {
+            rows -= 1;
+        }
+        self.kit.put(&self.widget(x, news, rows), [0.0, 0.0, w, h], hot, hits);
+    }
+    /// Its height at a scale of 1.
+    pub(super) fn tall(&self, w: &Widget, news: &News) -> f32 {
+        self.height(w, news, usize::MAX)
     }
     pub(super) fn panel(&self, b: Box4, round: f32, a: f32) {
         self.kit.fill(b, round, self.kit.ink(Ink::Panel), a);
@@ -605,8 +769,9 @@ impl View {
                 return (all, wide);
             }
             match tight {
-                0..=3 => tight += 1,
-                4 if !programs(&s.center) && !s.center.is_empty() => s.center.clear(),
+                // at last only the chosen set
+                0..=4 => tight += 1,
+                5 if !programs(&s.center) && !s.center.is_empty() => s.center.clear(),
                 _ if (programs(&s.start) || programs(&s.center)) && s.icon > 26.0 => s.icon = (s.icon - 2.0).max(26.0),
                 // the last programs wait behind one more button
                 _ if (programs(&s.start) || programs(&s.center)) && out < self.tiles.len() => out = (out + (lack / (s.icon + 10.0)).max(1.0) as usize).min(self.tiles.len()),
@@ -636,11 +801,14 @@ impl View {
             }
             "profiles" if self.config.widgets && self.theme.profiles.len() > 1 => {
                 let now = self.profile().map(|p| p.id.clone());
-                Node::Row(2.0, self.theme.profiles.iter().enumerate().map(|(n, p)| {
+                let count = self.theme.profiles.len();
+                Node::Row(2.0, self.theme.profiles.iter().enumerate().filter(|(_, p)| tight < 5 || now.as_ref() == Some(&p.id)).map(|(n, p)| {
                     let on = now.as_ref() == Some(&p.id);
                     let name = Theme::said(&p.name, if self.lang == Lang::Pt { "pt-BR" } else { "en-US" });
                     let i = if on { Ink::Strong } else { Ink::Muted };
-                    button(Act::Profile(n), name, on, if tight > 1 { small(Node::Icon(drawing(&p.icon), 15.0, i)) } else { pad([8.0, y, 9.0, y], Node::Row(7.0, vec![Node::Icon(drawing(&p.icon), 15.0, i), text(name, Face::Medium, 12.5, i)])) })
+                    // alone, it goes to the next one: pressing the chosen one would do nothing
+                    let to = if tight < 5 { n } else { (n + 1) % count };
+                    button(Act::Profile(to), name, on, if tight > 1 { small(Node::Icon(drawing(&p.icon), 15.0, i)) } else { pad([8.0, y, 9.0, y], Node::Row(7.0, vec![Node::Icon(drawing(&p.icon), 15.0, i), text(name, Face::Medium, 12.5, i)])) })
                 }).collect())
             }
             "tray" => button(Act::Tray, self.tx("Ícones ocultos", "Hidden icons"), false, small(icon(if s.edge == Edge::Top { "ChevronDown" } else { "ChevronUp" }))),
@@ -705,24 +873,33 @@ impl View {
         super::apps::drawing(&t.exe).filter(|_| self.config.tinted)
     }
     fn hour(&self, t: Time) -> String {
-        if self.config.custom.half_day { format!("{}:{:02} {}", (t.hour + 11) % 12 + 1, t.minute, if t.hour < 12 { "AM" } else { "PM" }) } else { format!("{:02}:{:02}", t.hour, t.minute) }
+        hour_of(t, self.config.custom.half_day, None)
     }
     fn short_date(&self) -> String {
+        self.short_date_of(self.time)
+    }
+    fn short_date_of(&self, t: Time) -> String {
         const D: [[&str; 7]; 2] = [["dom", "seg", "ter", "qua", "qui", "sex", "sáb"], ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]];
         const M: [[&str; 12]; 2] = [["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"], ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]];
-        let (l, t) = (self.lang as usize, self.time);
+        let l = self.lang as usize;
         let (d, m) = (D[l][usize::from(t.week) % 7], M[l][usize::from(t.month.max(1) - 1) % 12]);
         // the order of the long one
         if self.lang == Lang::Pt { format!("{d} {} {m}", t.day) } else { format!("{d} {m} {}", t.day) }
     }
     /// The day in words, or as in the bar inside a small ring.
     fn date(&self, room: f32, size: f32) -> String {
-        Some(self.long_date()).filter(|d| self.kit.wide(d, Face::Text, size)[0] <= room).unwrap_or_else(|| self.short_date())
+        self.date_of(self.time, room, size)
     }
+    fn date_of(&self, t: Time, room: f32, size: f32) -> String {
+        Some(self.long_date_of(t)).filter(|d| self.kit.wide(d, Face::Text, size)[0] <= room).unwrap_or_else(|| self.short_date_of(t))
+    }
+    #[cfg(test)]
     fn long_date(&self) -> String {
+        self.long_date_of(self.time)
+    }
+    fn long_date_of(&self, t: Time) -> String {
         const D: [[&str; 7]; 2] = [["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"], ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]];
         const M: [[&str; 12]; 2] = [["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"], ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]];
-        let t = self.time;
         let (d, m) = (D[self.lang as usize][usize::from(t.week) % 7], M[self.lang as usize][usize::from(t.month.max(1) - 1) % 12]);
         if self.lang == Lang::Pt { format!("{d}, {} de {m}", t.day) } else { format!("{d}, {m} {}", t.day) }
     }
@@ -730,9 +907,13 @@ impl View {
     // ------------------------------------------------------------ the dock
     fn dock(&self, s: &Surface, w: f32, h: f32, hot: Lit, hits: &mut Vec<Hit<Act>>) {
         let k = &self.kit;
-        let (spots, icon, out) = self.fit(s, w);
+        let side = s.edge.side();
+        let long = if side { h } else { w };
+        // everything is counted along the dock and from its edge of the screen, and then turned to where it is
+        let at_of = |along: [f32; 2], deep: [f32; 2]| turned(s.edge, [w, h], along, deep);
+        let (spots, icon, out) = self.fit(s, long);
         let (rest, wide) = Self::rest(&spots, icon);
-        let left = (w - wide) / 2.0;
+        let left = (long - wide) / 2.0;
         let tall = icon + 22.0;
         let mouse = self.wave.x - left;
         let up = self.wave.up;
@@ -744,22 +925,22 @@ impl View {
             total += more;
             before += more * ((mouse - x) / w).clamp(0.0, 1.0);
         }
-        let down = self.wave.away * (tall + s.float + 4.0);
-        let base = h - s.float + down;
+        // from the edge to the panel, less as it goes away
+        let base = s.float - self.wave.away * (tall + s.float + 4.0);
         let from = left - before;
-        let panel = [from, base - tall, from + wide + total, base];
+        let panel = at_of([from, from + wide + total], [base, base + tall]);
         let (c, a) = fill(&s.fill).map_or((k.ink(Ink::Panel), 0.82), |(n, a)| (k.named(n), a));
         k.fill(panel, s.icon * 0.42, c, a);
         k.edge(panel, s.icon * 0.42, k.ink(Ink::Line), 1.0);
         let (mut x, mut label) = (from + 12.0, None);
-        for ((_, w), (g, p)) in rest.iter().zip(sizes.iter().zip(&spots)) {
-            let size = w * g;
+        for ((_, w_rest), (g, p)) in rest.iter().zip(sizes.iter().zip(&spots)) {
+            let size = w_rest * g;
             if *p == Spot::Line {
-                k.fill([x + 3.0, base - tall + 14.0, x + 4.0, base - 16.0], 0.0, k.ink(Ink::Line), 1.0);
-                x += w + 8.0;
+                k.fill(at_of([x + 3.0, x + 4.0], [base + 16.0, base + tall - 14.0]), 0.0, k.ink(Ink::Line), 1.0);
+                x += w_rest + 8.0;
                 continue;
             }
-            let at = [x, base - 11.0 - size, x + size, base - 11.0];
+            let at = at_of([x, x + size], [base + 11.0, base + 11.0 + size]);
             let (act, tip, draw, tile) = match p {
                 Spot::Launcher => (Act::Start, self.tx("Iniciar", "Start").to_string(), Some("LayoutGrid"), None),
                 Spot::Bin => (Act::Bin, self.tx("Lixeira", "Recycle Bin").to_string(), Some("Trash2"), None),
@@ -769,10 +950,10 @@ impl View {
             };
             // what is open is right above the dock, and the name would be over its last line. The windows leave it its place
             if matches!(self.pop, None | Some(Pop::Windows(..))) && hot.last().is_some_and(|l| l.0 == hits.len()) {
-                label = Some((x + size / 2.0, at[1], tip.clone()));
+                label = Some((at, tip.clone()));
             }
             // down to the very edge of the screen: the mouse needs no aim
-            hits.push(Hit { at: [x - 4.0, at[1], x + size + 4.0, h], act, tip });
+            hits.push(Hit { at: at_of([x - 4.0, x + size + 4.0], [0.0, base + 11.0 + size]), act, tip });
             let front = tile.is_some_and(|t| self.is_front(t));
             if draw.is_some() || self.config.tinted {
                 k.fill(at, size * 0.24, k.ink(Ink::Raised), 1.0);
@@ -798,15 +979,25 @@ impl View {
                 let n = t.open.len().min(3) as f32;
                 let (r, ink) = if self.called(t) { (3.0, Ink::Iris) } else if front { (2.5, Ink::Corona) } else { (2.0, Ink::Muted) };
                 for i in 0..n as usize {
-                    k.dot([c[0] + (i as f32 - (n - 1.0) / 2.0) * 6.0, base - 5.5], r, k.ink(ink), 1.0);
+                    let along = x + size / 2.0 + (i as f32 - (n - 1.0) / 2.0) * 6.0;
+                    let [l, t, r2, b] = at_of([along, along], [base + 5.5, base + 5.5]);
+                    k.dot([(l + r2) / 2.0, (t + b) / 2.0], r, k.ink(ink), 1.0);
                 }
             }
             x += size + 8.0;
         }
-        if let Some((x, y, t)) = label {
+        if let Some((at, t)) = label {
             let tw = k.wide(&t, Face::Medium, 12.0)[0] + 20.0;
-            let l = (x - tw / 2.0).clamp(0.0, (w - tw).max(0.0));
-            let b = [l, y - 34.0, l + tw, y - 9.0];
+            let cy = ((at[1] + at[3]) / 2.0 - 12.5).clamp(0.0, (h - 25.0).max(0.0));
+            // over the icon, or beside it to the inside
+            let b = match s.edge {
+                Edge::Left => [at[2] + 9.0, cy, (at[2] + 9.0 + tw).min(w), cy + 25.0],
+                Edge::Right => [(at[0] - 9.0 - tw).max(0.0), cy, at[0] - 9.0, cy + 25.0],
+                _ => {
+                    let l = ((at[0] + at[2]) / 2.0 - tw / 2.0).clamp(0.0, (w - tw).max(0.0));
+                    [l, at[1] - 34.0, l + tw, at[1] - 9.0]
+                }
+            };
             // from one icon to the next the name stays lit
             let a = hot.iter().map(|l| l.1).sum::<f32>().min(1.0) * ((up - 0.25) / 0.5).clamp(0.0, 1.0);
             k.fill(b, 8.0, k.ink(Ink::Panel), 0.97 * a);
@@ -815,19 +1006,21 @@ impl View {
             k.text(&t, Face::Medium, 12.0, D2D1_COLOR_F { a: c.a * a, ..c }, [b[0], b[1] + 4.5, b[2], b[3]], Side::Center);
         }
     }
-    /// Which of the pinned programs is at `x` of a dock at rest.
-    pub fn pin_at(&self, s: &Surface, w: f32, x: f32) -> usize {
-        let (spots, icon, _) = self.fit(s, w);
+    /// Which of the pinned programs is at `along_pos` of a dock at rest. `along_size`: the width of its window, or its height
+    /// for a dock at a side, and `along_pos` is counted the same way.
+    pub fn pin_at(&self, s: &Surface, along_size: f32, along_pos: f32) -> usize {
+        let (spots, icon, _) = self.fit(s, along_size);
         let (rest, wide) = Self::rest(&spots, icon);
-        let left = (w - wide) / 2.0;
+        let left = (along_size - wide) / 2.0;
         let pins: Vec<_> = spots.into_iter().zip(rest).filter(|(p, _)| matches!(p, Spot::App(n) if self.tiles[*n].pinned)).collect();
-        pins.iter().filter(|(_, (at, w))| left + at + w < x).count().min(pins.len().saturating_sub(1))
+        pins.iter().filter(|(_, (at, w))| left + at + w < along_pos).count().min(pins.len().saturating_sub(1))
     }
-    /// Where the panel of a dock at rest is inside its window: only there does the mouse count.
+    /// Where the panel of a dock at rest is inside its window, to its edge of the screen: only there does the mouse count.
     pub fn dock_box(&self, s: &Surface, w: f32, h: f32) -> Box4 {
-        let (spots, icon, _) = self.fit(s, w);
+        let long = if s.edge.side() { h } else { w };
+        let (spots, icon, _) = self.fit(s, long);
         let wide = Self::rest(&spots, icon).1;
-        [(w - wide) / 2.0, h - s.float - icon - 22.0, (w + wide) / 2.0, h]
+        turned(s.edge, [w, h], [(long - wide) / 2.0, (long + wide) / 2.0], [0.0, s.float + icon + 22.0])
     }
 
     // --------------------------------------------------------- the widgets
@@ -849,26 +1042,27 @@ impl View {
     }
     /// The lines of games that their widget has when nothing is in its way. Any other widget has one.
     fn game_lines(&self, w: &Widget, news: &News) -> usize {
-        if w.what != "library" {
+        if w.name() != "library" {
             return 1;
         }
-        let c = &self.config.custom.games;
-        news.picks.len().min(c.many(w.number("show", 4))).div_ceil(tiles(c.size).0).max(1)
+        let c = self.config.custom.games_of(w);
+        news.picks_of(&c).len().min(c.many(4)).div_ceil(tiles(c.size).0).max(1)
     }
     fn height(&self, w: &Widget, news: &News, rows: usize) -> f32 {
-        self.kit.size(&self.widget(w, news, rows), wide(w))[1].ceil()
+        self.kit.size(&self.widget(w, news, rows), w.wide())[1].ceil()
     }
     /// `rows`: of games, at most.
     fn widget(&self, w: &Widget, news: &News, rows: usize) -> Node<Act> {
         let body = |l| pad([16.0, 14.0, 16.0, 14.0], Node::Col(8.0, l));
         let row = |act: Act, tip: &str, l: Vec<Node<Act>>| button(act, tip, false, pad([0.0, 7.0, 0.0, 7.0], Node::Row(10.0, l)));
         let percent = |v: f32| format!("{:.0}%", (v * 100.0).clamp(0.0, 100.0).abs());
-        if player(w) {
-            return self.player(w, news);
-        }
-        match w.what.as_str() {
+        // the head is there unless the person took it away
+        let titled = |head: Node<Act>, rest: Vec<Node<Act>>| body(w.on("title").then_some(head).into_iter().chain(rest).collect());
+        match w.name() {
+            "player" => self.player(w, news),
+            "clock" => self.clock(w),
             "repos" => {
-                let l = news.repos.iter().take(w.number("show", 3)).map(|r| {
+                let l = news.repos.iter().take(w.count("show")).map(|r| {
                     let line = match (r.changed, r.ahead) {
                         (Some(n), a) => {
                             let files = match n {
@@ -884,42 +1078,44 @@ impl View {
                     row(Act::Open(r.dir.to_string_lossy().into_owned(), String::new()), "", vec![grown(Node::Col(1.0, vec![text(&r.name, Face::Medium, 13.0, Ink::Text), text(line, Face::Text, 12.0, Ink::Muted)])), text(mark, Face::Mono, 12.0, ink)])
                 }).collect::<Vec<_>>();
                 let n = l.len();
-                body(vec![self.head("Route", self.tx("Repositórios", "Repositories"), if n > 0 { self.tx("{n} recentes", "{n} recent").replace("{n}", &n.to_string()) } else { String::new() }), self.rows(l, self.tx("Nenhum projeto com Git encontrado", "No project with Git found"))])
+                titled(self.head("Route", self.tx("Repositórios", "Repositories"), if n > 0 { self.tx("{n} recentes", "{n} recent").replace("{n}", &n.to_string()) } else { String::new() }), vec![self.rows(l, self.tx("Nenhum projeto com Git encontrado", "No project with Git found"))])
             }
             "ports" => {
-                let l = news.ports.iter().take(w.number("show", 4)).map(|(n, p)| row(Act::Open(format!("http://localhost:{p}"), String::new()), self.tx("Abrir no navegador", "Open in the browser"), vec![grown(text(n, Face::Medium, 13.0, Ink::Text)), text(p.to_string(), Face::Mono, 12.0, Ink::Muted)])).collect();
-                body(vec![self.head("Plug", self.tx("Portas em uso", "Ports in use"), "localhost".into()), self.rows(l, self.tx("Nenhum servidor aberto", "No server open"))])
+                let l = news.ports.iter().take(w.count("show")).map(|(n, p)| row(Act::Open(format!("http://localhost:{p}"), String::new()), self.tx("Abrir no navegador", "Open in the browser"), vec![grown(text(n, Face::Medium, 13.0, Ink::Text)), text(p.to_string(), Face::Mono, 12.0, Ink::Muted)])).collect();
+                titled(self.head("Plug", self.tx("Portas em uso", "Ports in use"), "localhost".into()), vec![self.rows(l, self.tx("Nenhum servidor aberto", "No server open"))])
             }
-            "machine" => {
-                let m = &news.machine;
-                let ring = |v: f32, n: &str| Node::Ring { of: v, size: 76.0, text: percent(v), name: n.into() };
-                let mut l = vec![ring(m.cpu, "CPU")];
-                l.extend(m.gpu.as_ref().map(|g| ring(g.busy, "GPU")));
-                l.push(ring(m.ram, "RAM"));
-                let heat = m.gpu.as_ref().and_then(|g| g.heat).map_or(String::new(), |t| format!("GPU {t} °C"));
-                body(vec![self.head("Cpu", self.tx("Este PC", "This PC"), heat), pad([0.0, 4.0, 0.0, 0.0], Node::Even(8.0, l))])
-            }
+            "machine" => self.machine(w, news),
             "gpu" => {
-                let Some(g) = &news.machine.gpu else { return body(vec![self.head("Gpu", self.tx("Placa de vídeo", "Graphics card"), String::new()), self.rows(vec![], self.tx("O Windows não informou a placa", "Windows gave no data about the card"))]) };
+                let head = |side: String| self.head("Gpu", self.tx("Placa de vídeo", "Graphics card"), side);
+                let Some(g) = &news.machine.gpu else { return titled(head(String::new()), vec![self.rows(vec![], self.tx("O Windows não informou a placa", "Windows gave no data about the card"))]) };
                 let gb = |b: u64| format!("{:.1}", b as f64 / 1_073_741_824.0).replace('.', self.tx(",", "."));
                 let fact = |v: String, n: &str| Node::Col(1.0, vec![text(v, Face::Mono, 15.0, Ink::Text), text(n, Face::Text, 11.5, Ink::Muted)]);
-                let mut l = vec![fact(percent(g.busy), self.tx("uso", "use"))];
-                l.extend(g.power.map(|p| fact(format!("{p}%"), self.tx("energia", "power"))));
-                l.extend(g.fan.map(|f| fact(f.to_string(), "rpm")));
-                // some cards of notebooks do not say how much there is
-                let memory = if g.memory.1 > 0 { self.tx("{a} de {b} GB", "{a} of {b} GB").replace("{a}", &gb(g.memory.0)).replace("{b}", &format!("{:.0}", g.memory.1 as f64 / 1_073_741_824.0)) } else { format!("{} GB", gb(g.memory.0)) };
-                let big = g.heat.map_or(percent(g.busy), |t| format!("{t} °C"));
-                body(vec![self.head("Gpu", self.tx("Placa de vídeo", "Graphics card"), short(&g.name.replace(" Laptop GPU", ""), 24)), Node::Row(8.0, vec![text(big, Face::Mono, 32.0, Ink::Strong)]), Node::Even(8.0, l), Node::Row(8.0, vec![grown(text(self.tx("memória", "memory"), Face::Text, 11.5, Ink::Muted)), text(memory, Face::Mono, 12.0, Ink::Text)]), pad([0.0, 0.0, 0.0, 2.0], Node::Progress(if g.memory.1 > 0 { g.memory.0 as f32 / g.memory.1 as f32 } else { 0.0 }))])
+                let mut facts = vec![fact(percent(g.busy), self.tx("uso", "use"))];
+                facts.extend(g.power.filter(|_| w.on("power")).map(|p| fact(format!("{p}%"), self.tx("energia", "power"))));
+                facts.extend(g.fan.filter(|_| w.on("fan")).map(|f| fact(f.to_string(), "rpm")));
+                let big = g.heat.filter(|_| w.on("heat")).map_or(percent(g.busy), |t| format!("{t} °C"));
+                let mut l = vec![Node::Row(8.0, vec![text(big, Face::Mono, 32.0, Ink::Strong)]), Node::Even(8.0, facts)];
+                if w.on("graph") {
+                    l.push(Node::Graph { tall: 48.0, of: vec![news.past[1].clone()] });
+                }
+                if w.on("memory") {
+                    // some cards of notebooks do not say how much there is
+                    let memory = if g.memory.1 > 0 { self.tx("{a} de {b} GB", "{a} of {b} GB").replace("{a}", &gb(g.memory.0)).replace("{b}", &format!("{:.0}", g.memory.1 as f64 / 1_073_741_824.0)) } else { format!("{} GB", gb(g.memory.0)) };
+                    l.push(Node::Row(8.0, vec![grown(text(self.tx("memória", "memory"), Face::Text, 11.5, Ink::Muted)), text(memory, Face::Mono, 12.0, Ink::Text)]));
+                    l.push(pad([0.0, 0.0, 0.0, 2.0], Node::Progress(if g.memory.1 > 0 { g.memory.0 as f32 / g.memory.1 as f32 } else { 0.0 })));
+                }
+                titled(head(short(&g.name.replace(" Laptop GPU", ""), 24)), l)
             }
             "clips-text" => {
-                let l = self.clips.iter().take(w.number("show", 3)).enumerate().map(|(n, t)| row(Act::Copy(n), self.tx("Copiar de novo", "Copy again"), vec![grown(text(t.split_whitespace().collect::<Vec<_>>().join(" "), Face::Mono, 12.0, Ink::Text))])).collect::<Vec<_>>();
+                let l = self.clips.iter().take(w.count("show")).enumerate().map(|(n, t)| row(Act::Copy(n), self.tx("Copiar de novo", "Copy again"), vec![grown(text(t.split_whitespace().collect::<Vec<_>>().join(" "), Face::Mono, 12.0, Ink::Text))])).collect::<Vec<_>>();
                 let n = l.len();
-                body(vec![self.head("Clipboard", self.tx("Copiados", "Copied"), if n > 1 { self.tx("{n} últimos", "last {n}").replace("{n}", &n.to_string()) } else { String::new() }), self.rows(l, self.tx("O texto que você copiar aparece aqui", "The text you copy shows up here"))])
+                titled(self.head("Clipboard", self.tx("Copiados", "Copied"), if n > 1 { self.tx("{n} últimos", "last {n}").replace("{n}", &n.to_string()) } else { String::new() }), vec![self.rows(l, self.tx("O texto que você copiar aparece aqui", "The text you copy shows up here"))])
             }
             "library" => {
-                let c = &self.config.custom.games;
+                let c = self.config.custom.games_of(w);
                 let head = self.head("Gamepad2", self.tx("Continuar jogando", "Keep playing"), String::new());
-                let games = &news.picks[..news.picks.len().min(c.many(w.number("show", 4)))];
+                let picks = news.picks_of(&c);
+                let games = &picks[..picks.len().min(c.many(4))];
                 if games.is_empty() {
                     let none = if c.only {
                         self.tx("Fixe os jogos no DarkHub para vê-los aqui", "Pin games in DarkHub to see them here")
@@ -928,11 +1124,10 @@ impl View {
                     } else {
                         self.tx("Os jogos da biblioteca do DarkHub aparecem aqui", "The games of the DarkHub library show up here")
                     };
-                    return body(vec![head, self.rows(vec![], none)]);
+                    return titled(head, vec![self.rows(vec![], none)]);
                 }
                 let (across, tall) = tiles(c.size);
-                let mut all = vec![head];
-                all.extend(games.chunks(across).take(rows).map(|line| {
+                titled(head, games.chunks(across).take(rows).map(|line| {
                     let mut l: Vec<_> = line.iter().map(|g| {
                         let picture = Node::Picture { key: self.game_face(g), size: [0.0, tall], round: 8.0, or: "Gamepad2" };
                         // a large one has room for its name
@@ -941,34 +1136,126 @@ impl View {
                     }).collect();
                     l.resize_with(across, || Node::Space(1.0));
                     Node::Even(8.0, l)
-                }));
-                body(all)
+                }).collect())
             }
             "last-session" => {
-                let Some(p) = &news.played else { return body(vec![self.head("Trophy", self.tx("Última sessão", "Last session"), String::new()), self.rows(vec![], self.tx("Jogue pelo DarkHub para contar o tempo", "Play through DarkHub to count the time"))]) };
-                body(vec![
-                    self.head("Trophy", self.tx("Última sessão", "Last session"), feed::ago(feed::now() - p.start, self.lang)),
-                    text(&p.name, Face::Medium, 13.0, Ink::Text),
-                    Node::Row(8.0, vec![text(feed::time(p.seconds), Face::Mono, 26.0, Ink::Strong)]),
-                    text(self.tx("{t} nos últimos 7 dias", "{t} in the last 7 days").replace("{t}", &feed::time(p.week)), Face::Text, 12.0, Ink::Muted),
-                ])
+                let head = |side: String| self.head("Trophy", self.tx("Última sessão", "Last session"), side);
+                let Some(p) = &news.played else { return titled(head(String::new()), vec![self.rows(vec![], self.tx("Jogue pelo DarkHub para contar o tempo", "Play through DarkHub to count the time"))]) };
+                let mut l = vec![text(&p.name, Face::Medium, 13.0, Ink::Text), Node::Row(8.0, vec![text(feed::time(p.seconds), Face::Mono, 26.0, Ink::Strong)])];
+                if w.on("week") {
+                    l.push(text(self.tx("{t} nos últimos 7 dias", "{t} in the last 7 days").replace("{t}", &feed::time(p.week)), Face::Text, 12.0, Ink::Muted));
+                }
+                titled(head(feed::ago(feed::now() - p.start, self.lang)), l)
             }
             _ => Node::Space(0.0),
         }
     }
+    fn clock(&self, w: &Widget) -> Node<Act> {
+        let zone = w.pick("zone");
+        // what Windows does not say is not made up
+        let t = if zone.is_empty() { Some(self.time) } else { (self.zone)(zone) };
+        let half = match w.pick("hours") {
+            "24" => false,
+            "12" => true,
+            _ => self.config.custom.half_day,
+        };
+        let face = match w.pick("face") {
+            "text" => Face::Text,
+            "mono" => Face::Mono,
+            _ => Face::Display,
+        };
+        let ring = w.on("ring");
+        let room = (w.wide() - 32.0 - if ring { 72.0 } else { 0.0 }).max(40.0);
+        let hour = t.map_or_else(|| "--:--".into(), |t| hour_of(t, half, w.on("seconds").then_some(self.second)));
+        let mut size = (room * 0.22).clamp(26.0, 62.0);
+        let need = self.kit.wide(&hour, face, size)[0];
+        if need > room {
+            size *= room / need * 0.96;
+        }
+        let line = |s: String, f: Face, size: f32, i: Ink| -> Node<Act> { Node::Text(s, f, size, i, Side::Center) };
+        let mut l = vec![];
+        if let Some(c) = options::ZONES.iter().find(|z| !zone.is_empty() && z.0 == zone) {
+            l.push(line(self.tx(c.1, c.2).into(), Face::Medium, 12.5, Ink::Muted));
+        }
+        l.push(line(hour, face, size, Ink::Strong));
+        if let Some(t) = t.filter(|_| w.on("date")) {
+            l.push(line(self.date_of(t, room, 13.0), Face::Text, 13.0, Ink::Muted));
+        }
+        let mut all = Node::Col(2.0, l);
+        if ring {
+            let second = self.second.min(59);
+            all = Node::Row(12.0, vec![Node::Ring { of: f32::from(second) / 60.0, size: 60.0, text: format!("{second:02}"), name: String::new() }, grown(all)]);
+        }
+        pad([16.0, 14.0, 16.0, 14.0], all)
+    }
+    fn machine(&self, w: &Widget, news: &News) -> Node<Act> {
+        let m = &news.machine;
+        let percent = |v: f32| format!("{:.0}%", (v * 100.0).clamp(0.0, 100.0).abs());
+        // what was chosen and Windows tells, each with the place of its series in the graph
+        let chosen: Vec<(usize, &str, f32, Ink)> = [(0, "cpu", "CPU", Some(m.cpu), Ink::Corona), (1, "gpu", "GPU", m.gpu.as_ref().map(|g| g.busy), Ink::Iris), (2, "ram", "RAM", Some(m.ram), Ink::Ok)]
+            .into_iter().filter(|x| w.on(x.1)).filter_map(|(n, _, name, v, ink)| Some((n, name, v?, ink))).collect();
+        let heat = m.gpu.as_ref().and_then(|g| g.heat).filter(|_| w.on("heat"));
+        let titled = w.on("title");
+        let mut l = vec![];
+        if titled {
+            l.push(self.head("Cpu", self.tx("Este PC", "This PC"), heat.map_or(String::new(), |t| format!("GPU {t} °C"))));
+        }
+        if chosen.is_empty() {
+            l.push(match heat {
+                Some(t) => Node::Col(1.0, vec![text(format!("{t} °C"), Face::Mono, 32.0, Ink::Strong), text("GPU", Face::Text, 11.5, Ink::Muted)]),
+                None if w.on("gpu") => self.rows(vec![], self.tx("O Windows não informou a placa", "Windows gave no data about the card")),
+                None => self.rows(vec![], self.tx("Escolha o que mostrar", "Choose what to show")),
+            });
+        } else {
+            match w.pick("look") {
+                "bars" => l.extend(chosen.iter().map(|(_, name, v, _)| Node::Row(8.0, vec![Node::Fix(32.0, Box::new(text(*name, Face::Text, 12.0, Ink::Muted))), grown(Node::Progress(*v)), Node::Fix(36.0, Box::new(text(percent(*v), Face::Mono, 12.0, Ink::Text)))]))),
+                "graph" => {
+                    let mut of = vec![vec![]; 3];
+                    for x in &chosen {
+                        of[x.0].clone_from(&news.past[x.0]);
+                    }
+                    l.push(Node::Graph { tall: 64.0, of });
+                    // the ink of each line, by its name
+                    l.push(Node::Even(8.0, chosen.iter().map(|(_, name, v, ink)| Node::Col(1.0, vec![Node::Row(5.0, vec![Node::Fix(10.0, Box::new(Node::Dash(10.0, *ink))), text(*name, Face::Text, 11.5, Ink::Muted)]), text(percent(*v), Face::Mono, 13.0, Ink::Text)])).collect()));
+                }
+                _ => {
+                    let n = chosen.len() as f32;
+                    let size = ((w.wide() - 32.0 - 8.0 * (n - 1.0)) / n).min(76.0);
+                    l.push(pad([0.0, 4.0, 0.0, 0.0], Node::Even(8.0, chosen.iter().map(|(_, name, v, _)| Node::Ring { of: *v, size, text: percent(*v), name: (*name).into() }).collect())));
+                }
+            }
+            // without a head it still has its place
+            if let Some(t) = heat.filter(|_| !titled) {
+                l.push(text(format!("GPU {t} °C"), Face::Mono, 12.0, Ink::Muted));
+            }
+        }
+        pad([16.0, 14.0, 16.0, 14.0], Node::Col(8.0, l))
+    }
     fn player(&self, w: &Widget, news: &News) -> Node<Act> {
-        let empty = feed::Song::default();
+        let empty = feed::Song { title: self.tx("Nada tocando", "Nothing playing").into(), ..Default::default() };
         let s = news.song.as_ref().unwrap_or(&empty);
         let key = |p: Press, i: &'static str, tip: &str| Node::Button { act: Act::Press(p), tip: tip.into(), on: false, round: 8.0, kid: Box::new(pad([8.0; 4], Node::Icon(i, 16.0, Ink::Text))) };
-        let mut l = vec![Node::Row(12.0, vec![
-            Node::Picture { key: "cover".into(), size: [46.0, 46.0], round: 8.0, or: "Music" },
-            grown(Node::Col(1.0, vec![text(&s.title, Face::Strong, 13.0, Ink::Strong), text(&s.artist, Face::Text, 12.0, Ink::Muted)])),
+        let keys = [
             key(Press::Back, "ChevronLeft", self.tx("Anterior", "Previous")),
             if s.playing { key(Press::Toggle, "Pause", self.tx("Pausar", "Pause")) } else { key(Press::Toggle, "PlayFill", self.tx("Tocar", "Play")) },
             key(Press::Next, "ChevronRight", self.tx("Próxima", "Next")),
-        ])];
-        if w.flag("visualizer") {
-            let n = w.number("bars", 48);
+        ];
+        let mut first = vec![];
+        if w.on("cover") {
+            first.push(Node::Picture { key: "cover".into(), size: [46.0, 46.0], round: 8.0, or: "Music" });
+        }
+        first.push(grown(Node::Col(1.0, vec![text(&s.title, Face::Strong, 13.0, Ink::Strong), text(&s.artist, Face::Text, 12.0, Ink::Muted)])));
+        // a narrow one has the buttons under the name
+        let mut under = None;
+        if w.wide() < 300.0 {
+            under = Some(Node::Row(6.0, [grown(Node::Space(1.0))].into_iter().chain(keys).chain([grown(Node::Space(1.0))]).collect()));
+        } else {
+            first.extend(keys);
+        }
+        let mut l = vec![Node::Row(12.0, first)];
+        l.extend(under);
+        if w.on("visualizer") {
+            let n = w.count("bars");
             l.push(Node::Bars { tall: 30.0, of: (0..n).map(|i| news.sound.get(i * news.sound.len().max(1) / n.max(1)).copied().unwrap_or(0.0)).collect() });
         }
         l.push(Node::Progress(if s.long > 0.0 { s.now() / s.long } else { 0.0 }));
@@ -976,9 +1263,14 @@ impl View {
     }
 
     // ------------------------------------------------------- the Start menu
+    /// What it takes when there is room, with the programs in a line and the lines that the person chose.
+    pub fn start_size(&self) -> [f32; 2] {
+        let [across, lines] = self.config.custom.start_size().map(|x| x as f32);
+        [START[0] + (across - 6.0) * ACROSS, START[1] + (lines - 4.0) * TILE]
+    }
     /// Programs or answers in each line of what is shown now.
     pub fn columns(&self, w: f32) -> usize {
-        if !self.typed.query.is_empty() { 1 } else if self.typed.all { if w < 480.0 { 1 } else { 2 } } else { (((w - 28.0) / 96.0) as usize).clamp(2, TILES) }
+        if !self.typed.query.is_empty() { 1 } else if self.typed.all { if w < 480.0 { 1 } else { 2 } } else { (((w - 28.0) / ACROSS) as usize).clamp(2, self.config.custom.start_size()[0] as usize) }
     }
     pub fn lines(&self, h: f32) -> usize {
         // the search above, the line of names under it and the foot
@@ -1180,8 +1472,11 @@ impl View {
         let line = Item::default;
         let i = |icon, pt, en, act| Item::from((icon, self.tx(pt, en).to_string(), act));
         let sub = |s: &str| Act::Sub(s.into());
-        let set = |l: &mut Vec<Item>| if self.config.widgets && self.theme.profiles.len() > 1 {
-            l.push(i("LayoutTemplate", "Conjunto de widgets", "Set of widgets", sub("sets")));
+        let set = |l: &mut Vec<Item>| {
+            l.push(i("Edit3", "Editar área de trabalho", "Edit the desktop", Act::Edit));
+            if self.config.widgets && self.theme.profiles.len() > 1 {
+                l.push(i("LayoutTemplate", "Conjunto de widgets", "Set of widgets", sub("sets")));
+            }
         };
         let own = i("Palette", "Personalizar", "Personalize", if hub { Act::Order("page.desk".into()) } else { Act::Open("ms-settings:personalization".into(), String::new()) });
         let more = i("MoreHorizontal", "Mais opções", "More options", sub("more"));
@@ -1364,7 +1659,10 @@ impl View {
     /// `room`: what there is for it.
     pub fn pop_size(&self, room: [f32; 2]) -> [f32; 2] {
         match &self.pop {
-            Some(Pop::Start) => [START[0].min(room[0]), START[1].min(room[1])],
+            Some(Pop::Start) => {
+                let [w, h] = self.start_size();
+                [w.min(room[0]), h.min(room[1])]
+            }
             Some(Pop::Menu(l)) => self.shape(l, room).2,
             _ => self.popped(room).map_or([10.0, 10.0], |n| self.kit.size(&n, room[0]).map(f32::ceil)),
         }
@@ -1388,27 +1686,30 @@ fn parts<T>(l: &[T], columns: usize, line: impl Fn(&T) -> bool) -> Vec<&[T]> {
         &c[from..to]
     }).collect()
 }
-fn wide(w: &Widget) -> f32 {
-    if w.size[0] > 0.0 { w.size[0] } else { 320.0 }
-}
 /// The space over and under what is between two groups of a menu.
 fn rule(y: f32) -> f32 {
     (y - 3.0).max(1.0)
 }
 pub fn player(w: &Widget) -> bool {
-    w.what == "player" || w.script.rsplit('/').next() == Some("player.luau")
+    w.name() == "player"
 }
 /// The drawings that a theme may ask for by name.
 fn drawing(name: &str) -> &'static str {
-    ["Code", "Gamepad2", "Moon", "Music", "Coffee", "Palette", "Film", "Star", "Heart", "Zap", "Rocket", "Flame", "Leaf", "Monitor", "Mic", "Camera"].into_iter().find(|n| *n == name).unwrap_or("Star")
+    desk_model::sections::ICONS.into_iter().find(|n| *n == name).unwrap_or("Star")
 }
 
+/// The hour of the pictures, and of the clocks of other places in them: made up, never the ones of this PC.
+const SAMPLE: Time = Time { year: 2026, month: 12, week: 2, day: 29, hour: 11, minute: 3 };
+fn pretend(zone: &str) -> Option<Time> {
+    let n = options::ZONES.iter().position(|z| z.0 == zone)? as u16;
+    Some(Time { hour: (SAMPLE.hour + n) % 24, ..SAMPLE })
+}
 /// A desktop of nobody, for the pictures.
 pub fn sample(kit: Kit, theme: Theme, mut config: Config, lang: Lang) -> View {
     config.widgets = true;
     config.tinted = true;
     let clips = ["cargo test --workspace", "oklch(0.925 0.029 88)", "https://docs.rs/windows"].map(String::from).into();
-    View { kit, theme, config, lang, memory: Memory { lyrics: Some(true), ..Default::default() }, tiles: vec![], front: None, pc: Pc { sound: true, volume: 0.42, net: 1, bin: true, ..Default::default() }, time: Time { year: 2026, month: 12, week: 2, day: 29, hour: 11, minute: 3 }, clips, names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, switch: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: start::sample(), typed: Typed::default(), user: "Eclipse".into() }
+    View { kit, theme, config, lang, memory: Memory { lyrics: Some(true), ..Default::default() }, tiles: vec![], front: None, pc: Pc { sound: true, volume: 0.42, net: 1, bin: true, ..Default::default() }, time: SAMPLE, second: 42, zone: pretend, clips, names: HashMap::new(), lost: Default::default(), calls: Default::default(), wave: Wave::default(), pop: None, switch: None, subs: vec![], desk: Default::default(), games: vec![], repos: vec![], icons: vec![], tip: String::new(), aside: 0.0, apps: start::sample(), typed: Typed::default(), user: "Eclipse".into(), screens: vec![], editor: None }
 }
 pub fn sample_news() -> News {
     let r = |name: &str, branch: &str, changed, ahead| feed::Repo { name: name.into(), branch: branch.into(), changed: Some(changed), ahead, ..Default::default() };
@@ -1422,6 +1723,9 @@ pub fn sample_news() -> News {
         played: Some(feed::Played { name: "Hades".into(), start: feed::now() - 90_000_000, seconds: 6300, week: 31_000 }),
         song: Some(feed::Song { title: "Linha por linha".into(), artist: "Música de exemplo".into(), playing: true, at: 52.0, long: 186.0, words: vec![(50.0, "Um anel de luz no vidro da janela".into()), (56.0, "Compila a noite, linha por linha".into())], ..Default::default() }),
         cover: None,
+        shelves: vec![],
+        // a minute of each, for the graphs
+        past: [(0.23, 0.17, 0.3), (0.08, 0.06, 1.1), (0.54, 0.02, 0.5)].map(|(at, by, step): (f32, f32, f32)| (0..60).map(|i| (at + by * ((i as f32 - 59.0) * step).sin()).clamp(0.0, 1.0)).collect::<Vec<f32>>()),
         pc: (1, true),
         sound: (0..48).map(|i| 0.25 + 0.5 * ((i as f32 * 0.7).sin() * (i as f32 * 0.23).cos()).abs() * (1.0 - i as f32 / 70.0)).collect(),
     }
@@ -1449,7 +1753,7 @@ mod tests {
         v.make_tiles(&l);
     }
     fn screen([w, h]: [i32; 2]) -> Monitor {
-        Monitor { at: [0, 0, w, h], work: [0, 0, w, h], main: true }
+        Monitor { at: [0, 0, w, h], work: [0, 0, w, h], main: true, id: 0 }
     }
     fn inside(b: [i32; 4], m: [i32; 4]) -> bool {
         b[0] >= m[0] && b[1] >= m[1] && b[2] <= m[2] && b[3] <= m[3] && b[2] > b[0] && b[3] > b[1]
@@ -1797,7 +2101,7 @@ mod tests {
     }
     #[test]
     fn monitors_one_over_the_other() {
-        let m = |at: [i32; 4]| (Monitor { at, work: at, main: at[1] == 0 }, 1.0);
+        let m = |at: [i32; 4]| (Monitor { at, work: at, main: at[1] == 0, id: 0 }, 1.0);
         let l = [m([0, 0, 1920, 1080]), m([200, -1080, 2120, 0]), m([1920, 0, 3000, 1920])];
         let on = |b| nearest(&l, b).unwrap().0.at;
         assert_eq!(on([300, -40, 340, -2]), l[1].0.at);
@@ -1837,5 +2141,249 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One widget alone in the set in use.
+    fn alone(v: &mut View, w: Widget) {
+        v.theme.profiles = vec![Profile { id: "one".into(), widgets: vec![w], ..Default::default() }];
+        v.memory.profile = "one".into();
+    }
+    /// What is seen of a widget: its height, its points, and where it and the words of its song go.
+    fn seen(v: &mut View, w: &Widget, news: &News) -> (f32, Vec<u8>, Vec<(Part, [i32; 4])>) {
+        alone(v, w.clone());
+        let tall = v.tall(w, news);
+        let c = v.kit.g.canvas([900, 700]).unwrap();
+        v.kit.on(&c, 1.0, true, |_| {
+            let mut hits = vec![];
+            v.draw_widget(w, [w.wide(), tall], news, &mut hits);
+            assert!(hits.iter().all(|x| x.at[0] >= -0.6 && x.at[2] <= w.wide() + 0.6 && x.at[3] <= tall + 0.6), "{} {:?}", w.name(), hits.iter().map(|x| x.at).collect::<Vec<_>>());
+        }).unwrap();
+        let places = v.place(&screen([2560, 1440]), 1.0, news).into_iter().filter(|x| matches!(x.0, Part::Widget(_) | Part::Words)).map(|x| (x.0, x.1)).collect();
+        (tall, v.kit.g.read(&c, [900, 700]).unwrap(), places)
+    }
+    /// A PC that has something for every option of every widget.
+    fn plenty() -> News {
+        let mut news = many_games(12);
+        news.repos = (0..6).map(|n| feed::Repo { name: format!("projeto {n}"), branch: "main".into(), changed: Some(n), ..Default::default() }).collect();
+        news.ports = (0..10).map(|n| ("node".into(), 3000 + n)).collect();
+        news
+    }
+    #[test]
+    fn every_option_of_every_widget_changes_what_is_seen() {
+        let mut v = view();
+        v.clips = (0..8).map(|n| format!("texto {n}")).collect();
+        v.time.hour = 15;
+        let mut none = plenty();
+        none.picks.clear();
+        // with the hour of 12 and of 24, and with no game chosen
+        let places = [(false, plenty()), (true, plenty()), (false, none)];
+        for kind in desk_model::shell::WIDGETS {
+            let plain = Widget::plain(kind);
+            assert!(!options::of(kind).is_empty(), "{kind}");
+            for o in options::of(kind) {
+                let mut others = vec![];
+                let first = plain.value(o.key);
+                match o.ask {
+                    options::Ask::Flag { .. } => others.push(options::step(o, &first, true)),
+                    options::Ask::Pick(l) => others.extend(l.iter().map(|x| serde_json::Value::from(x.0)).filter(|x| *x != first)),
+                    options::Ask::Count { from, to, .. } => others.extend([from, to].map(serde_json::Value::from).into_iter().filter(|x| *x != first)),
+                }
+                for value in others {
+                    let mut w = plain.clone();
+                    w.choose(o.key, value.clone());
+                    let changes = places.iter().any(|(half, news)| {
+                        v.config.custom.half_day = *half;
+                        // another size for all the games than the one that is asked of this widget
+                        v.config.custom.games.size = if o.key == "size" && value == "medium" { Size::Small } else { Size::Medium };
+                        seen(&mut v, &plain, news) != seen(&mut v, &w, news)
+                    });
+                    assert!(changes, "{kind} {} {value}", o.key);
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_widget_with_nothing_chosen_says_so_and_a_clock_ticks() {
+        let mut v = view();
+        let news = sample_news();
+        let mut w = Widget::plain("machine");
+        ["cpu", "gpu", "ram", "heat", "title"].iter().for_each(|k| w.choose(k, false.into()));
+        assert!(v.tall(&w, &news) > 30.0);
+        let mut c = Widget::plain("clock");
+        assert!(!v.ticks(&c));
+        let at = |v: &mut View, c: &Widget, second| {
+            v.second = second;
+            seen(v, c, &news).1
+        };
+        assert!(at(&mut v, &c, 1) == at(&mut v, &c, 31), "nothing of it changes by itself");
+        c.choose("seconds", true.into());
+        assert!(v.ticks(&c) && at(&mut v, &c, 1) != at(&mut v, &c, 31));
+        assert_eq!((hour_of(v.time, false, Some(7)), hour_of(Time { hour: 0, ..v.time }, true, None), hour_of(Time { hour: 13, ..v.time }, true, Some(75))), ("11:03:07".into(), "12:03 AM".into(), "1:03:59 PM".into()));
+        // the narrowest and the widest, with everything on
+        for wide in [180.0, 900.0] {
+            for kind in desk_model::shell::WIDGETS {
+                let mut w = Widget::plain(kind);
+                w.size[0] = wide;
+                for o in options::of(kind).iter().filter(|o| matches!(o.ask, options::Ask::Flag { .. })) {
+                    w.choose(o.key, true.into());
+                }
+                w.choose("hours", "12".into());
+                seen(&mut v, &w, &news);
+            }
+        }
+        // a player without a song is there only to be edited
+        let quiet = News::default();
+        alone(&mut v, Widget { at: "bottom".into(), ..Widget::plain("player") });
+        let there = |v: &View| v.place(&screen([2560, 1440]), 1.0, &quiet).iter().any(|x| x.0 == Part::Widget(0));
+        assert!(!there(&v));
+        v.edit_begin(v.theme.clone(), None, vec![], &quiet);
+        alone(&mut v, Widget { at: "bottom".into(), ..Widget::plain("player") });
+        assert!(v.place_all(&screen([2560, 1440]), 1.0, &quiet).iter().any(|x| x.0 == Part::Widget(0)));
+        assert_eq!(v.games_wanted().len(), 1);
+    }
+    fn put(kind: &str, anchor: place::Anchor, scale: f32) -> Widget {
+        Widget { place: Some(place::Place { anchor, ..Default::default() }), scale, ..Widget::plain(kind) }
+    }
+    #[test]
+    fn what_has_a_place_stays_inside_the_area() {
+        use place::Anchor::*;
+        let (mut v, news) = (view(), plenty());
+        for anchor in [TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight] {
+            for scale in [0.6, 1.0, 2.0] {
+                let l: Vec<Widget> = desk_model::shell::WIDGETS.iter().map(|k| {
+                    let mut w = put(k, anchor, scale);
+                    // far out of it, as a file written by hand may say
+                    w.place.as_mut().unwrap().x = if scale > 1.5 { 100_000 } else { 0 };
+                    if *k == "player" {
+                        w.choose("lyrics", true.into());
+                    }
+                    w
+                }).collect();
+                let count = l.len();
+                v.theme.profiles = vec![Profile { id: "one".into(), widgets: l, ..Default::default() }];
+                v.memory.profile = "one".into();
+                for (size, k) in SCREENS {
+                    let m = screen(size);
+                    let area = v.area(&m, k).map(|x| (x * k).round() as i32);
+                    let all = v.place(&m, k, &news);
+                    assert_eq!(all.iter().filter(|x| matches!(x.0, Part::Widget(_))).count(), count, "{anchor:?} {scale} {size:?} {k}");
+                    assert!(v.out(&m, &all, &news).is_empty());
+                    for (p, at, k2) in &all {
+                        assert!(inside(*at, m.at), "{anchor:?} {scale} {size:?} {k} {p:?} {at:?}");
+                        if matches!(p, Part::Widget(_) | Part::Words) {
+                            assert!(inside(*at, area), "{anchor:?} {scale} {size:?} {k} {p:?} {at:?} {area:?}");
+                            hits(&v, p, *at, *k2, &news);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_widget_without_a_place_stays_off_the_ones_that_have_one() {
+        let (mut v, news) = (view(), sample_news());
+        let l = vec![put("gpu", place::Anchor::TopLeft, 1.0), Widget { at: "left".into(), ..Widget::plain("ports") }, put("repos", place::Anchor::Bottom, 1.0), Widget { at: "bottom".into(), ..Widget::plain("player") }];
+        v.theme.profiles = vec![Profile { id: "one".into(), widgets: l, ..Default::default() }];
+        v.memory.profile = "one".into();
+        let all = v.place(&screen([2560, 1440]), 1.0, &news);
+        let own: Vec<_> = all.iter().filter(|x| matches!(x.0, Part::Widget(_) | Part::Words)).collect();
+        assert_eq!(own.iter().filter(|x| matches!(x.0, Part::Widget(_))).count(), 4);
+        for (n, a) in own.iter().enumerate() {
+            assert!(own[n + 1..].iter().all(|b| !touch(a.1, b.1)), "{:?} {:?}", a.0, a.1);
+        }
+    }
+    #[test]
+    fn a_widget_goes_to_its_monitor_and_comes_back_when_it_leaves() {
+        let (mut v, news) = (view(), sample_news());
+        let first = screen([2560, 1440]);
+        let second = Monitor { at: [2560, 0, 4480, 1080], work: [2560, 0, 4480, 1040], main: false, id: 7 };
+        let mut w = put("gpu", place::Anchor::TopRight, 1.0);
+        w.place.as_mut().unwrap().monitor = second.name();
+        alone(&mut v, w);
+        let on = |v: &View, m: &Monitor| v.place(m, 1.0, &news).into_iter().find(|x| x.0 == Part::Widget(0)).map(|x| x.1);
+        v.screens = vec![(first, 1.0), (second, 1.0)];
+        assert!(on(&v, &first).is_none() && inside(on(&v, &second).unwrap(), second.at));
+        v.screens = vec![(first, 1.0)];
+        assert!(inside(on(&v, &first).unwrap(), first.at));
+        // Windows's own bar keeps its place
+        v.config.bars = Layout::Windows;
+        assert_eq!(v.area(&second, 1.0), [2560.0, 0.0, 4480.0, 1040.0]);
+    }
+    #[test]
+    fn a_dock_at_a_side_is_inside_and_over_nothing() {
+        let (mut v, news) = (view(), sample_news());
+        v.memory.profile = "code".into();
+        for edge in [Edge::Left, Edge::Right] {
+            for (count, grow) in [(3, None), (40, Some(1.8))] {
+                (v.config.custom.dock_side, v.config.custom.dock_grow) = (Some(edge), grow);
+                open(&mut v, count);
+                for (size, k) in SCREENS {
+                    let m = screen(size);
+                    let all = v.place(&m, k, &news);
+                    let (p, at, k2) = all.iter().find(|x| matches!(x.0, Part::Dock(_))).unwrap();
+                    let Part::Dock(n) = p else { unreachable!() };
+                    let what = format!("{edge:?} {count} {size:?} {k}");
+                    assert!(inside(*at, m.at), "{what} {at:?}");
+                    let [w, h] = [(at[2] - at[0]) as f32 / k2, (at[3] - at[1]) as f32 / k2];
+                    let s = v.surfaces()[*n].clone();
+                    let b = v.dock_box(&s, w, h);
+                    let panel = [b[0] * k2, b[1] * k2, b[2] * k2, b[3] * k2].map(|x| x.round() as i32);
+                    let panel = [panel[0] + at[0], panel[1] + at[1], panel[2] + at[0], panel[3] + at[1]];
+                    assert!(inside(panel, m.at) && panel[3] - panel[1] > panel[2] - panel[0], "{what} {panel:?}");
+                    for other in all.iter().filter(|x| matches!(x.0, Part::Widget(_) | Part::Words | Part::Bar(_))) {
+                        assert!(!touch(panel, other.1), "{what} {:?} {:?} over {panel:?}", other.0, other.1);
+                    }
+                    let l = hits(&v, p, *at, *k2, &news);
+                    assert!(l.iter().all(|x| if edge == Edge::Left { x.at[0].abs() < 0.6 } else { (x.at[2] - w).abs() < 0.6 }), "{what}");
+                    // one under the other
+                    assert!(l.windows(2).all(|x| x[1].at[1] >= x[0].at[3] - 0.6), "{what}");
+                    let apps: Vec<String> = l.iter().flat_map(|h| match &h.act { Act::App(k) => vec![k.clone()], Act::More(l) => l.clone(), _ => vec![] }).collect();
+                    assert_eq!(apps.len(), v.tiles.len(), "{what}");
+                    let last = v.tiles.iter().filter(|t| t.pinned).count() - 1;
+                    assert_eq!((v.pin_at(&s, h, 0.0), v.pin_at(&s, h, h)), (0, last.min(v.pin_at(&s, h, h))), "{what}");
+                    // awake, with the mouse on it and its name beside
+                    v.wave = Wave { up: 1.0, x: h / 2.0, away: 0.0 };
+                    let c = v.kit.g.canvas([8, 8]).unwrap();
+                    v.kit.on(&c, *k2, true, |_| _ = v.paint(p, [w, h], &news, &[(1, 1.0)])).unwrap();
+                    v.wave = Wave::default();
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_start_menu_has_the_size_of_the_person() {
+        let mut v = view();
+        v.apps = (0..80).map(|n| App { name: format!("Programa {n}"), ..v.apps[0].clone() }).collect();
+        v.pop = Some(Pop::Start);
+        for (chosen, size) in [(None, START), (Some([5, 3]), [544.0, 452.0]), (Some([9, 6]), [928.0, 716.0])] {
+            v.config.custom.start_size = chosen;
+            let at = v.pop_size([2000.0, 2000.0]);
+            assert_eq!((v.start_size(), at), (size, size));
+            let [across, lines] = v.config.custom.start_size().map(|x| x as usize);
+            assert_eq!((v.columns(at[0]), v.lines(at[1])), (across, lines));
+        }
+        // the room still counts
+        assert_eq!(v.pop_size([700.0, 400.0]), [700.0, 400.0]);
+    }
+    #[test]
+    fn twelve_sets_with_long_names_still_fit_on_the_bar() {
+        let (mut v, news) = (view(), sample_news());
+        v.theme.profiles = (0..12).map(|n| Profile { id: n.to_string(), icon: desk_model::sections::ICONS[n].into(), name: ["pt-BR", "en-US"].map(|l| (l.to_string(), "Um conjunto de 24 letras".to_string())).into(), widgets: vec![] }).collect();
+        v.memory.profile = "7".into();
+        for bars in [Layout::Theme, Layout::Single] {
+            v.config.bars = bars;
+            for (size, k) in SCREENS {
+                for (p, at, k) in v.place(&screen(size), k, &news) {
+                    if matches!(p, Part::Bar(_)) {
+                        let l = hits(&v, &p, at, k, &news);
+                        for (n, a) in l.iter().enumerate() {
+                            assert!(l[n + 1..].iter().all(|b| a.at[2] <= b.at[0] + 0.6 || a.at[0] >= b.at[2] - 0.6), "{size:?} {k} {:?} over another", a.act);
+                        }
+                    }
+                }
+            }
+        }
+        let all = v.desk_items(false, false, false);
+        assert!(all.iter().any(|i| matches!(i.act, Some(Act::Edit))));
     }
 }

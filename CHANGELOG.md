@@ -17,11 +17,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to another launcher is listed once.
 - **Desktop, games widget**: choose the games, pin them in your order, hide the ones you do not want, and set how many and the size:
   small, medium or large.
+- **Desktop, edited on itself**: "Edit desktop", in the menu of the desktop and in DarkHub. The widgets come loose: drag them, pull a
+  corner for the size, duplicate, delete, undo and redo, all of it with the keyboard too. New ones come from a gallery that shows
+  them alive. Leaving without saving gives back what there was, and so does "Go back to the previous one" later.
+- **Desktop, any widget anywhere**: on any monitor, and more than one of the same kind. Each has its own options: clock with another
+  time zone, seconds, ring and font; the machine as rings, bars or graph; player with or without cover, lyrics and visualizer.
+- **Desktop, your sets of widgets**: create, rename, duplicate and delete them, and say when each comes by itself: at some hours, while
+  a program is open or when a monitor is connected.
+- **Desktop, bar and dock**: drag the items into your order, and put the dock at the left or at the right.
 - **Post Install Hub, more programs**: 417 programs instead of 153, each with its own icon, which comes inside the installer.
   Every address in the catalogue is checked against winget.
 
 ### Changed
 
+- **Desktop, its file**: `desk.json` has a new format. The old one is converted by itself, with a copy kept beside it (`desk-1.json`).
 - **Desktop, game covers**: the widget shows the same cover as DarkHub, also for games outside Steam. A game without any cover shows
   the icon of its program.
 

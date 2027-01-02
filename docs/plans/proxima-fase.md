@@ -79,6 +79,8 @@ O que aparece: nenhum jogo nem programa sem figura.
 Pronto quando: teste cobre jogo de cada loja sem capa; 100% do catálogo com ícone.
 
 ### Fase 2: instalador com idioma e chaves
+**Escrita no PR 39; falta o teste no PC do dono.**
+
 O que aparece: escolher o idioma, ver cada função explicada e sair com tudo do seu jeito.
 
 1. Primeira tela com o idioma (português e inglês), trocando na hora; vale também para o aplicativo.
@@ -99,6 +101,8 @@ Armadilhas já achadas: gravar `settings.json` antes da primeira abertura faz pu
 Pronto quando: instalação nova, atualização da 1.2.7 e silenciosa passam, e quem atualiza não perde nem ganha nada sem ver.
 
 ### Fase 3: editor da área de trabalho
+**Escrita no PR 39; falta o teste no PC do dono.**
+
 O que aparece: botão "Editar área de trabalho", os widgets se soltam e a pessoa arrasta, redimensiona e configura ali mesmo.
 
 1. Formato novo do `desk.json`: versão, identidade por widget, monitor, âncora e posição em grade, tamanho, opções. Conversão do formato atual com cópia de segurança, e chaves desconhecidas preservadas.

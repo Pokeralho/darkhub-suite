@@ -1,6 +1,6 @@
 //! The programs of the dock: which windows are open, what is pinned, and the name and icon of each.
 use crate::{Home, win};
-use desk_model::files;
+use desk_model::{files, sections};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -47,6 +47,8 @@ pub struct Memory {
     /// Of our Start menu: what is pinned there, and how many times each program was opened from it.
     pub start: Vec<String>,
     pub used: HashMap<String, u32>,
+    /// The rule of the sections that holds, and the section of before it.
+    pub turn: sections::Turn,
 }
 impl Memory {
     fn file(home: &Home) -> PathBuf {
@@ -58,6 +60,25 @@ impl Memory {
     pub fn save(&self, home: &Home) {
         let _ = files::save(&Self::file(home), self);
     }
+    /// A rule of the sections takes the desktop to one of them, or gives back the one of before. `now`: the one that is
+    /// seen. True: there is something to write down.
+    pub fn follow(&mut self, due: Option<&str>, now: &str) -> bool {
+        let was = self.turn.clone();
+        match self.turn.step(due, now) {
+            Some(id) => {
+                self.profile = id;
+                true
+            }
+            None => self.turn != was,
+        }
+    }
+}
+/// The files of the programs that have a window, in small letters, each once. Explorer is always there and says nothing.
+pub fn exes(open: &[Win]) -> Vec<String> {
+    let mut l: Vec<String> = open.iter().filter_map(|w| w.exe.rsplit('\\').next()).map(str::to_lowercase).filter(|e| !e.is_empty() && e != "explorer.exe").collect();
+    l.sort();
+    l.dedup();
+    l
 }
 
 fn text(p: &IPropertyStore, k: &PROPERTYKEY) -> Option<String> {
@@ -499,6 +520,21 @@ pub fn tint(px: &mut [u8], [r, g, b]: [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_rules_see_the_programs_once() {
+        let w = |exe: &str| Win { h: 1, key: String::new(), exe: exe.into(), title: "x".into() };
+        assert_eq!(exes(&[w(r"C:\a\Code.exe"), w(r"C:\Windows\Explorer.EXE"), w(r"D:\code.exe"), w(""), w("game.exe")]), ["code.exe", "game.exe"]);
+    }
+    #[test]
+    fn the_turn_of_the_rules_is_remembered() {
+        // a file of before has no turn
+        let mut m: Memory = serde_json::from_str(r#"{"profile":"calm"}"#).unwrap();
+        assert!(!m.follow(None, "calm"));
+        assert!(m.follow(Some("code"), "calm") && m.profile == "code");
+        assert!(!m.follow(Some("code"), "code"));
+        let mut again: Memory = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert!(again == m && again.follow(None, "code") && again.profile == "calm");
+    }
     #[test]
     fn programs_are_recognised() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };

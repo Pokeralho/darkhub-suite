@@ -132,7 +132,8 @@ pub type Wrong = Vec<String>;
 
 impl Theme {
     pub fn read(text: &str) -> Result<Self, Wrong> {
-        let t: Self = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| vec![e.to_string()])?;
+        let mut t: Self = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| vec![e.to_string()])?;
+        t.profiles.iter_mut().for_each(|p| crate::sections::name(&mut p.widgets));
         let wrong = t.check();
         if wrong.is_empty() { Ok(t) } else { Err(wrong) }
     }

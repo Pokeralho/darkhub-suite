@@ -52,6 +52,9 @@ pub enum Side {
     Start,
     Center,
 }
+/// Readings that a graph has room for.
+pub const PAST: usize = 60;
+const SERIES: [Ink; 3] = [Ink::Corona, Ink::Iris, Ink::Ok];
 
 /// A piece of the desktop, asked for from the outside in. `A`: what a click on it does.
 pub enum Node<A> {
@@ -70,6 +73,8 @@ pub enum Node<A> {
     Button { act: A, tip: String, on: bool, round: f32, kid: Box<Node<A>> },
     Ring { of: f32, size: f32, text: String, name: String },
     Bars { tall: f32, of: Vec<f32> },
+    /// Smooth lines over time, 0..1, the newest at the right. Each series has its own ink by its place: a hidden one is left empty.
+    Graph { tall: f32, of: Vec<Vec<f32>> },
     Progress(f32),
     Rule,
     /// A short line in the middle: the program is open.
@@ -228,6 +233,53 @@ impl Kit {
         }
     }
 
+    /// A smooth line through the readings with a light fill under it.
+    fn graph(&self, [l, t, r, b]: Box4, l_of: &[f32], c: D2D1_COLOR_F) {
+        if l_of.len() < 2 {
+            return;
+        }
+        let l_of = &l_of[l_of.len().saturating_sub(PAST)..];
+        let step = (r - l) / (PAST - 1) as f32;
+        let p: Vec<[f32; 2]> = l_of.iter().enumerate().map(|(i, v)| [r - (l_of.len() - 1 - i) as f32 * step, b - 1.0 - v.clamp(0.0, 1.0) * (b - t - 2.0)]).collect();
+        let at = |i: usize| p[i.min(p.len() - 1)];
+        let point = |[x, y]: [f32; 2]| Vector2 { X: x, Y: y };
+        // the turns never take it out of its box
+        let held = |[x, y]: [f32; 2]| point([x, y.clamp(t + 1.0, b - 1.0)]);
+        let curves: Vec<D2D1_BEZIER_SEGMENT> = (0..p.len() - 1).map(|i| {
+            let (a, from, to, z) = (at(i.saturating_sub(1)), at(i), at(i + 1), at(i + 2));
+            D2D1_BEZIER_SEGMENT { point1: held([from[0] + (to[0] - a[0]) / 6.0, from[1] + (to[1] - a[1]) / 6.0]), point2: held([to[0] - (z[0] - from[0]) / 6.0, to[1] - (z[1] - from[1]) / 6.0]), point3: point(to) }
+        }).collect();
+        unsafe {
+            let draw = |fill: bool| -> Result<()> {
+                let f = self.dc.GetFactory()?;
+                let g = f.CreatePathGeometry()?;
+                let s = g.Open()?;
+                if fill {
+                    s.BeginFigure(point([p[0][0], b]), D2D1_FIGURE_BEGIN_FILLED);
+                    s.AddLine(point(p[0]));
+                } else {
+                    s.BeginFigure(point(p[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+                }
+                for x in &curves {
+                    s.AddBezier(x);
+                }
+                if fill {
+                    s.AddLine(point([at(p.len() - 1)[0], b]));
+                }
+                s.EndFigure(if fill { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+                s.Close()?;
+                if fill {
+                    self.dc.FillGeometry(&g, self.brush(c, 0.14), None);
+                } else {
+                    self.dc.DrawGeometry(&g, self.brush(c, 1.0), 1.6, None);
+                }
+                Ok(())
+            };
+            let _ = draw(true);
+            let _ = draw(false);
+        }
+    }
+
     fn format(&self, face: Face, size: f32) -> Result<IDWriteTextFormat> {
         let key = (face, (size * 10.0) as u32);
         if let Some(f) = self.formats.borrow().get(&key) {
@@ -358,8 +410,9 @@ impl Kit {
             Node::Icon(_, s, _) => [*s, *s],
             Node::Picture { size, .. } => [if size[0] == 0.0 { max } else { size[0] }, size[1]],
             Node::Button { kid, .. } | Node::Block(_, _, kid) => self.size(kid, max),
-            Node::Ring { size, .. } => [size.min(max), size + 22.0],
-            Node::Bars { tall, .. } => [max, *tall],
+            // without a name under it, it is only the ring
+            Node::Ring { size, name, .. } => [size.min(max), size + if name.is_empty() { 0.0 } else { 22.0 }],
+            Node::Bars { tall, .. } | Node::Graph { tall, .. } => [max, *tall],
             Node::Progress(_) => [max, 3.0],
             Node::Rule => [max, 1.0],
             Node::Dash(..) => [1.0, 3.0],
@@ -436,7 +489,8 @@ impl Kit {
             Node::Ring { of, size, text, name } => {
                 let (c, r) = ([(l + r) / 2.0, t + size / 2.0], size / 2.0 - 4.0);
                 self.arc(c, r, 1.0, 5.0, self.ink(Ink::Line));
-                self.arc(c, r, *of, 5.0, self.ink(if *of > 0.92 { Ink::Iris } else { Ink::Corona }));
+                // a ring of seconds is not one that is nearly full
+                self.arc(c, r, *of, 5.0, self.ink(if *of > 0.92 && !name.is_empty() { Ink::Iris } else { Ink::Corona }));
                 let h = self.wide(text, Face::Mono, 15.0)[1];
                 self.text(text, Face::Mono, 15.0, self.ink(Ink::Strong), [c[0] - r, c[1] - h / 2.0, c[0] + r, 0.0], Side::Center);
                 self.text(name, Face::Text, 12.0, self.ink(Ink::Muted), [l, t + size + 5.0, at[2], 0.0], Side::Center);
@@ -449,6 +503,12 @@ impl Kit {
                     let x = l + step * i as f32 + (step - w) / 2.0;
                     let v = (v * h).max(w.min(3.0));
                     self.fill([x, b - v, x + w, b], w / 2.0, self.ink(Ink::Corona), 1.0);
+                }
+            }
+            Node::Graph { of, .. } => {
+                self.fill([l, b - 1.0, r, b], 0.0, self.ink(Ink::Line), 0.8);
+                for (s, i) in of.iter().zip(SERIES) {
+                    self.graph(at, s, self.ink(i));
                 }
             }
             Node::Progress(v) => {
@@ -476,4 +536,28 @@ fn raster(svg: &str, px: u32) -> Option<Vec<u8>> {
     let k = px as f32 / t.size().width().max(1.0);
     resvg::render(&t, resvg::tiny_skia::Transform::from_scale(k, k), &mut p.as_mut());
     Some(p.take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_graph_draws_each_series_that_has_readings() {
+        let theme = Theme::read(include_str!("../../../themes/pokeralho.eclipse/darkhub-theme.json")).unwrap();
+        let k = Kit::new(&theme).unwrap();
+        let c = k.g.canvas([200, 60]).unwrap();
+        let drawn = |of: Vec<Vec<f32>>| {
+            let n: Node<()> = Node::Graph { tall: 60.0, of };
+            assert_eq!(k.size(&n, 200.0), [200.0, 60.0]);
+            k.on(&c, 1.0, true, |k| k.put(&n, [0.0, 0.0, 200.0, 60.0], &[], &mut vec![])).unwrap();
+            k.g.read(&c, [200, 60]).unwrap()
+        };
+        let wave: Vec<f32> = (0..200).map(|i| (i as f32 * 0.3).sin().abs()).collect();
+        let (none, one) = (drawn(vec![]), drawn(vec![wave.clone()]));
+        assert!(none != one && drawn(vec![vec![0.5]]) == none, "one reading is no line yet");
+        // the same readings of another series have another ink
+        assert!(drawn(vec![vec![], wave]) != one);
+        // what is not a number from 0 to 1 breaks nothing
+        drawn(vec![vec![f32::NAN, 9.0, -4.0, f32::INFINITY]]);
+    }
 }

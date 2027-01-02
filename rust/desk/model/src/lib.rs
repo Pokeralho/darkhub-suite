@@ -2,10 +2,14 @@
 //! by the page of DarkHub, so nothing here touches Windows. The plan is in docs/plans/desk-rust.md.
 pub mod colour;
 pub mod custom;
+pub mod edit;
 pub mod files;
 pub mod games;
 pub mod motion;
+pub mod options;
+pub mod place;
 pub mod rules;
+pub mod sections;
 pub mod shell;
 pub mod theme;
 
