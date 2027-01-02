@@ -26,7 +26,7 @@ const mkTmp = () => {
   return d
 }
 afterEach(() => {
-  for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+  for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) // Windows lets go of a closed file late
 })
 
 describe('registrable domain (eTLD+1)', () => {
