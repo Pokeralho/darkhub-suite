@@ -120,9 +120,9 @@ impl Body<'_> {
     fn turn(&mut self, label: &str, value: &str, back: Tool, on: Tool, icons: [&'static str; 2], tips: [&str; 2]) {
         self.label(label);
         let (y, w) = (self.y, self.w);
-        let wide = (w * 0.5 - 60.0).max(40.0);
+        let wide = (w * 0.55 - 60.0).max(40.0);
         self.key([w - wide - 60.0, y + 2.0, w - wide - 32.0, y + 30.0], Some(icons[0]), "", false, Some(back), tips[0]);
-        self.add([w - wide - 30.0, y + 8.0, w - 30.0, y + 28.0], Look::Words(value.into(), Face::Mono, 12.0, Ink::Strong, Side::Center));
+        self.add([w - wide - 30.0, y + 8.0, w - 30.0, y + 28.0], Look::Words(value.into(), Face::Medium, 12.0, Ink::Strong, Side::Center));
         self.key([w - 28.0, y + 2.0, w, y + 30.0], Some(icons[1]), "", false, Some(on), tips[1]);
         self.y += ROW;
     }
@@ -546,7 +546,7 @@ impl View {
         let round = 8.0;
         match &p.look {
             Look::Strip | Look::Panel(_) => {
-                kit.fill(b, 14.0, kit.ink(Ink::Panel), 0.97 * a);
+                kit.fill(b, 14.0, kit.ink(Ink::Panel), a);
                 kit.edge(b, 14.0, kit.ink(Ink::Line), a);
                 if let Look::Panel(more) = p.look
                     && more > 0.0
@@ -679,9 +679,12 @@ impl View {
             let chosen = e.panel == Panel::Desk(*of) && e.on == n;
             if chosen || e.hover == Some(Over::Desk(n, *of)) {
                 self.outline(*b, chosen);
-                let name = if *of == Of::Dock { "Dock" } else { self.tx("Barra", "Bar") };
-                let y = if b[1] > size[1] / 2.0 { b[1] - 30.0 } else { b[3] + 6.0 };
-                self.tag(name, [(b[0] + b[2]) / 2.0, y], size);
+                // (the panel that is open says its name)
+                if !chosen {
+                    let name = if *of == Of::Dock { "Dock" } else { self.tx("Barra", "Bar") };
+                    let y = if b[1] > size[1] / 2.0 { b[1] - 30.0 } else { b[3] + 6.0 };
+                    self.tag(name, [(b[0] + b[2]) / 2.0, y], size);
+                }
             }
         }
         if e.hover == Some(Over::Desk(n, Of::Ring))

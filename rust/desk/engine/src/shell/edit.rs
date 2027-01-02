@@ -16,7 +16,7 @@ use desk_model::motion::{self, Spring};
 use desk_model::options::{self, Ask, Of};
 use desk_model::place::{self, CELL, Grip, Place, held, pulled, snap, within};
 use desk_model::sections::{self, When};
-use desk_model::shell::{Kind, WIDE, WIDGETS, Widget, ZOOM};
+use desk_model::shell::{Edge, Kind, WIDE, WIDGETS, Widget, ZOOM};
 use desk_model::theme::Theme;
 use serde_json::Value;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -262,7 +262,14 @@ impl View {
             match part {
                 Part::Bar(i) => Some((Of::Bar, b, i)),
                 Part::Dock(i) => {
-                    let d = self.dock_box(surfaces.get(i)?, b[2] - b[0], b[3] - b[1]);
+                    let s = surfaces.get(i)?;
+                    let mut d = self.dock_box(s, b[2] - b[0], b[3] - b[1]);
+                    // what is seen of it ends a little before the edge of the screen
+                    match s.edge {
+                        Edge::Left => d[0] += s.float,
+                        Edge::Right => d[2] -= s.float,
+                        _ => d[3] -= s.float,
+                    }
                     Some((Of::Dock, shift(d, b[0], b[1]), i))
                 }
                 Part::Clock => Some((Of::Ring, b, 0)),
@@ -1500,12 +1507,12 @@ mod tests {
         // under three points nothing happens
         assert_eq!(v.edit_move(0, [c[0] + 1.0, c[1]], K, &news), Did::Nothing);
         for n in 1..=5 {
-            v.edit_move(0, [c[0] + 60.0 * n as f32, c[1] + 80.0 * n as f32], Keys { alt: true, ..K }, &news);
+            v.edit_move(0, [c[0] + 60.0 * n as f32, c[1] - 80.0 * n as f32], Keys { alt: true, ..K }, &news);
         }
         assert_eq!(v.config, base);
         assert_eq!(v.edit_up(&news), Did::Change);
         let (_, now) = where_is(&v, &news, &id);
-        assert!((now[0] - b[0] - 300.0).abs() <= 2.0 && (now[1] - b[1] - 400.0).abs() <= 2.0, "{b:?} {now:?}");
+        assert!((now[0] - b[0] - 300.0).abs() <= 2.0 && (now[1] - b[1] + 400.0).abs() <= 2.0, "{b:?} {now:?}");
         assert!(widgets(&v).iter().all(|w| w.place.is_some()));
         assert_eq!(v.edit_do(0, &Tool::Undo, &news), Did::Change);
         assert_eq!(v.config, base);
@@ -1522,13 +1529,14 @@ mod tests {
         let (mut v, news) = one_screen();
         let (id, b) = first(&v, &news);
         v.select(Some(id.clone()));
-        v.edit_down(0, [b[2], b[3]], K, &news);
-        v.edit_move(0, [b[2] + (b[2] - b[0]) * 0.5, b[3] + (b[3] - b[1]) * 0.5], K, &news);
+        // (the first one stands at the foot of the screen: it grows upwards)
+        v.edit_down(0, [b[0], b[1]], K, &news);
+        v.edit_move(0, [b[0] - (b[2] - b[0]) * 0.5, b[1] - (b[3] - b[1]) * 0.5], K, &news);
         assert_eq!(v.edit_up(&news), Did::Change);
         let (_, now) = where_is(&v, &news, &id);
         let w = widgets(&v).iter().find(|w| w.id == id).unwrap();
         assert!((w.scale - 1.5).abs() < 0.02, "{}", w.scale);
-        assert!((now[0] - b[0]).abs() <= 2.0 && (now[1] - b[1]).abs() <= 2.0, "{b:?} {now:?}");
+        assert!((now[2] - b[2]).abs() <= 2.0 && (now[3] - b[3]).abs() <= 2.0, "{b:?} {now:?}");
         // a side changes the width alone
         let was = w.wide();
         v.edit_down(0, [now[2], (now[1] + now[3]) / 2.0], K, &news);

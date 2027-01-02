@@ -1701,7 +1701,12 @@ fn drawing(name: &str) -> &'static str {
 /// The hour of the pictures, and of the clocks of other places in them: made up, never the ones of this PC.
 const SAMPLE: Time = Time { year: 2026, month: 12, week: 2, day: 29, hour: 11, minute: 3 };
 fn pretend(zone: &str) -> Option<Time> {
-    let n = options::ZONES.iter().position(|z| z.0 == zone)? as u16;
+    // (the ones of the pictures are right, seen from Brasília)
+    let n = match zone {
+        "GMT Standard Time" => 3,
+        "Tokyo Standard Time" => 12,
+        _ => options::ZONES.iter().position(|z| z.0 == zone)? as u16,
+    };
     Some(Time { hour: (SAMPLE.hour + n) % 24, ..SAMPLE })
 }
 /// A desktop of nobody, for the pictures.
