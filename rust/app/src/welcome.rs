@@ -87,7 +87,12 @@ fn chosen(ui: &mut Ui, t: &I18n, on: &mut choices::On, offered: &[&'static str])
                 let icon = ui::icon_image(f.icon, 14.0, if warn { P.warn } else if now { P.strong } else { P.soft });
                 let name = RichText::new(f.name.of(t));
                 let name = if warn { name.color(P.warn) } else { name };
-                if ui::pick(ui, now, (icon, name)).on_hover_text(f.warning.unwrap_or(f.what).of(t)).clicked() {
+                let chip = ui::pick(ui, now, (icon, name)).on_hover_text(f.warning.unwrap_or(f.what).of(t));
+                // reached with the Tab key below what is seen
+                if chip.gained_focus() {
+                    chip.scroll_to_me(None);
+                }
+                if chip.clicked() {
                     choices::flip(on, f.id, !now);
                 }
             }

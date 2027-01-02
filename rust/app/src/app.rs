@@ -169,12 +169,20 @@ fn ready(s: &Settings, drivers: bool) -> bool {
     s.welcomed && !drivers && !s.pending.is_empty()
 }
 
-/// One round: the driver first, then each to its page, which takes it (true) or is asked again.
+/// One round: the driver first, then each to its page. Each takes it (true) or is asked again; the driver stays until its
+/// installation ended, so that closing DarkHub in the middle does not lose it.
 fn pass_on(pending: &mut choices::On, mut ask: impl FnMut(&str, bool) -> bool) {
-    if let Some(on) = pending.remove(choices::DRIVER) {
-        ask(choices::DRIVER, on);
+    if let Some(&on) = pending.get(choices::DRIVER)
+        && ask(choices::DRIVER, on)
+    {
+        pending.remove(choices::DRIVER);
     }
-    pending.retain(|id, on| !ask(id, *on));
+    pending.retain(|id, on| id == choices::DRIVER || !ask(id, *on));
+}
+
+/// The switches that are not as they were last seen. One seen for the first time is not a change.
+fn flipped(seen: &choices::On, now: &choices::On) -> Vec<String> {
+    now.iter().filter(|(id, on)| seen.get(*id).is_some_and(|was| was != *on)).map(|(id, _)| id.clone()).collect()
 }
 
 /// The person turned it on or off by hand: what the installer had for it is not passed on any more.
@@ -257,6 +265,8 @@ pub struct App {
     /// Since when `pending` waits for a page in this run, and when the pages were last asked.
     passing: Option<std::time::Instant>,
     passed: Option<std::time::Instant>,
+    /// The switches of the pages with something in `pending`, as last seen: a change that `choose` did not make was made by hand.
+    seen: choices::On,
     /// The switches that the welcome offers: the ones chosen when it came up.
     offered: Vec<&'static str>,
     /// This person is new, or saw the welcome now: no invitation to the desktop in this run.
@@ -283,6 +293,8 @@ impl App {
             shell::old_settings(&mut settings);
         }
         settings = hand_over(settings, newcomer.then(choices::read).flatten(), lang);
+        // the invitation to the desktop is for who updated (a newcomer is also `first`, which saves below)
+        settings.invited |= newcomer;
         // tools that changed name or joined another one
         let mut seen = std::collections::HashSet::new();
         settings.pins = settings.pins.iter().map(|p| nav::id(p).map_or_else(|| p.clone(), Into::into)).filter(|p| seen.insert(p.clone())).collect();
@@ -380,7 +392,7 @@ impl App {
             #[cfg(debug_assertions)]
             film,
             intro,
-            drivers, passing: None, passed: None, offered, new_here: newcomer || intro == Some(false), eleven: dh_core::sys::eleven(), show_invite,
+            drivers, passing: None, passed: None, seen: Default::default(), offered, new_here: newcomer || intro == Some(false), eleven: dh_core::sys::eleven(), show_invite,
             t, window, maximize, unseen: hidden, away: false, tray, autostart: None, look: true, records: [0; 2], count_records: Default::default(), keep_import: Default::default(), ask_import: Default::default(), ask_model: Default::default(), ask_carry: Default::default(), asking_autostart: ui::Job::default(), setting_autostart: ui::Job::default(), peek: false, crashed, on: None, notice: None, update: ui::Job::default(), newer: None, installing: ui::Job::default(), step: Default::default(), asked: false, boost: None, past: vec![], ahead: vec![], began: std::time::Instant::now(), leaving: false, brought: false, reopen: false, leave: false, settings, sensors: Sensors::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT)), page, section: nav::section(page).unwrap_or(&nav::SECTIONS[0]), query: String::new(), focus_search: false, pages, shot, reveal: true }
     }
 
@@ -456,11 +468,25 @@ impl App {
         }
     }
 
+    /// The switches of the pages that still have something pending. One that does not know yet is left out.
+    fn pending_switches(&self) -> choices::On {
+        self.settings.pending.keys().filter_map(|id| Some((id.clone(), self.pages.get(id.as_str())?.background(&self.t)?.on))).collect()
+    }
+
     /// What was chosen in the installer goes to its pages, which may still be reading their files: asked again in a moment,
     /// for two minutes. What is left then waits for the next start.
     fn pass_choices(&mut self, ctx: &egui::Context) {
         const AGAIN: std::time::Duration = std::time::Duration::from_millis(300);
-        if self.shot.is_some() || !ready(&self.settings, self.drivers) || self.passing.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 120 {
+        if self.shot.is_some() || self.settings.pending.is_empty() {
+            return;
+        }
+        // a switch flipped on the screen of its page, also before the welcome or while the item waits
+        let now = self.pending_switches();
+        for id in flipped(&self.seen, &now) {
+            self.chosen(&id);
+        }
+        self.seen.extend(now);
+        if !ready(&self.settings, self.drivers) || self.passing.get_or_insert_with(std::time::Instant::now).elapsed().as_secs() >= 120 {
             return;
         }
         if self.passed.is_none_or(|t| t.elapsed() >= AGAIN) {
@@ -471,11 +497,13 @@ impl App {
                 if id != choices::DRIVER {
                     return pages.get_mut(id).is_none_or(|p| p.choose(on, t, ctx));
                 }
-                if on && let Some(p) = pages.get_mut(choices::FANS) {
-                    p.open_tab("pawnio");
-                }
-                true
+                let Some(p) = pages.get_mut(choices::FANS).filter(|_| on) else { return true };
+                p.open_tab("pawnio"); // it ignores the repeats
+                choices::BROUGHT.load(std::sync::atomic::Ordering::Relaxed)
             });
+            // what `choose` changed is not by hand
+            let now = self.pending_switches();
+            self.seen.extend(now);
             if self.settings.pending.len() != had {
                 self.on = None;
                 self.save_settings();
@@ -1512,15 +1540,31 @@ mod tests {
             id == "overlay"
         });
         assert_eq!(asked[0], (choices::DRIVER.to_string(), true), "the driver goes first");
-        assert_eq!(s.pending.keys().collect::<Vec<_>>(), ["clips", "desk"], "the driver leaves whatever it answers");
+        assert_eq!(s.pending.keys().collect::<Vec<_>>(), ["clips", "desk", choices::DRIVER], "the driver waits for the end of its installation");
+        assert_eq!(asked.iter().filter(|a| a.0 == choices::DRIVER).count(), 1, "asked once in a round");
         assert!(take_over(&mut s, "desk") && !take_over(&mut s, "desk"));
         asked.clear();
         pass_on(&mut s.pending, |id, on| {
             asked.push((id.to_string(), on));
             true
         });
-        assert_eq!(asked, [("clips".to_string(), true)]);
+        assert_eq!(asked, [(choices::DRIVER.to_string(), true), ("clips".to_string(), true)]);
         assert!(!ready(&s, false));
+    }
+
+    #[test]
+    fn only_a_change_made_by_hand_is_one() {
+        let on = |v: &[(&str, bool)]| v.iter().map(|(id, x)| (id.to_string(), *x)).collect::<choices::On>();
+        let mut seen = choices::On::new();
+        // not known, then known: only recorded
+        assert!(flipped(&seen, &on(&[])).is_empty() && flipped(&seen, &on(&[("clips", false)])).is_empty());
+        seen.extend(on(&[("clips", false), ("desk", false)]));
+        // not known for a moment is not a change, and what was seen stays
+        assert!(flipped(&seen, &on(&[("desk", false)])).is_empty());
+        assert_eq!(flipped(&seen, &on(&[("clips", true), ("desk", false)])), ["clips"]);
+        // `choose` turned it on: it is seen right after the round, before the next comparison
+        seen.extend(on(&[("desk", true)]));
+        assert!(flipped(&seen, &on(&[("desk", true)])).is_empty());
     }
 
     #[test]

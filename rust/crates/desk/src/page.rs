@@ -185,7 +185,7 @@ impl dh_core::Page for Page {
             self.apply(ctx);
         }
     }
-    fn choose(&mut self, on: bool, _: &I18n, ctx: &Context) -> bool {
+    fn choose(&mut self, on: bool, t: &I18n, ctx: &Context) -> bool {
         self.take();
         let Some(c) = &self.config else { return false };
         // what `start` woke may still be giving back what an off desktop owed: it would undo a turning on made now
@@ -198,7 +198,26 @@ impl dh_core::Page for Page {
             self.set_background(on, ctx);
         }
         // only when the thread that writes it and opens the desktop ended
-        !self.busy()
+        if self.busy() {
+            return false;
+        }
+        // the page may never be opened: what failed is said here, and left there for the page to show
+        let failed = match &hold(&self.keep).done {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        };
+        if let Some(e) = failed {
+            // the switch says what the file says, which is nothing new when it failed before writing
+            let file: Config = desk_model::files::load(&dh_core::settings::data_dir().join(desk_model::files::CONFIG)).unwrap_or_default();
+            if let Some(c) = &mut self.config {
+                (c.on, c.startup) = (file.on, file.startup);
+            }
+            (self.startup, self.asked) = (None, None);
+            if !cfg!(test) {
+                dh_core::sys::notify(t.tx("Área de trabalho", "Desktop"), &plain(t, &e), true);
+            }
+        }
+        true
     }
     fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let (t, ctx) = (cx.t, ui.ctx().clone());
@@ -1578,5 +1597,16 @@ mod tests {
         until(&mut || p.background(&t).is_some()); // without being shown
         until(&mut || dh_core::Page::choose(&mut p, true, &t, &ctx));
         assert!(p.background(&t).unwrap().on && written().on && written().startup && fake::now().alive && fake::now().with_windows);
+    }
+    #[test]
+    fn a_desktop_that_could_not_be_turned_on_is_not_said_to_be_on() {
+        let _one = fake::clean();
+        fake::change(|p| p.there = false);
+        let (ctx, t) = (Context::default(), I18n::new(Lang::En));
+        let mut p = Page::default();
+        p.start(&ctx);
+        assert!((0..2000).any(|_| dh_core::Page::choose(&mut p, true, &t, &ctx) || { std::thread::sleep(Duration::from_millis(5)); false }));
+        assert!(!p.background(&t).unwrap().on && !p.config.as_ref().unwrap().startup && !written().on && !fake::now().alive);
+        assert!(matches!(&hold(&p.keep).done, Some(Err(e)) if e == "missing"), "the page still has it to show");
     }
 }

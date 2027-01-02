@@ -8,8 +8,9 @@ use dh_core::sensors::fans::{self, FIND, Fans, How, Plan, Points, Source, curve,
 use dh_core::sensors::lhm::{Advanced, Control, Driver};
 use dh_core::theme::{self, P};
 use dh_core::ui::{self, Job};
-use dh_core::{Background, Cx, motion, nav};
+use dh_core::{Background, Cx, choices, motion, nav};
 use eframe::egui::{self, Label, RichText, Role, Slider, Ui};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
 /// What the buttons put on every fan.
@@ -96,21 +97,23 @@ impl Page {
             return;
         }
         self.install.start(&ctx, || {
+            // closing now would cut the setup: DarkHub asks first
+            let _busy = dh_core::proc::Busy::new("a instalação do driver dos sensores", "the installation of the sensor driver");
             // already there
-            if std::fs::OpenOptions::new().read(true).write(true).open(r"\\?\GLOBALROOT\Device\PawnIO").is_ok() {
-                return Ok(false);
-            }
-            let r = installer::install_pawnio(&Default::default());
+            let there = std::fs::OpenOptions::new().read(true).write(true).open(r"\\?\GLOBALROOT\Device\PawnIO").is_ok();
+            let r = if there { Ok(false) } else { installer::install_pawnio(&Default::default()) };
             // the page may never be opened
             let t = I18n::new(dh_core::settings::lang());
             let bad = match &r {
                 Ok(true) => Some(t.t("monitor.adv.reboot").to_string()),
-                Err(e) => Some(format!("{} {e}", t.t("monitor.adv.installFail"))),
+                Err(e) => Some(format!("{} {e} {}", t.t("monitor.adv.installFail"), t.tx("As ventoinhas continuam como estão. Dá para tentar de novo em Ventoinhas.", "The fans stay as they are. It can be tried again in Fans."))),
                 Ok(false) => None,
             };
             if let Some(body) = bad {
                 dh_core::sys::notify(t.tx("Driver dos sensores", "Driver of the sensors"), &body, true);
             }
+            // only now the installer's choice of it is done with: closed before this, it is asked again at the next start
+            choices::BROUGHT.store(true, Relaxed);
             r
         });
     }
@@ -343,9 +346,13 @@ impl dh_core::Page for Page {
     }
     fn choose(&mut self, on: bool, _: &I18n, _: &egui::Context) -> bool {
         self.poll();
+        // still installing, or its end not received: nothing of the sensors is judged yet
+        if on && self.install.running() {
+            return false;
+        }
         let Some(f) = &self.fans else { return false };
         // installed a moment ago, the samples still say missing; and one that asks for a restart is waited for across it
-        let coming = self.install.running() || matches!(self.installed, Some(Ok(_)));
+        let coming = matches!(self.installed, Some(Ok(_)));
         let a = self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(new) = chosen(on, a.as_deref(), f.plan(), coming) else { return false };
         if let Some(p) = new {
