@@ -586,16 +586,19 @@ fn post(h: HWND, button: Button, (x, y): (i32, i32)) -> Result<(), Why> {
     };
     send(WM_MOUSEMOVE, 0, at)?;
     if game.is_some() {
-        pause(50);
+        // until the game takes itself for the window in use, also one that draws only a few pictures a second
+        pause(250);
     }
     for n in 0..times {
         // Windows makes the second press a double click only for a real mouse
         send(if n == 0 { down } else { twice }, held, at)?;
-        pause(if game.is_some() { 80 } else { 40 });
+        pause(if game.is_some() { 150 } else { 40 });
         send(WM_MOUSEMOVE, held, at)?;
         send(up, 0, at)?;
         if game.is_some() {
-            pause(80); // until the game drew again and saw the release in the same place
+            // until the game drew again and saw the release in the same place; a double click needs its two presses close
+            // shortcut: a game slower than 4 pictures a second still misses; count its readings in rust/pointer if one does
+            pause(if n + 1 < times { 80 } else { 250 });
         }
     }
     if told {
@@ -1044,6 +1047,33 @@ mod tests {
         let _ = game.wait();
         assert_eq!(told, Ok(true));
         assert!(after.is_some(), "the real pointer again");
+    }
+
+    /// A game on a busy PC reads the pointer late: the release has to be seen where the press was. Same two builds.
+    #[test]
+    #[ignore = "starts a program and loads a DLL into it: needs the two built"]
+    fn a_slow_game_sees_the_release_where_the_click_is() {
+        use std::io::{BufRead, BufReader};
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release");
+        // SAFETY: before any other thread of this test reads the variables.
+        unsafe { std::env::set_var("DH_POINTER_DLL", built.join("DarkHubPointer.dll")) };
+        // a game for each click (not elevated, as here, the page of one cannot be made twice), each at another moment of its picture
+        for n in 0..6u64 {
+            let mut game = std::process::Command::new(built.join("examples/victim.exe")).arg("slow").stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let mut said = BufReader::new(game.stdout.take().unwrap()).lines().map(Result::unwrap);
+            let h = HWND(said.next().unwrap().parse::<isize>().unwrap() as _);
+            let mut at = POINT { x: 10, y: 10 };
+            let _s = Scale::of(h);
+            // SAFETY: a local.
+            let _ = unsafe { ClientToScreen(h, &mut at) };
+            std::thread::sleep(Duration::from_millis(300 + n * 33));
+            let clicked = post(h, Button::Left, (10, 10)).map_err(|e| e.text(&I18n::new(Lang::En)));
+            let seen: Vec<String> = if clicked.is_ok() { said.by_ref().take(2).collect() } else { vec![] };
+            let _ = game.kill();
+            let _ = game.wait();
+            assert_eq!(clicked, Ok(()));
+            assert_eq!(seen, [format!("down {} {}", at.x, at.y), format!("up {} {}", at.x, at.y)], "click {n}");
+        }
     }
 
     /// Real clicks in a program of Windows that is behind another one, minimized or off the screen: the pointer and the window in use stay.

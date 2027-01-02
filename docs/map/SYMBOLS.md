@@ -1,4 +1,4 @@
-<!-- GERADO por electron_feature_map.py em 2027-01-02T01:15:31. NAO edite a mao: rode `npm run map`. -->
+<!-- GERADO por electron_feature_map.py em 2027-01-02T02:20:51. NAO edite a mao: rode `npm run map`. -->
 
 # Indice de simbolos (arquivo -> funcoes com linha)
 
@@ -3758,7 +3758,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/crates/tools/src/background.rs`
 
-`default`:64, `fix`:69, `at`:75, `default`:93, `fix`:98, `asks_the_pointer`:127, `text`:150, `passes`:166, `from`:171, `apart`:178, `contrast`:182, `pixels`:187, `plain`:191, `middle`:197, `find_picture`:203, `bare`:231, `mistakes`:235, `find_text`:249, `pack`:277, `unpack`:282, `look`:287, `hwnd`:317, `of`:325, `real`:330, `drop`:336, `pid`:342, `title`:348, `steady`:355, `class`:358, `exe`:364, `visible`:378, `each`:379, `cloaked`:394, `windows`:402, `find`:412, `open`:417, `dialogs`:422, `window_of`:426, `inside`:441, `unfold`:449, `shot`:461, `pair`:520, `control`:524, `post`:544, `of`:626, `page`:656, `at`:661, `drop`:668, `component`:681, `free`:694, `flash`:704, `front`:756, `away`:766, `place`:771, `hide`:779, `give_back`:788, `show`:794, `step`:803, `play`:832, `tick`:871, `clicked`:889, `page`:917, `a_picture_is_found_where_it_went`:928, `a_text_is_whole_words_and_never_another_number`:947, `positions_follow_the_size_of_the_window`:965, `scripts_survive_the_file`:972, `a_macro_goes_to_another_pc_and_nothing_else_comes_in`:980, `one_click_in_an_open_program`:996, `a_program_is_told_where_the_pointer_is`:1026, `vm_clicks_reach_a_program_behind_the_others`:1052
+`default`:64, `fix`:69, `at`:75, `default`:93, `fix`:98, `asks_the_pointer`:127, `text`:150, `passes`:166, `from`:171, `apart`:178, `contrast`:182, `pixels`:187, `plain`:191, `middle`:197, `find_picture`:203, `bare`:231, `mistakes`:235, `find_text`:249, `pack`:277, `unpack`:282, `look`:287, `hwnd`:317, `of`:325, `real`:330, `drop`:336, `pid`:342, `title`:348, `steady`:355, `class`:358, `exe`:364, `visible`:378, `each`:379, `cloaked`:394, `windows`:402, `find`:412, `open`:417, `dialogs`:422, `window_of`:426, `inside`:441, `unfold`:449, `shot`:461, `pair`:520, `control`:524, `post`:544, `of`:629, `page`:659, `at`:664, `drop`:671, `component`:684, `free`:697, `flash`:707, `front`:759, `away`:769, `place`:774, `hide`:782, `give_back`:791, `show`:797, `step`:806, `play`:835, `tick`:874, `clicked`:892, `page`:920, `a_picture_is_found_where_it_went`:931, `a_text_is_whole_words_and_never_another_number`:950, `positions_follow_the_size_of_the_window`:968, `scripts_survive_the_file`:975, `a_macro_goes_to_another_pc_and_nothing_else_comes_in`:983, `one_click_in_an_open_program`:999, `a_program_is_told_where_the_pointer_is`:1029, `a_slow_game_sees_the_release_where_the_click_is`:1055, `vm_clicks_reach_a_program_behind_the_others`:1082
 
 ## `rust/crates/tools/src/bridge.rs`
 
@@ -4318,7 +4318,7 @@ Busque aqui com Ctrl+F / grep pelo nome da funcao.
 
 ## `rust/pointer/examples/victim.rs`
 
-`pointer`:7, `main`:13
+`pointer`:11, `slow`:18, `proc`:45, `main`:49
 
 ## `rust/pointer/src/lib.rs`
 

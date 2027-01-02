@@ -4,6 +4,12 @@ All notable changes to the DarkHub Suite project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.7] - 2027-01-02
+
+### Fixed
+
+- **Auto clicker, in a window**: in a game drawing few pictures a second, for example behind another game, the click could show and press nothing. Each click now waits longer for the game.
+
 ## [1.2.6] - 2027-01-02
 
 ### Added

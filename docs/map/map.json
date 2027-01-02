@@ -1,5 +1,5 @@
 {
- "generated_at": "2027-01-02T01:15:31",
+ "generated_at": "2027-01-02T02:20:51",
  "bridge": "darkhub",
  "preload": "electron/preload.js",
  "features": [
@@ -96580,132 +96580,137 @@
    {
     "name": "of",
     "kind": "function",
-    "line": 626
+    "line": 629
    },
    {
     "name": "page",
     "kind": "function",
-    "line": 656
+    "line": 659
    },
    {
     "name": "at",
     "kind": "function",
-    "line": 661
+    "line": 664
    },
    {
     "name": "drop",
     "kind": "function",
-    "line": 668
+    "line": 671
    },
    {
     "name": "component",
     "kind": "function",
-    "line": 681
+    "line": 684
    },
    {
     "name": "free",
     "kind": "function",
-    "line": 694
+    "line": 697
    },
    {
     "name": "flash",
     "kind": "function",
-    "line": 704
+    "line": 707
    },
    {
     "name": "front",
     "kind": "function",
-    "line": 756
+    "line": 759
    },
    {
     "name": "away",
     "kind": "function",
-    "line": 766
+    "line": 769
    },
    {
     "name": "place",
     "kind": "function",
-    "line": 771
+    "line": 774
    },
    {
     "name": "hide",
     "kind": "function",
-    "line": 779
+    "line": 782
    },
    {
     "name": "give_back",
     "kind": "function",
-    "line": 788
+    "line": 791
    },
    {
     "name": "show",
     "kind": "function",
-    "line": 794
+    "line": 797
    },
    {
     "name": "step",
     "kind": "function",
-    "line": 803
+    "line": 806
    },
    {
     "name": "play",
     "kind": "function",
-    "line": 832
+    "line": 835
    },
    {
     "name": "tick",
     "kind": "function",
-    "line": 871
+    "line": 874
    },
    {
     "name": "clicked",
     "kind": "function",
-    "line": 889
+    "line": 892
    },
    {
     "name": "page",
     "kind": "function",
-    "line": 917
+    "line": 920
    },
    {
     "name": "a_picture_is_found_where_it_went",
     "kind": "function",
-    "line": 928
+    "line": 931
    },
    {
     "name": "a_text_is_whole_words_and_never_another_number",
     "kind": "function",
-    "line": 947
+    "line": 950
    },
    {
     "name": "positions_follow_the_size_of_the_window",
     "kind": "function",
-    "line": 965
+    "line": 968
    },
    {
     "name": "scripts_survive_the_file",
     "kind": "function",
-    "line": 972
+    "line": 975
    },
    {
     "name": "a_macro_goes_to_another_pc_and_nothing_else_comes_in",
     "kind": "function",
-    "line": 980
+    "line": 983
    },
    {
     "name": "one_click_in_an_open_program",
     "kind": "function",
-    "line": 996
+    "line": 999
    },
    {
     "name": "a_program_is_told_where_the_pointer_is",
     "kind": "function",
-    "line": 1026
+    "line": 1029
+   },
+   {
+    "name": "a_slow_game_sees_the_release_where_the_click_is",
+    "kind": "function",
+    "line": 1055
    },
    {
     "name": "vm_clicks_reach_a_program_behind_the_others",
     "kind": "function",
-    "line": 1052
+    "line": 1082
    }
   ],
   "rust/crates/tools/src/bridge.rs": [
@@ -112935,12 +112940,22 @@
    {
     "name": "pointer",
     "kind": "function",
-    "line": 7
+    "line": 11
+   },
+   {
+    "name": "slow",
+    "kind": "function",
+    "line": 18
+   },
+   {
+    "name": "proc",
+    "kind": "function",
+    "line": 45
    },
    {
     "name": "main",
     "kind": "function",
-    "line": 13
+    "line": 49
    }
   ],
   "rust/pointer/src/lib.rs": [

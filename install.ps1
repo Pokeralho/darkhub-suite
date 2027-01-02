@@ -12,7 +12,7 @@ function Start-DarkHubInstall {
     } catch {}
 
     $repo = "Pokeralho/darkhub-suite"
-    $Version = "1.2.6"
+    $Version = "1.2.7"
     $directUrl = $null
 
     try {

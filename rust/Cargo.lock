@@ -1404,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "darkhub"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "chrono",
  "dh_clips",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "darkhub_setup"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "darkos_setup"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "desk_engine"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "desk_model",
  "image",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "desk_model"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "dh_clips"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1670,7 +1670,7 @@ dependencies = [
 
 [[package]]
 name = "dh_core"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "desk_model",
  "eframe",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "dh_desk"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "desk_model",
  "dh_core",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "dh_devices"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "dh_core",
  "eframe",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "dh_files"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "dh_games"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "dh_hardware"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "dh_media"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "dh_network"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1860,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "dh_optimizer"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "darkhub_sysops",
  "dh_core",
@@ -1879,14 +1879,14 @@ dependencies = [
 
 [[package]]
 name = "dh_pointer"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "dh_system"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "chrono",
  "dh_core",
@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tools"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "dh_tuning"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "dh_core",
  "dh_optimizer",
